@@ -11,6 +11,8 @@ import { fmtTime, lengthParts, plural, onMedia } from './util.js';
 const DT = 1 / 120;
 const MAX_STEPS = 2400; // per frame; beyond this the simulation drops time instead of stalling
 const SEARCH_SLICE_MS = 8;
+const SEARCH_CAP = 2000000; // positions the solver may try; some preset pairs need more than its own default
+const SOLVER_CLEARANCE = 0.03; // metres the solver keeps free around the body, on top of the margin
 const GARAGE_KEYS = ['width', 'depth', 'doorWidth', 'doorOffset'];
 const CAR_KEYS = ['length', 'width', 'wheelbase', 'frontOverhang', 'maxSteerDeg', 'margin'];
 const COS_TOL = Math.cos(S.GOAL_TOL);
@@ -38,8 +40,10 @@ function setOptionValue(key, value) {
 }
 
 let staleLink = false;
+let hadStored = false;
 {
   const stored = loadStored();
+  hadStored = !!stored;
   if (stored) {
     if (stored.garage) garage = S.normalizeGarage(stored.garage);
     if (stored.car) car = S.normalizeCar(stored.car);
@@ -57,13 +61,25 @@ let staleLink = false;
 
 let world = S.buildWorld(garage, car);
 garage = world.garage;
+// What was asked for, before the kernel fitted it to the other dimensions: a
+// value that had to give way comes back when the one in its way is put back.
+const want = { garage: { ...garage }, car: pick(car, CAR_KEYS) };
+let doorBlocked = startBlockedByDoor();
 let state = S.createState(world);
 
-// the run so far: one snapshot per move for undo, and the bump marks
-const run = { history: [], marks: [], flashes: [] };
+// True when the car cannot even stand in the lane: it is the door that is too
+// narrow, whatever else is in the garage.
+function startBlockedByDoor() {
+  return world.startBlocked && (!garage.obstacles.length || S.buildWorld({ ...garage, obstacles: [] }, car).startBlocked);
+}
+
+// the run so far: one snapshot per move for undo, and the bump marks; `before`
+// is the run a restart has just wiped, which one undo can bring back
+const run = { history: [], marks: [], flashes: [], before: null };
 let plan = null; // a solver result and the state it was made for
 let search = null; // a solver run in progress
 let playback = null; // the autopilot driving the plan
+let parked = null; // an autopilot paused part-way through the plan, and where it left the car
 let notice = ''; // a message that stays until the driver moves on
 let noticeLamp = 'idle';
 let noticeHold = 0; // time until which driving does not wipe the message
@@ -79,6 +95,7 @@ let steerTarget = 0; // rad; where the steering slider sits
 let keySteer = false; // a steering key is turning the wheel
 let nudge = null; // the least a tap on a steering key turns the wheel
 let sliderDrag = null;
+let drag = null; // an obstacle being dragged in the plan
 
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const touchFirst = window.matchMedia('(hover: none)').matches;
@@ -127,6 +144,7 @@ const el = {
   wheel: $('wheel-rot'),
   angle: $('steer-angle'),
   dir: $('steer-dir'),
+  peek: $('tab-drive-peek'),
   forward: $('btn-forward'),
   reverse: $('btn-reverse'),
   centre: $('btn-center'),
@@ -145,6 +163,7 @@ el.app.classList.toggle('plan-left', opts.orient === 'left');
 // ------------------------------------------------------- run control
 
 function dropPlan() {
+  parked = null;
   if (!plan) return;
   plan = null;
   scene.setPlan(null);
@@ -160,6 +179,15 @@ function stopPlayback() {
   p.resolve();
 }
 
+// Stop and Escape: the autopilot brakes on its arc and waits there, so that
+// Watch can carry on from that point.
+function pausePlayback() {
+  if (playback) playback.pausing = true;
+}
+
+// A paused autopilot can go on only while the car still stands where it left it.
+const canResume = () => !!parked && parked.plan === plan && state.x === parked.x && state.y === parked.y && state.th === parked.th && state.v === 0;
+
 function endSearch(reason, text, lampKind) {
   const s = search;
   search = null;
@@ -173,10 +201,13 @@ function cancelSearch() {
   if (search) endSearch('cancelled', 'Search cancelled.', 'idle');
 }
 
-// Back to the lane. A plan made from the start pose survives when keepPlan is set.
-function restart(keepPlan) {
+// Back to the lane. A plan made from the start pose survives when keepPlan is
+// set. A restart asked for by hand (byHand) can be undone until the car moves.
+function restart(keepPlan, byHand = false) {
   stopPlayback();
   cancelSearch();
+  parked = null;
+  run.before = byHand && state.dist > 0 ? { state: { ...state, v: 0 }, history: run.history.slice(), marks: run.marks.slice(), trail: scene.trailSave() } : null;
   state = S.createState(world);
   run.history.length = 0;
   run.marks.length = 0;
@@ -187,6 +218,11 @@ function restart(keepPlan) {
   notice = '';
   acc = 0;
   if (plan && !(keepPlan && plan.fromStart)) dropPlan();
+  if (run.before) {
+    notice = 'Back at the start. Undo brings the last run back.';
+    noticeLamp = 'idle';
+    noticeHold = 0;
+  }
   sceneDirty = true;
 }
 
@@ -201,12 +237,27 @@ function truncateRun(mark) {
   scene.trailCut(mark.trail);
 }
 
-// Back to the moment just before the latest move began.
+// Back to the moment just before the latest move began; right after a
+// restart, back to the run it wiped.
 function undo() {
   stopPlayback();
   cancelSearch();
+  parked = null;
   const h = run.history.pop();
-  if (!h) return;
+  if (!h) {
+    const b = run.before;
+    if (!b) return;
+    run.before = null;
+    state = b.state;
+    run.history.push(...b.history);
+    run.marks.push(...b.marks);
+    scene.trailRestore(b.trail);
+    steerTarget = state.steer;
+    nudge = null;
+    notice = '';
+    sceneDirty = true;
+    return;
+  }
   state = h.state;
   truncateRun({ ...h.mark, historyLen: run.history.length });
   steerTarget = state.steer;
@@ -235,18 +286,33 @@ function takeControl(driving) {
 // field that has the caret is left as it is.
 function applyConfig(partial, origin = null) {
   if (partial && partial.garage) {
-    const next = { ...garage };
-    for (const k of GARAGE_KEYS) if (partial.garage[k] !== undefined) next[k] = partial.garage[k];
-    if (Array.isArray(partial.garage.obstacles)) next.obstacles = partial.garage.obstacles;
+    const next = { ...want.garage };
+    const named = GARAGE_KEYS.filter((k) => partial.garage[k] !== undefined);
+    for (const k of named) next[k] = partial.garage[k];
+    if (Array.isArray(partial.garage.obstacles)) {
+      // lists are built from the fitted obstacles: one that was left alone keeps the place asked for it
+      next.obstacles = partial.garage.obstacles.map((o) => want.garage.obstacles[garage.obstacles.indexOf(o)] || o);
+      // a list that changes under a drag, other than by the drag itself, ends it
+      if (drag && origin !== el.canvas) dropDrag();
+    }
     garage = S.normalizeGarage(next);
+    // what this edit names is kept as fitted, so an entry out of range does not pull at later edits
+    for (const k of named) next[k] = garage[k];
+    if (next.obstacles.length !== garage.obstacles.length) next.obstacles = garage.obstacles;
+    want.garage = next;
   }
   if (partial && partial.car) {
-    const next = pick(car, CAR_KEYS);
-    for (const k of CAR_KEYS) if (partial.car[k] !== undefined) next[k] = partial.car[k];
+    const next = { ...want.car };
+    const named = CAR_KEYS.filter((k) => partial.car[k] !== undefined);
+    for (const k of named) next[k] = partial.car[k];
     car = S.normalizeCar(next);
+    for (const k of named) next[k] = car[k];
+    want.car = next;
   }
   world = S.buildWorld(garage, car);
+  // the same obstacles in the same order, so the list asked for still lines up with it
   garage = world.garage;
+  doorBlocked = startBlockedByDoor();
   if (selected >= garage.obstacles.length) selected = -1;
   restart(false);
   scene.setWorld(world, car);
@@ -286,6 +352,13 @@ const app = {
   get selected() {
     return selected;
   },
+  get doorBlocked() {
+    return doorBlocked;
+  },
+  // the last thing the person used was a pointer, not a key
+  get byPointer() {
+    return pointerLast;
+  },
   opts,
   applyConfig,
   setOption(key, value) {
@@ -310,6 +383,9 @@ const panels = createPanels(app);
 function solve() {
   if (search) return search.promise;
   stopPlayback();
+  // a pedal still held has to be pressed again: driving on would throw the plan away as it arrives
+  held.fwd.clear();
+  held.rev.clear();
   if (state.done) restart(false);
   dropPlan();
   notice = '';
@@ -319,12 +395,55 @@ function solve() {
   return promise;
 }
 
+// Why no plan came out, claiming no more than is known: a car too long to
+// swing round between the side walls is a proof, a door the solver will not
+// thread is its own caution, and a grid search that ran dry is only that.
 function failureText(reason, expanded) {
   if (reason === 'blocked-start') return world.startBlocked ? blockedText() : 'No plan: the car is touching something where it stands. Back it off first.';
   if (reason === 'error') return 'The search broke off with an error. Change a dimension a little and try again.';
   if (reason === 'limit') return `No turn-around found. The search stopped after ${expanded.toLocaleString('en-US')} positions; a longer manoeuvre may still exist.`;
-  if (garage.obstacles.length) return 'No turn-around found around these obstacles. Every position the car can reach was tried.';
-  return 'No turn-around found for these dimensions. Every position the car can reach was tried.';
+  const m = car.margin;
+  const diagonal = Math.hypot(car.length + 2 * m, car.width + 2 * m);
+  if (diagonal >= garage.width) {
+    return `This car cannot turn around in here: corner to corner it measures ${diagonal.toFixed(2)} m${m ? ' with its margin' : ''}, and the garage is ${garage.width.toFixed(2)} m wide.`;
+  }
+  if (expanded === 0) {
+    const keeps = `${Math.round(SOLVER_CLEARANCE * 100)} cm`;
+    const spare = (world.door.width - car.width) / 2 - m;
+    if (spare <= SOLVER_CLEARANCE + 1e-9) {
+      const cm = Math.max(0, Math.floor(spare * 1000 + 1e-6) / 10);
+      return `No plan: the solver keeps ${keeps} clear, and this door leaves ${cm} cm each side${m ? ' beyond the margin' : ''}. You can still drive it by hand.`;
+    }
+    return `No plan: the solver keeps ${keeps} clear, and there is no room for that here. You can still try it by hand.`;
+  }
+  return `No turn-around found for these dimensions${garage.obstacles.length ? ' and obstacles' : ''}. A very tight one, of a hundred moves or more, can be missed.`;
+}
+
+// What the autopilot will really cover, and how long it takes at this top
+// speed: one dry run of the plan. The plan itself runs on a little past the
+// point where the run ends in success.
+function planFigures() {
+  if (plan.figures && plan.figures.maxSpeed === opts.maxSpeed) return plan.figures;
+  const s = { ...plan.snapshot };
+  const ap = S.createAutopilot(plan.result.segments, car);
+  const input = { maxSpeed: opts.maxSpeed };
+  let n = 0;
+  while (!s.done && !(ap.done && s.v === 0) && n < 1e7) {
+    S.stepSim(s, world, car, S.autopilotInput(ap, s, input), DT);
+    n++;
+  }
+  plan.figures = { maxSpeed: opts.maxSpeed, dist: s.dist - plan.snapshot.dist, time: n * DT };
+  return plan.figures;
+}
+
+// The plan in a line: its moves, the metres really driven, and how long the
+// playback lasts at the pace chosen ("40 s", "4 min").
+function foundText() {
+  const f = planFigures();
+  const t = f.time / opts.watchSpeed;
+  const lasts = t < 90 ? `${Math.max(5, Math.round(t / 5) * 5)} s` : `${Math.round(t / 60)} min`;
+  const hint = t >= 120 && opts.watchSpeed < 4 ? '; Options has a faster pace' : '';
+  return `Found a way: ${plural(plan.result.moves, 'move')}, ${f.dist.toFixed(1)} m. Press Watch to see it driven, about ${lasts}${hint}.`;
 }
 
 // Runs the search for a few milliseconds; called once per frame.
@@ -333,7 +452,7 @@ function searchSlice() {
   if (!search.planner && state.v !== 0) return; // plan from where the car comes to rest
   let status;
   try {
-    if (!search.planner) search.planner = createPlanner(world, car, { x: state.x, y: state.y, th: state.th });
+    if (!search.planner) search.planner = createPlanner(world, car, { x: state.x, y: state.y, th: state.th }, { maxExpansions: SEARCH_CAP });
     const planner = search.planner;
     const t0 = performance.now();
     let t = t0;
@@ -383,16 +502,21 @@ function play() {
   if (playback) return playback.promise;
   if (!plan) return Promise.resolve();
   cancelSearch();
-  if (!atPlanStart() || state.v !== 0) state = { ...plan.snapshot };
-  truncateRun(plan.mark);
-  // when the plan carries on in the direction of the last move, no new move
-  // starts here: keep a snapshot anyway, so undo can return to this point
-  const first = plan.result.segments[0];
-  if (first && first.dir === state.lastDir) run.history.push({ state: { ...state, v: 0 }, mark: runMark() });
+  // a paused autopilot carries on where it stopped; otherwise from the plan's start
+  const ap = canResume() ? parked.ap : null;
+  parked = null;
+  if (!ap) {
+    if (!atPlanStart() || state.v !== 0) state = { ...plan.snapshot };
+    truncateRun(plan.mark);
+    // when the plan carries on in the direction of the last move, no new move
+    // starts here: keep a snapshot anyway, so undo can return to this point
+    const first = plan.result.segments[0];
+    if (first && first.dir === state.lastDir) run.history.push({ state: { ...state, v: 0 }, mark: runMark() });
+  }
   notice = '';
   let resolve;
   const promise = new Promise((r) => (resolve = r));
-  playback = { ap: S.createAutopilot(plan.result.segments, car), opts: { maxSpeed: opts.maxSpeed }, resolve, promise };
+  playback = { ap: ap || S.createAutopilot(plan.result.segments, car), opts: { maxSpeed: opts.maxSpeed }, pausing: false, resolve, promise };
   sceneDirty = true;
   return promise;
 }
@@ -429,6 +553,8 @@ function step() {
   if (playback) {
     playback.opts.maxSpeed = opts.maxSpeed;
     input = S.autopilotInput(playback.ap, state, playback.opts);
+    // pausing: brake where the car is, on the arc and within what the segment has left
+    if (playback.pausing) input.throttle = 0;
   } else {
     manual.throttle = search ? 0 : throttleInput();
     manual.steer = steerInput();
@@ -438,6 +564,7 @@ function step() {
   Object.assign(before, state);
   const ev = S.stepSim(state, world, car, input, DT);
   if (ev.newMove) {
+    run.before = null;
     run.history.push({ state: { ...before, v: 0 }, mark: runMark() });
     scene.trailBegin(before.x, before.y, state.lastDir);
   }
@@ -450,6 +577,8 @@ function step() {
     }
   }
   if (ev.bump) {
+    // a touch is news: it takes the status line from any note still standing there
+    if (!playback) notice = '';
     const c = S.clearance(world, car, state);
     if (c.kind !== null) {
       run.marks.push({ x: c.ox, y: c.oy });
@@ -474,6 +603,12 @@ function step() {
         noticeLamp = 'warn';
         noticeHold = 0;
       }
+      stopPlayback();
+    } else if (playback.pausing && state.v === 0) {
+      parked = { ap: playback.ap, plan, x: state.x, y: state.y, th: state.th, move: planMove() };
+      notice = `Autopilot paused in move ${Math.max(1, parked.move + 1)} of ${plan.result.moves}. Resume carries on from here.`;
+      noticeLamp = 'go';
+      noticeHold = 0;
       stopPlayback();
     }
   }
@@ -515,8 +650,10 @@ function syncSteerScale() {
   const lock = car.maxSteerDeg;
   el.steer.setAttribute('aria-valuemin', String(-lock));
   el.steer.setAttribute('aria-valuemax', String(lock));
-  el.angle.min = String(-lock);
-  el.angle.max = String(lock);
+  // the field counts in tenths of a degree from its lower end, so the ends are whole tenths
+  const edge = Math.ceil(lock * 10 - 1e-9) / 10;
+  el.angle.min = String(-edge);
+  el.angle.max = String(edge);
   el.ticks.textContent = '';
   for (let d = -Math.floor(lock / 10) * 10; d <= lock; d += 10) {
     const i = document.createElement('i');
@@ -528,14 +665,38 @@ function syncSteerScale() {
 }
 
 function blockedText() {
+  if (!doorBlocked) return 'Something blocks the car where it starts. Move it away from the door.';
   const need = car.width + 2 * car.margin;
-  if (need >= world.door.width) {
-    return `The car does not fit: ${need.toFixed(2)} m${car.margin ? ' with its margin' : ''} against a ${world.door.width.toFixed(2)} m door. Widen the door or narrow the car.`;
-  }
-  return 'Something blocks the car where it starts. Move it away from the door.';
+  // the margin is the way out only when the bare car would pass
+  const cure = car.margin > 0 && car.width < world.door.width ? 'Widen the door, narrow the car or reduce the safety margin.' : 'Widen the door or narrow the car.';
+  return `The car does not fit: ${need.toFixed(2)} m${car.margin ? ' with its margin' : ''} against a ${world.door.width.toFixed(2)} m door. ${cure}`;
 }
 
-const readyText = touchFirst ? 'Drive in, turn around inside, leave nose-first.' : 'Drive in, turn around inside, leave nose-first. Arrow keys or W A S D drive and steer.';
+// The keys reach the page only while it has the keyboard, which a page shown
+// inside another one gets with the first click.
+function hasKeyboard() {
+  try {
+    return document.hasFocus();
+  } catch {
+    return true;
+  }
+}
+
+function readyText() {
+  if (touchFirst) return 'Drive in, turn around inside, leave nose-first.';
+  if (!hasKeyboard()) return 'Drive in, turn around inside, leave nose-first. Click here, then the arrow keys or W A S D drive and steer.';
+  return 'Drive in, turn around inside, leave nose-first. Arrow keys or W A S D drive and steer.';
+}
+
+// With the nose pointing out: true when the body, carried straight on along
+// its centre line, passes between the door posts.
+function linedUp() {
+  if (state.y <= 0) return true;
+  const out = -Math.sin(state.th);
+  const x = state.x + (state.y * Math.cos(state.th)) / out;
+  const half = (car.width / 2 + car.margin) / out;
+  return x - half >= world.door.x0 && x + half <= world.door.x1;
+}
 
 function runNumbers() {
   return `${plural(state.moves, 'move')}, ${state.dist.toFixed(1)} m, ${plural(state.bumps, 'bump')}, ${fmtTime(state.t)}`;
@@ -552,22 +713,24 @@ function statusText() {
   if (playback) return say('auto', `Autopilot driving, move ${Math.max(1, planMove() + 1)} of ${plan.result.moves}. Any driving input takes over.`);
   if (world.startBlocked) return say('contact', blockedText());
   if (notice) return say(noticeLamp, notice);
-  if (atPlanStart()) return say('go', `Found a way: ${plural(plan.result.moves, 'move')}, ${plan.result.length.toFixed(1)} m. Press Watch to see it driven.`);
+  if (atPlanStart()) return say('go', foundText());
   if (state.contact) {
     const what = clear && clear.kind === 'obstacle' ? 'an obstacle' : clear && clear.kind === 'lane' ? 'the side of the lane' : 'the wall';
     return say('contact', `${car.margin > 0 ? 'The safety margin touches' : 'Touching'} ${what}. Back off and try another angle.`);
   }
   if (state.backedOut) return say('warn', 'You backed out. Turn around inside and leave nose-first.');
-  if (state.dist === 0) return say('idle', readyText);
-  if (-Math.sin(state.th) >= COS_TOL) return say('ok', 'Facing the door. Drive out to finish.');
+  if (state.dist === 0) return say('idle', readyText());
+  if (-Math.sin(state.th) >= COS_TOL) return linedUp() ? say('ok', 'Facing the door. Drive out to finish.') : say('go', 'Pointing out. Line the car up with the door.');
   if (!state.entered) return say('go', 'Driving in. Get the whole car through the door.');
   return say('go', 'Inside. Now turn the car around.');
 }
 
+// The move of the plan the autopilot is in, driving or paused; -1 otherwise.
 function planMove() {
-  if (!playback || !plan) return -1;
+  const ap = playback ? playback.ap : canResume() ? parked.ap : null;
+  if (!ap || !plan) return -1;
   const seg = plan.segMove;
-  return seg.length ? seg[Math.min(playback.ap.index, seg.length - 1)] : -1;
+  return seg.length ? seg[Math.min(ap.index, seg.length - 1)] : -1;
 }
 
 // Sets the success mark on bare ground beside the lane, clear of the plan.
@@ -632,9 +795,10 @@ function updateHud(now) {
   if (changed('hasBumps', state.bumps > 0)) el.bumpsCell.classList.toggle('has-bumps', state.bumps > 0);
   if (changed('bumpFlash', now < bumpFlashUntil)) el.bumpsCell.classList.toggle('is-flash', now < bumpFlashUntil);
 
-  // steering: the knob sits at the wanted angle, the bar and the wheel show the real one
+  // steering: the knob sits at the wanted angle, the bar and the wheel show the real one.
+  // Once the run is over the wheel no longer follows, so the knob stays with it.
   const lock = car.maxSteer;
-  const shown = keySteer || playback ? state.steer : steerTarget;
+  const shown = keySteer || playback || state.done ? state.steer : steerTarget;
   const kx = Math.round((-shown / lock) * steerHalf * 2) / 2;
   if (changed('knob', kx)) el.knob.style.transform = `translate3d(${kx}px, 0, 0)`;
   const ua = Math.round((-state.steer / lock) * 400) / 400;
@@ -647,6 +811,8 @@ function updateHud(now) {
     const abs = Math.abs(real);
     const side = abs < 0.05 ? 'straight' : real < 0 ? 'left' : 'right';
     el.dir.textContent = abs >= car.maxSteerDeg - 0.05 ? `full ${side}` : side;
+    // the same on the Drive tab, which is all of the steering that shows while another sheet is open
+    el.peek.textContent = abs < 0.05 ? 'straight' : `${abs.toFixed(1)}° ${side}`;
   }
   // the angle field is left alone while someone types in it
   if (document.activeElement !== el.angle && changed('angField', real)) el.angle.value = real.toFixed(1);
@@ -663,13 +829,17 @@ function updateHud(now) {
     el.forward.setAttribute('aria-disabled', String(memo.locked));
     el.reverse.setAttribute('aria-disabled', String(memo.locked));
   }
-  if (changed('undo', run.history.length === 0)) el.undo.disabled = run.history.length === 0;
+  if (changed('undo', run.history.length === 0 && !run.before)) el.undo.disabled = memo.undo;
   if (changed('canPlay', !!plan || !!playback)) el.play.disabled = !(plan || playback);
   if (changed('playing', !!playback)) {
     el.play.classList.toggle('is-busy', !!playback);
     el.playIdle.toggleAttribute('hidden', !!playback);
     el.playBusy.toggleAttribute('hidden', !playback);
-    el.playLabel.textContent = playback ? 'Stop' : 'Watch';
+  }
+  const playText = playback ? 'Stop' : canResume() ? 'Resume' : 'Watch';
+  if (changed('playText', playText)) {
+    el.playLabel.textContent = playText;
+    el.play.title = playback ? 'Stop the autopilot where it is (Esc)' : playText === 'Resume' ? 'Let the autopilot carry on from here' : 'Watch the autopilot drive the plan (Esc stops it)';
   }
   if (changed('searching', !!search)) {
     el.solve.classList.toggle('is-busy', !!search);
@@ -712,7 +882,8 @@ function drawScene(now) {
   model.selected = selected;
   model.planMove = planMove();
   model.playing = !!playback;
-  model.atPlanStart = !!atPlanStart();
+  // the plan's next move is marked before it is driven: at its start, and while it is paused
+  model.atPlanStart = !!atPlanStart() || canResume();
   model.gear = gearNow();
   model.touching = touchingNow();
   model.now = now;
@@ -758,7 +929,21 @@ function frame(now) {
 // ------------------------------------------------------------- input
 
 let pointerLast = false;
-window.addEventListener('pointerdown', () => (pointerLast = true), true);
+window.addEventListener(
+  'pointerdown',
+  () => {
+    pointerLast = true;
+    // Shown inside another page, this one has the keyboard only once it is
+    // focused, and a press on a pedal or the steering slider does not do that
+    // by itself (they prevent the default). No effect where it has it already.
+    try {
+      window.focus();
+    } catch {
+      // not allowed here
+    }
+  },
+  true
+);
 window.addEventListener('keydown', () => (pointerLast = false), true);
 
 // After a click or tap on a control, give the keyboard back to driving.
@@ -775,15 +960,28 @@ function commitField() {
   if (isField(a)) a.blur();
 }
 
+// A key that types a Latin letter does what the legend says for that letter,
+// wherever the layout puts it. Other keys go by their place on the keyboard:
+// the arrows, and W A S D where those places type something else. C, R and U
+// go by place only on a keyboard without Latin letters, so that no key with
+// another letter on it restarts the run.
+const LETTERS = { w: 'fwd', s: 'rev', a: 'left', d: 'right', c: 'centre', r: 'restart', u: 'undo' };
 const KEYS = {
   ArrowUp: 'fwd', KeyW: 'fwd', ArrowDown: 'rev', KeyS: 'rev',
   ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
-  KeyC: 'centre', Space: 'centre', KeyR: 'restart', KeyU: 'undo', Backspace: 'undo', Delete: 'remove', Escape: 'stop',
+  Space: 'centre', Backspace: 'undo', Delete: 'remove', Escape: 'stop',
 };
+const PLACES = { KeyC: 'centre', KeyR: 'restart', KeyU: 'undo' };
 const KEY_NAMES = { w: 'KeyW', a: 'KeyA', s: 'KeyS', d: 'KeyD', c: 'KeyC', r: 'KeyR', u: 'KeyU', ' ': 'Space' };
 
 // One name per physical key, so two keys for the same action are held apart.
 const keyId = (e) => e.code || KEY_NAMES[String(e.key).toLowerCase()] || e.key;
+
+function keyAction(e, id) {
+  const letter = String(e.key).length === 1 ? e.key.toLowerCase() : '';
+  const latin = letter >= 'a' && letter <= 'z';
+  return (latin && LETTERS[letter]) || KEYS[id] || (!latin && PLACES[id]) || null;
+}
 
 function centreWheel() {
   takeControl(false);
@@ -795,7 +993,16 @@ window.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const t = e.target;
   if (isField(t)) {
-    if (e.key === 'Escape') t.blur();
+    if (e.key === 'Escape') {
+      // leave the field as it was: what is half typed is not applied
+      panels.sync(t);
+      panels.syncOptions(t);
+      if (t === el.angle) el.angle.value = (-state.steer / S.DEG || 0).toFixed(1);
+      t.blur();
+    } else if (e.key === 'Enter' && t instanceof HTMLInputElement && t.type === 'number') {
+      // done with this number: leaving the field applies it, and the keys drive again
+      t.blur();
+    }
     return;
   }
   const onButton = t instanceof Element && t.closest('button, summary');
@@ -821,7 +1028,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   const id = keyId(e);
-  const action = KEYS[id];
+  const action = keyAction(e, id);
   if (!action) return;
   e.preventDefault();
   if (e.repeat) return;
@@ -835,17 +1042,20 @@ window.addEventListener('keydown', (e) => {
       // a tap turns the wheel by a degree at least; holding sweeps it
       const dir = action === 'left' ? 1 : -1;
       nudge = { dir, floor: S.clamp(state.steer + dir * S.DEG, -car.maxSteer, car.maxSteer) };
+    } else {
+      // a second steering key joins: this is no tap any more
+      nudge = null;
     }
     keySteer = true;
     held[action].add(id);
   } else if (action === 'centre') centreWheel();
-  else if (action === 'restart') restart(true);
+  else if (action === 'restart') restart(true, true);
   else if (action === 'undo') undo();
   else if (action === 'remove') panels.removeSelected();
   else if (action === 'stop') {
     // whatever is running on its own, else the obstacle selection
     if (search) cancelSearch();
-    else if (playback) stopPlayback();
+    else if (playback) pausePlayback();
     else if (selected >= 0) app.select(-1);
   }
 });
@@ -962,20 +1172,21 @@ function onClick(node, fn) {
 }
 onClick(el.centre, centreWheel);
 onClick(el.undo, undo);
-onClick(el.reset, () => restart(true));
+onClick(el.reset, () => restart(true, true));
 onClick(el.solve, () => {
   if (search) cancelSearch();
   else solve();
 });
 onClick(el.play, () => {
-  if (playback) stopPlayback();
+  if (playback) pausePlayback();
   else play();
 });
 
 // obstacles: pick and drag them in the plan
-let drag = null;
 el.canvas.addEventListener('pointerdown', (e) => {
   if (e.button > 0 || drag) return;
+  // a value still being typed belongs to the obstacle picked now, not to the one picked next
+  commitField();
   const i = scene.pick(e.clientX, e.clientY);
   if (i < 0) {
     if (selected >= 0) app.select(-1);
@@ -1008,12 +1219,14 @@ el.canvas.addEventListener('pointermove', (e) => {
   const y = S.clamp(snap(p.y + drag.dy), 0, garage.depth);
   // a move within the same snap step changes nothing, and restarts nothing
   if (Math.abs(x - o.x) < 1e-6 && Math.abs(y - o.y) < 1e-6) return;
-  applyConfig({ garage: { obstacles: garage.obstacles.map((q, j) => (j === drag.i ? { ...q, x, y } : q)) } });
+  applyConfig({ garage: { obstacles: garage.obstacles.map((q, j) => (j === drag.i ? { ...q, x, y } : q)) } }, el.canvas);
 });
-function endDrag(e) {
-  if (!drag || e.pointerId !== drag.id) return;
+function dropDrag() {
   drag = null;
   el.canvas.style.cursor = memo.hover ? 'grab' : '';
+}
+function endDrag(e) {
+  if (drag && e.pointerId === drag.id) dropDrag();
 }
 el.canvas.addEventListener('pointerup', endDrag);
 el.canvas.addEventListener('pointercancel', endDrag);
@@ -1083,7 +1296,7 @@ window.__parking = {
     applyConfig({ garage: c.garage, car: c.car });
   },
   reset() {
-    restart(true);
+    restart(true, true);
   },
   setTimeScale(k) {
     const v = Number(k);
@@ -1097,4 +1310,7 @@ syncSteerScale();
 panels.sync(null);
 // the address still shows what the page had before its last save: bring it up to date
 if (staleLink && currentHash() !== '#' + encodeHash(garage, car)) persist();
+// a visit that brought its own saved set-up: the address becomes a link to it,
+// so that copying it shares what is on screen (nothing is saved by this)
+else if (hadStored) writeHash(garage, car);
 requestAnimationFrame(frame);

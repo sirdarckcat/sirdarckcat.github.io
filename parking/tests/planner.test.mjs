@@ -292,6 +292,20 @@ test('the expansion cap ends the search with reason "limit"', () => {
   assert.ok(calls <= 4);
 });
 
+test('a larger cap, as the page passes it, finds the plan that lies just past the default one', () => {
+  const { car, world } = setup(
+    S.GARAGE_PRESETS.find((g) => g.id === 'triple'),
+    S.CAR_PRESETS.find((c) => c.id === 'pickup'),
+  );
+  const short = plan(world, car, world.start);
+  assert.equal(short.planner.status, 'failed');
+  assert.equal(short.planner.reason, 'limit');
+  const long = plan(world, car, world.start, { maxExpansions: 2000000 });
+  assert.equal(long.planner.status, 'found', `not found within 2,000,000 expansions (${long.planner.reason})`);
+  assert.ok(long.planner.expanded > short.planner.expanded && long.planner.expanded < 2000000);
+  checkPlan(world, car, world.start, long.planner.result, 'triple garage, pickup');
+});
+
 test('a smaller budget gives a rougher plan, not a broken one', () => {
   const { car, world } = setup(S.DEFAULT_GARAGE, S.DEFAULT_CAR);
   const full = solve(world, car, world.start);

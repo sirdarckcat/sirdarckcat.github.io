@@ -65,7 +65,7 @@ export function createScene(canvas, redraw) {
   let world = null;
   let car = null;
   let showGrid = true;
-  let showDims = true; // dimension lines and the scale bar; dropped on a very small canvas
+  let showDims = true; // dimension lines; dropped on a very small canvas, where only the scale bar stays
   let staticDirty = true;
   let plan = null;
   let barPatch = -1; // which patch beside the lane holds the scale bar
@@ -389,9 +389,9 @@ export function createScene(canvas, redraw) {
         dimLine(g, stub.a, ys, stub.b, ys);
         dimText(g, stub.text, (stub.a + stub.b) / 2, ys + 10, false);
       }
-
-      drawScaleBar(g);
     }
+    // the scale bar stays when a small canvas has no room for the dimension lines
+    if (showGrid) drawScaleBar(g);
   }
 
   // A scale bar in the corner of the roomier patch beside the lane, with the
@@ -898,6 +898,25 @@ export function createScene(canvas, redraw) {
     trail.dirty = true;
   }
 
+  // The path as it stands, to be put back after a reset.
+  function trailSave() {
+    return { n: trail.n, x: trail.x.slice(0, trail.n), y: trail.y.slice(0, trail.n), runs: trail.runs.map((r) => ({ ...r })), lx: trail.lx, ly: trail.ly };
+  }
+
+  function trailRestore(saved) {
+    if (saved.n > trail.x.length) {
+      trail.x = new Float32Array(saved.n * 2);
+      trail.y = new Float32Array(saved.n * 2);
+    }
+    trail.x.set(saved.x);
+    trail.y.set(saved.y);
+    trail.n = saved.n;
+    trail.runs = saved.runs.map((r) => ({ ...r }));
+    trail.lx = saved.lx;
+    trail.ly = saved.ly;
+    trail.dirty = true;
+  }
+
   function rebuildTrail() {
     trail.dirty = false;
     const g = tctx;
@@ -1233,7 +1252,8 @@ export function createScene(canvas, redraw) {
 
     if (C.beam > 0) drawBeam(state);
     drawCar(state, m);
-    if (!state.done) drawClearance(m.clear);
+    // not at the untouched start: the tag would sit on the lane's lettering, and the instrument has the figure
+    if (!state.done && state.dist > 0) drawClearance(m.clear);
     for (let i = 0; i < tagCount; i++) drawTag(tags[i].text, tags[i].x, tags[i].y, tags[i].colour);
 
     for (const f of m.flashes) {
@@ -1339,5 +1359,7 @@ export function createScene(canvas, redraw) {
     trailReset,
     trailMark,
     trailCut,
+    trailSave,
+    trailRestore,
   };
 }

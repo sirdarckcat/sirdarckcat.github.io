@@ -1,10 +1,10 @@
 // Browser acceptance test for the parking simulator page.
 //
-//   node tests/acceptance.mjs [appDir] [--shots=DIR]
+//   node tests/acceptance.mjs [appDir] [--shots=DIR] [--times]
 //
 // appDir is the directory holding index.html, relative to parking/ (default
-// "."). With --shots the run also saves screenshots into DIR. Exits non-zero
-// when any check fails.
+// "."). With --shots the run also saves screenshots into DIR; with --times
+// each check prints how long it took. Exits non-zero when any check fails.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,11 +31,13 @@ const results = [];
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
 }
+const times = args.includes('--times'); // also print how long each check took
 async function check(name, fn) {
+  const t0 = Date.now();
   try {
     await fn();
     results.push({ name, ok: true });
-    console.log('PASS  ' + name);
+    console.log('PASS  ' + name + (times ? `  (${((Date.now() - t0) / 1000).toFixed(1)} s)` : ''));
   } catch (e) {
     const msg = String((e && e.message) || e).split('\n')[0];
     results.push({ name, ok: false, error: msg });
@@ -48,13 +50,17 @@ const url = `${server.url}/${appDir ? appDir + '/' : ''}`;
 const browser = await chromium.launch();
 const errors = [];
 
-async function open(contextOptions) {
-  const ctx = await browser.newContext(contextOptions);
-  const page = await ctx.newPage();
+function listen(page) {
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(m.text());
   });
   page.on('pageerror', (e) => errors.push(String(e)));
+}
+
+async function open(contextOptions) {
+  const ctx = await browser.newContext(contextOptions);
+  const page = await ctx.newPage();
+  listen(page);
   await page.goto(url);
   await page.waitForFunction(() => window.__parking && window.__parking.state && window.__parking.world, null, { timeout: 15000 });
   await page.waitForTimeout(300);
@@ -122,6 +128,41 @@ async function bodyLuminance(page) {
 async function shot(page, name, fullPage = false) {
   if (shots) await page.screenshot({ path: path.join(shots, name + '.png'), fullPage });
 }
+const statusText = (page) => page.evaluate(() => document.getElementById('status').textContent);
+const activeId = (page) => page.evaluate(() => (document.activeElement ? document.activeElement.id || document.activeElement.tagName : ''));
+// Types into a field the way a person does: click, replace what is there, no Enter.
+async function typeInto(page, id, text) {
+  await page.locator('#' + id).click();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.type(String(text));
+}
+// A key press as another keyboard layout reports it: the letter it types and the place of the key.
+const layoutKey = (page, type, key, code) =>
+  page.evaluate(([t, k, c]) => window.dispatchEvent(new KeyboardEvent(t, { key: k, code: c, bubbles: true, cancelable: true })), [type, key, code]);
+// The middles of the left-most and right-most obstacle in the plan, found by
+// the cursor the plan shows over something that can be dragged.
+async function obstaclePoints(page) {
+  const box = await page.locator('#view').boundingBox();
+  const pts = [];
+  const n = 14;
+  for (let i = 1; i < n; i++) {
+    for (let j = 1; j < n; j++) {
+      const x = box.x + (box.width * i) / n;
+      const y = box.y + (box.height * j) / n;
+      await page.mouse.move(x, y);
+      if (await page.evaluate(() => document.getElementById('view').style.cursor === 'grab')) pts.push({ x, y });
+    }
+  }
+  assert(pts.length >= 2, 'no obstacle found in the plan');
+  const mid = pts.reduce((a, q) => a + q.x, 0) / pts.length;
+  const middle = (list) => ({ x: list.reduce((a, q) => a + q.x, 0) / list.length, y: list.reduce((a, q) => a + q.y, 0) / list.length });
+  return { left: middle(pts.filter((q) => q.x < mid)), right: middle(pts.filter((q) => q.x >= mid)) };
+}
+let boxesAt = null; // where the two boxes below lie on the screen, once found
+const TWO_BOXES = [
+  { kind: 'box', x: -1.5, y: 4, w: 2, h: 2, rot: 0 },
+  { kind: 'box', x: 1.5, y: 4, w: 2, h: 2, rot: 0 },
+];
 
 // ------------------------------------------------------------- desktop
 
@@ -438,6 +479,367 @@ await check('a manual drive after a solve still works (solution is dropped or ke
   assert(s.dist > 0.05, 'could not drive after solving');
 });
 
+await check('Enter in a number field applies it and gives the keys back to driving', async () => {
+  await fresh(page);
+  await typeInto(page, 'garage-width', '8');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(150);
+  assert((await activeId(page)) !== 'garage-width', 'the field kept the caret after Enter');
+  await hold(page, 'ArrowUp', 500);
+  const s = await waitStopped(page);
+  assert((await garage(page)).width === 8, `width is ${(await garage(page)).width} after typing 8, Enter and an arrow key`);
+  assert(s.dist > 0.1, 'ArrowUp did not drive after Enter in a field');
+  await typeInto(page, 'steer-angle', '-20');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(600);
+  const a = await state(page);
+  await hold(page, 'ArrowUp', 300);
+  const b = await waitStopped(page);
+  assert(Math.abs(a.steer - 20 * S.DEG) < 1e-6, `typed -20 degrees, the wheel went to ${(a.steer / S.DEG).toFixed(1)} left`);
+  assert(Math.abs(b.steer - a.steer) < 1e-6 && b.dist > a.dist, 'ArrowUp changed the typed steering angle instead of driving');
+});
+
+await check('Escape in a field puts the old value back and keeps the run', async () => {
+  const before = await state(page);
+  const depth = (await garage(page)).depth;
+  assert(before.dist > 0, 'expected a run in progress');
+  await typeInto(page, 'garage-depth', '11');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(150);
+  assert((await garage(page)).depth === depth, 'Escape applied the half-typed depth');
+  assert((await state(page)).dist === before.dist, 'Escape in a field restarted the run');
+  assert(Number(await page.locator('#garage-depth').inputValue()) === depth, 'the field does not show the old depth again');
+  assert((await activeId(page)) !== 'garage-depth', 'Escape did not leave the field');
+});
+
+await check('a decimal comma is a decimal point, and the wheel over a focused field scrolls instead of counting', async () => {
+  await fresh(page);
+  await typeInto(page, 'garage-width', '7,5');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(150);
+  assert((await garage(page)).width === 7.5, `typed 7,5 and got a width of ${(await garage(page)).width}`);
+  await page.locator('#garage-width').click();
+  const f = await centre(page, 'garage-width');
+  await page.mouse.move(f.x, f.y);
+  await page.mouse.wheel(0, 240);
+  await page.waitForTimeout(250);
+  const r = await page.evaluate(() => ({ field: Number(document.getElementById('garage-width').value), top: document.getElementById('setup').scrollTop }));
+  assert(r.field === 7.5 && (await garage(page)).width === 7.5, `the wheel changed the width to ${r.field}`);
+  assert(r.top > 0, 'the wheel did not scroll the settings');
+  await page.evaluate(() => (document.getElementById('setup').scrollTop = 0));
+  await blurActive(page);
+});
+
+await check('a dimension put back gives back what had to make way for it', async () => {
+  await fresh(page);
+  await setField(page, 'car-length', 3);
+  let c = await car(page);
+  assert(c.frontOverhang < 0.5, 'a 3 m car did not shorten the front overhang');
+  await setField(page, 'car-length', 4.28);
+  c = await car(page);
+  assert(c.wheelbase === 2.62 && c.frontOverhang === 0.88, `length back to 4.28 left wheelbase ${c.wheelbase}, front overhang ${c.frontOverhang}`);
+  assert((await page.locator('#car-preset').inputValue()) === 'compact', 'the car is not the preset again');
+  await page.locator('#garage-preset').selectOption('hall');
+  await page.waitForTimeout(150);
+  await setField(page, 'garage-width', 8);
+  let g = await garage(page);
+  assert(g.doorOffset === -2.5 && g.obstacles[2].x === 4, 'an 8 m hall did not pull the door and the parked car in');
+  await setField(page, 'garage-width', 12);
+  g = await garage(page);
+  assert(g.doorOffset === -3.5 && g.obstacles[2].x === 4.9, `width back to 12 left the door at ${g.doorOffset} and the parked car at ${g.obstacles[2].x}`);
+  // an entry out of range is kept as it was fitted, and does not pull at later edits
+  await setField(page, 'door-offset', -30);
+  await setField(page, 'garage-width', 14);
+  g = await garage(page);
+  assert(g.doorOffset === -4.5, `a door position typed out of range moved on to ${g.doorOffset} when the garage grew`);
+});
+
+await check('a preset picked over an own set-up is taken back with Custom', async () => {
+  await fresh(page);
+  await page.evaluate((o) => window.__parking.setConfig({ garage: { width: 7.3, depth: 6.4, obstacles: o } }), TWO_BOXES);
+  assert((await page.locator('#garage-preset').inputValue()) === 'custom', 'an own garage is not shown as Custom');
+  await page.locator('#garage-preset').selectOption('narrow');
+  await page.waitForTimeout(150);
+  assert((await garage(page)).width === 4.2, 'preset not applied');
+  await page.locator('#garage-preset').selectOption('custom');
+  await page.waitForTimeout(150);
+  const g = await garage(page);
+  assert(g.width === 7.3 && g.depth === 6.4 && g.obstacles.length === 2, 'Custom did not bring the own garage back: ' + JSON.stringify(g));
+  await blurActive(page);
+});
+
+await check('every added obstacle gets a place of its own', async () => {
+  await fresh(page);
+  for (let i = 0; i < 14; i++) await page.locator('#add-pillar').click();
+  for (let i = 0; i < 4; i++) await page.locator('#add-car').click();
+  await page.waitForTimeout(150);
+  const o = (await garage(page)).obstacles;
+  const places = new Set(o.map((q) => `${q.x},${q.y}`));
+  assert(o.length === 18, `${o.length} obstacles after 18 additions`);
+  assert(places.size === 18, `${o.length} obstacles share ${places.size} places`);
+  await blurActive(page);
+});
+
+await check('a value typed for one obstacle stays with it when another is clicked in the plan', async () => {
+  await fresh(page);
+  await page.evaluate((o) => window.__parking.setConfig({ garage: { obstacles: o } }), TWO_BOXES);
+  await page.waitForTimeout(150);
+  const at = (boxesAt = await obstaclePoints(page));
+  await page.locator('#obstacle-0').click();
+  await typeInto(page, 'obs-w', '1.5');
+  await page.mouse.click(at.right.x, at.right.y);
+  await page.waitForTimeout(150);
+  const o = (await garage(page)).obstacles;
+  assert(o[0].w === 1.5 && o[1].w === 2, `widths are ${o[0].w} and ${o[1].w}; 1.5 was typed for the first`);
+  assert((await page.locator('#obstacle-1').getAttribute('aria-pressed')) === 'true', 'the obstacle clicked in the plan is not the one picked');
+});
+
+await check('removing an obstacle in the middle of a drag leaves the others where they are', async () => {
+  await fresh(page);
+  await page.evaluate((o) => window.__parking.setConfig({ garage: { obstacles: o } }), TWO_BOXES);
+  await page.waitForTimeout(150);
+  const at = boxesAt || (await obstaclePoints(page));
+  await page.mouse.move(at.left.x, at.left.y);
+  await page.mouse.down();
+  await page.mouse.move(at.left.x + 12, at.left.y - 12, { steps: 3 });
+  await page.keyboard.press('Delete');
+  await page.mouse.move(at.left.x + 60, at.left.y - 40, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForTimeout(150);
+  const o = (await garage(page)).obstacles;
+  assert(o.length === 1, `${o.length} obstacles left after Delete`);
+  assert(o[0].x === 1.5 && o[0].y === 4, `the other obstacle moved to ${o[0].x}, ${o[0].y}`);
+  await page.mouse.move(5, 5);
+});
+
+await check('a failed search says what is known, not that everything was tried', async () => {
+  await fresh(page);
+  const tell = async (garage, carConfig) => {
+    await page.evaluate(([g, c]) => window.__parking.setConfig({ garage: g, car: c }), [garage, carConfig || {}]);
+    const r = await page.evaluate(() => window.__parking.solve());
+    await page.waitForTimeout(80);
+    return { r, text: await statusText(page) };
+  };
+  // longer corner to corner than the garage is wide: that is a proof, and the pillar is not to blame
+  const a = await tell({ width: 4.2, depth: 9, doorWidth: 2.5, doorOffset: 0, obstacles: [{ kind: 'pillar', x: 1.6, y: 8.5, w: 0.4, h: 0.4, rot: 0 }] });
+  assert(a.r.status === 'failed' && /cannot turn around/.test(a.text) && /4\.64 m/.test(a.text) && !/obstacle/.test(a.text), 'too narrow to turn: ' + a.text);
+  // a door the car passes with 2 cm to spare each side, which the solver will not thread
+  const b = await tell({ width: 20, depth: 14, doorWidth: 1.84, doorOffset: 0, obstacles: [] });
+  assert(b.r.status === 'failed' && /keeps 3 cm clear/.test(b.text) && /by hand/.test(b.text), 'tight door: ' + b.text);
+  assert(!(await page.evaluate(() => window.__parking.world.startBlocked)), 'the 1.84 m door should let the car in');
+  // a grid search that ran dry
+  const c = await tell({ width: 5, depth: 5.5, doorWidth: 2.6, doorOffset: 0, obstacles: [] });
+  assert(c.r.status === 'failed' && c.r.expanded > 0 && /can be missed/.test(c.text), 'searched out: ' + c.text);
+  for (const t of [a.text, b.text, c.text]) assert(!/[Ee]very position/.test(t), 'claims an exhaustive search: ' + t);
+});
+
+await check('the door being too narrow is named as such, and the margin as a way out', async () => {
+  await fresh(page);
+  // car plus margins equals the door to the last digit
+  await page.evaluate(() => window.__parking.setConfig({ garage: { doorWidth: 1.36 }, car: { width: 1, margin: 0.18 } }));
+  await page.waitForTimeout(150);
+  const r = await page.evaluate(() => ({ blocked: window.__parking.world.startBlocked, fact: document.getElementById('fact-door').textContent, status: document.getElementById('status').textContent }));
+  assert(r.blocked, 'expected the start to be blocked');
+  assert(/does not fit/.test(r.status) && /safety margin/.test(r.status), 'status: ' + r.status);
+  assert(!/\d/.test(r.fact), `door clearance reads "${r.fact}" for a car that cannot pass`);
+});
+
+await check('the solver searches on past its default budget where a preset pair needs it', async () => {
+  await fresh(page);
+  await page.evaluate(
+    ([g, c]) => window.__parking.setConfig({ garage: g, car: c }),
+    [S.GARAGE_PRESETS.find((g) => g.id === 'triple'), S.CAR_PRESETS.find((c) => c.id === 'pickup')]
+  );
+  const r = await page.evaluate(() => window.__parking.solve());
+  assert(r.status === 'found', 'triple garage and pickup: ' + JSON.stringify(r));
+});
+
+await check('Stop pauses the autopilot, Resume carries on, and the metres announced are the metres driven', async () => {
+  await fresh(page);
+  const r = await page.evaluate(() => window.__parking.solve());
+  assert(r.status === 'found', 'no plan');
+  await page.waitForTimeout(100);
+  const found = await statusText(page);
+  const said = /, ([\d.]+) m\. .*about \d+ (s|min)/.exec(found);
+  assert(said, 'the found message gives no metres or no duration: ' + found);
+  await page.evaluate(() => window.__parking.setTimeScale(16));
+  await page.evaluate(() => {
+    window.__run = window.__parking.play();
+  });
+  await page.waitForTimeout(350);
+  await page.locator('#btn-play').click();
+  await page.evaluate(() => window.__run);
+  const p = await state(page);
+  await page.waitForTimeout(100);
+  const label = (await page.locator('#btn-play-label').innerText()).trim();
+  assert(!p.done && p.v === 0 && p.dist > 1, 'the autopilot was not paused part-way: ' + JSON.stringify(p));
+  assert(label === 'Resume', `the button reads "${label}" while paused`);
+  assert(/paused/.test(await statusText(page)), 'the status line does not say the autopilot is paused');
+  await page.locator('#btn-play').click();
+  await page.waitForFunction(() => window.__parking.state.done, null, { timeout: 20000 });
+  const s = await state(page);
+  await page.evaluate(() => window.__parking.setTimeScale(1));
+  assert(s.result === 'success' && s.bumps === 0 && s.moves === r.moves, 'the resumed playback did not finish cleanly: ' + JSON.stringify(s));
+  assert(s.dist > p.dist + 1, 'the playback started over instead of carrying on');
+  assert(Math.abs(s.dist - Number(said[1])) < 0.06, `announced ${said[1]} m, drove ${s.dist.toFixed(2)} m`);
+});
+
+await check('after the run is over the steering knob stays with the wheel', async () => {
+  const s0 = await state(page);
+  assert(s0.done, 'expected the finished run of the check before');
+  const p = await centre(page, 'steer');
+  await page.mouse.click(p.x - p.w * 0.25, p.y);
+  await page.waitForTimeout(300);
+  const aria = Number(await page.locator('#steer').getAttribute('aria-valuenow'));
+  const real = -(await state(page)).steer / S.DEG;
+  assert(Math.abs(aria - real) < 0.11, `the slider reports ${aria} degrees, the wheel is at ${real.toFixed(1)}`);
+  await blurActive(page);
+});
+
+await check('Restart can be undone until the car moves again', async () => {
+  await fresh(page);
+  await hold(page, 'ArrowUp', 600);
+  const a = await waitStopped(page);
+  await page.locator('#btn-reset').click();
+  await page.waitForTimeout(150);
+  assert((await state(page)).dist === 0, 'not restarted');
+  assert(await page.locator('#btn-undo').isEnabled(), 'Undo is off right after Restart');
+  await page.locator('#btn-undo').click();
+  await page.waitForTimeout(150);
+  const b = await state(page);
+  assert(Math.abs(b.y - a.y) < 1e-9 && b.moves === 1 && b.dist === a.dist, 'Undo did not bring the run back');
+  await page.locator('#btn-undo').click();
+  await page.waitForTimeout(150);
+  assert((await state(page)).dist === 0 && !(await page.locator('#btn-undo').isEnabled()), 'the restored run cannot be undone move by move');
+});
+
+await check('a pedal held while Solve is pressed does not throw the plan away', async () => {
+  await fresh(page);
+  await page.keyboard.down('ArrowUp');
+  await page.waitForTimeout(300);
+  const r = await page.evaluate(() => window.__parking.solve());
+  await page.waitForTimeout(500);
+  const s = await state(page);
+  const watch = await page.locator('#btn-play').isEnabled();
+  await page.keyboard.up('ArrowUp');
+  assert(r.status === 'found', 'no plan');
+  assert(s.v === 0 && watch, 'the held key drove on and the plan was dropped');
+  await hold(page, 'ArrowUp', 300);
+  assert((await waitStopped(page)).dist > s.dist, 'a fresh press does not drive after the search');
+});
+
+await check('a wall touched right after taking over from the autopilot shows in the status line', async () => {
+  await fresh(page, 4);
+  await page.evaluate(() => window.__parking.solve());
+  await page.evaluate(() => {
+    window.__run = window.__parking.play();
+  });
+  await page.waitForTimeout(250);
+  await page.keyboard.down('ArrowUp');
+  let s;
+  for (let i = 0; i < 40; i++) {
+    await page.waitForTimeout(100);
+    s = await state(page);
+    if (s.bumps >= 1) break;
+  }
+  await page.waitForTimeout(150);
+  const text = await statusText(page);
+  await page.keyboard.up('ArrowUp');
+  await page.evaluate(() => window.__parking.setTimeScale(1));
+  assert(s.bumps >= 1, 'the car did not reach a wall');
+  assert(/[Tt]ouch/.test(text), 'status while pressed against the wall: ' + text);
+});
+
+await check('rolling from one steering key to the other leaves the wheel where it is let go', async () => {
+  await fresh(page);
+  await page.keyboard.down('ArrowLeft');
+  await page.waitForTimeout(300);
+  await page.keyboard.down('ArrowRight');
+  await page.waitForTimeout(60);
+  await page.keyboard.up('ArrowLeft');
+  await page.waitForTimeout(1300);
+  const a = await state(page);
+  await page.keyboard.up('ArrowRight');
+  await page.waitForTimeout(700);
+  const b = await state(page);
+  assert(a.steer < -0.5, `the wheel did not go right (${(a.steer / S.DEG).toFixed(1)} degrees)`);
+  assert(Math.abs(b.steer - a.steer) < 1e-6, `the wheel swung back from ${(a.steer / S.DEG).toFixed(1)} to ${(b.steer / S.DEG).toFixed(1)} degrees`);
+});
+
+await check('letter keys go by the letter on the key, on any keyboard layout', async () => {
+  await fresh(page);
+  // AZERTY: W is where QWERTY has Z
+  await layoutKey(page, 'keydown', 'w', 'KeyZ');
+  await page.waitForTimeout(500);
+  await layoutKey(page, 'keyup', 'w', 'KeyZ');
+  const a = await waitStopped(page);
+  assert(a.dist > 0.1, 'the key that types W did not drive on AZERTY');
+  // Dvorak: the key in the place of R types P, and R sits where QWERTY has O
+  await layoutKey(page, 'keydown', 'p', 'KeyR');
+  await layoutKey(page, 'keyup', 'p', 'KeyR');
+  await page.waitForTimeout(100);
+  assert((await state(page)).dist === a.dist, 'the key that types P restarted the run');
+  await layoutKey(page, 'keydown', 'r', 'KeyO');
+  await layoutKey(page, 'keyup', 'r', 'KeyO');
+  await page.waitForTimeout(100);
+  assert((await state(page)).dist === 0, 'the key that types R did not restart');
+  // Colemak: R is where QWERTY has S, and must not reverse
+  await layoutKey(page, 'keydown', 'r', 'KeyS');
+  await page.waitForTimeout(300);
+  await layoutKey(page, 'keyup', 'r', 'KeyS');
+  assert((await waitStopped(page)).dist === 0, 'the key that types R drove backwards');
+  // no Latin letters on the keys: by place
+  await layoutKey(page, 'keydown', 'ц', 'KeyW');
+  await page.waitForTimeout(400);
+  await layoutKey(page, 'keyup', 'ц', 'KeyW');
+  assert((await waitStopped(page)).dist > 0.05, 'the key in the place of W did not drive on a keyboard without Latin letters');
+});
+
+await check('"drive out" is said only when the car is lined up with the door', async () => {
+  await fresh(page);
+  const put = async (x) => {
+    await page.evaluate((px) => Object.assign(window.__parking.state, { x: px, y: 3.6, th: -Math.PI / 2, steer: 0, v: 0, dist: 1, moves: 1, lastDir: 1, entered: true }), x);
+    await page.waitForTimeout(100);
+    return statusText(page);
+  };
+  const beside = await put(2);
+  const facing = await put(0.2);
+  assert(/[Ll]ine the car up/.test(beside) && !/Drive out/.test(beside), 'pointing out beside the door: ' + beside);
+  assert(/Drive out/.test(facing), 'pointing out in front of the door: ' + facing);
+});
+
+await check('number fields are valid with every value the page sets itself', async () => {
+  await fresh(page);
+  const invalid = () => page.evaluate(() => [...document.querySelectorAll('input[type="number"]')].filter((i) => !i.checkValidity()).map((i) => `${i.id}=${i.value}`));
+  const bad = [];
+  for (const c of S.CAR_PRESETS) {
+    await page.locator('#car-preset').selectOption(c.id);
+    await page.waitForTimeout(60);
+    bad.push(...(await invalid()));
+  }
+  await page.evaluate(() => window.__parking.setConfig({ garage: { doorWidth: 2.65, doorOffset: 0.35 }, car: { maxSteerDeg: 34.5 } }));
+  await setField(page, 'car-turning-circle', 11.3);
+  await hold(page, 'ArrowLeft', 400);
+  await page.waitForTimeout(100);
+  bad.push(...(await invalid()));
+  assert(bad.length === 0, 'invalid: ' + bad.join(', '));
+});
+
+await check('a visit that brings its saved set-up puts it in the address', async () => {
+  await fresh(page);
+  await setField(page, 'garage-width', 7);
+  await page.waitForTimeout(500);
+  const again = await desk.ctx.newPage();
+  listen(again);
+  await again.goto(url);
+  await again.waitForFunction(() => window.__parking && window.__parking.world, null, { timeout: 15000 });
+  await again.waitForTimeout(200);
+  const r = await again.evaluate(() => ({ hash: location.hash, width: window.__parking.world.garage.width }));
+  await again.close();
+  assert(r.width === 7, 'the saved garage was not restored');
+  assert(/^#g=7,/.test(r.hash), `the address of the second visit carries "${r.hash}"`);
+});
+
 // mid-manoeuvre screenshot for visual review
 await fresh(page);
 await hold(page, 'ArrowUp', 2600);
@@ -484,6 +886,104 @@ await check('data-theme="dark" overrides a light system theme', async () => {
 });
 await light.ctx.close();
 
+// ------------------------------------------------- settings behind tabs
+
+const laptop = await open({ viewport: { width: 1366, height: 650 }, colorScheme: 'light' });
+await check('with a settings tab open the steering angle still shows, and the tabs work as tabs', async () => {
+  const p = laptop.page;
+  await fresh(p);
+  await p.locator('#tab-garage').click();
+  await p.waitForTimeout(100);
+  assert(!(await p.locator('#steer-angle').isVisible()), 'expected the driving controls to be folded away at 1366x650');
+  await hold(p, 'ArrowLeft', 500);
+  await p.waitForTimeout(100);
+  const peek = p.locator('#tab-drive-peek');
+  assert(await peek.isVisible(), 'no steering readout while the Garage tab is open');
+  const want = (((await state(p)).steer / S.DEG).toFixed(1)) + '° left';
+  assert((await peek.innerText()).trim() === want, `the tab reads "${await peek.innerText()}", the wheel is at ${want}`);
+  const panel = await p.evaluate(() => {
+    const n = document.getElementById('panel-garage');
+    return { role: n.getAttribute('role'), by: n.getAttribute('aria-labelledby'), gear: getComputedStyle(document.getElementById('hud-gear-text')).display };
+  });
+  assert(panel.role === 'tabpanel' && panel.by === 'tab-garage', 'the open panel is not exposed as the tab panel of its tab: ' + JSON.stringify(panel));
+  assert(panel.gear !== 'none', 'the gear has no text for a screen reader in this layout');
+  await p.locator('#tab-garage').focus();
+  await p.keyboard.press('End');
+  assert((await p.locator('#tab-options').getAttribute('aria-selected')) === 'true' && (await activeId(p)) === 'tab-options', 'End did not go to the last tab');
+  await p.keyboard.press('Home');
+  assert((await p.locator('#tab-drive').getAttribute('aria-selected')) === 'true' && (await activeId(p)) === 'tab-drive', 'Home did not go to the first tab');
+  assert((await state(p)).dist === 0, 'a key on the tabs drove the car');
+  await blurActive(p);
+});
+
+await check('removing an obstacle by keyboard moves the focus to its neighbour', async () => {
+  const p = laptop.page;
+  await fresh(p);
+  await p.evaluate((o) => window.__parking.setConfig({ garage: { obstacles: o } }), TWO_BOXES);
+  await p.locator('#tab-garage').click();
+  await p.locator('#obstacle-0-remove').focus();
+  await p.keyboard.press('Enter');
+  await p.waitForTimeout(150);
+  assert((await garage(p)).obstacles.length === 1, 'not removed');
+  assert((await activeId(p)) === 'obstacle-0-remove', `focus went to ${await activeId(p)}`);
+  await p.keyboard.press('Enter');
+  await p.waitForTimeout(150);
+  assert((await activeId(p)) === 'add-pillar', `after the last one, focus went to ${await activeId(p)}`);
+  await blurActive(p);
+});
+
+await check('a field being typed in stays on screen when the window gets too short for all the sheets', async () => {
+  const p = laptop.page;
+  await p.setViewportSize({ width: 1360, height: 860 });
+  await fresh(p);
+  await p.locator('#car-width').click();
+  await p.setViewportSize({ width: 1360, height: 600 });
+  await p.waitForTimeout(250);
+  const r = await p.evaluate(() => {
+    const b = document.getElementById('car-width').getBoundingClientRect();
+    const s = document.getElementById('setup').getBoundingClientRect();
+    return { active: document.activeElement.id, shown: b.height > 0 && b.top >= s.top - 1 && b.bottom <= s.bottom + 1, tab: document.querySelector('[role="tab"][aria-selected="true"]').id };
+  });
+  assert(r.active === 'car-width' && r.shown && r.tab === 'tab-car', 'the field was lost: ' + JSON.stringify(r));
+  await p.keyboard.type('2');
+  await p.keyboard.press('Enter');
+  await p.waitForTimeout(150);
+  assert((await car(p)).width !== S.DEFAULT_CAR.width, 'typing went nowhere after the layout changed');
+});
+await laptop.ctx.close();
+
+// ------------------------------------------------- inside another page
+
+await check('shown in a frame, a press on a pedal gives the page the keyboard', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 } });
+  const host = await ctx.newPage();
+  listen(host);
+  await host.setContent(`<body style="margin:0"><input id="host"><iframe id="f" src="${url}" style="display:block;border:0;width:100%;height:820px"></iframe>`);
+  const frame = host.frames().find((f) => f !== host.mainFrame());
+  assert(frame, 'the frame did not load');
+  await frame.waitForFunction(() => window.__parking && window.__parking.world, null, { timeout: 15000 });
+  await host.waitForTimeout(300);
+  await host.locator('#host').click();
+  const dist = () => frame.evaluate(() => window.__parking.state.dist);
+  const hint = await frame.evaluate(() => document.getElementById('status').textContent);
+  assert(/Click/.test(hint), 'without the keyboard the hint still promises the keys: ' + hint);
+  const b = await frame.locator('#btn-forward').boundingBox();
+  await host.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+  await host.mouse.down();
+  await host.waitForTimeout(350);
+  await host.mouse.up();
+  await host.waitForTimeout(500);
+  const d1 = await dist();
+  assert(d1 > 0.1, 'the pedal did not drive');
+  await host.keyboard.down('ArrowUp');
+  await host.waitForTimeout(600);
+  await host.keyboard.up('ArrowUp');
+  await host.waitForTimeout(400);
+  const d2 = await dist();
+  await ctx.close();
+  assert(d2 > d1 + 0.3, `ArrowUp drove ${(d2 - d1).toFixed(2)} m after a press on the pedal`);
+});
+
 // ---------------------------------------------------------------- phone
 
 const phoneOpts = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
@@ -521,32 +1021,154 @@ await shot(phone.page, 'phone-light-full', true);
 await check('phone: two thumbs can steer and drive at the same time', async () => {
   const p = phone.page;
   await fresh(p);
+  // a door as wide as the garage: the turning car is still rolling freely when the Forward thumb lifts
+  await p.evaluate((w) => window.__parking.setConfig({ garage: { doorWidth: w } }), S.DEFAULT_GARAGE.width);
   await p.evaluate(() => window.scrollTo(0, 0));
   const cdp = await phone.ctx.newCDPSession(p);
   const st = await centre(p, 'steer');
   const fw = await centre(p, 'btn-forward');
   const a = await state(p);
   const steerPt = (dx) => ({ x: Math.round(st.x + dx), y: Math.round(st.y), id: 0 });
+  const fwdPt = { x: Math.round(fw.x), y: Math.round(fw.y), id: 1 };
+  const heldNow = () =>
+    p.evaluate(() => ({ fwd: document.getElementById('btn-forward').classList.contains('is-held'), steer: document.getElementById('steer').classList.contains('is-held') }));
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [steerPt(0)] });
   for (let i = 1; i <= 5; i++) {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [steerPt((-st.w * 0.3 * i) / 5)] });
     await p.waitForTimeout(30);
   }
   const end = steerPt(-st.w * 0.3);
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [end, { x: Math.round(fw.x), y: Math.round(fw.y), id: 1 }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [end, fwdPt] });
   await p.waitForTimeout(1200);
   const mid = await state(p);
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [end] });
-  await p.waitForTimeout(700);
+  const both = await heldNow();
+  // touchEnd lifts the points it lists: first the Forward thumb alone
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [fwdPt] });
+  await p.waitForTimeout(900);
   const b = await state(p);
+  const one = await heldNow();
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await p.waitForTimeout(300);
   const c = await state(p);
+  const none = await heldNow();
   assert(mid.steer > 0.08, `steer = ${mid.steer.toFixed(3)} while a thumb held the slider left`);
   assert(mid.dist > a.dist + 0.1, 'the car did not move while a second thumb held Forward');
+  assert(both.fwd && both.steer, 'Forward and the slider were not both held with two thumbs down');
+  assert(mid.v > 0.5 && !mid.contact && mid.bumps === 0, `the car was not rolling freely with both thumbs down (v ${mid.v.toFixed(2)}, bumps ${mid.bumps})`);
+  assert(!one.fwd && one.steer, 'lifting the Forward thumb did not release Forward alone');
   assert(b.v === 0, 'the car kept moving after the Forward thumb lifted');
+  assert(b.dist > mid.dist && b.bumps === 0, 'the car did not roll to a stop by itself after the Forward thumb lifted');
+  assert(Math.abs(b.steer - mid.steer) < 0.02, 'steering changed when the Forward thumb lifted');
+  assert(!none.steer, 'the slider is still held after the last thumb lifted');
   assert(Math.abs(c.steer - b.steer) < 0.02, 'steering changed when the thumb lifted');
 });
+await check('phone: a swipe that scrolls the sheet does not move the slider it started on', async () => {
+  const p = phone.page;
+  await fresh(p);
+  await hold(p, 'ArrowUp', 400);
+  const run = await waitStopped(p);
+  await p.locator('#tab-car').tap();
+  await p.waitForTimeout(150);
+  const cdp = await phone.ctx.newCDPSession(p);
+  const where = () =>
+    p.evaluate(() => {
+      const s = document.getElementById('car-length-range');
+      s.scrollIntoView({ block: 'center' });
+      const b = s.getBoundingClientRect();
+      return { x: b.left, y: b.top + b.height / 2, w: b.width, top: document.getElementById('setup').scrollTop };
+    });
+  const swipe = async (from, dx, dy) => {
+    const b = await where();
+    const x0 = b.x + b.w * from;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: Math.round(x0), y: Math.round(b.y), id: 0 }] });
+    await p.waitForTimeout(40);
+    for (let i = 1; i <= 10; i++) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: Math.round(x0 + (dx * i) / 10), y: Math.round(b.y + (dy * i) / 10), id: 0 }] });
+      await p.waitForTimeout(16);
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await p.waitForTimeout(400);
+    return b.top;
+  };
+  const top0 = await swipe(0.85, 0, -80);
+  const after = await p.evaluate(() => ({ top: document.getElementById('setup').scrollTop, slider: Number(document.getElementById('car-length-range').value) }));
+  assert(after.top > top0 + 20, 'the swipe did not scroll the sheet');
+  assert((await car(p)).length === S.DEFAULT_CAR.length && after.slider === S.DEFAULT_CAR.length, `the scroll changed the car's length to ${(await car(p)).length} (slider at ${after.slider})`);
+  assert((await state(p)).dist === run.dist, 'the scroll restarted the run');
+  await swipe(0.3, 45, 0);
+  assert((await car(p)).length > S.DEFAULT_CAR.length + 0.3, 'dragging the slider sideways no longer sets the length');
+  await p.locator('#tab-drive').tap();
+});
+
+await check('small screens: nothing overlaps in any shape, and held sideways each thumb has its control', async () => {
+  const p = phone.page;
+  const measure = () =>
+    p.evaluate(() => {
+      const q = (sel) => document.querySelector(sel).getBoundingClientRect();
+      const meet = (a, b) => a.width > 0 && b.width > 0 && a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+      const parts = { tabs: q('#tabs'), steering: q('.steering'), pedals: q('.pedals'), view: q('#view'), cluster: q('#cluster') };
+      const names = Object.keys(parts);
+      const clashes = [];
+      for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) if (meet(parts[names[i]], parts[names[j]])) clashes.push(`${names[i]} over ${names[j]}`);
+      const brand = q('.brand');
+      const actions = q('.actions');
+      let covered = 0;
+      for (const t of document.querySelectorAll('[role="tab"]')) {
+        const b = t.getBoundingClientRect();
+        const e = document.elementFromPoint(b.left + b.width / 2, b.top + b.height * 0.8);
+        if (!(e === t || t.contains(e))) covered++;
+      }
+      return {
+        clashes,
+        covered,
+        view: [Math.round(parts.view.width), Math.round(parts.view.height)],
+        bottom: Math.round(Math.max(parts.steering.bottom, parts.pedals.bottom)),
+        pedalsAt: Math.round(parts.pedals.left + parts.pedals.width / 2),
+        steerAt: Math.round(parts.steering.left + parts.steering.width / 2),
+        sideways: document.documentElement.scrollWidth - window.innerWidth,
+        oneRow: brand.height === 0 || Math.abs(brand.top + brand.height / 2 - (actions.top + actions.height / 2)) < 10,
+        height: window.innerHeight,
+      };
+    });
+  const bad = [];
+  // held sideways: the plan beside the controls, the tabs clear of them, pedals left and steering right
+  for (const [w, h] of [[640, 360], [667, 375], [720, 360], [800, 360], [812, 375], [844, 390]]) {
+    await p.setViewportSize({ width: w, height: h });
+    await p.waitForTimeout(120);
+    const r = await measure();
+    const hands = r.pedalsAt < w / 3 && r.steerAt > w / 2;
+    if (r.clashes.length || r.covered || r.sideways > 1 || r.view[0] < 220 || r.view[1] < 250 || r.bottom > r.height + 1 || !hands) bad.push(`${w}x${h} ${JSON.stringify(r)}`);
+  }
+  // upright: the mark and the actions share the header's first row at every width
+  for (const w of [320, 340, 351, 360, 375, 412, 441, 455, 470, 500, 560, 580]) {
+    await p.setViewportSize({ width: w, height: 800 });
+    await p.waitForTimeout(60);
+    const r = await measure();
+    if (!r.oneRow || r.sideways > 1 || r.clashes.length) bad.push(`${w}x800 ${JSON.stringify(r)}`);
+  }
+  // a short phone keeps a plan worth the name
+  await p.setViewportSize({ width: 360, height: 640 });
+  await p.waitForTimeout(120);
+  const short = await measure();
+  if (short.view[1] < 250 || short.clashes.length) bad.push(`360x640 ${JSON.stringify(short)}`);
+  // a tablet upright: the car drawing keeps its size
+  await p.setViewportSize({ width: 768, height: 1024 });
+  await p.locator('#tab-car').tap();
+  await p.waitForTimeout(120);
+  const drawing = await p.evaluate(() => document.getElementById('car-diagram').getBoundingClientRect().width);
+  if (drawing > 345) bad.push(`768x1024 car drawing ${Math.round(drawing)} px wide`);
+  await p.locator('#tab-drive').tap();
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.waitForTimeout(150);
+  assert(bad.length === 0, bad.join(' | '));
+});
+
+// a mid-manoeuvre view in the default garage for visual review
+await fresh(phone.page);
+await hold(phone.page, 'ArrowUp', 2600);
+await hold(phone.page, 'ArrowLeft', 1500);
+await hold(phone.page, 'ArrowUp', 900);
+await waitStopped(phone.page).catch(() => {});
 await shot(phone.page, 'phone-light-driving');
 await phone.ctx.close();
 

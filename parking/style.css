@@ -11,10 +11,26 @@
    Type
      Barlow Semi Condensed   labels and copy (road-sign grotesque)
      B612                    readouts, dimensions, fields (cockpit display face, even-width digits) */
+/* Stand-in for the label face while it loads, or where web fonts are blocked: a
+   system grotesque set smaller, so that it runs about as wide as the condensed
+   face and no label outgrows the box that was measured for it. */
+@font-face {
+  font-family: "Turnaround Fallback";
+  font-weight: 100 500;
+  src: local("Arial"), local("ArialMT"), local("Helvetica Neue"), local("Helvetica"), local("Liberation Sans"), local("Roboto");
+  size-adjust: 85%;
+}
+@font-face {
+  font-family: "Turnaround Fallback";
+  font-weight: 600 900;
+  src: local("Arial Bold"), local("Arial-BoldMT"), local("Helvetica Neue Bold"), local("Helvetica-Bold"), local("Liberation Sans Bold"), local("Roboto Bold");
+  size-adjust: 82%;
+}
+
 :root {
   color-scheme: light;
 
-  --font-ui: "Barlow Semi Condensed", "Roboto Condensed", "Arial Narrow", "Helvetica Neue", Arial, sans-serif;
+  --font-ui: "Barlow Semi Condensed", "Roboto Condensed", "Arial Narrow", "Turnaround Fallback", "Helvetica Neue", Arial, sans-serif;
   --font-num: "B612", "Segoe UI", "Helvetica Neue", Roboto, Arial, sans-serif;
 
   --bg: #e4e8eb;
@@ -72,6 +88,13 @@
   --beam: 0;
   --sweep: 0.13;
   --shadow: rgba(16, 24, 32, 0.28);
+
+  /* system colours, used only where a contrast theme forces the palette */
+  --sys-bg: Canvas;
+  --sys-ink: CanvasText;
+  --sys-dim: GrayText;
+  --sys-mark: Highlight;
+  --sys-on-mark: HighlightText;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -403,7 +426,7 @@ h1 {
   min-width: 96px;
 }
 #btn-play {
-  min-width: 92px;
+  min-width: 98px;
 }
 
 /* Status line: the message centre above the plan, room for two lines.
@@ -549,6 +572,8 @@ h1 {
   text-transform: uppercase;
   color: var(--dash-dim);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .gauge-value {
   display: flex;
@@ -569,6 +594,16 @@ h1 {
   font: 500 12px/1.1 var(--font-ui);
   color: var(--dash-dim);
   white-space: nowrap;
+}
+/* the gear in words is always there for a screen reader (the letters are
+   decoration); it is shown in the wide layout, where there is room */
+#hud-gear-text {
+  display: block;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 .gear-letters {
   display: flex;
@@ -984,6 +1019,24 @@ h1 {
 .tabs button:focus-visible {
   outline-offset: -3px;
 }
+/* on the dark fill of the selected tab the ring takes the tab's own text colour */
+.tabs button[aria-selected="true"]:focus-visible,
+.ob-pick[aria-pressed="true"]:focus-visible {
+  outline-color: var(--bg);
+}
+/* The Drive tab carries the steering angle while its panel is folded away:
+   the keys still steer with another sheet open */
+.tab-peek {
+  display: block;
+  margin-top: 3px;
+  font: 400 10.5px/1 var(--font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.tabs button[aria-selected="true"] .tab-peek {
+  display: none;
+}
 
 /* Spec sheets */
 .setup {
@@ -1194,8 +1247,9 @@ input[type="range"]::-moz-range-thumb {
 }
 .diagram {
   width: 100%;
+  max-width: 340px;
   height: auto;
-  margin: 8px 0 2px;
+  margin: 8px auto 2px;
 }
 .diagram .d-body {
   fill: var(--fwd-soft);
@@ -1425,8 +1479,10 @@ kbd {
   }
 }
 
-/* Narrow phones: icon-only header actions */
-@media (max-width: 440px) {
+/* Small screens: icon-only Undo and Restart, and no title, for as long as
+   the mark and the actions would not share one row otherwise. The landscape
+   layouts keep the icons longer: there the status line is in that row too. */
+@media (max-width: 469px), (min-width: 520px) and (max-width: 839px) and (min-aspect-ratio: 5/4) {
   .btn-quiet {
     width: 40px;
     padding: 0;
@@ -1438,9 +1494,28 @@ kbd {
     gap: 5px;
   }
 }
-@media (max-width: 480px) {
+@media (max-width: 579px) {
   h1 {
     display: none;
+  }
+}
+/* narrower still, the actions close up */
+@media (max-width: 374px), (min-width: 520px) and (max-width: 699px) and (min-aspect-ratio: 5/4) {
+  .actions {
+    gap: 4px;
+  }
+  .actions-gap {
+    display: none;
+  }
+  #btn-solve,
+  #btn-play {
+    padding-inline: 8px;
+  }
+  #btn-solve {
+    min-width: 86px;
+  }
+  #btn-play {
+    min-width: 90px;
   }
 }
 @media (max-width: 350px) {
@@ -1450,12 +1525,8 @@ kbd {
   #btn-solve,
   #btn-play {
     min-width: 0;
-  }
-  .actions {
+    padding-inline: 6px;
     gap: 4px;
-  }
-  .actions-gap {
-    display: none;
   }
   /* room for three shorter lines, so a long message does not move the plan */
   .statusbar {
@@ -1467,6 +1538,16 @@ kbd {
     font-size: 13px;
     line-height: 1.25;
   }
+}
+/* four instruments across a narrow phone: closer letters keep the longest label whole in a wider fallback face */
+@media (max-width: 389px) {
+  .gauge-label {
+    letter-spacing: 0.05em;
+  }
+}
+/* the smallest instruments and controls: narrow phones, and the narrow
+   console beside the plan on a small screen held sideways */
+@media (max-width: 350px), (min-width: 520px) and (max-width: 699px) and (min-aspect-ratio: 5/4) {
   .steering {
     gap: 8px 6px;
   }
@@ -1522,6 +1603,21 @@ kbd {
     height: 34px;
     font-size: 16px;
   }
+  /* sliders: a thumb a finger can hold, and a strip as tall as its row to press */
+  input[type="range"] {
+    height: 38px;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    width: 28px;
+    height: 28px;
+    margin-top: -12px;
+    border-radius: 6px;
+  }
+  input[type="range"]::-moz-range-thumb {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+  }
 }
 
 /* Phones with height to spare: larger controls under the thumbs */
@@ -1536,6 +1632,35 @@ kbd {
   .pedal {
     min-height: 64px;
     font-size: 16px;
+  }
+}
+
+/* Short phones held upright: tighter instruments and controls, so the plan
+   keeps what height there is */
+@media (max-width: 699px) and (max-height: 680px) {
+  .app {
+    gap: 6px;
+  }
+  .gauge {
+    padding-block: 4px 5px;
+  }
+  .gauge-value,
+  .gear-letters {
+    font-size: 15px;
+  }
+  .wheel {
+    width: 44px;
+    height: 44px;
+  }
+  #steer-angle,
+  .deg {
+    font-size: 16px;
+  }
+  .steer {
+    height: 48px;
+  }
+  .pedal {
+    min-height: 46px;
   }
 }
 
@@ -1560,12 +1685,17 @@ kbd {
   }
 }
 
-/* Landscape, short of the wide layout: plan left, console right */
-@media (min-width: 700px) and (max-width: 1159px) and (min-aspect-ratio: 5/4), (min-width: 1160px) and (max-height: 699px) {
+/* Wider than tall, short of the wide layout: plan left, console right. The
+   rows of the console keep their full height (the instruments and the tabs
+   clip, so "auto" would let them be squeezed) and the last one is never lower
+   than the driving controls: nothing rides up over the tabs, and a screen too
+   short for the column scrolls instead. */
+@media (min-width: 520px) and (max-width: 1159px) and (min-aspect-ratio: 5/4), (min-width: 1160px) and (max-height: 699px) {
   .app {
-    min-height: 340px;
+    min-height: 350px;
+    gap: 8px;
     grid-template-columns: minmax(0, 1fr) minmax(300px, 344px);
-    grid-template-rows: auto auto auto minmax(0, 1fr);
+    grid-template-rows: auto min-content min-content minmax(116px, 1fr);
     grid-template-areas: "bar bar" "scene cluster" "scene tabs" "scene deck";
     column-gap: 12px;
   }
@@ -1591,6 +1721,64 @@ kbd {
     align-self: stretch;
   }
 }
+/* the same on a small screen held sideways: a narrower console, and the
+   header's width goes to the status line and the actions */
+@media (min-width: 520px) and (max-width: 699px) and (min-aspect-ratio: 5/4) {
+  .app {
+    min-height: 336px;
+    grid-template-columns: minmax(0, 1fr) 264px;
+    grid-template-rows: auto min-content min-content minmax(106px, 1fr);
+  }
+  .brand {
+    display: none;
+  }
+  .gauge {
+    padding-inline: 6px;
+  }
+  .wheel {
+    width: 42px;
+    height: 42px;
+  }
+  .steer {
+    height: 48px;
+  }
+  .pedal {
+    min-height: 48px;
+    font-size: 14px;
+  }
+  .drive {
+    grid-template-columns: minmax(0, 1fr) 88px;
+  }
+  .sheet {
+    padding-inline: 8px;
+  }
+  .sheet h2 {
+    margin-inline: -8px;
+    padding-inline: 8px;
+  }
+  .field {
+    gap: 8px;
+  }
+}
+/* very short (a phone held sideways): what there is goes to the fields of
+   the open sheet. Tighter instruments, no car drawing, and the heading that
+   waits at the foot of the sheet gives up its place. */
+@media (max-height: 420px) {
+  .gauge {
+    padding-block: 4px 5px;
+  }
+  .gauge-value,
+  .gear-letters {
+    font-size: 15px;
+  }
+  .diagram {
+    display: none;
+  }
+  .sheet h2.h-peek {
+    bottom: auto;
+    box-shadow: none;
+  }
+}
 
 /* The same with height to spare: the sheets stay open between instruments and controls */
 @media (min-width: 700px) and (max-width: 1159px) and (min-aspect-ratio: 5/4) and (min-height: 700px) {
@@ -1609,9 +1797,56 @@ kbd {
   }
 }
 
-/* Wherever the header is wide enough, the status line sits in it, between
-   the name and the actions, and the plan gains its row */
-@media (min-width: 840px) and (min-aspect-ratio: 5/4), (min-width: 1160px) {
+/* Touch screens held sideways: the pedals move to a strip at the left edge,
+   under the left thumb, and the steering keeps the right, so two thumbs can
+   drive. The pedals stay there whichever sheet is open; only the steering
+   folds away with its tab. */
+@media (pointer: coarse) and (min-width: 640px) and (max-width: 1159px) and (min-aspect-ratio: 5/4), (pointer: coarse) and (min-width: 1160px) and (max-height: 699px) {
+  .app {
+    grid-template-columns: 92px minmax(0, 1fr) minmax(300px, 344px);
+    grid-template-areas: "bar bar bar" "pedals scene cluster" "pedals scene tabs" "pedals scene deck";
+  }
+  .drive,
+  #panel-drive[hidden] {
+    display: contents !important;
+  }
+  #panel-drive[hidden] .steering {
+    display: none;
+  }
+  .steering {
+    grid-area: deck;
+    align-self: end;
+  }
+  .pedals {
+    grid-area: pedals;
+    align-self: end;
+    grid-template-rows: none;
+    grid-auto-rows: auto;
+  }
+  .pedal {
+    flex-direction: column;
+    gap: 3px;
+    min-height: 68px;
+    padding-inline: 4px;
+  }
+}
+@media (pointer: coarse) and (min-width: 640px) and (max-width: 699px) and (min-aspect-ratio: 5/4) {
+  .app {
+    grid-template-columns: 84px minmax(0, 1fr) 264px;
+  }
+}
+@media (pointer: coarse) and (min-width: 700px) and (max-width: 1159px) and (min-aspect-ratio: 5/4) and (min-height: 700px) {
+  .app {
+    grid-template-areas: "bar bar bar" "pedals scene cluster" "pedals scene setup" "pedals scene drive";
+  }
+  .steering {
+    grid-area: drive;
+  }
+}
+
+/* Beside the plan and on wide screens the status line sits in the header,
+   between the mark and the actions, and the plan gains its row */
+@media (min-width: 520px) and (min-aspect-ratio: 5/4), (min-width: 1160px) {
   .bar {
     flex-wrap: nowrap;
   }
@@ -1623,7 +1858,7 @@ kbd {
     flex: 1 1 0;
   }
 }
-@media (min-width: 840px) and (max-width: 1159px) and (min-aspect-ratio: 5/4), (min-width: 1160px) and (max-height: 699px) {
+@media (min-width: 520px) and (max-width: 1159px) and (min-aspect-ratio: 5/4), (min-width: 1160px) and (max-height: 699px) {
   h1 {
     display: none;
   }
@@ -1730,6 +1965,13 @@ kbd {
   .app:not(.plan-left) .gauge-sub {
     display: block;
     font-size: calc(12.5 * var(--u));
+  }
+  .app:not(.plan-left) #hud-gear-text {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
   }
   .app:not(.plan-left) .gear-letters {
     gap: calc(12 * var(--u));
@@ -1879,6 +2121,35 @@ kbd {
   }
 }
 
+/* The wide layout on a touch screen: the pedals leave the console for the
+   foot of the sheets, so the right thumb has them while the left one steers */
+@media (pointer: coarse) and (min-width: 1160px) and (min-height: 700px) {
+  .app {
+    position: relative;
+    --pedal: calc(64 * var(--u));
+  }
+  .pedals {
+    position: absolute;
+    right: max(16px, env(safe-area-inset-right, 0px));
+    bottom: max(14px, env(safe-area-inset-bottom, 0px));
+    width: 348px;
+    grid-template-rows: none;
+    grid-template-columns: 1fr 1fr;
+  }
+  .pedal-rev {
+    order: -1;
+  }
+  .pedal {
+    min-height: var(--pedal);
+  }
+  .setup {
+    margin-bottom: calc(var(--pedal) + 10px);
+  }
+  .app.plan-left .drive {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* Wide but not tall: the key legend makes way for the controls */
 @media (min-width: 1160px) and (min-height: 700px) and (max-height: 799px) {
   .app:not(.plan-left) .keys {
@@ -1910,6 +2181,94 @@ kbd {
 @media (min-width: 1800px) and (min-height: 1120px) {
   .app {
     --k: 1.5;
+  }
+}
+
+/* Contrast themes (forced colours) repaint every background, which wipes out
+   whatever was shown by a fill alone. Those few parts opt out and use the
+   system's own colours, or get a mark that needs no colour at all. */
+@media (forced-colors: active) {
+  .tabs button[aria-selected="true"],
+  .ob-pick[aria-pressed="true"],
+  .pedal.is-held,
+  .btn.is-busy {
+    forced-color-adjust: none;
+    background: var(--sys-mark);
+    border-color: var(--sys-mark);
+    color: var(--sys-on-mark);
+  }
+  .pedal.is-held svg {
+    stroke: var(--sys-on-mark);
+  }
+  .tabs button[aria-selected="true"]:focus-visible,
+  .ob-pick[aria-pressed="true"]:focus-visible {
+    outline-color: var(--sys-on-mark);
+  }
+  /* the gear in use is underlined */
+  .gauge-gear[data-gear="d"] b[data-g="d"],
+  .gauge-gear[data-gear="r"] b[data-g="r"],
+  .gauge-gear[data-gear="n"] b[data-g="n"] {
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+  }
+  .switch-ui,
+  .sensor i,
+  .turn-bar,
+  .steer-track,
+  .steer-ticks i,
+  input[type="range"] {
+    forced-color-adjust: none;
+  }
+  .switch-ui {
+    background: var(--sys-bg);
+    border-color: var(--sys-ink);
+  }
+  .switch-ui::after {
+    background: var(--sys-ink);
+  }
+  .switch input:checked + .switch-ui {
+    background: var(--sys-mark);
+    border-color: var(--sys-mark);
+  }
+  .switch input:checked + .switch-ui::after {
+    background: var(--sys-on-mark);
+  }
+  .switch input:focus-visible + .switch-ui {
+    outline-color: var(--sys-ink);
+  }
+  /* bars: lit ones in the text colour, the rest greyed */
+  .sensor i,
+  .turn-bar,
+  .steer-track,
+  .steer-ticks i {
+    background: var(--sys-dim);
+  }
+  .gauge-clear[data-bars="1"] .sensor i:nth-child(-n + 1),
+  .gauge-clear[data-bars="2"] .sensor i:nth-child(-n + 2),
+  .gauge-clear[data-bars="3"] .sensor i:nth-child(-n + 3),
+  .gauge-clear[data-bars="4"] .sensor i:nth-child(-n + 4),
+  .gauge-clear[data-bars="5"] .sensor i,
+  .turn-bar i,
+  .gauge-turn.is-out .turn-bar i,
+  .steer-fill,
+  .steer-ticks i.is-zero {
+    forced-color-adjust: none;
+    background: var(--sys-ink);
+  }
+  input[type="range"]::-webkit-slider-runnable-track {
+    background: var(--sys-dim);
+  }
+  input[type="range"]::-moz-range-track {
+    background: var(--sys-dim);
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    border-color: var(--sys-ink);
+    background: var(--sys-bg);
+  }
+  input[type="range"]::-moz-range-thumb {
+    border-color: var(--sys-ink);
+    background: var(--sys-bg);
   }
 }
 

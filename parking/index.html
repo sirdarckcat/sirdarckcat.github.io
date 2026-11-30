@@ -59,7 +59,7 @@
   </main>
 
   <nav class="tabs" id="tabs" role="tablist" aria-label="Panels">
-    <button type="button" role="tab" id="tab-drive" data-panel="panel-drive" aria-controls="panel-drive" aria-selected="true">Drive</button>
+    <button type="button" role="tab" id="tab-drive" data-panel="panel-drive" aria-controls="panel-drive" aria-selected="true">Drive<span class="tab-peek" id="tab-drive-peek">straight</span></button>
     <button type="button" role="tab" id="tab-garage" data-panel="panel-garage" aria-controls="panel-garage" aria-selected="false">Garage</button>
     <button type="button" role="tab" id="tab-car" data-panel="panel-car" aria-controls="panel-car" aria-selected="false">Car</button>
     <button type="button" role="tab" id="tab-options" data-panel="panel-options" aria-controls="panel-options" aria-selected="false">Options</button>
@@ -139,7 +139,7 @@
         <div class="steer-read">
           <span class="steer-label" id="steer-label">Steering</span>
           <span class="steer-angle">
-            <input type="number" id="steer-angle" inputmode="decimal" step="1" value="0" aria-label="Steering angle in degrees, negative is left">
+            <input type="number" id="steer-angle" inputmode="decimal" step="0.1" value="0" aria-label="Steering angle in degrees, negative is left">
             <span class="deg">°</span>
           </span>
           <span class="steer-dir" id="steer-dir">straight</span>
@@ -177,22 +177,22 @@
       <div class="field">
         <label for="garage-width" id="l-garage-width">Width</label>
         <input type="range" id="garage-width-range" aria-labelledby="l-garage-width" min="2" max="16" step="0.1">
-        <span class="num"><input type="number" id="garage-width" inputmode="decimal" min="2" max="50" step="0.1"><span class="unit">m</span></span>
+        <span class="num"><input type="number" id="garage-width" inputmode="decimal" min="2" max="50" step="0.01"><span class="unit">m</span></span>
       </div>
       <div class="field">
         <label for="garage-depth" id="l-garage-depth">Depth</label>
         <input type="range" id="garage-depth-range" aria-labelledby="l-garage-depth" min="2" max="16" step="0.1">
-        <span class="num"><input type="number" id="garage-depth" inputmode="decimal" min="2" max="50" step="0.1"><span class="unit">m</span></span>
+        <span class="num"><input type="number" id="garage-depth" inputmode="decimal" min="2" max="50" step="0.01"><span class="unit">m</span></span>
       </div>
       <div class="field">
         <label for="door-width" id="l-door-width">Door width</label>
         <input type="range" id="door-width-range" aria-labelledby="l-door-width" min="1" max="6" step="0.05">
-        <span class="num"><input type="number" id="door-width" inputmode="decimal" min="1" max="50" step="0.1"><span class="unit">m</span></span>
+        <span class="num"><input type="number" id="door-width" inputmode="decimal" min="1" max="50" step="0.01"><span class="unit">m</span></span>
       </div>
       <div class="field">
         <label for="door-offset" id="l-door-offset">Door position</label>
         <input type="range" id="door-offset-range" aria-labelledby="l-door-offset" min="-2" max="2" step="0.05">
-        <span class="num"><input type="number" id="door-offset" inputmode="decimal" step="0.1"><span class="unit">m</span></span>
+        <span class="num"><input type="number" id="door-offset" inputmode="decimal" step="0.01"><span class="unit">m</span></span>
       </div>
       <dl class="facts facts-inline">
         <div><dt>Door clearance, each side</dt><dd id="fact-door" data-tone="plain">–</dd></div>
@@ -208,11 +208,11 @@
       </div>
       <ul class="obstacles" id="obstacle-list" aria-labelledby="h-obstacles" hidden></ul>
       <div class="obstacle-editor" id="obstacle-editor" hidden>
-        <label for="obs-x">Across<span class="num"><input type="number" id="obs-x" inputmode="decimal" step="0.1"><span class="unit">m</span></span></label>
-        <label for="obs-y">From door wall<span class="num"><input type="number" id="obs-y" inputmode="decimal" min="0" step="0.1"><span class="unit">m</span></span></label>
-        <label for="obs-w">Width<span class="num"><input type="number" id="obs-w" inputmode="decimal" min="0.1" max="12" step="0.1"><span class="unit">m</span></span></label>
-        <label for="obs-h">Length<span class="num"><input type="number" id="obs-h" inputmode="decimal" min="0.1" max="12" step="0.1"><span class="unit">m</span></span></label>
-        <label for="obs-rot">Angle<span class="num"><input type="number" id="obs-rot" inputmode="decimal" step="5"><span class="unit">°</span></span></label>
+        <label for="obs-x">Across<span class="num"><input type="number" id="obs-x" inputmode="decimal" step="0.01"><span class="unit">m</span></span></label>
+        <label for="obs-y">From door wall<span class="num"><input type="number" id="obs-y" inputmode="decimal" min="0" step="0.01"><span class="unit">m</span></span></label>
+        <label for="obs-w">Width<span class="num"><input type="number" id="obs-w" inputmode="decimal" min="0.1" max="12" step="0.01"><span class="unit">m</span></span></label>
+        <label for="obs-h">Length<span class="num"><input type="number" id="obs-h" inputmode="decimal" min="0.1" max="12" step="0.01"><span class="unit">m</span></span></label>
+        <label for="obs-rot">Angle<span class="num"><input type="number" id="obs-rot" inputmode="decimal" step="1"><span class="unit">°</span></span></label>
       </div>
       <p class="note" id="obstacle-hint">Add one, then drag it into place in the plan.</p>
     </section>
@@ -227,32 +227,32 @@
       <div class="field">
         <label for="car-length" id="l-car-length">Length</label>
         <input type="range" id="car-length-range" aria-labelledby="l-car-length" min="2" max="8" step="0.01">
-        <span class="num"><input type="number" id="car-length" inputmode="decimal" min="2" max="12" step="0.05"><span class="unit">m</span></span>
+        <span class="num"><input type="number" id="car-length" inputmode="decimal" min="2" max="12" step="0.01"><span class="unit">m</span></span>
       </div>
       <div class="field">
         <label for="car-width" id="l-car-width">Width</label>
         <input type="range" id="car-width-range" aria-labelledby="l-car-width" min="1" max="3" step="0.01">
-        <span class="num"><input type="number" id="car-width" inputmode="decimal" min="1" max="3" step="0.05"><span class="unit">m</span></span>
+        <span class="num"><input type="number" id="car-width" inputmode="decimal" min="1" max="3" step="0.01"><span class="unit">m</span></span>
       </div>
       <div class="field">
         <label for="car-wheelbase" id="l-car-wheelbase">Wheelbase</label>
         <input type="range" id="car-wheelbase-range" aria-labelledby="l-car-wheelbase" min="1" max="6" step="0.01">
-        <span class="num"><input type="number" id="car-wheelbase" inputmode="decimal" min="1" max="11.8" step="0.05"><span class="unit">m</span></span>
+        <span class="num"><input type="number" id="car-wheelbase" inputmode="decimal" min="1" max="11.8" step="0.01"><span class="unit">m</span></span>
       </div>
       <div class="field">
         <label for="car-front-overhang" id="l-car-front-overhang">Front overhang</label>
         <input type="range" id="car-front-overhang-range" aria-labelledby="l-car-front-overhang" min="0.1" max="2" step="0.01">
-        <span class="num"><input type="number" id="car-front-overhang" inputmode="decimal" min="0.1" max="5" step="0.05"><span class="unit">m</span></span>
+        <span class="num"><input type="number" id="car-front-overhang" inputmode="decimal" min="0.1" max="5" step="0.01"><span class="unit">m</span></span>
       </div>
       <div class="field">
         <label for="car-max-steer" id="l-car-max-steer">Max steering angle</label>
         <input type="range" id="car-max-steer-range" aria-labelledby="l-car-max-steer" min="5" max="60" step="0.5">
-        <span class="num"><input type="number" id="car-max-steer" inputmode="decimal" min="5" max="60" step="1"><span class="unit">°</span></span>
+        <span class="num"><input type="number" id="car-max-steer" inputmode="decimal" min="5" max="60" step="0.01"><span class="unit">°</span></span>
       </div>
       <div class="field">
         <label for="car-turning-circle" id="l-car-turning-circle">Turning circle</label>
         <input type="range" id="car-turning-circle-range" aria-labelledby="l-car-turning-circle" min="4" max="30" step="0.05">
-        <span class="num"><input type="number" id="car-turning-circle" inputmode="decimal" min="1" step="0.1"><span class="unit">m</span></span>
+        <span class="num"><input type="number" id="car-turning-circle" inputmode="decimal" min="1" step="0.01"><span class="unit">m</span></span>
       </div>
       <div class="field">
         <label for="car-margin" id="l-car-margin">Safety margin</label>
@@ -272,7 +272,7 @@
       <div class="field">
         <label for="max-speed" id="l-max-speed">Top speed</label>
         <input type="range" id="max-speed-range" aria-labelledby="l-max-speed" min="0.2" max="4" step="0.1">
-        <span class="num"><input type="number" id="max-speed" inputmode="decimal" min="0.2" max="4" step="0.1" value="1.5"><span class="unit">m/s</span></span>
+        <span class="num"><input type="number" id="max-speed" inputmode="decimal" min="0.2" max="4" step="0.01" value="1.5"><span class="unit">m/s</span></span>
       </div>
       <div class="field field-select">
         <label for="watch-speed">Autopilot pace</label>

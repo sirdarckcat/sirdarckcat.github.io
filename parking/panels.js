@@ -85,13 +85,45 @@ export function createPanels(app) {
     else app.applyConfig({ [f.group]: { [f.key]: value } }, origin);
   }
 
+  // Calls apply() when a slider is moved. A finger that lands on a slider may
+  // only be starting to scroll the sheet, and the browser moves the thumb under
+  // it at once: the value counts once the finger has gone sideways or has
+  // lifted in place, and the thumb goes back if the touch turns into a scroll.
+  function bindSlider(slider, apply) {
+    let touch = null; // a finger down that has not yet shown what it is after
+    slider.addEventListener('pointerdown', (e) => {
+      touch = e.pointerType === 'touch' ? { id: e.pointerId, x: e.clientX, before: slider.value } : null;
+    });
+    slider.addEventListener('pointermove', (e) => {
+      if (!touch || e.pointerId !== touch.id || Math.abs(e.clientX - touch.x) <= 8) return;
+      touch = null;
+      apply();
+    });
+    slider.addEventListener('pointerup', (e) => {
+      if (!touch || e.pointerId !== touch.id) return;
+      touch = null;
+      apply();
+    });
+    slider.addEventListener('pointercancel', (e) => {
+      if (!touch || e.pointerId !== touch.id) return;
+      slider.value = touch.before;
+      touch = null;
+    });
+    slider.addEventListener('input', () => {
+      if (!touch) apply();
+    });
+    // also after a click that moved nothing, which fires no change
+    slider.addEventListener('change', () => app.handBack(slider));
+    slider.addEventListener('click', () => app.handBack(slider));
+  }
+
   for (const f of FIELDS) {
     f.el = $(f.id);
     f.slider = $(f.id + '-range');
     f.el.addEventListener('change', () => commit(f, parseFloat(f.el.value), f.el));
     // a field that sat out a change while it had the caret catches up when left
     f.el.addEventListener('blur', () => (f.el.value = fieldText(f)));
-    f.slider.addEventListener('input', () => {
+    bindSlider(f.slider, () => {
       const raw = parseFloat(f.slider.value);
       const lo = parseFloat(f.slider.min);
       const hi = parseFloat(f.slider.max);
@@ -101,7 +133,17 @@ export function createPanels(app) {
       else if (raw >= hi - 1e-9 || v > hi) v = hi;
       commit(f, v, f.slider);
     });
-    f.slider.addEventListener('change', () => app.handBack(f.slider));
+  }
+
+  for (const el of document.querySelectorAll('input[type="number"]')) {
+    // a wheel turned over the field with the caret scrolls the sheet; it does not count the number up or down
+    el.addEventListener('wheel', () => document.activeElement === el && el.blur(), { passive: true });
+    // a decimal comma, as number pads in many countries type it, is taken as the point
+    el.addEventListener('beforeinput', (e) => {
+      if (e.data !== ',' || e.inputType !== 'insertText' || el.value.includes('.') || typeof document.execCommand !== 'function') return;
+      e.preventDefault();
+      document.execCommand('insertText', false, '.');
+    });
   }
 
   // Writes the model into the fields. A field the user is typing in is left
@@ -155,17 +197,26 @@ export function createPanels(app) {
     return 'custom';
   }
 
+  // A set-up of the person's own is kept when a preset takes its place, and
+  // "Custom" in the list brings it back: a preset picked by a slip of the hand
+  // (a key pressed while the list has focus steps through it) loses nothing.
+  const own = { garage: null, car: null };
+  const garageShape = (g) => ({ width: g.width, depth: g.depth, doorWidth: g.doorWidth, doorOffset: g.doorOffset, obstacles: g.obstacles.map((o) => ({ ...o })) });
+  const carShape = (c) => ({ length: c.length, width: c.width, wheelbase: c.wheelbase, frontOverhang: c.frontOverhang, maxSteerDeg: c.maxSteerDeg });
+
   garagePreset.addEventListener('change', () => {
     const p = S.GARAGE_PRESETS.find((x) => x.id === garagePreset.value);
-    if (p) {
+    if (matchGarage(app.garage) === 'custom') own.garage = garageShape(app.garage);
+    if (p || own.garage) {
       app.select(-1);
-      app.applyConfig({ garage: { width: p.width, depth: p.depth, doorWidth: p.doorWidth, doorOffset: p.doorOffset, obstacles: p.obstacles.map((o) => ({ ...o })) } }, garagePreset);
+      app.applyConfig({ garage: garageShape(p || own.garage) }, garagePreset);
     } else sync(null);
     app.handBack(garagePreset);
   });
   carPreset.addEventListener('change', () => {
     const p = S.CAR_PRESETS.find((x) => x.id === carPreset.value);
-    if (p) app.applyConfig({ car: { length: p.length, width: p.width, wheelbase: p.wheelbase, frontOverhang: p.frontOverhang, maxSteerDeg: p.maxSteerDeg } }, carPreset);
+    if (matchCar(app.car) === 'custom') own.car = carShape(app.car);
+    if (p || own.car) app.applyConfig({ car: carShape(p || own.car) }, carPreset);
     else sync(null);
     app.handBack(carPreset);
   });
@@ -179,9 +230,11 @@ export function createPanels(app) {
   function syncFacts() {
     const c = app.car;
     // room between the body and each door post, rounded down so it never reads wider than it is
+    // whether the car passes at all is the kernel's call, the same one the status line reports
     const spare = (app.garage.doorWidth - c.width) / 2;
-    factDoor.textContent = spare <= 0 ? 'car too wide' : spare <= c.margin ? 'inside the margin' : fmtLength(Math.floor(spare * 100 + 1e-6) / 100);
-    factDoor.dataset.tone = spare <= c.margin ? 'contact' : spare < c.margin + 0.1 ? 'warn' : 'plain';
+    const stuck = app.doorBlocked;
+    factDoor.textContent = spare <= 0 || (stuck && !c.margin) ? 'car too wide' : stuck ? 'inside the margin' : fmtLength(Math.floor(spare * 100 + 1e-6) / 100);
+    factDoor.dataset.tone = stuck ? 'contact' : spare < c.margin + 0.1 ? 'warn' : 'plain';
     if (c === factsFor) return;
     factsFor = c;
     const t = S.turnInfo(c);
@@ -326,7 +379,7 @@ export function createPanels(app) {
     $('obstacle-hint').textContent = !obstacles.length
       ? 'Add one, then drag it into place in the plan.'
       : o
-        ? 'Across is measured from the middle of the garage, like the door position. Delete removes the one picked.'
+        ? 'Across is measured from the middle of the garage, like the door position. Delete, or the × in the list, removes the one picked.'
         : 'Drag an obstacle in the plan, or pick it here to set its place, size and angle.';
     if (o) {
       const active = document.activeElement;
@@ -345,16 +398,25 @@ export function createPanels(app) {
     const g = app.garage;
     if (g.obstacles.length >= S.MAX_OBSTACLES) return;
     const k = OBSTACLE_KINDS[kind];
+    const free = (x, y) => g.obstacles.every((o) => Math.abs(o.x - x) >= (o.w + k.w) / 2 + 0.1 || Math.abs(o.y - y) >= (o.h + k.h) / 2 + 0.1);
+    const r2 = (v) => Math.round(v * 100) / 100;
     // the first free spot: back corners, then the sides, the door last
     const edge = Math.max(0, g.width / 2 - k.w / 2 - 0.3);
     const ys = [Math.max(k.h / 2, g.depth - k.h / 2 - 0.3), g.depth / 2, Math.min(g.depth, k.h / 2 + 0.3)];
-    let spot = { x: 0, y: g.depth / 2 };
-    search: for (const y of ys) {
-      for (const x of [edge, -edge, 0]) {
-        if (g.obstacles.every((o) => Math.abs(o.x - x) >= (o.w + k.w) / 2 + 0.1 || Math.abs(o.y - y) >= (o.h + k.h) / 2 + 0.1)) {
-          spot = { x, y };
-          break search;
-        }
+    let spot = null;
+    for (const y of ys) {
+      for (const x of [edge, -edge, 0]) if (!spot && free(x, y)) spot = { x, y };
+    }
+    // those are taken: the first free place in half-metre steps, from the back wall forward, the walls before the middle
+    for (let y = ys[0]; !spot && y >= ys[2] - 1e-9; y -= 0.5) {
+      for (let x = edge; !spot && x >= 0; x -= 0.5) spot = free(x, y) ? { x: r2(x), y: r2(y) } : free(-x, y) ? { x: r2(-x), y: r2(y) } : null;
+    }
+    if (!spot) {
+      // no room left on the floor: near the middle, a step on from any obstacle that sits right there
+      spot = { x: 0, y: r2(g.depth / 2) };
+      const taken = () => g.obstacles.some((o) => Math.abs(o.x - spot.x) < 0.05 && Math.abs(o.y - spot.y) < 0.05);
+      for (let i = 0; i < S.MAX_OBSTACLES && taken(); i++) {
+        spot = { x: spot.x + 0.3 > g.width / 2 ? r2(-g.width / 2) : r2(spot.x + 0.3), y: spot.y >= 0.3 ? r2(spot.y - 0.3) : g.depth };
       }
     }
     app.select(g.obstacles.length);
@@ -364,8 +426,14 @@ export function createPanels(app) {
   function removeObstacle(i) {
     const obstacles = app.garage.obstacles;
     if (!obstacles[i]) return;
+    // the list is built anew; removed by keyboard from within it, the focus moves to a neighbour
+    const refocus = list.contains(document.activeElement) && !app.byPointer;
     app.select(-1);
     setObstacles(obstacles.filter((_, j) => j !== i), null);
+    if (refocus) {
+      const left = app.garage.obstacles.length;
+      (left ? $(`obstacle-${Math.min(i, left - 1)}-remove`) : adders[0][1]).focus();
+    }
   }
 
   for (const [kind, b] of adders) {
@@ -419,11 +487,10 @@ export function createPanels(app) {
     syncOptions(speed);
   });
   speed.addEventListener('blur', () => syncOptions(null));
-  speedRange.addEventListener('input', () => {
+  bindSlider(speedRange, () => {
     app.setOption('maxSpeed', Math.round(parseFloat(speedRange.value) * 10) / 10);
     syncOptions(speedRange);
   });
-  speedRange.addEventListener('change', () => app.handBack(speedRange));
   watch.addEventListener('change', () => {
     app.setOption('watchSpeed', parseFloat(watch.value));
     app.handBack(watch);
@@ -454,6 +521,9 @@ export function createPanels(app) {
   const setup = $('setup');
   const tabs = [...$('tabs').querySelectorAll('[role="tab"]')];
 
+  // what names each panel while all of them are open: its own heading
+  const ownLabel = Object.fromEntries(PANELS.map((id) => [id, $(id).getAttribute('aria-labelledby')]));
+
   function layout() {
     const all = wide.matches;
     for (const id of PANELS) $(id).hidden = !all && id !== activeTab;
@@ -462,11 +532,25 @@ export function createPanels(app) {
       const on = t.dataset.panel === activeTab;
       t.setAttribute('aria-selected', String(on));
       t.tabIndex = on ? 0 : -1;
+      // behind tabs a panel is the tab's panel; with every sheet open it is a plain section again
+      const panel = $(t.dataset.panel);
+      const label = all ? ownLabel[panel.id] : t.id;
+      if (all) panel.removeAttribute('role');
+      else panel.setAttribute('role', 'tabpanel');
+      if (label) panel.setAttribute('aria-labelledby', label);
+      else panel.removeAttribute('aria-labelledby');
     }
   }
 
   // layouts with room for every sheet at once; elsewhere they sit behind tabs
-  const wide = onMedia('(min-width: 1160px) and (min-height: 700px), (min-width: 700px) and (min-aspect-ratio: 5/4) and (min-height: 700px)', layout);
+  const wide = onMedia('(min-width: 1160px) and (min-height: 700px), (min-width: 700px) and (min-aspect-ratio: 5/4) and (min-height: 700px)', () => {
+    // a field being typed in stays on screen: its sheet becomes the open tab
+    const field = document.activeElement;
+    const panel = field instanceof Element ? field.closest('.sheet, .drive') : null;
+    if (!wide.matches && panel && PANELS.includes(panel.id)) activeTab = panel.id;
+    layout();
+    if (panel && field.scrollIntoView) field.scrollIntoView({ block: 'nearest' });
+  });
 
   function showTab(id) {
     if (!PANELS.includes(id) || id === activeTab) return;
@@ -482,11 +566,12 @@ export function createPanels(app) {
     });
     t.addEventListener('keydown', (e) => {
       const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-      if (!step) return;
-      // the arrows move between tabs here, they do not steer
+      const end = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1;
+      if (!step && end < 0) return;
+      // the arrows, Home and End move between tabs here, they do not steer
       e.preventDefault();
       e.stopPropagation();
-      const next = tabs[(i + step + tabs.length) % tabs.length];
+      const next = tabs[end >= 0 ? end : (i + step + tabs.length) % tabs.length];
       showTab(next.dataset.panel);
       next.focus();
     });
