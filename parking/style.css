@@ -1692,7 +1692,7 @@ kbd {
    short for the column scrolls instead. */
 @media (min-width: 520px) and (max-width: 1159px) and (min-aspect-ratio: 5/4), (min-width: 1160px) and (max-height: 699px) {
   .app {
-    min-height: 350px;
+    min-height: 340px;
     gap: 8px;
     grid-template-columns: minmax(0, 1fr) minmax(300px, 344px);
     grid-template-rows: auto min-content min-content minmax(116px, 1fr);
@@ -1759,6 +1759,18 @@ kbd {
   .field {
     gap: 8px;
   }
+  /* a list gets what its label leaves, so that the longest preset name shows whole */
+  .field-select {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  /* small enough to sit beside the label of the narrow gear instrument, above its letters */
+  .auto-tag {
+    top: 3px;
+    right: 3px;
+    padding: 0 3px;
+    font-size: 9px;
+    letter-spacing: 0.04em;
+  }
 }
 /* very short (a phone held sideways): what there is goes to the fields of
    the open sheet. Tighter instruments, no car drawing, and the heading that
@@ -1797,14 +1809,15 @@ kbd {
   }
 }
 
-/* Touch screens held sideways: the pedals move to a strip at the left edge,
-   under the left thumb, and the steering keeps the right, so two thumbs can
-   drive. The pedals stay there whichever sheet is open; only the steering
-   folds away with its tab. */
+/* Touch screens held sideways: the console goes to the left and the pedals
+   to a strip at the right edge, so two thumbs can drive, the left one on the
+   wheel and the right one on the pedals as in every other layout. The pedals
+   stay there whichever sheet is open; only the steering folds away with its
+   tab. */
 @media (pointer: coarse) and (min-width: 640px) and (max-width: 1159px) and (min-aspect-ratio: 5/4), (pointer: coarse) and (min-width: 1160px) and (max-height: 699px) {
   .app {
-    grid-template-columns: 92px minmax(0, 1fr) minmax(300px, 344px);
-    grid-template-areas: "bar bar bar" "pedals scene cluster" "pedals scene tabs" "pedals scene deck";
+    grid-template-columns: minmax(300px, 344px) minmax(0, 1fr) 92px;
+    grid-template-areas: "bar bar bar" "cluster scene pedals" "tabs scene pedals" "deck scene pedals";
   }
   .drive,
   #panel-drive[hidden] {
@@ -1832,12 +1845,12 @@ kbd {
 }
 @media (pointer: coarse) and (min-width: 640px) and (max-width: 699px) and (min-aspect-ratio: 5/4) {
   .app {
-    grid-template-columns: 84px minmax(0, 1fr) 264px;
+    grid-template-columns: 264px minmax(0, 1fr) 84px;
   }
 }
 @media (pointer: coarse) and (min-width: 700px) and (max-width: 1159px) and (min-aspect-ratio: 5/4) and (min-height: 700px) {
   .app {
-    grid-template-areas: "bar bar bar" "pedals scene cluster" "pedals scene setup" "pedals scene drive";
+    grid-template-areas: "bar bar bar" "cluster scene pedals" "setup scene pedals" "drive scene pedals";
   }
   .steering {
     grid-area: drive;

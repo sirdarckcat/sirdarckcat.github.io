@@ -530,6 +530,24 @@ await check('a decimal comma is a decimal point, and the wheel over a focused fi
   await blurActive(page);
 });
 
+await check('a decimal comma typed over a selection that holds the old point is a decimal point too', async () => {
+  await fresh(page);
+  await setField(page, 'garage-width', 7);
+  // the decimals of 7.00 selected by hand
+  await page.locator('#garage-width').click();
+  await page.keyboard.press('End');
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowLeft');
+  await page.keyboard.type(',5');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(150);
+  assert((await garage(page)).width === 7.5, `",5" typed over the ".00" of 7.00 gave a width of ${(await garage(page)).width}`);
+  // the whole of 0.00 replaced by a number that starts with the comma
+  await typeInto(page, 'door-offset', ',5');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(150);
+  assert((await garage(page)).doorOffset === 0.5, `",5" typed over 0.00 put the door at ${(await garage(page)).doorOffset}`);
+});
+
 await check('a dimension put back gives back what had to make way for it', async () => {
   await fresh(page);
   await setField(page, 'car-length', 3);
@@ -577,6 +595,20 @@ await check('every added obstacle gets a place of its own', async () => {
   const places = new Set(o.map((q) => `${q.x},${q.y}`));
   assert(o.length === 18, `${o.length} obstacles after 18 additions`);
   assert(places.size === 18, `${o.length} obstacles share ${places.size} places`);
+  await blurActive(page);
+});
+
+await check('obstacles added to a full floor stay within the walls and leave the start free', async () => {
+  await fresh(page);
+  await page.evaluate((g) => window.__parking.setConfig({ garage: g }), S.START_GARAGE);
+  for (let i = 0; i < S.MAX_OBSTACLES; i++) await page.locator('#add-car').click();
+  await page.waitForTimeout(150);
+  const g = await garage(page);
+  const out = g.obstacles.filter((q) => Math.abs(q.x) + q.w / 2 > g.width / 2 + 1e-9 || q.y - q.h / 2 < -1e-9 || q.y + q.h / 2 > g.depth + 1e-9);
+  assert(g.obstacles.length === S.MAX_OBSTACLES, `${g.obstacles.length} parked cars after ${S.MAX_OBSTACLES} additions`);
+  assert(out.length === 0, `${out.length} parked cars reach through a wall, the first at ${out.length ? `${out[0].x}, ${out[0].y}` : ''}`);
+  assert(new Set(g.obstacles.map((q) => `${q.x},${q.y}`)).size === g.obstacles.length, 'parked cars share a place');
+  assert(!(await page.evaluate(() => window.__parking.world.startBlocked)), 'an added obstacle blocks the car where it starts');
   await blurActive(page);
 });
 
@@ -696,6 +728,30 @@ await check('after the run is over the steering knob stays with the wheel', asyn
   await blurActive(page);
 });
 
+await check('with nothing to undo, U leaves a paused autopilot paused', async () => {
+  await fresh(page);
+  // in the garage the page opens with, the plan begins by turning the wheel at rest
+  await page.evaluate((g) => window.__parking.setConfig({ garage: g }), S.START_GARAGE);
+  const r = await page.evaluate(() => window.__parking.solve());
+  assert(r.status === 'found', 'no plan');
+  // paused during that turn of the wheel, before the first move; slowed down so the car cannot get away first
+  await page.evaluate(() => {
+    window.__parking.setTimeScale(0.1);
+    window.__run = window.__parking.play();
+  });
+  await page.locator('#btn-play').click();
+  await page.evaluate(() => window.__run);
+  await page.evaluate(() => window.__parking.setTimeScale(1));
+  await page.waitForTimeout(100);
+  const label = async () => (await page.locator('#btn-play-label').innerText()).trim();
+  assert((await state(page)).dist === 0 && (await label()) === 'Resume', `expected a pause before the first move, the button reads "${await label()}"`);
+  assert(!(await page.locator('#btn-undo').isEnabled()), 'expected nothing to undo');
+  await page.keyboard.press('u');
+  await page.waitForTimeout(150);
+  const text = await statusText(page);
+  assert((await label()) === 'Resume' && /paused/.test(text), `after U the button reads "${await label()}" and the status line "${text}"`);
+});
+
 await check('Restart can be undone until the car moves again', async () => {
   await fresh(page);
   await hold(page, 'ArrowUp', 600);
@@ -711,6 +767,22 @@ await check('Restart can be undone until the car moves again', async () => {
   await page.locator('#btn-undo').click();
   await page.waitForTimeout(150);
   assert((await state(page)).dist === 0 && !(await page.locator('#btn-undo').isEnabled()), 'the restored run cannot be undone move by move');
+});
+
+await check('Restart pressed again at the untouched start keeps the run that Undo brings back', async () => {
+  await fresh(page);
+  await hold(page, 'ArrowUp', 500);
+  const a = await waitStopped(page);
+  await page.locator('#btn-reset').dblclick();
+  await page.waitForTimeout(150);
+  assert((await state(page)).dist === 0, 'not restarted');
+  assert(await page.locator('#btn-undo').isEnabled(), 'Undo is off after a double click on Restart');
+  assert(/Undo brings/.test(await statusText(page)), 'the status line no longer offers the run: ' + (await statusText(page)));
+  await page.keyboard.press('r');
+  await page.keyboard.press('u');
+  await page.waitForTimeout(150);
+  const b = await state(page);
+  assert(b.moves === 1 && b.dist === a.dist, 'Undo did not bring the run back after Restart was pressed again');
 });
 
 await check('a pedal held while Solve is pressed does not throw the plan away', async () => {
@@ -793,6 +865,22 @@ await check('letter keys go by the letter on the key, on any keyboard layout', a
   await page.waitForTimeout(400);
   await layoutKey(page, 'keyup', 'ц', 'KeyW');
   assert((await waitStopped(page)).dist > 0.05, 'the key in the place of W did not drive on a keyboard without Latin letters');
+});
+
+await check('a key with a Latin letter outside a to z counts as a letter key too', async () => {
+  await fresh(page);
+  await hold(page, 'ArrowUp', 400);
+  const a = await waitStopped(page);
+  // Turkish F: the key in the place of R types a dotless i, and must not restart
+  await layoutKey(page, 'keydown', 'ı', 'KeyR');
+  await layoutKey(page, 'keyup', 'ı', 'KeyR');
+  await page.waitForTimeout(100);
+  assert((await state(page)).dist === a.dist, 'the key that types ı restarted the run');
+  // Bépo: the key in the place of W types é, and W A S D also go by place
+  await layoutKey(page, 'keydown', 'é', 'KeyW');
+  await page.waitForTimeout(400);
+  await layoutKey(page, 'keyup', 'é', 'KeyW');
+  assert((await waitStopped(page)).dist > a.dist + 0.05, 'the key in the place of W did not drive where it types é');
 });
 
 await check('"drive out" is said only when the car is lined up with the door', async () => {
@@ -929,6 +1017,23 @@ await check('removing an obstacle by keyboard moves the focus to its neighbour',
   await p.keyboard.press('Enter');
   await p.waitForTimeout(150);
   assert((await activeId(p)) === 'add-pillar', `after the last one, focus went to ${await activeId(p)}`);
+  await blurActive(p);
+});
+
+await check('Delete on a picked obstacle moves the focus to a row of the list, not onto a remove button', async () => {
+  const p = laptop.page;
+  await fresh(p);
+  await p.evaluate((o) => window.__parking.setConfig({ garage: { obstacles: o } }), TWO_BOXES);
+  await p.locator('#tab-garage').click();
+  await p.locator('#obstacle-0').focus();
+  await p.keyboard.press('Enter');
+  await p.keyboard.press('Delete');
+  await p.waitForTimeout(150);
+  assert((await garage(p)).obstacles.length === 1, 'not removed');
+  assert((await activeId(p)) === 'obstacle-0', `focus went to ${await activeId(p)}`);
+  await p.keyboard.press('Space');
+  await p.waitForTimeout(150);
+  assert((await garage(p)).obstacles.length === 1, 'Space after Delete removed a second obstacle');
   await blurActive(p);
 });
 
@@ -1100,6 +1205,50 @@ await check('phone: a swipe that scrolls the sheet does not move the slider it s
   await p.locator('#tab-drive').tap();
 });
 
+await check('phone: a touch that leaves a slider where it was changes nothing, and neither does a slanted scroll', async () => {
+  const p = phone.page;
+  await fresh(p);
+  // a width off the slider's grid: its thumb stands at 9, the middle of the track
+  await p.evaluate(() => window.__parking.setConfig({ garage: { width: 9.03 } }));
+  await hold(p, 'ArrowUp', 400);
+  const run = await waitStopped(p);
+  await p.locator('#tab-garage').tap();
+  await p.waitForTimeout(150);
+  const cdp = await phone.ctx.newCDPSession(p);
+  const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 0 }] });
+  const where = () =>
+    p.evaluate(() => {
+      const s = document.getElementById('garage-width-range');
+      s.scrollIntoView({ block: 'center' });
+      const b = s.getBoundingClientRect();
+      return { x: b.left, y: b.top + b.height / 2, w: b.width };
+    });
+  const kept = async (what) => {
+    assert((await garage(p)).width === 9.03, `${what} changed the width to ${(await garage(p)).width}`);
+    assert((await state(p)).dist === run.dist, `${what} restarted the run`);
+  };
+  // a finger put on the middle of the thumb and lifted again
+  let b = await where();
+  await touch('touchStart', b.x + b.w / 2, b.y);
+  await p.waitForTimeout(100);
+  await touch('touchEnd');
+  await p.waitForTimeout(300);
+  await kept('a finger put on the thumb and lifted');
+  // a swipe that scrolls the sheet, some 35 degrees off the vertical
+  b = await where();
+  const x0 = b.x + b.w * 0.3;
+  await touch('touchStart', Math.round(x0), Math.round(b.y));
+  await p.waitForTimeout(40);
+  for (let i = 1; i <= 10; i++) {
+    await touch('touchMove', Math.round(x0 + 6 * i), Math.round(b.y - 8.5 * i));
+    await p.waitForTimeout(16);
+  }
+  await touch('touchEnd');
+  await p.waitForTimeout(400);
+  await kept('a slanted scroll');
+  await p.locator('#tab-drive').tap();
+});
+
 await check('small screens: nothing overlaps in any shape, and held sideways each thumb has its control', async () => {
   const p = phone.page;
   const measure = () =>
@@ -1131,12 +1280,12 @@ await check('small screens: nothing overlaps in any shape, and held sideways eac
       };
     });
   const bad = [];
-  // held sideways: the plan beside the controls, the tabs clear of them, pedals left and steering right
+  // held sideways: the plan beside the controls, the tabs clear of them, steering left and pedals right as when held upright
   for (const [w, h] of [[640, 360], [667, 375], [720, 360], [800, 360], [812, 375], [844, 390]]) {
     await p.setViewportSize({ width: w, height: h });
     await p.waitForTimeout(120);
     const r = await measure();
-    const hands = r.pedalsAt < w / 3 && r.steerAt > w / 2;
+    const hands = r.pedalsAt > (2 * w) / 3 && r.steerAt < w / 2;
     if (r.clashes.length || r.covered || r.sideways > 1 || r.view[0] < 220 || r.view[1] < 250 || r.bottom > r.height + 1 || !hands) bad.push(`${w}x${h} ${JSON.stringify(r)}`);
   }
   // upright: the mark and the actions share the header's first row at every width
@@ -1158,6 +1307,119 @@ await check('small screens: nothing overlaps in any shape, and held sideways eac
   const drawing = await p.evaluate(() => document.getElementById('car-diagram').getBoundingClientRect().width);
   if (drawing > 345) bad.push(`768x1024 car drawing ${Math.round(drawing)} px wide`);
   await p.locator('#tab-drive').tap();
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.waitForTimeout(150);
+  assert(bad.length === 0, bad.join(' | '));
+});
+
+await check('phone: the longest messages fit the status line without moving the plan', async () => {
+  const p = phone.page;
+  await fresh(p);
+  const plan = () =>
+    p.evaluate(() => {
+      const b = document.getElementById('view').getBoundingClientRect();
+      return `${Math.round(b.width)}x${Math.round(b.height)} at ${Math.round(b.top)}`;
+    });
+  const at = await plan();
+  const moved = [];
+  const tell = async (config, solve) => {
+    await p.evaluate((c) => window.__parking.setConfig(c), config);
+    if (solve) await p.evaluate(() => window.__parking.solve());
+    await p.waitForTimeout(200);
+    const now = await plan();
+    if (now !== at) moved.push(`the plan, ${at}, is ${now} under "${await statusText(p)}"`);
+  };
+  // the car with its margin wider than the door
+  await tell({ car: { width: 2.5, margin: 0.2 } }, false);
+  assert(/does not fit/.test(await statusText(p)), 'expected the door to be too narrow: ' + (await statusText(p)));
+  // too long, with its margin, to swing round between the side walls
+  await tell({ garage: { width: 4.4, depth: 5 }, car: { width: S.DEFAULT_CAR.width, margin: 0.1 } }, true);
+  assert(/cannot turn around/.test(await statusText(p)), 'expected a garage too narrow to turn in: ' + (await statusText(p)));
+  assert(moved.length === 0, moved.join(' | '));
+});
+
+await check('held sideways: the success sign stays off the garage floor, or is left out', async () => {
+  const p = phone.page;
+  await fresh(p);
+  // one box over the whole floor: a tap that picks it has landed on the garage
+  await p.evaluate((g) => window.__parking.setConfig({ garage: { ...g, obstacles: [{ kind: 'box', x: 0, y: g.depth / 2, w: g.width, h: g.depth, rot: 0 }] } }), S.START_GARAGE);
+  await p.evaluate(() => Object.assign(window.__parking.state, { done: true, result: 'success', moves: 5, dist: 18.5, t: 24 }));
+  const bad = [];
+  let shown = 0;
+  for (const [w, h] of [[667, 375], [720, 360], [844, 390]]) {
+    await p.setViewportSize({ width: w, height: h });
+    await p.waitForTimeout(150);
+    const sign = await p.evaluate(() => {
+      const n = document.getElementById('result');
+      const b = n.getBoundingClientRect();
+      return { shown: !n.hidden && getComputedStyle(n).visibility !== 'hidden', x: b.left, y: b.top, w: b.width, h: b.height };
+    });
+    if (!sign.shown) continue;
+    shown++;
+    for (const [u, v] of [[0.5, 0.5], [0.05, 0.1], [0.95, 0.1], [0.05, 0.9], [0.95, 0.9]]) {
+      await p.touchscreen.tap(sign.x + sign.w * u, sign.y + sign.h * v);
+      if ((await p.locator('#obstacle-0').getAttribute('aria-pressed')) === 'true') {
+        bad.push(`${w}x${h}: the sign lies on the garage floor`);
+        break;
+      }
+    }
+  }
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.waitForTimeout(150);
+  assert(bad.length === 0, bad.join(' | '));
+  assert(shown > 0, 'the sign was shown at none of the sizes');
+});
+
+await check('held sideways: no page scroll at 340 px high, whole preset names, the AUTO tag clear of the gear', async () => {
+  const p = phone.page;
+  await fresh(p);
+  const bad = [];
+  await p.setViewportSize({ width: 844, height: 340 });
+  await p.waitForTimeout(120);
+  const scroll = await p.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+  if (scroll > 0) bad.push(`844x340: the page scrolls by ${scroll} px`);
+  // the narrow console of a small phone
+  await p.setViewportSize({ width: 667, height: 375 });
+  for (const [tab, list] of [['tab-garage', 'garage-preset'], ['tab-car', 'car-preset']]) {
+    await p.locator('#' + tab).tap();
+    await p.waitForTimeout(100);
+    const cut = await p.evaluate((id) => {
+      const n = document.getElementById(id);
+      const cs = getComputedStyle(n);
+      const g = document.createElement('canvas').getContext('2d');
+      g.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      const room = n.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      return [...n.options].map((o) => o.textContent).filter((t) => g.measureText(t).width > room);
+    }, list);
+    if (cut.length) bad.push(`667x375: #${list} has no room for "${cut.join('", "')}"`);
+  }
+  await p.locator('#tab-drive').tap();
+  // the tag shows while the autopilot drives
+  const r = await p.evaluate(() => window.__parking.solve());
+  assert(r.status === 'found', 'no plan');
+  await p.evaluate(() => {
+    window.__parking.setTimeScale(0.25);
+    window.__run = window.__parking.play();
+  });
+  await p.waitForFunction(() => !document.getElementById('hud-auto').hidden, null, { timeout: 5000 });
+  const over = await p.evaluate(() => {
+    const cell = document.getElementById('hud-gear');
+    const tag = document.getElementById('hud-auto').getBoundingClientRect();
+    const text = (n) => {
+      const r = document.createRange();
+      r.selectNodeContents(n);
+      return r.getBoundingClientRect();
+    };
+    const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+    const hit = [];
+    if (meet(tag, text(cell.querySelector('.gauge-label')))) hit.push('the label');
+    if ([...cell.querySelectorAll('.gear-letters b')].some((b) => meet(tag, text(b)))) hit.push('the letters');
+    return hit;
+  });
+  await p.locator('#btn-play').tap();
+  await p.evaluate(() => window.__run);
+  await p.evaluate(() => window.__parking.setTimeScale(1));
+  if (over.length) bad.push(`667x375: the AUTO tag covers ${over.join(' and ')} of the gear instrument`);
   await p.setViewportSize({ width: 390, height: 844 });
   await p.waitForTimeout(150);
   assert(bad.length === 0, bad.join(' | '));

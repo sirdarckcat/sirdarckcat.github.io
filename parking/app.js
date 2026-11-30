@@ -202,12 +202,14 @@ function cancelSearch() {
 }
 
 // Back to the lane. A plan made from the start pose survives when keepPlan is
-// set. A restart asked for by hand (byHand) can be undone until the car moves.
+// set. A restart asked for by hand (byHand) can be undone until the car moves;
+// asked for again at the untouched start, it keeps the run saved the first time.
 function restart(keepPlan, byHand = false) {
   stopPlayback();
   cancelSearch();
   parked = null;
-  run.before = byHand && state.dist > 0 ? { state: { ...state, v: 0 }, history: run.history.slice(), marks: run.marks.slice(), trail: scene.trailSave() } : null;
+  if (byHand && state.dist > 0) run.before = { state: { ...state, v: 0 }, history: run.history.slice(), marks: run.marks.slice(), trail: scene.trailSave() };
+  else if (!byHand) run.before = null;
   state = S.createState(world);
   run.history.length = 0;
   run.marks.length = 0;
@@ -238,15 +240,16 @@ function truncateRun(mark) {
 }
 
 // Back to the moment just before the latest move began; right after a
-// restart, back to the run it wiped.
+// restart, back to the run it wiped. With nothing to go back to, a paused
+// autopilot stays paused.
 function undo() {
   stopPlayback();
   cancelSearch();
-  parked = null;
   const h = run.history.pop();
   if (!h) {
     const b = run.before;
     if (!b) return;
+    parked = null;
     run.before = null;
     state = b.state;
     run.history.push(...b.history);
@@ -258,6 +261,7 @@ function undo() {
     sceneDirty = true;
     return;
   }
+  parked = null;
   state = h.state;
   truncateRun({ ...h.mark, historyLen: run.history.length });
   steerTarget = state.steer;
@@ -398,25 +402,27 @@ function solve() {
 // Why no plan came out, claiming no more than is known: a car too long to
 // swing round between the side walls is a proof, a door the solver will not
 // thread is its own caution, and a grid search that ran dry is only that.
+// Each stays within the two lines the status bar has room for on a phone
+// (some 95 characters), so that a new message does not move the plan.
 function failureText(reason, expanded) {
   if (reason === 'blocked-start') return world.startBlocked ? blockedText() : 'No plan: the car is touching something where it stands. Back it off first.';
   if (reason === 'error') return 'The search broke off with an error. Change a dimension a little and try again.';
-  if (reason === 'limit') return `No turn-around found. The search stopped after ${expanded.toLocaleString('en-US')} positions; a longer manoeuvre may still exist.`;
+  if (reason === 'limit') return `No turn-around found in ${expanded.toLocaleString('en-US')} positions tried; a longer manoeuvre may still exist.`;
   const m = car.margin;
   const diagonal = Math.hypot(car.length + 2 * m, car.width + 2 * m);
   if (diagonal >= garage.width) {
-    return `This car cannot turn around in here: corner to corner it measures ${diagonal.toFixed(2)} m${m ? ' with its margin' : ''}, and the garage is ${garage.width.toFixed(2)} m wide.`;
+    return `This car cannot turn around in a ${garage.width.toFixed(2)} m wide garage: ${diagonal.toFixed(2)} m corner to corner${m ? ' with its margin' : ''}.`;
   }
   if (expanded === 0) {
     const keeps = `${Math.round(SOLVER_CLEARANCE * 100)} cm`;
     const spare = (world.door.width - car.width) / 2 - m;
     if (spare <= SOLVER_CLEARANCE + 1e-9) {
       const cm = Math.max(0, Math.floor(spare * 1000 + 1e-6) / 10);
-      return `No plan: the solver keeps ${keeps} clear, and this door leaves ${cm} cm each side${m ? ' beyond the margin' : ''}. You can still drive it by hand.`;
+      return `No plan: the solver keeps ${keeps} clear; this door has ${cm} cm a side${m ? ' past the margin' : ''}. Try by hand.`;
     }
-    return `No plan: the solver keeps ${keeps} clear, and there is no room for that here. You can still try it by hand.`;
+    return `No plan: the solver keeps ${keeps} clear, and there is no room for that here. Try it by hand.`;
   }
-  return `No turn-around found for these dimensions${garage.obstacles.length ? ' and obstacles' : ''}. A very tight one, of a hundred moves or more, can be missed.`;
+  return `No turn-around found for these dimensions${garage.obstacles.length ? ' and obstacles' : ''}. A very tight one can be missed.`;
 }
 
 // What the autopilot will really cover, and how long it takes at this top
@@ -443,7 +449,7 @@ function foundText() {
   const t = f.time / opts.watchSpeed;
   const lasts = t < 90 ? `${Math.max(5, Math.round(t / 5) * 5)} s` : `${Math.round(t / 60)} min`;
   const hint = t >= 120 && opts.watchSpeed < 4 ? '; Options has a faster pace' : '';
-  return `Found a way: ${plural(plan.result.moves, 'move')}, ${f.dist.toFixed(1)} m. Press Watch to see it driven, about ${lasts}${hint}.`;
+  return `Found a way: ${plural(plan.result.moves, 'move')}, ${f.dist.toFixed(1)} m. Watch drives it in about ${lasts}${hint}.`;
 }
 
 // Runs the search for a few milliseconds; called once per frame.
@@ -666,10 +672,12 @@ function syncSteerScale() {
 
 function blockedText() {
   if (!doorBlocked) return 'Something blocks the car where it starts. Move it away from the door.';
-  const need = car.width + 2 * car.margin;
+  const need = (car.width + 2 * car.margin).toFixed(2);
+  const door = world.door.width.toFixed(2);
+  if (!car.margin) return `The car does not fit: ${need} m against a ${door} m door. Widen the door or narrow the car.`;
   // the margin is the way out only when the bare car would pass
-  const cure = car.margin > 0 && car.width < world.door.width ? 'Widen the door, narrow the car or reduce the safety margin.' : 'Widen the door or narrow the car.';
-  return `The car does not fit: ${need.toFixed(2)} m${car.margin ? ' with its margin' : ''} against a ${world.door.width.toFixed(2)} m door. ${cure}`;
+  const cure = car.width < world.door.width ? 'Widen the door or cut the margin.' : 'Widen the door or narrow the car.';
+  return `The car does not fit: ${need} m with safety margin, door ${door} m. ${cure}`;
 }
 
 // The keys reach the page only while it has the keyboard, which a page shown
@@ -684,7 +692,7 @@ function hasKeyboard() {
 
 function readyText() {
   if (touchFirst) return 'Drive in, turn around inside, leave nose-first.';
-  if (!hasKeyboard()) return 'Drive in, turn around inside, leave nose-first. Click here, then the arrow keys or W A S D drive and steer.';
+  if (!hasKeyboard()) return 'Drive in, turn around inside, leave nose-first. Click here, then use the arrow keys or W A S D.';
   return 'Drive in, turn around inside, leave nose-first. Arrow keys or W A S D drive and steer.';
 }
 
@@ -734,19 +742,23 @@ function planMove() {
 }
 
 // Sets the success mark on bare ground beside the lane, clear of the plan.
+// Where there is no such ground it is left out: the status line has the result.
 function placeStamp() {
   const node = el.result;
   if (node.hidden) return;
   const spot = scene.freeSpot();
+  node.style.visibility = spot ? '' : 'hidden';
   if (!spot) return;
-  // where the ground is short of room: first the title alone, then smaller
+  // where the ground is short of room: first the title alone, then smaller;
+  // a strip too narrow for the title at full size gets the small one at once
+  const tight = spot.w < 96;
   const figures = $('result-run');
   figures.hidden = false;
   node.classList.remove('is-small');
   node.classList.toggle('is-narrow', spot.w < 170);
-  node.style.maxWidth = `${Math.max(96, Math.floor(spot.w))}px`;
-  if (node.offsetHeight > spot.h) figures.hidden = true;
-  if (node.offsetHeight > spot.h) node.classList.add('is-small');
+  node.style.maxWidth = `${Math.max(76, Math.floor(spot.w))}px`;
+  if (tight || node.offsetHeight > spot.h) figures.hidden = true;
+  if (tight || node.offsetHeight > spot.h) node.classList.add('is-small');
   const w = node.offsetWidth;
   const h = node.offsetHeight;
   const x = S.clamp(spot.x + (spot.w - w) / 2, 4, Math.max(4, el.canvas.clientWidth - w - 4));
@@ -964,7 +976,8 @@ function commitField() {
 // wherever the layout puts it. Other keys go by their place on the keyboard:
 // the arrows, and W A S D where those places type something else. C, R and U
 // go by place only on a keyboard without Latin letters, so that no key with
-// another letter on it restarts the run.
+// another letter on it restarts the run; that holds for every letter of the
+// Latin script, the ones outside a to z (ı, é, ß) included.
 const LETTERS = { w: 'fwd', s: 'rev', a: 'left', d: 'right', c: 'centre', r: 'restart', u: 'undo' };
 const KEYS = {
   ArrowUp: 'fwd', KeyW: 'fwd', ArrowDown: 'rev', KeyS: 'rev',
@@ -977,10 +990,12 @@ const KEY_NAMES = { w: 'KeyW', a: 'KeyA', s: 'KeyS', d: 'KeyD', c: 'KeyC', r: 'K
 // One name per physical key, so two keys for the same action are held apart.
 const keyId = (e) => e.code || KEY_NAMES[String(e.key).toLowerCase()] || e.key;
 
+const LATIN_LETTER = /^\p{Script=Latin}$/u;
+
 function keyAction(e, id) {
-  const letter = String(e.key).length === 1 ? e.key.toLowerCase() : '';
-  const latin = letter >= 'a' && letter <= 'z';
-  return (latin && LETTERS[letter]) || KEYS[id] || (!latin && PLACES[id]) || null;
+  const key = String(e.key);
+  const latin = LATIN_LETTER.test(key);
+  return (latin && LETTERS[key.toLowerCase()]) || KEYS[id] || (!latin && PLACES[id]) || null;
 }
 
 function centreWheel() {

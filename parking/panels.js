@@ -89,20 +89,26 @@ export function createPanels(app) {
   // only be starting to scroll the sheet, and the browser moves the thumb under
   // it at once: the value counts once the finger has gone sideways or has
   // lifted in place, and the thumb goes back if the touch turns into a scroll.
+  // Sideways means further across than up or down, which is where the browser
+  // draws the line between a drag and a scroll. A touch that leaves the thumb
+  // where it was applies nothing.
   function bindSlider(slider, apply) {
     let touch = null; // a finger down that has not yet shown what it is after
+    const settle = () => {
+      const moved = slider.value !== touch.before;
+      touch = null;
+      if (moved) apply();
+    };
     slider.addEventListener('pointerdown', (e) => {
-      touch = e.pointerType === 'touch' ? { id: e.pointerId, x: e.clientX, before: slider.value } : null;
+      touch = e.pointerType === 'touch' ? { id: e.pointerId, x: e.clientX, y: e.clientY, before: slider.value } : null;
     });
     slider.addEventListener('pointermove', (e) => {
-      if (!touch || e.pointerId !== touch.id || Math.abs(e.clientX - touch.x) <= 8) return;
-      touch = null;
-      apply();
+      if (!touch || e.pointerId !== touch.id) return;
+      const across = Math.abs(e.clientX - touch.x);
+      if (across > 8 && across > Math.abs(e.clientY - touch.y)) settle();
     });
     slider.addEventListener('pointerup', (e) => {
-      if (!touch || e.pointerId !== touch.id) return;
-      touch = null;
-      apply();
+      if (touch && e.pointerId === touch.id) settle();
     });
     slider.addEventListener('pointercancel', (e) => {
       if (!touch || e.pointerId !== touch.id) return;
@@ -140,7 +146,9 @@ export function createPanels(app) {
     el.addEventListener('wheel', () => document.activeElement === el && el.blur(), { passive: true });
     // a decimal comma, as number pads in many countries type it, is taken as the point
     el.addEventListener('beforeinput', (e) => {
-      if (e.data !== ',' || e.inputType !== 'insertText' || el.value.includes('.') || typeof document.execCommand !== 'function') return;
+      if (e.data !== ',' || e.inputType !== 'insertText' || typeof document.execCommand !== 'function') return;
+      // a point that stays in the field already does that job; one inside the selection goes with what is typed over
+      if (el.value.includes('.') && !String(window.getSelection() || '').includes('.')) return;
       e.preventDefault();
       document.execCommand('insertText', false, '.');
     });
@@ -412,11 +420,17 @@ export function createPanels(app) {
       for (let x = edge; !spot && x >= 0; x -= 0.5) spot = free(x, y) ? { x: r2(x), y: r2(y) } : free(-x, y) ? { x: r2(-x), y: r2(y) } : null;
     }
     if (!spot) {
-      // no room left on the floor: near the middle, a step on from any obstacle that sits right there
-      spot = { x: 0, y: r2(g.depth / 2) };
+      // no room left on the floor: near the middle, a step on from any obstacle that sits right there.
+      // The steps stay within the walls and off the door, so nothing is put in the way of the car at its start.
+      const xMax = r2(Math.max(0, g.width / 2 - k.w / 2));
+      const yHi = r2(Math.min(g.depth, Math.max(k.h / 2, g.depth - k.h / 2)));
+      const yLo = r2(Math.min(yHi, k.h / 2 + 0.3));
+      spot = { x: 0, y: r2(S.clamp(g.depth / 2, yLo, yHi)) };
       const taken = () => g.obstacles.some((o) => Math.abs(o.x - spot.x) < 0.05 && Math.abs(o.y - spot.y) < 0.05);
       for (let i = 0; i < S.MAX_OBSTACLES && taken(); i++) {
-        spot = { x: spot.x + 0.3 > g.width / 2 ? r2(-g.width / 2) : r2(spot.x + 0.3), y: spot.y >= 0.3 ? r2(spot.y - 0.3) : g.depth };
+        // along the row to the side wall, then the next row towards the back wall, starting at the other side
+        if (spot.x + 0.3 <= xMax + 1e-9) spot = { x: r2(spot.x + 0.3), y: spot.y };
+        else spot = { x: 0 - xMax, y: spot.y + 0.3 <= yHi + 1e-9 ? r2(spot.y + 0.3) : yLo };
       }
     }
     app.select(g.obstacles.length);
@@ -426,13 +440,15 @@ export function createPanels(app) {
   function removeObstacle(i) {
     const obstacles = app.garage.obstacles;
     if (!obstacles[i]) return;
-    // the list is built anew; removed by keyboard from within it, the focus moves to a neighbour
+    // the list is built anew; removed by keyboard from within it, the focus moves to a neighbour:
+    // from a remove button to the next one, from a row (the Delete key) to a row, never onto a remove button
     const refocus = list.contains(document.activeElement) && !app.byPointer;
+    const onRemove = refocus && document.activeElement.dataset.remove !== undefined;
     app.select(-1);
     setObstacles(obstacles.filter((_, j) => j !== i), null);
     if (refocus) {
       const left = app.garage.obstacles.length;
-      (left ? $(`obstacle-${Math.min(i, left - 1)}-remove`) : adders[0][1]).focus();
+      (left ? $(`obstacle-${Math.min(i, left - 1)}${onRemove ? '-remove' : ''}`) : adders[0][1]).focus();
     }
   }
 

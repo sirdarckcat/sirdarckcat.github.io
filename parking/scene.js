@@ -1296,7 +1296,7 @@ export function createScene(canvas, redraw) {
 
   // The roomier stretch of bare ground beside the lane, in CSS px of the
   // canvas: room for a note that must not cover the plan. Null before the
-  // first layout.
+  // first layout, and when neither side has room for the note at its smallest.
   function freeSpot() {
     if (!world || !view.w) return null;
     if (staticDirty) drawStatic();
@@ -1323,13 +1323,16 @@ export function createScene(canvas, redraw) {
       const above = { ...p, y1: Math.min(p.y1, laneEnd + 4) };
       for (const q of doorLabelOver ? [beside, above] : [p]) {
         const r = toScreen(q);
-        if (r.w >= 96 && r.h >= 26 && (!best || worth(r) > worth(best))) best = r;
+        // the note at its smallest: one line of 107 by 24 px, or two lines of 76 by 37 px
+        if (r.w >= 76 && r.h >= (r.w < 107 ? 38 : 26) && (!best || worth(r) > worth(best))) best = r;
       }
     });
     if (best) return best;
     // a door as wide as the garage leaves no ground beside the lane: use the
-    // floor along the back wall, which the car has left by then
+    // floor along the back wall, which the car has left by then. Any other
+    // garage keeps its floor, and the path driven on it, free.
     const hw = world.garage.width / 2;
+    if (world.door.x1 - world.door.x0 < world.garage.width - 2 * WALL) return null;
     const back = Y(world.garage.depth);
     return toScreen({ x0: X(-hw) + 8, x1: X(hw) - 8, y0: back + 8, y1: back + 8 + Math.min(72, world.garage.depth * view.s - 16) });
   }
