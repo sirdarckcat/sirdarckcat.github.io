@@ -21,7 +21,7 @@ export const MIN_OVERHANG = 0.1;
 export const MAX_OBSTACLES = 24;
 const CONTACT_RESET = 0.05; // metres to move before a new touch counts as a new bump
 const CRAWL = 0.05; // slowest approach speed when a travel limit is set
-const MAX_SLICE = 0.05; // longest stretch of a step checked for collision in one go
+const MAX_SLICE = 0.01; // farthest any point of the body moves between two collision checks
 
 export const DEFAULTS = {
   maxSpeed: 1.5, // m/s, manoeuvring pace
@@ -58,6 +58,7 @@ export const CAR_PRESETS = [
 
 export const GARAGE_PRESETS = [
   { id: 'double', name: 'Double garage', width: 6.0, depth: 6.0, doorWidth: 2.6, doorOffset: 0, obstacles: [] },
+  { id: 'triple', name: 'Triple garage', width: 9.0, depth: 6.0, doorWidth: 2.6, doorOffset: 0, obstacles: [] },
   { id: 'yard', name: 'Courtyard', width: 9.0, depth: 8.0, doorWidth: 3.0, doorOffset: 0, obstacles: [] },
   { id: 'side-door', name: 'Side-door garage', width: 7.5, depth: 5.5, doorWidth: 2.5, doorOffset: -2.5, obstacles: [] },
   {
@@ -78,6 +79,8 @@ export const GARAGE_PRESETS = [
 
 export const DEFAULT_CAR = CAR_PRESETS[1];
 export const DEFAULT_GARAGE = GARAGE_PRESETS[0];
+// The garage the page opens with: roomy enough for a five-point turn in the default car.
+export const START_GARAGE = GARAGE_PRESETS[1];
 
 // ---------------------------------------------------------------- helpers
 
@@ -113,12 +116,17 @@ export function angleDiff(a, b) {
 // Returns a complete, self-consistent car: every field finite and in range,
 // plus derived fields (rearOverhang, maxSteer in radians, track). Idempotent.
 export function normalizeCar(car = {}) {
+  if (!car || typeof car !== 'object') car = {};
   const L = LIMITS.car;
   const length = r4(clamp(num(car.length, DEFAULT_CAR.length), L.length[0], L.length[1]));
   const width = r4(clamp(num(car.width, DEFAULT_CAR.width), L.width[0], L.width[1]));
   const wheelbase = r4(clamp(num(car.wheelbase, 0.61 * length), L.wheelbase[0], length - 2 * MIN_OVERHANG));
   const frontOverhang = r4(
-    clamp(num(car.frontOverhang, 0.45 * (length - wheelbase)), MIN_OVERHANG, Math.max(MIN_OVERHANG, length - wheelbase - MIN_OVERHANG))
+    clamp(
+      num(car.frontOverhang, 0.45 * (length - wheelbase)),
+      MIN_OVERHANG,
+      Math.max(MIN_OVERHANG, Math.min(L.frontOverhang[1], length - wheelbase - MIN_OVERHANG))
+    )
   );
   const maxSteerDeg = r4(clamp(num(car.maxSteerDeg, DEFAULT_CAR.maxSteerDeg), L.maxSteerDeg[0], L.maxSteerDeg[1]));
   const margin = r4(clamp(num(car.margin, 0), L.margin[0], L.margin[1]));
@@ -147,7 +155,8 @@ function normalizeObstacle(o, hw, depth) {
     y: r4(clamp(num(o.y, depth / 2), 0, depth)),
     w: r4(clamp(num(o.w, 0.4), S[0], S[1])),
     h: r4(clamp(num(o.h, 0.4), S[0], S[1])),
-    rot: r4(num(o.rot, 0)),
+    // whole turns are dropped, so a huge angle cannot overflow
+    rot: r4(num(o.rot, 0) % 360) % 360,
   };
 }
 
@@ -156,11 +165,13 @@ function normalizeObstacle(o, hw, depth) {
 // centre (x, y), size w along x and h along y before rotating by rot degrees.
 // Idempotent.
 export function normalizeGarage(garage = {}) {
+  if (!garage || typeof garage !== 'object') garage = {};
   const L = LIMITS.garage;
   const width = r4(clamp(num(garage.width, DEFAULT_GARAGE.width), L.width[0], L.width[1]));
   const depth = r4(clamp(num(garage.depth, DEFAULT_GARAGE.depth), L.depth[0], L.depth[1]));
   const doorWidth = r4(clamp(num(garage.doorWidth, DEFAULT_GARAGE.doorWidth), L.doorWidth[0], width));
-  const maxOffset = Math.max(0, (width - doorWidth) / 2);
+  // rounded down to the 0.1 mm grid, so the rounded offset keeps the door in the wall
+  const maxOffset = Math.max(0, Math.floor((width - doorWidth) * 5e3 + 1e-6) / 1e4);
   const doorOffset = r4(clamp(num(garage.doorOffset, 0), -maxOffset, maxOffset));
   const list = Array.isArray(garage.obstacles) ? garage.obstacles.slice(0, MAX_OBSTACLES) : [];
   const obstacles = list.filter((o) => o && typeof o === 'object').map((o) => normalizeObstacle(o, width / 2, depth));
@@ -235,13 +246,11 @@ export function wheelAngles(steer, car) {
 export function stepPose(pose, steer, ds, wheelbase) {
   const k = Math.tan(steer) / wheelbase;
   const dth = ds * k;
-  const th = pose.th;
-  if (Math.abs(dth) < 1e-9) {
-    const mid = th + dth / 2;
-    return { x: pose.x + ds * Math.cos(mid), y: pose.y + ds * Math.sin(mid), th: th + dth };
-  }
-  const th2 = th + dth;
-  return { x: pose.x + (Math.sin(th2) - Math.sin(th)) / k, y: pose.y - (Math.cos(th2) - Math.cos(th)) / k, th: th2 };
+  // The arc as its chord: no cancellation, however small the curvature.
+  const half = dth / 2;
+  const chord = Math.abs(half) < 1e-9 ? ds : (ds * Math.sin(half)) / half;
+  const mid = pose.th + half;
+  return { x: pose.x + chord * Math.cos(mid), y: pose.y + chord * Math.sin(mid), th: pose.th + dth };
 }
 
 // n + 1 poses evenly spaced along the arc from pose to stepPose(pose, steer, ds).
@@ -302,6 +311,10 @@ export function buildWorld(garage, car) {
   return world;
 }
 
+// Where the last segment that hit a box runs through it: the middle of the
+// clipped stretch, as a share of the segment from a to b.
+let clipMid = 0;
+
 // Liang-Barsky clip of a segment against an axis-aligned box. Touching counts.
 function segHitsBox(ax, ay, bx, by, minX, minY, maxX, maxY) {
   let t0 = 0;
@@ -337,6 +350,7 @@ function segHitsBox(ax, ay, bx, by, minX, minY, maxX, maxY) {
       }
     }
   }
+  clipMid = (t0 + t1) / 2;
   return true;
 }
 
@@ -445,10 +459,10 @@ export function clearance(world, car, pose) {
     const bx = bx0 * c + by0 * s;
     const by = by0 * c - bx0 * s;
     if (segHitsBox(ax, ay, bx, by, minX, minY, maxX, maxY)) {
-      const mx = clamp((ax + bx) / 2, minX, maxX);
-      const my = clamp((ay + by) / 2, minY, maxY);
-      const q = pointSegClosest(mx, my, ax, ay, bx, by);
-      consider(0, q.x, q.y, q.x, q.y, kind);
+      // a point of the wall that is inside the body
+      const qx = ax + clipMid * (bx - ax);
+      const qy = ay + clipMid * (by - ay);
+      consider(0, qx, qy, qx, qy, kind);
       return;
     }
     for (let e = 0; e < 2; e++) {
@@ -467,6 +481,8 @@ export function clearance(world, car, pose) {
   for (const o of world.obstacles) {
     const poly = o.poly;
     for (let k = 0, j = poly.length - 2; k < poly.length; j = k, k += 2) test(poly[j], poly[j + 1], poly[k], poly[k + 1], 'obstacle');
+    // a body wholly inside an obstacle crosses none of its edges
+    if (pointInPoly(pose.x, pose.y, poly)) consider(0, 0, 0, 0, 0, 'obstacle');
   }
   if (best.kind !== null) {
     best.cx = pose.x + bcx * c - bcy * s;
@@ -540,7 +556,7 @@ export function createState(world) {
 // Returns what happened in this step.
 export function stepSim(state, world, car, input, dt) {
   const ev = { moved: false, newMove: false, bump: false, bumpSpeed: 0, success: false };
-  if (state.done || !(dt > 0)) return ev;
+  if (state.done || !(dt > 0 && dt < Infinity)) return ev;
   const maxSpeed = Math.max(0, num(input.maxSpeed, DEFAULTS.maxSpeed));
   const steerRate = input.steerRate === Infinity ? Infinity : Math.max(0, num(input.steerRate, DEFAULTS.steerRate));
   const accel = Math.max(0.01, num(input.accel, DEFAULTS.accel));
@@ -550,7 +566,7 @@ export function stepSim(state, world, car, input, dt) {
   state.steer = steerRate === Infinity ? target : approach(state.steer, target, steerRate * dt);
 
   let vt = clamp(num(input.throttle, 0), -1, 1) * maxSpeed;
-  const limited = input.limit !== undefined && input.limit !== null;
+  const limited = input.limit !== undefined && input.limit !== null && input.limit !== Infinity;
   let limit = Infinity;
   if (limited) {
     limit = Math.max(0, num(input.limit, 0));
@@ -569,10 +585,16 @@ export function stepSim(state, world, car, input, dt) {
   }
   if (ds !== 0) {
     // Check the step in slices so a long step cannot jump over something thin.
+    // On an arc the far corners travel further than the rear axle: swing is
+    // the fastest body point's travel per metre of rear axle.
     const wb = car.wheelbase;
-    const slices = Math.max(1, Math.ceil(Math.abs(ds) / MAX_SLICE));
+    const k = Math.tan(state.steer) / wb;
+    const far = Math.max(wb + car.frontOverhang, car.rearOverhang) + car.margin;
+    const swing = Math.hypot(1 + Math.abs(k) * (car.width / 2 + car.margin), k * far);
+    const slices = Math.max(1, Math.ceil((Math.abs(ds) * swing) / MAX_SLICE));
     let applied = ds;
     let hit = false;
+    let solid = false;
     let lo = 0;
     let hi = 1;
     for (let i = 1; i <= slices; i++) {
@@ -584,16 +606,17 @@ export function stepSim(state, world, car, input, dt) {
       }
     }
     if (hit) {
-      // solid is false when the only thing in the way is the lane end
-      const solid = collides(world, car, stepPose(state, state.steer, ds * hi, wb), 0, true);
       for (let i = 0; i < 12; i++) {
         const mid = (lo + hi) / 2;
         if (collides(world, car, stepPose(state, state.steer, ds * mid, wb))) hi = mid;
         else lo = mid;
       }
       applied = ds * lo;
+      // solid is false when the first thing in the way is the lane end
+      solid = collides(world, car, stepPose(state, state.steer, ds * hi, wb), 0, true);
       if (solid) {
-        if (!state.contact) {
+        // the way driven in this step counts towards leaving the last contact
+        if (!state.contact || state.sinceBump + Math.abs(applied) >= CONTACT_RESET) {
           state.bumps++;
           ev.bump = true;
           ev.bumpSpeed = Math.abs(v);
@@ -617,7 +640,7 @@ export function stepSim(state, world, car, input, dt) {
         state.moves++;
         ev.newMove = true;
       }
-      if (state.contact && !hit) {
+      if (state.contact && !solid) {
         state.sinceBump += d;
         if (state.sinceBump >= CONTACT_RESET) state.contact = false;
       }
@@ -663,7 +686,8 @@ export function autopilotInput(ap, state, opts = {}) {
   if (ap.lastDist !== null) ap.remaining -= state.dist - ap.lastDist;
   ap.lastDist = state.dist;
   if (ap.remaining <= 1e-9) {
-    if (state.v !== 0) return idle;
+    // still rolling within a nanometre of the end: stop here, do not coast on
+    if (state.v !== 0) return { ...idle, limit: 0 };
     ap.index++;
     if (ap.index >= ap.segments.length) {
       ap.done = true;
