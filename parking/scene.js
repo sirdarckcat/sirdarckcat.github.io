@@ -139,6 +139,22 @@ export function createScene(canvas, redraw) {
     return { x0: view.w - r.w, x1: view.w, y0: 0, y1: r.h };
   }
 
+  // A rectangle on the screen cut clear of the page's buttons (the corner the
+  // plan keeps for them): below them or beside them, whichever leaves more.
+  // fit() keeps the plan itself clear; the bare ground beside the lane, where
+  // the scale bar and the success note go, may still run under them.
+  function clearOfTools(r) {
+    const k = reserves[reserveIndex];
+    if (!k || !(k.w > 0 && k.h > 0)) return r;
+    const x0 = view.cw - k.w - KEEP_CLEAR;
+    const y1 = k.h + KEEP_CLEAR;
+    if (r.x >= view.cw || r.x + r.w <= x0 || r.y >= y1 || r.y + r.h <= 0) return r;
+    const below = { ...r, y: y1, h: r.y + r.h - y1 };
+    const beside = { ...r, w: x0 - r.x };
+    const area = (q) => Math.max(0, q.w) * Math.max(0, q.h);
+    return area(below) >= area(beside) ? below : beside;
+  }
+
   function fit() {
     if (!world || !view.w) return;
     const g = world.garage;
@@ -488,7 +504,7 @@ export function createScene(canvas, redraw) {
       const keep = Math.max(doorLabelOver, i === laneLabelPatch ? 22 : 0);
       if (i === 0) p.x1 -= keep;
       else p.x0 += keep;
-      return toScreen(p);
+      return clearOfTools(toScreen(p));
     });
     const room = (r) => (r.w >= bare && r.h >= 32 ? r.w * Math.min(r.h, 80) : 0);
     const i = room(rects[1]) >= room(rects[0]) ? 1 : 0;
@@ -1408,8 +1424,8 @@ export function createScene(canvas, redraw) {
     return -1;
   }
 
-  // The roomier stretch of bare ground beside the lane, in CSS px of the
-  // canvas: room for a note that must not cover the plan. Null before the
+  // The roomier stretch of bare ground beside the lane, clear of the page's
+  // buttons, in CSS px of the canvas: room for a note that must not cover the plan. Null before the
   // first layout, and when neither side has room for the note at its smallest.
   function freeSpot() {
     if (!world || !view.w) return null;
@@ -1436,7 +1452,7 @@ export function createScene(canvas, redraw) {
       else beside.x0 = Math.max(p.x0, X(world.door.x1) + doorLabelOver + 8);
       const above = { ...p, y1: Math.min(p.y1, laneEnd + 4) };
       for (const q of doorLabelOver ? [beside, above] : [p]) {
-        const r = toScreen(q);
+        const r = clearOfTools(toScreen(q));
         // the note at its smallest: one line of 107 by 24 px, or two lines of 76 by 37 px
         if (r.w >= 76 && r.h >= (r.w < 107 ? 38 : 26) && (!best || worth(r) > worth(best))) best = r;
       }

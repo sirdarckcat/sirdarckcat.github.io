@@ -458,6 +458,28 @@ test('the tone: on below TONE_DIST, steady while it lasts, ramped off, then beep
   for (const d of spacing(onsets(ctx, offAt))) near(d, fast, EPS, 'beep spacing after the tone');
 });
 
+test('the tone goes quiet by itself when the updates stop with the page still shown', async () => {
+  const { beeper, ctx } = setup();
+  const g = () => ctx.toneGain.gain;
+  drive(beeper, ctx, reading({ RCL: 0.1 }), -1, 0.5);
+  assert.equal(beeper.state.toneOn, true);
+  near(g().valueAt(ctx.currentTime + 0.03), 0.8, EPS, 'the tone sounds');
+  // frames go on arriving: the tone holds
+  for (let i = 0; i < 4; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    drive(beeper, ctx, reading({ RCL: 0.1 }), -1, 1 / 60);
+  }
+  assert.equal(beeper.state.toneOn, true, 'held while updates come');
+  // no more frames (a frame scrolled out of view), the pedal let go unseen
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(beeper.state.toneOn, false, 'the tone stopped by itself');
+  near(g().valueAt(ctx.currentTime + 0.03), 0, EPS, 'ramped off');
+  assert.ok(maxStep(g(), 0, ctx.currentTime + 0.05) <= (0.8 / 0.005) * 0.0001 + EPS, 'no click');
+  // the frames come back: the tone comes back as the sensors still call for it
+  drive(beeper, ctx, reading({ RCL: 0.1 }), -1, 0.1);
+  assert.equal(beeper.state.toneOn, true, 'on again');
+});
+
 test('the tone flickering on and off frame by frame never clicks and never drifts', () => {
   const { beeper, ctx } = setup();
   const on = reading({ FCL: 0.2 });
@@ -612,6 +634,22 @@ test('stereo: a left sensor pans left (negative), a right one right', () => {
   );
   assert.ok(ctx.toneGain.outputs.includes(ctx.master));
   near(beeper.state.pan, -0.8, EPS, 'state still says where it would be');
+});
+
+test('stereo: sensors that tie sound from between them, not from the first', () => {
+  // the whole rear bumper against a wall square behind: all four in the tone
+  const { beeper, ctx } = setup();
+  drive(beeper, ctx, reading({ RL: 0.1, RCL: 0.1, RCR: 0.1, RR: 0.1 }), -1, 0.5);
+  assert.equal(beeper.state.mode, 'tone');
+  near(beeper.state.pan, 0, 1e-9, 'centred');
+  // the left half only: from the left, between its two sensors
+  const b2 = setup();
+  drive(b2.beeper, b2.ctx, reading({ RL: 0.1, RCL: 0.105 }), -1, 0.5);
+  near(b2.beeper.state.pan, (0.8 * (SENSOR.RL.pan + SENSOR.RCL.pan)) / 2, 1e-9, 'between RL and RCL');
+  // one clearly nearer than the rest: from that one alone
+  const b3 = setup();
+  drive(b3.beeper, b3.ctx, reading({ RL: 0.05, RCL: 0.2, RCR: 0.2, RR: 0.2 }), -1, 0.5);
+  near(b3.beeper.state.pan, 0.8 * SENSOR.RL.pan, 1e-9, 'the nearest');
 });
 
 test('suspend and resume: nothing is scheduled while the page is hidden', async () => {

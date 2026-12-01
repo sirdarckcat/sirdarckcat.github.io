@@ -81,20 +81,76 @@ function segmentsOf(world) {
   return out;
 }
 
-// Brute force: the nearest of many points sampled along every segment (only
-// where it passes within range) that lies inside the cone. Returns the
-// distance and the sample spacing near it.
-function bruteSensor(segs, sp) {
+// A sensor's near field, in the car frame: straight out of its own stretch
+// of bumper (halfway to its neighbours, and out to the body's corner) up to
+// its range. face is the bumper's x; ahead, whether it faces +x.
+function nearField(car, id) {
+  const L = sensorLayout(car);
+  const s = L.find((o) => o.id === id);
+  const mates = L.filter((o) => o.group === s.group && o.id !== id);
+  const lo = Math.max(-car.width / 2, ...mates.filter((o) => o.y < s.y).map((o) => (o.y + s.y) / 2));
+  const hi = Math.min(car.width / 2, ...mates.filter((o) => o.y > s.y).map((o) => (o.y + s.y) / 2));
+  const ahead = s.group === 'front';
+  return { x0: ahead ? s.x : s.x - s.range, x1: ahead ? s.x + s.range : s.x, lo, hi, ahead, face: s.x };
+}
+
+// A world point in the car frame.
+function toCar(pose, x, y) {
+  const c = Math.cos(pose.th);
+  const n = Math.sin(pose.th);
+  const rx = x - pose.x;
+  const ry = y - pose.y;
+  return { x: rx * c + ry * n, y: ry * c - rx * n };
+}
+
+// The gap along the car's axis from the bumper to the nearest part of any of
+// the world segments inside the sensor's near field; Infinity when none is.
+// Exact: each segment is cut to the field's box by solving for where it
+// crosses each of its four sides.
+function nearGap(car, pose, id, segs) {
+  const f = nearField(car, id);
+  let best = Infinity;
+  for (const [ax, ay, bx, by] of segs) {
+    const a = toCar(pose, ax, ay);
+    const b = toCar(pose, bx, by);
+    let t0 = 0;
+    let t1 = 1;
+    let empty = false;
+    for (const [u, v, min, max] of [
+      [a.x, b.x, f.x0, f.x1],
+      [a.y, b.y, f.lo, f.hi],
+    ]) {
+      if (u === v) {
+        if (u < min || u > max) empty = true;
+        continue;
+      }
+      const ta = (min - u) / (v - u);
+      const tb = (max - u) / (v - u);
+      t0 = Math.max(t0, Math.min(ta, tb));
+      t1 = Math.min(t1, Math.max(ta, tb));
+    }
+    if (empty || t0 > t1) continue;
+    const x0 = a.x + t0 * (b.x - a.x);
+    const x1 = a.x + t1 * (b.x - a.x);
+    best = Math.min(best, Math.max(0, f.ahead ? Math.min(x0, x1) - f.face : f.face - Math.max(x0, x1)));
+  }
+  return best;
+}
+
+// Brute force: the least measure(qx, qy) over many points sampled along every
+// segment, only where it passes within radius of the point p. Returns it and
+// the sample spacing near it.
+function sampleNearest(segs, p, radius, measure) {
   let best = Infinity;
   let spacing = 0;
   for (const [ax, ay, bx, by] of segs) {
     const dx = bx - ax;
     const dy = by - ay;
-    const fx = ax - sp.x;
-    const fy = ay - sp.y;
+    const fx = ax - p.x;
+    const fy = ay - p.y;
     const a = dx * dx + dy * dy;
     const b = 2 * (fx * dx + fy * dy);
-    const c = fx * fx + fy * fy - sp.range * sp.range;
+    const c = fx * fx + fy * fy - radius * radius;
     const disc = b * b - 4 * a * c;
     if (a === 0 || disc < 0) continue;
     const t0 = Math.max(0, (-b - Math.sqrt(disc)) / (2 * a));
@@ -104,18 +160,37 @@ function bruteSensor(segs, sp) {
     const step = ((t1 - t0) * Math.sqrt(a)) / N;
     for (let i = 0; i <= N; i++) {
       const t = t0 + ((t1 - t0) * i) / N;
-      const qx = ax + t * dx;
-      const qy = ay + t * dy;
-      const d = Math.hypot(qx - sp.x, qy - sp.y);
-      if (d > sp.range) continue;
-      const off = Math.abs(S.angleDiff(Math.atan2(qy - sp.y, qx - sp.x), sp.dir));
-      if (off <= sp.half && d < best) {
-        best = d;
+      const m = measure(ax + t * dx, ay + t * dy);
+      if (m < best) {
+        best = m;
         spacing = step;
       }
     }
   }
   return { dist: best, spacing };
+}
+
+// The nearest sampled point inside the cone.
+function bruteSensor(segs, sp) {
+  return sampleNearest(segs, sp, sp.range, (qx, qy) => {
+    const d = Math.hypot(qx - sp.x, qy - sp.y);
+    if (d > sp.range) return Infinity;
+    return Math.abs(S.angleDiff(Math.atan2(qy - sp.y, qx - sp.x), sp.dir)) <= sp.half ? d : Infinity;
+  });
+}
+
+// The least sampled gap inside the near field. Along a segment the gap
+// changes no faster than the distance walked, so the spacing bounds its error.
+function bruteNear(segs, car, pose, id) {
+  const f = nearField(car, id);
+  const s = layoutById(car, id);
+  const sp = sensorWorld(car, pose, id);
+  const radius = Math.hypot(s.range, Math.max(Math.abs(f.lo - s.y), Math.abs(f.hi - s.y))) + 1e-6;
+  return sampleNearest(segs, sp, radius, (qx, qy) => {
+    const q = toCar(pose, qx, qy);
+    if (q.x < f.x0 || q.x > f.x1 || q.y < f.lo || q.y > f.hi) return Infinity;
+    return f.ahead ? q.x - f.face : f.face - q.x;
+  });
 }
 
 function randomWorld(r) {
@@ -210,19 +285,17 @@ test('sensorLayout takes a car spec as well as a normalised car', () => {
 
 // ------------------------------------------------------ hand-made scenes
 
-test('a wall straight ahead reads its distance at the centre sensors and along the cone edge at the corners', () => {
+test('a wall straight ahead reads its distance at the centre sensors, and at the corners through their near field', () => {
   const car = compact();
   const pose = { x: 0.4, y: -1, th: Math.PI / 2 }; // facing +y
   const bumper = pose.y + front(car);
-  const fl = layoutById(car, 'FL');
-  const edge = Math.abs(fl.dir) - fl.half; // the corner cone's edge nearest straight ahead
   for (const d of [0.05, 0.2, TONE_DIST, 0.5, 0.58, 0.75, 0.9, 0.999]) {
     const world = makeWorld([[-10, bumper + d, 10, bumper + d]]);
     const r = readSensors(world, car, pose);
     near(byId(r, 'FCL').dist, d, EPS, `FCL at ${d}`);
     near(byId(r, 'FCR').dist, d, EPS, `FCR at ${d}`);
-    const cornerDist = d / Math.cos(edge);
-    for (const id of ['FL', 'FR']) near(byId(r, id).dist, cornerDist <= 0.6 ? cornerDist : Infinity, EPS, `${id} at ${d}`);
+    // the cone alone would first meet the wall along its edge, further off
+    for (const id of ['FL', 'FR']) near(byId(r, id).dist, d <= 0.6 ? d : Infinity, EPS, `${id} at ${d}`);
     for (const id of ['RL', 'RCL', 'RCR', 'RR']) near(byId(r, id).dist, Infinity, 0, `${id} sees nothing ahead`);
     // the centre sensors' nearest point is straight ahead of them
     for (const id of ['FCL', 'FCR']) {
@@ -231,28 +304,27 @@ test('a wall straight ahead reads its distance at the centre sensors and along t
       near(byId(r, id).hit.y, bumper + d, EPS, `${id} hit y`);
     }
     near(r.front.dist, d, EPS, `front nearest at ${d}`);
-    assert.ok(r.front.id === 'FCL' || r.front.id === 'FCR', r.front.id);
+    assert.ok(['FL', 'FCL', 'FCR', 'FR'].includes(r.front.id), r.front.id);
     assert.deepEqual(r.rear, { dist: Infinity, id: null });
   }
   // concrete numbers for one case: the compact car's corner sensors look 40
-  // degrees out with a 25 degree half-angle, so the edge is 15 degrees off
-  const r = readSensors(makeWorld([[-10, bumper + 0.5, 10, bumper + 0.5]]), car, pose);
-  near(byId(r, 'FL').dist, 0.5176380902, 1e-9, 'FL = 0.5 / cos 15');
+  // degrees out with a 25 degree half-angle, so through the cone alone the
+  // wall is 0.5 / cos 15 away, past the range of 0.6 m for a wall 0.58 m ahead
+  near(0.58 / Math.cos(15 * DEG), 0.6004601846, 1e-9, 'hand-computed');
+  const r = readSensors(makeWorld([[-10, bumper + 0.58, 10, bumper + 0.58]]), car, pose);
+  near(byId(r, 'FL').dist, 0.58, 1e-9, 'FL reads the gap, not the cone edge');
 });
 
 test('a wall straight behind reads at the rear sensors only, up to their range', () => {
   const car = compact();
   const pose = { x: -0.3, y: 2, th: Math.PI / 2 };
   const bumper = pose.y - car.rearOverhang;
-  const rl = layoutById(car, 'RL');
-  const edge = Math.abs(S.angleDiff(rl.dir, Math.PI)) - rl.half;
-  for (const d of [0.01, 0.25, 0.4, 0.6, 1.2, 1.4999]) {
+  for (const d of [0.01, 0.25, 0.4, 0.59, 0.61, 1.2, 1.4999]) {
     const r = readSensors(makeWorld([[-10, bumper - d, 10, bumper - d, 'end']]), car, pose);
     near(byId(r, 'RCL').dist, d, EPS, `RCL at ${d}`);
     near(byId(r, 'RCR').dist, d, EPS, `RCR at ${d}`);
-    const cornerDist = d / Math.cos(edge);
-    near(byId(r, 'RL').dist, cornerDist <= 0.6 ? cornerDist : Infinity, EPS, `RL at ${d}`);
-    near(byId(r, 'RR').dist, cornerDist <= 0.6 ? cornerDist : Infinity, EPS, `RR at ${d}`);
+    near(byId(r, 'RL').dist, d <= 0.6 ? d : Infinity, EPS, `RL at ${d}`);
+    near(byId(r, 'RR').dist, d <= 0.6 ? d : Infinity, EPS, `RR at ${d}`);
     for (const id of ['FL', 'FCL', 'FCR', 'FR']) assert.equal(byId(r, id).dist, Infinity, `${id} at ${d}`);
     near(r.rear.dist, d, EPS, `rear nearest at ${d}`);
   }
@@ -283,26 +355,43 @@ test('a pillar off to one side: seen inside a corner cone, not just outside it',
     const pose = { x: 1.1, y: -0.6, th };
     for (const id of ['FL', 'FR', 'RL', 'RR']) {
       const sp = sensorWorld(car, pose, id);
-      const lo = sp.dir - sp.half;
-      const hi = sp.dir + sp.half;
+      // the cone's outer edge (away from the car) and its inner one
+      const outer = sp.dir + Math.sign(S.angleDiff(sp.dir, pose.th + (id[0] === 'F' ? 0 : Math.PI))) * sp.half;
+      const inner = 2 * sp.dir - outer;
       const label = `${id} at heading ${(th / DEG).toFixed(0)}`;
-      // wholly inside, 1-3 degrees in from either edge
-      for (const [a1, a2] of [
-        [hi - 3 * DEG, hi - 1 * DEG],
-        [lo + 1 * DEG, lo + 3 * DEG],
-      ]) {
-        const r = readSensors(makeWorld([], [wedgeQuad(sp, a1, a2, 0.4, 0.55)]), car, pose);
+      // wholly inside, 1-3 degrees in from the outer edge, out of the near field
+      {
+        const [a1, a2] = outer > sp.dir ? [outer - 3 * DEG, outer - 1 * DEG] : [outer + 1 * DEG, outer + 3 * DEG];
+        const world = makeWorld([], [wedgeQuad(sp, a1, a2, 0.4, 0.55)]);
+        assert.equal(nearGap(car, pose, id, segmentsOf(world)), Infinity, `${label} the case is out of the near field`);
+        const r = readSensors(world, car, pose);
         near(byId(r, id).dist, 0.4 * Math.cos((a2 - a1) / 2), 1e-9, `${label} inside`);
         const hit = byId(r, id).hit;
         near(Math.hypot(hit.x - sp.x, hit.y - sp.y), byId(r, id).dist, 1e-9, `${label} hit distance`);
       }
-      // wholly outside, half a degree beyond either edge: unseen
-      for (const [a1, a2] of [
-        [hi + 0.5 * DEG, hi + 6 * DEG],
-        [lo - 6 * DEG, lo - 0.5 * DEG],
-      ]) {
+      // wholly inside, 1-3 degrees in from the inner edge: the cone sees it,
+      // unless the near field, straight ahead of the bumper, has it nearer
+      {
+        const [a1, a2] = inner > sp.dir ? [inner - 3 * DEG, inner - 1 * DEG] : [inner + 1 * DEG, inner + 3 * DEG];
+        const world = makeWorld([], [wedgeQuad(sp, a1, a2, 0.4, 0.55)]);
+        const gap = nearGap(car, pose, id, segmentsOf(world));
+        assert.ok(gap < 0.4, `${label} the case reaches into the near field (${gap})`);
+        near(byId(readSensors(world, car, pose), id).dist, Math.min(gap, 0.4 * Math.cos((a2 - a1) / 2)), 1e-9, `${label} inside, inner edge`);
+      }
+      // wholly outside, half a degree beyond the outer edge: unseen
+      {
+        const [a1, a2] = outer > sp.dir ? [outer + 0.5 * DEG, outer + 6 * DEG] : [outer - 6 * DEG, outer - 0.5 * DEG];
         const r = readSensors(makeWorld([], [wedgeQuad(sp, a1, a2, 0.3, 0.5)]), car, pose);
         assert.equal(byId(r, id).dist, Infinity, `${label} outside`);
+      }
+      // half a degree beyond the inner edge, the cone misses it; it is in
+      // front of the bumper, though, and the near field has it
+      {
+        const [a1, a2] = inner > sp.dir ? [inner + 0.5 * DEG, inner + 6 * DEG] : [inner - 6 * DEG, inner - 0.5 * DEG];
+        const world = makeWorld([], [wedgeQuad(sp, a1, a2, 0.3, 0.5)]);
+        const gap = nearGap(car, pose, id, segmentsOf(world));
+        assert.ok(gap < 0.3, `${label} the case is in the near field (${gap})`);
+        near(byId(readSensors(world, car, pose), id).dist, gap, 1e-9, `${label} beyond the inner edge`);
       }
       // inside the cone but beyond the range
       const r = readSensors(makeWorld([], [wedgeQuad(sp, sp.dir - 5 * DEG, sp.dir + 5 * DEG, 0.61, 0.8)]), car, pose);
@@ -353,7 +442,6 @@ test('the lane end while reversing from the start pose of the opening garage', (
   const start = world.start;
   const endY = -world.laneLen;
   const rl = layoutById(car, 'RL');
-  const edge = Math.abs(S.angleDiff(rl.dir, Math.PI)) - rl.half;
   // At the start the lane end is LANE_TAIL behind the bumper, at the very
   // edge of the rear centre sensors' range; the kerbs are just out of reach
   // of the corner sensors (hand-computed: (1.3 - 0.42 * 1.79) / sin 65 > 0.6).
@@ -377,10 +465,10 @@ test('the lane end while reversing from the start pose of the opening garage', (
       near(byId(r, id).dist, gap, 1e-9, `${id} after ${s} m`);
       near(byId(r, id).hit.y, endY, 1e-9, `${id} sees the end line`);
     }
-    const corner = gap / Math.cos(edge);
-    for (const id of ['RL', 'RR']) near(byId(r, id).dist, corner <= 0.6 ? corner : Infinity, 1e-9, `${id} after ${s} m`);
+    // the corners, through their near field, once the end is within their range
+    for (const id of ['RL', 'RR']) near(byId(r, id).dist, gap <= 0.6 + 1e-9 ? gap : Infinity, 1e-9, `${id} after ${s} m`);
     near(r.rear.dist, gap, 1e-9, `rear nearest after ${s} m`);
-    assert.ok(r.rear.id === 'RCL' || r.rear.id === 'RCR', r.rear.id);
+    assert.ok(['RL', 'RCL', 'RCR', 'RR'].includes(r.rear.id), r.rear.id);
     assert.ok(r.rear.dist < prev, 'falls as the car reverses');
     prev = r.rear.dist;
     assert.deepEqual(r.front, { dist: Infinity, id: null }, `nothing ahead after ${s} m`);
@@ -412,41 +500,44 @@ test('a car at a 37 degree heading: a rotated obstacle face-on, and a level wall
   const u = unit(th);
   const xf = front(car);
   const nose = { x: pose.x + xf * u.x, y: pose.y + xf * u.y };
-  const fl = layoutById(car, 'FL');
-  const edge = Math.abs(fl.dir) - fl.half;
-  // a long block across the car's path, its face square to the heading, 0.45 m ahead
+  // a long block across the car's path, its face square to the heading, 0.45 m
+  // ahead: the centre sensors see it straight ahead, the corners in their near field
   {
     const d = 0.45;
     const block = { kind: 'box', x: nose.x + (d + 0.15) * u.x, y: nose.y + (d + 0.15) * u.y, w: 3, h: 0.3, rot: 37 + 90 };
     const r = readSensors(makeWorld([], [block]), car, pose);
-    near(byId(r, 'FCL').dist, d, 1e-9, 'FCL');
-    near(byId(r, 'FCR').dist, d, 1e-9, 'FCR');
-    near(byId(r, 'FL').dist, d / Math.cos(edge), 1e-9, 'FL');
-    near(byId(r, 'FR').dist, d / Math.cos(edge), 1e-9, 'FR');
+    for (const id of ['FL', 'FCL', 'FCR', 'FR']) near(byId(r, id).dist, d, 1e-9, id);
     for (const id of ['RL', 'RCL', 'RCR', 'RR']) assert.equal(byId(r, id).dist, Infinity, id);
   }
   // A level wall (world y = c) ahead and to the left. Square to it is 90
   // degrees; FCL looks 37 +- 32 degrees, so it first sees the wall along its
   // 69 degree edge. FL looks 37 + 15..65 = 52..102 degrees: square on. FR
-  // looks -28..22 degrees: along its 22 degree edge.
+  // looks -28..22 degrees: along its 22 degree edge. Seen at a slant from
+  // the bumper, the wall is further off along the car's axis than through
+  // the cones, so here the near fields do not decide.
   {
     const fcl = sensorWorld(car, pose, 'FCL');
     const flw = sensorWorld(car, pose, 'FL');
     const frw = sensorWorld(car, pose, 'FR');
     const fcr = sensorWorld(car, pose, 'FCR');
-    const c = fcl.y + 0.5;
-    const r = readSensors(makeWorld([[-20, c, 20, c]]), car, pose);
-    near(byId(r, 'FCL').dist, 0.5 / Math.sin(69 * DEG), 1e-9, 'FCL along its 69 degree edge');
-    near(0.5 / Math.sin(69 * DEG), 0.5355725, 1e-6, 'hand-computed');
+    const c = fcl.y + 0.7;
+    const world = makeWorld([[-20, c, 20, c]]);
+    const segs = segmentsOf(world);
+    const r = readSensors(world, car, pose);
+    const fclWant = 0.7 / Math.sin(69 * DEG);
+    near(fclWant, 0.7498015, 1e-6, 'hand-computed');
+    assert.ok(nearGap(car, pose, 'FCL', segs) > fclWant, 'the cone sees FCL nearer than its near field');
+    near(byId(r, 'FCL').dist, fclWant, 1e-9, 'FCL along its 69 degree edge');
     const fclHit = byId(r, 'FCL').hit;
     near(S.angleDiff(Math.atan2(fclHit.y - fcl.y, fclHit.x - fcl.x), 69 * DEG), 0, 1e-9, 'FCL hit on the edge');
     const fcrWant = (c - fcr.y) / Math.sin(69 * DEG);
-    near(byId(r, 'FCR').dist, fcrWant <= 1 ? fcrWant : Infinity, 1e-9, 'FCR');
+    near(byId(r, 'FCR').dist, Math.min(fcrWant <= 1 ? fcrWant : Infinity, nearGap(car, pose, 'FCR', segs)), 1e-9, 'FCR');
     const flWant = c - flw.y;
-    near(byId(r, 'FL').dist, flWant <= 0.6 ? flWant : Infinity, 1e-9, 'FL square on');
     assert.ok(flWant < 0.6, 'the case is in range');
+    assert.ok(nearGap(car, pose, 'FL', segs) > flWant, 'the cone sees FL nearer than its near field');
+    near(byId(r, 'FL').dist, flWant, 1e-9, 'FL square on');
     const frWant = (c - frw.y) / Math.sin(22 * DEG);
-    near(byId(r, 'FR').dist, frWant <= 0.6 ? frWant : Infinity, 1e-9, 'FR');
+    near(byId(r, 'FR').dist, Math.min(frWant <= 0.6 ? frWant : Infinity, nearGap(car, pose, 'FR', segs)), 1e-9, 'FR');
   }
 });
 
@@ -474,9 +565,7 @@ test('a body touching a wall reads 0; a hair away reads the gap', () => {
     }
     const gap = 0.002;
     const r = readSensors(wallAt(gap), car, pose);
-    near(byId(r, 'FCL').dist, gap, 1e-12, 'FCL a hair away');
-    const fl = layoutById(car, 'FL');
-    near(byId(r, 'FL').dist, gap / Math.cos(Math.abs(fl.dir) - fl.half), 1e-12, 'FL a hair away');
+    for (const id of ['FL', 'FCL', 'FCR', 'FR']) near(byId(r, id).dist, gap, 1e-12, `${id} a hair away`);
   }
   // an obstacle dropped onto the bumper, or right over a sensor
   const pose = { x: 0, y: 0, th: 0 };
@@ -512,9 +601,51 @@ test('every kind of surface counts: garage wall, lane kerb, lane end and obstacl
   near(r.front.dist, 0.4, 1e-12, 'parked car');
 });
 
+test('a thin post anywhere across the car\'s path is heard all the way to the bumper', () => {
+  // The cones alone leave wedges unwatched at the bumper face: on the centre
+  // line, and between a centre and a corner sensor. A post 10 cm across in
+  // one of them would fall silent in the last 30-40 cm.
+  for (const preset of CAR_PRESETS) {
+    const car = S.normalizeCar(preset);
+    const pose = { x: 0, y: 0, th: 0 }; // car frame = world frame
+    for (const end of ['front', 'rear']) {
+      const face = end === 'front' ? front(car) : -car.rearOverhang;
+      const out = end === 'front' ? 1 : -1;
+      for (let k = 0; k <= 40; k++) {
+        const across = (k / 40 - 0.5) * (car.width - 0.1); // the post's centre, across the car
+        for (const gap of [0.59, 0.45, 0.31, 0.29, 0.2, 0.1, 0.02]) {
+          const post = { kind: 'pillar', x: face + out * (gap + 0.05), y: across, w: 0.1, h: 0.1, rot: 0 };
+          const r = readSensors(makeWorld([], [post]), car, pose);
+          const label = `${preset.id} ${end} post ${across.toFixed(2)} m across, ${gap} m off`;
+          near(r[end].dist, gap, 1e-9, label);
+          if (gap <= TONE_DIST) assert.equal(beepPattern(r[end].dist, byId(r, r[end].id).range).mode, 'tone', label);
+        }
+      }
+    }
+  }
+  // reversing straight onto a bollard in the middle of the lane: the reading
+  // falls all the way, and the tone comes before the bumper meets it
+  const car = compact();
+  const world = S.buildWorld({ ...S.START_GARAGE, obstacles: [] }, car);
+  const bumper = world.start.y - car.rearOverhang;
+  world.obstacles.push({ kind: 'pillar', x: 0, y: bumper - 1.0, w: 0.1, h: 0.1, rot: 0, poly: S.obstaclePoly({ x: 0, y: bumper - 1.0, w: 0.1, h: 0.1, rot: 0 }) });
+  const state = S.createState(world);
+  let last = Infinity;
+  let toneBeforeContact = false;
+  for (let i = 0; i < 600 && !S.collides(world, car, state); i++) {
+    const r = readSensors(world, car, state);
+    assert.ok(r.rear.dist <= last + 1e-9, `the rear reading rose from ${last} to ${r.rear.dist}`);
+    last = r.rear.dist;
+    if (r.rear.dist > 0 && r.rear.dist <= TONE_DIST) toneBeforeContact = true;
+    S.stepSim(state, world, car, { throttle: -0.3, steer: 0 }, 1 / 120);
+  }
+  assert.ok(last < 0.02, `the bollard read ${last} m off when the car stopped`);
+  assert.ok(toneBeforeContact, 'no tone before the bumper met the bollard');
+});
+
 // ------------------------------------------------------ properties
 
-test('readSensors matches a brute-force sampling of every cone', () => {
+test('readSensors matches a brute-force sampling of every cone and near field', () => {
   const r = mulberry32(17);
   let checked = 0;
   let seen = 0;
@@ -532,17 +663,25 @@ test('readSensors matches a brute-force sampling of every cone', () => {
     const segs = segmentsOf(world);
     for (const s of reading.sensors) {
       const sp = sensorWorld(car, pose, s.id);
-      const brute = bruteSensor(segs, sp);
+      const cone = bruteSensor(segs, sp);
+      const field = bruteNear(segs, car, pose, s.id);
+      const brute = field.dist < cone.dist ? field : cone;
       const label = `case ${n} ${s.id}`;
-      // never misses: nothing sampled inside the cone is nearer than the reading
+      // never misses: nothing sampled inside the cone or the near field is nearer than the reading
       assert.ok(s.dist <= brute.dist + 1e-9, `${label}: read ${s.dist}, sampled ${brute.dist}`);
       if (brute.dist < Infinity) assert.ok(s.dist >= brute.dist - brute.spacing - 1e-9, `${label}: read ${s.dist} below sampled ${brute.dist}`);
       if (s.dist < Infinity) {
-        // never reports what is outside the cone or the range, and the hit is on a surface
-        const off = Math.abs(S.angleDiff(Math.atan2(s.hit.y - sp.y, s.hit.x - sp.x), sp.dir));
-        assert.ok(off <= sp.half + 1e-9, `${label}: hit ${off / DEG} degrees off the axis`);
+        // never reports what is outside the cone, the near field or the range,
+        // and the hit is on a surface: in the cone at the distance read, or in
+        // the near field at the gap read
         assert.ok(s.dist <= sp.range, `${label}: beyond range`);
-        near(Math.hypot(s.hit.x - sp.x, s.hit.y - sp.y), s.dist, 1e-9, `${label}: hit distance`);
+        const off = Math.abs(S.angleDiff(Math.atan2(s.hit.y - sp.y, s.hit.x - sp.x), sp.dir));
+        const inCone = off <= sp.half + 1e-9 && Math.abs(Math.hypot(s.hit.x - sp.x, s.hit.y - sp.y) - s.dist) <= 1e-9;
+        const f = nearField(car, s.id);
+        const q = toCar(pose, s.hit.x, s.hit.y);
+        const inField =
+          q.x >= f.x0 - 1e-9 && q.x <= f.x1 + 1e-9 && q.y >= f.lo - 1e-9 && q.y <= f.hi + 1e-9 && Math.abs((f.ahead ? q.x - f.face : f.face - q.x) - s.dist) <= 1e-9;
+        assert.ok(inCone || inField, `${label}: hit ${off / DEG} degrees off the axis, at ${JSON.stringify(q)}, for a reading of ${s.dist}`);
         const onSurface = Math.min(...segs.map(([ax, ay, bx, by]) => pointSegDist(s.hit.x, s.hit.y, ax, ay, bx, by)));
         assert.ok(onSurface < 1e-9, `${label}: hit ${onSurface} off every surface`);
         seen++;

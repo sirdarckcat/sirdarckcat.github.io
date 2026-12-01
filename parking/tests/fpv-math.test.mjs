@@ -404,6 +404,14 @@ test('overlayLayout: usual views keep the map and room for the full note', () =>
     assert.ok(L.free && L.free.w >= 170 && L.free.h >= 70, `${w}x${h}: room for the full note ${JSON.stringify(L.free)}`);
     assert.ok(L.rear.w >= 76 && L.rear.w <= 460, `${w}x${h}: rear-view mirror size`);
   }
+  // the views the page leaves the scene on phones (390 x 844, 360 x 640,
+  // 844 x 390 and 667 x 375), with the corner its buttons take there: the
+  // map keeps its least size rather than going first
+  for (const [w, h, rw, rh] of [[356, 416, 56, 104], [326, 264, 136, 48], [350, 320, 56, 104], [261, 305, 56, 104]]) {
+    const L = F.overlayLayout(w, h, { reserve: { w: rw, h: rh } });
+    assert.ok(L.map && L.map.w >= 72, `${w}x${h}: map ${JSON.stringify(L.map)}`);
+    assert.ok(L.rear && L.left && L.right && L.pdc && L.free, `${w}x${h}: the rest`);
+  }
   // a small view sheds the map before the mirrors shrink to their least
   const tiny = F.overlayLayout(240, 160, { reserve: { w: 160, h: 56 } });
   assert.equal(tiny.map, null);

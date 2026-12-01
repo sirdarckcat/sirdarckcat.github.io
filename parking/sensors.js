@@ -1,6 +1,7 @@
 // Parking sensors: four in each bumper. Each looks out of the bumper through a
-// cone and reports how far away the nearest surface inside that cone is:
-// garage walls, lane kerbs, the lane end and the edges of obstacles.
+// cone, and straight out of its own stretch of bumper, and reports how far
+// away the nearest surface there is: garage walls, lane kerbs, the lane end
+// and the edges of obstacles.
 // Pure functions, no DOM. Units: metres, radians, seconds.
 //
 // Sensor positions and aims are in the car frame (origin at the rear-axle
@@ -126,8 +127,12 @@ let segBuf = new Float64Array(4 * 128);
 // its cone and within its range; Infinity when there is none. The cone is
 // clipped exactly (segment against the wedge, then the closest point of what
 // is left), so a surface anywhere inside it is found and nothing outside it is
-// reported. A surface touching or crossing the sensor's stretch of bumper (the
-// bumper from halfway to its neighbours out to the body's corner: TOUCH in
+// reported. The sensor also sees its near field, straight out of its own
+// stretch of bumper (the bumper from halfway to its neighbours out to the
+// body's corner) up to its range: a surface there reads its gap to the bumper
+// along the car's axis, if that is nearer. Together the eight stretches cover
+// the whole bumper, so whatever lies in the car's path is heard until it
+// touches. A surface touching or crossing that stretch of bumper (TOUCH in
 // front of it, BURIED behind it) reads 0, even where it lies outside the cone.
 // Returns { sensors: [{ id, group, dist, hit, range, pan }], front, rear }:
 // sensors in the order of the layout; hit is the nearest point seen, in world
@@ -202,10 +207,16 @@ export function readSensors(world, car, pose, layout = sensorLayout(car)) {
     const e1y = Math.sin(a1);
     const e2x = Math.cos(a2);
     const e2y = Math.sin(a2);
-    // Bounding box of the cone's sector and the stretch of bumper: anything
-    // wholly outside it cannot be seen.
-    let minX = Math.min(bx0, sx + range * e1x, sx + range * e2x);
-    let maxX = Math.max(bx1, sx + range * e1x, sx + range * e2x);
+    // The near field: straight out of the sensor's own stretch of bumper, up
+    // to its range. The cones leave wedges uncovered at the bumper face (on
+    // the centre line, and between a centre and a corner sensor), and a thin
+    // post in one would fall silent just before the bumper met it.
+    const cx0 = ahead ? sx : sx - range;
+    const cx1 = ahead ? sx + range : sx;
+    // Bounding box of the cone's sector, the near field and the stretch of
+    // bumper: anything wholly outside it cannot be seen.
+    let minX = Math.min(bx0, cx0, sx + range * e1x, sx + range * e2x);
+    let maxX = Math.max(bx1, cx1, sx + range * e1x, sx + range * e2x);
     let minY = Math.min(lo, sy + range * e1y, sy + range * e2y);
     let maxY = Math.max(hi, sy + range * e1y, sy + range * e2y);
     if (within(0, a1, a2 - a1)) maxX = Math.max(maxX, sx + range);
@@ -236,6 +247,22 @@ export function readSensors(world, car, pose, layout = sensorLayout(car)) {
         hx = ax + t * dx;
         hy = ay + t * dy;
         break;
+      }
+
+      if (clipBox(ax, ay, dx, dy, cx0, lo, cx1, hi)) {
+        // In the near field the gap is the one along the bumper's axis, as a
+        // flat wall square ahead reads. The hit is the end nearest the
+        // bumper; on a surface square to the axis, the point nearest the sensor.
+        const x0 = ax + clipT0 * dx;
+        const x1 = ax + clipT1 * dx;
+        const g = ahead ? Math.min(x0, x1) - sx : sx - Math.max(x0, x1);
+        if (g < best) {
+          let t = ahead === x0 <= x1 ? clipT0 : clipT1;
+          if (Math.abs(x1 - x0) < 1e-9) t = foot < clipT0 ? clipT0 : foot > clipT1 ? clipT1 : foot;
+          best = Math.max(0, g);
+          hx = ax + t * dx;
+          hy = ay + t * dy;
+        }
       }
 
       // Keep the part of the segment inside the wedge: left of the edge at

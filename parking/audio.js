@@ -25,6 +25,11 @@ const TONE_LEVEL = 0.8; // a steady tone sounds louder than beeps at the same le
 const PAN_SCALE = 0.8; // never quite in one ear
 const MASTER = 0.35; // master gain at full volume; it follows volume squared, closer to how loudness is heard
 const SMOOTH = 0.015; // s, time constant of master gain and pan changes
+// The tone holds until an update says otherwise. Should the updates stop with
+// the page still shown (a page embedded in another gets no animation frames
+// while scrolled out of view or hidden), it goes quiet after this long by
+// itself, as the beeps, scheduled only a little ahead, do.
+const TONE_WATCHDOG = 250; // ms
 
 // Range and stereo place of each sensor, for readings that do not carry them.
 const KNOWN = Object.fromEntries(sensorLayout({}).map((s) => [s.id, s]));
@@ -53,12 +58,17 @@ function quietly(p) {
 // interval; the nearest of equals). With every sensor's pattern scaled to its
 // own range, the nearest is not always the most urgent: a corner sensor at
 // the end of its short range beeps slowly while a centre one may already beep
-// fast.
+// fast. Sensors that call for the same pattern at the same distance (the
+// whole bumper against a wall square behind) sound from the middle of them,
+// not from whichever comes first.
+const TIE_DIST = 0.01; // m
 function pickSensor(reading, group) {
   let best = null;
+  const seen = [];
   const consider = (id, dist, range, pan) => {
     const p = beepPattern(dist, range);
     if (p.mode === 'off') return;
+    seen.push({ dist, pan, interval: p.interval });
     if (!best || p.interval < best.pattern.interval || (p.interval === best.pattern.interval && dist < best.dist)) {
       best = { id, dist, pan, pattern: p };
     }
@@ -75,6 +85,10 @@ function pickSensor(reading, group) {
     const near = reading[group];
     const known = fallback(near.id);
     consider(near.id, near.dist, known.range, known.pan);
+  }
+  if (best) {
+    const ties = seen.filter((s) => s.interval === best.pattern.interval && s.dist - best.dist <= TIE_DIST);
+    best.pan = ties.reduce((sum, s) => sum + (Number(s.pan) || 0), 0) / ties.length;
   }
   return best;
 }
@@ -113,6 +127,7 @@ export function createBeeper({ AudioContextClass } = {}) {
   let toneBefore = 0; // and where it starts
   let toneRampStart = 0;
   let toneRampEnd = 0;
+  let watchdog = 0;
 
   const masterLevel = () => (enabled ? MASTER * volume * volume : 0);
   const live = () => !!ctx && !hidden && (ctx.state === 'running' || ctx.state === undefined);
@@ -322,6 +337,8 @@ export function createBeeper({ AudioContextClass } = {}) {
           toneTo(TONE_LEVEL, t);
           toneOn = true;
         }
+        clearTimeout(watchdog);
+        watchdog = setTimeout(() => attempt(() => ctx && toneDown(ctx.currentTime)), TONE_WATCHDOG);
         return;
       }
       if (toneOn) {

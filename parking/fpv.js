@@ -764,7 +764,10 @@ export function createFpv(container, { forceWebGL1 = false } = {}) {
       gl.enable(gl.STENCIL_TEST);
       gl.stencilFunc(gl.EQUAL, 1, 0xff);
       gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
-      gl.disable(gl.DEPTH_TEST);
+      // only where something nearer than the guide was drawn over it, the
+      // car: a guide nothing covers keeps its own colour (as in the mirrors)
+      gl.depthFunc(gl.GREATER);
+      gl.depthMask(false);
       gl.enable(gl.BLEND);
       // lighter, so a blue line still shows on a blue hood; faint near the
       // eye, where the line starts under the dashboard
@@ -776,7 +779,8 @@ export function createFpv(container, { forceWebGL1 = false } = {}) {
       gl.uniform1f(P.uAlpha, 1);
       gl.uniform2f(P.uFade, -2, -1);
       gl.disable(gl.BLEND);
-      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthMask(true);
       gl.disable(gl.STENCIL_TEST);
     }
     gl.frontFace(gl.CCW);
@@ -1173,6 +1177,10 @@ export function createFpv(container, { forceWebGL1 = false } = {}) {
       c.height = Math.max(1, Math.round(h * dpr));
     }
     layout();
+    // Setting a canvas's size clears it. Draw again at once, before the
+    // browser paints: a frame later it would show the cleared (black) canvas,
+    // every frame while a window's edge is dragged.
+    update();
     kick();
   }
 
@@ -1180,7 +1188,13 @@ export function createFpv(container, { forceWebGL1 = false } = {}) {
     rects = F.overlayLayout(view.w, view.h, { map: opts.map, mirrors: opts.mirrors, reserve: opts.reserve });
   }
 
-  const measure = () => resize(container.clientWidth, container.clientHeight);
+  // rounded the same way as the observer's sizes: clientWidth rounds to the
+  // nearest pixel, and a view a fraction of a pixel wide would be sized twice
+  // in turn, once by each
+  const measure = () => {
+    const r = container.getBoundingClientRect();
+    resize(r.width, r.height);
+  };
   if (typeof ResizeObserver === 'function') {
     new ResizeObserver((entries) => {
       const r = entries[entries.length - 1].contentRect;

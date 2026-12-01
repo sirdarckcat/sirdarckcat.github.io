@@ -308,8 +308,9 @@ function place(w, h, R, k, withMap, withMirrors) {
   out.pdc = box((w - pw) / 2, h - EDGE - Math.round(ph), pw, ph);
 
   if (withMap) {
-    const mw = Math.min(0.2 * u, 0.3 * h, 184) * k;
-    if (mw < MAP_MIN) return null;
+    // never below MAP_MIN, which a phone's view would cut it to before
+    // anything else had shrunk: whether it fits is up to the checks below
+    const mw = Math.max(MAP_MIN, Math.min(0.2 * u, 0.3 * h, 184) * k);
     out.map = box(EDGE, EDGE, mw, mw / MAP_ASPECT);
   }
 

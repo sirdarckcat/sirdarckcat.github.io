@@ -866,6 +866,17 @@ await check('letter keys go by the letter on the key, on any keyboard layout', a
   await page.waitForTimeout(400);
   await layoutKey(page, 'keyup', 'ц', 'KeyW');
   assert((await waitStopped(page)).dist > 0.05, 'the key in the place of W did not drive on a keyboard without Latin letters');
+  // AZERTY: the key in the place of A types Q, and steers left like A (Q's
+  // glance gives way to W A S D by place); the comma in the place of M is no M
+  const sound = await page.evaluate(() => window.__parking.opts.sound);
+  const free = await layoutKey(page, 'keydown', ',', 'KeyM');
+  await layoutKey(page, 'keyup', ',', 'KeyM');
+  assert(free && (await page.evaluate(() => window.__parking.opts.sound)) === sound, 'the comma in the place of M toggled the sound');
+  await layoutKey(page, 'keydown', 'q', 'KeyA');
+  await page.waitForTimeout(500);
+  const q = await state(page);
+  await layoutKey(page, 'keyup', 'q', 'KeyA');
+  assert(q.steer > 5 * S.DEG, `the key that types Q in the place of A did not steer left (${(q.steer / S.DEG).toFixed(1)} degrees)`);
 });
 
 await check('a key with a Latin letter outside a to z counts as a letter key too', async () => {
@@ -1450,6 +1461,7 @@ const viewState = (p) =>
     fpvShown: !document.getElementById('fpv').hidden,
     planShown: !document.getElementById('view').hidden,
     pressed: document.getElementById('btn-view').getAttribute('aria-pressed'),
+    name: document.getElementById('btn-view').getAttribute('aria-label'),
     label: document.getElementById('btn-view-label').textContent,
     title: document.getElementById('btn-view').title,
   }));
@@ -1503,11 +1515,11 @@ const pg = fp.page;
 await check('the view button and V switch between the plan and the driver’s view', async () => {
   await fresh(pg);
   const a = await viewState(pg);
-  assert(a.view === 'plan' && !a.active && !a.fpvShown && a.planShown && a.pressed === 'false' && a.label === 'Driver' && /Driver’s view \(V\)/.test(a.title), 'at the start: ' + JSON.stringify(a));
+  assert(a.view === 'plan' && !a.active && !a.fpvShown && a.planShown && a.pressed === null && a.name === 'Driver’s view' && a.label === 'Driver' && /Driver’s view \(V\)/.test(a.title), 'at the start: ' + JSON.stringify(a));
   await pg.locator('#btn-view').click();
   await pg.waitForTimeout(250);
   const b = await viewState(pg);
-  assert(b.view === 'driver' && b.active && b.fpvShown && !b.planShown && b.pressed === 'true' && b.label === 'Plan' && /Plan view \(V\)/.test(b.title), 'after the button: ' + JSON.stringify(b));
+  assert(b.view === 'driver' && b.active && b.fpvShown && !b.planShown && b.pressed === null && b.name === 'Plan view' && b.label === 'Plan' && /Plan view \(V\)/.test(b.title), 'after the button: ' + JSON.stringify(b));
   assert((await activeId(pg)) !== 'btn-view', 'the button kept the keyboard after a click');
   // the keys still drive with the driver's view on screen
   await hold(pg, 'ArrowUp', 400);
@@ -1515,7 +1527,7 @@ await check('the view button and V switch between the plan and the driver’s vi
   await pg.keyboard.press('v');
   await pg.waitForTimeout(200);
   const c = await viewState(pg);
-  assert(c.view === 'plan' && !c.active && c.planShown && !c.fpvShown && c.pressed === 'false', 'V did not bring the plan back: ' + JSON.stringify(c));
+  assert(c.view === 'plan' && !c.active && c.planShown && !c.fpvShown && c.name === 'Driver’s view', 'V did not bring the plan back: ' + JSON.stringify(c));
   await pg.keyboard.press('v');
   await pg.waitForTimeout(200);
   assert((await viewState(pg)).view === 'driver', 'V did not show the driver’s view');
@@ -1799,7 +1811,7 @@ await check('without WebGL the plan stays, and the view button and V say and do 
     await p.keyboard.press('v');
     await p.waitForTimeout(200);
     const v = await viewState(p);
-    assert(v.view === 'plan' && v.planShown && !v.fpvShown && v.pressed === 'false', 'the view changed: ' + JSON.stringify(v));
+    assert(v.view === 'plan' && v.planShown && !v.fpvShown && v.name === 'Driver’s view', 'the view changed: ' + JSON.stringify(v));
     await hold(p, 'ArrowDown', 500);
     await waitStopped(p);
     const s = await p.evaluate(() => ({ dist: window.__parking.state.dist, rear: window.__parking.sensors.rear.dist, audio: window.__parking.audio }));

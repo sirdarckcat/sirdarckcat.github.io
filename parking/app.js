@@ -416,7 +416,10 @@ function applyView() {
     stampAt = '';
   }
   const driver = view === 'driver';
-  el.view.setAttribute('aria-pressed', String(driver));
+  // named for where it goes, as its text says, so that the name holds the
+  // words on it ("Plan", "Driver") for speech input; no pressed state, which
+  // would contradict a text that changes
+  el.view.setAttribute('aria-label', driver ? 'Plan view' : 'Driver’s view');
   el.viewLabel.textContent = driver ? 'Plan' : 'Driver';
   el.viewSeat.toggleAttribute('hidden', driver);
   el.viewPlan.toggleAttribute('hidden', !driver);
@@ -1163,6 +1166,18 @@ window.addEventListener(
   },
   true
 );
+// A touch lets a page start sound only as the finger lifts, not as it lands,
+// so unlock there as well: otherwise a first touch that holds a pedal would
+// leave the sound locked until a later press.
+for (const type of ['pointerup', 'touchend']) {
+  window.addEventListener(
+    type,
+    () => {
+      if (opts.sound) beeper.unlock();
+    },
+    true
+  );
+}
 
 // After a click or tap on a control, give the keyboard back to driving.
 function handBack(node) {
@@ -1184,7 +1199,12 @@ function commitField() {
 // go by place only on a keyboard without Latin letters, so that no key with
 // another letter on it restarts the run; that holds for every letter of the
 // Latin script, the ones outside a to z (ı, é, ß) included. V, M, Q and E
-// (the view, the sound, a glance left or right) go the same way.
+// (the view, the sound, a glance left or right) go the same way. By place
+// means a key that types a letter of another script (or a vowel sign, as
+// Thai and Hindi keys do): a punctuation key in one of those places on a
+// Latin layout (AZERTY has a comma where QWERTY has M) does nothing. A glance
+// gives way to W A S D by place, so that AZERTY's Q (in the place of A) and
+// Dvorak's E (in the place of D) still steer.
 const LETTERS = { w: 'fwd', s: 'rev', a: 'left', d: 'right', c: 'centre', r: 'restart', u: 'undo', v: 'view', m: 'sound', q: 'glanceLeft', e: 'glanceRight' };
 const KEYS = {
   ArrowUp: 'fwd', KeyW: 'fwd', ArrowDown: 'rev', KeyS: 'rev',
@@ -1198,11 +1218,14 @@ const KEY_NAMES = { w: 'KeyW', a: 'KeyA', s: 'KeyS', d: 'KeyD', c: 'KeyC', r: 'K
 const keyId = (e) => e.code || KEY_NAMES[String(e.key).toLowerCase()] || e.key;
 
 const LATIN_LETTER = /^\p{Script=Latin}$/u;
+const LETTER_OR_SIGN = /^[\p{L}\p{M}]$/u;
 
 function keyAction(e, id) {
   const key = String(e.key);
   const latin = LATIN_LETTER.test(key);
-  return (latin && LETTERS[key.toLowerCase()]) || KEYS[id] || (!latin && PLACES[id]) || null;
+  const letter = latin ? LETTERS[key.toLowerCase()] : null;
+  if ((letter === 'glanceLeft' || letter === 'glanceRight') && KEYS[id]) return KEYS[id];
+  return letter || KEYS[id] || (!latin && LETTER_OR_SIGN.test(key) && PLACES[id]) || null;
 }
 
 function centreWheel() {
