@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from './pw.mjs';
 import { startServer } from './serve.mjs';
 import * as S from '../sim.js';
+import { mirrorGlass } from '../fpv-math.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -1438,6 +1439,455 @@ const phoneDark = await open({ ...phoneOpts, colorScheme: 'dark' });
 await shot(phoneDark.page, 'phone-dark-start');
 await shot(phoneDark.page, 'phone-dark-full', true);
 await phoneDark.ctx.close();
+
+// ----------------------------------------- driver's view and parking sensors
+
+// The driver's view, as the page shows it.
+const viewState = (p) =>
+  p.evaluate(() => ({
+    view: window.__parking.opts.view,
+    active: window.__parking.fpv.active,
+    fpvShown: !document.getElementById('fpv').hidden,
+    planShown: !document.getElementById('view').hidden,
+    pressed: document.getElementById('btn-view').getAttribute('aria-pressed'),
+    label: document.getElementById('btn-view-label').textContent,
+    title: document.getElementById('btn-view').title,
+  }));
+const audio = (p) => p.evaluate(() => window.__parking.audio);
+// The WebGL canvas of the driver's view, read back at its own resolution
+// (it keeps its picture between frames): what a test function picks out of
+// the given CSS-px boxes, and of everything outside them.
+const readView = (p, boxes, test) =>
+  p.evaluate(
+    ([b, t]) => {
+      const gl = document.querySelector('#fpv canvas');
+      const info = window.__parking.fpv;
+      const k = gl.width / info.size.w;
+      const c = document.createElement('canvas');
+      c.width = gl.width;
+      c.height = gl.height;
+      const g = c.getContext('2d');
+      g.drawImage(gl, 0, 0);
+      const data = g.getImageData(0, 0, c.width, c.height).data;
+      const pick = new Function('r', 'g', 'b', 'return ' + t);
+      const out = {};
+      for (const name of Object.keys(b)) out[name] = { n: 0, sx: 0, w: b[name].w };
+      out.rest = { n: 0, sx: 0, w: info.size.w };
+      for (let y = 0; y < c.height; y++) {
+        for (let x = 0; x < c.width; x++) {
+          const i = (y * c.width + x) * 4;
+          if (!pick(data[i], data[i + 1], data[i + 2])) continue;
+          const cx = x / k;
+          const cy = y / k;
+          let home = 'rest';
+          for (const name of Object.keys(b)) {
+            const r = b[name];
+            if (cx >= r.x && cx < r.x + r.w && cy >= r.y && cy < r.y + r.h) home = name;
+          }
+          out[home].n++;
+          out[home].sx += home === 'rest' ? cx : cx - b[home].x;
+        }
+      }
+      // where across its box the picked pixels lie on average, 0 left to 1 right
+      for (const name of Object.keys(out)) out[name].x = out[name].n ? out[name].sx / out[name].n / out[name].w : null;
+      return out;
+    },
+    [boxes, test]
+  );
+// pixels of the box painted pure green below; the scene's shading only darkens it
+const GREEN = 'g > 90 && g > 2 * r + 30 && g > 2 * b + 30';
+
+const fp = await open({ viewport: { width: 1360, height: 860 }, colorScheme: 'light' });
+const pg = fp.page;
+
+await check('the view button and V switch between the plan and the driver’s view', async () => {
+  await fresh(pg);
+  const a = await viewState(pg);
+  assert(a.view === 'plan' && !a.active && !a.fpvShown && a.planShown && a.pressed === 'false' && a.label === 'Driver' && /Driver’s view \(V\)/.test(a.title), 'at the start: ' + JSON.stringify(a));
+  await pg.locator('#btn-view').click();
+  await pg.waitForTimeout(250);
+  const b = await viewState(pg);
+  assert(b.view === 'driver' && b.active && b.fpvShown && !b.planShown && b.pressed === 'true' && b.label === 'Plan' && /Plan view \(V\)/.test(b.title), 'after the button: ' + JSON.stringify(b));
+  assert((await activeId(pg)) !== 'btn-view', 'the button kept the keyboard after a click');
+  // the keys still drive with the driver's view on screen
+  await hold(pg, 'ArrowUp', 400);
+  assert((await waitStopped(pg)).dist > 0.1, 'the arrow key did not drive in the driver’s view');
+  await pg.keyboard.press('v');
+  await pg.waitForTimeout(200);
+  const c = await viewState(pg);
+  assert(c.view === 'plan' && !c.active && c.planShown && !c.fpvShown && c.pressed === 'false', 'V did not bring the plan back: ' + JSON.stringify(c));
+  await pg.keyboard.press('v');
+  await pg.waitForTimeout(200);
+  assert((await viewState(pg)).view === 'driver', 'V did not show the driver’s view');
+  await pg.keyboard.press('v');
+  await pg.waitForTimeout(100);
+});
+
+await check('the driver’s view is drawn in 3D and drawn again as the car moves, not while it stands', async () => {
+  await fresh(pg);
+  await pg.evaluate(() => window.__parking.setView('driver'));
+  await pg.waitForTimeout(300);
+  const sample = () =>
+    pg.evaluate(() => {
+      const gl = document.querySelector('#fpv canvas');
+      const c = document.createElement('canvas');
+      c.width = 120;
+      c.height = 80;
+      const g = c.getContext('2d');
+      g.drawImage(gl, 0, 0, c.width, c.height);
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      const seen = new Set();
+      const sum = [];
+      for (let i = 0; i < d.length; i += 4) {
+        seen.add(((d[i] >> 3) << 10) | ((d[i + 1] >> 3) << 5) | (d[i + 2] >> 3));
+        sum.push(d[i] + d[i + 1] + d[i + 2]);
+      }
+      return { colours: seen.size, sum, frames: window.__parking.fpv.frames, webgl: window.__parking.fpv.webgl };
+    });
+  const a = await sample();
+  assert(a.webgl >= 1 && a.frames > 0, `nothing drawn (WebGL ${a.webgl}, ${a.frames} frames)`);
+  assert(a.colours >= 16, `the driver’s view shows only ${a.colours} colours`);
+  await pg.waitForTimeout(300);
+  const idle = await sample();
+  assert(idle.frames === a.frames, `${idle.frames - a.frames} frame(s) drawn while nothing changed`);
+  await hold(pg, 'ArrowUp', 700);
+  await waitStopped(pg);
+  await pg.waitForTimeout(100);
+  const b = await sample();
+  let moved = 0;
+  for (let i = 0; i < a.sum.length; i++) if (Math.abs(a.sum[i] - b.sum[i]) > 30) moved++;
+  assert(b.frames > a.frames, 'no new frame after the car moved');
+  assert(moved / a.sum.length > 0.05, `only ${((100 * moved) / a.sum.length).toFixed(1)} % of the view changed as the car drove 1 m`);
+  await shot(pg, 'desktop-light-driver-start');
+});
+
+await check('the mirrors show what is behind the car, the right way round, and the view ahead does not', async () => {
+  await fresh(pg);
+  await pg.evaluate(() => window.__parking.setView('driver'));
+  // a box painted pure green, for its pixels to stand out
+  await pg.evaluate(() => {
+    const s = document.documentElement.style;
+    s.setProperty('--obstacle', '#00ff00');
+    s.setProperty('--obstacle-edge', '#00ff00');
+    document.documentElement.setAttribute('data-theme', 'light'); // the page reads its colours again
+  });
+  const bad = [];
+  try {
+    // the car in the triple garage, nose to +x: its left is +y
+    for (const [side, dy] of [['left', 1.2], ['right', -1.2]]) {
+      await pg.evaluate((o) => window.__parking.setConfig({ garage: { ...o.g, obstacles: [o.box] } }), { g: S.START_GARAGE, box: { kind: 'box', x: -3.6, y: 3 + dy, w: 0.8, h: 0.8, rot: 0 } });
+      await pg.evaluate(() => Object.assign(window.__parking.state, { x: -0.2, y: 3, th: 0, v: 0, steer: 0 }));
+      await pg.waitForTimeout(250);
+      const rects = await pg.evaluate(() => window.__parking.fpv.rects);
+      const boxes = { rear: mirrorGlass(rects.rear), left: mirrorGlass(rects.left), right: mirrorGlass(rects.right) };
+      const o = await readView(pg, boxes, GREEN);
+      const other = side === 'left' ? 'right' : 'left';
+      if (!(o.rear.n > 20)) bad.push(`behind ${side}: ${o.rear.n} px in the rear-view mirror`);
+      else if (side === 'left' ? !(o.rear.x < 0.45) : !(o.rear.x > 0.55)) bad.push(`behind ${side}: in the rear-view mirror at ${o.rear.x.toFixed(2)} across`);
+      if (!(o[side].n > 20)) bad.push(`behind ${side}: ${o[side].n} px in the ${side} door mirror`);
+      if (o[other].n) bad.push(`behind ${side}: ${o[other].n} px in the ${other} door mirror`);
+      if (o.rest.n) bad.push(`behind ${side}: ${o.rest.n} px in the view ahead`);
+    }
+    // ahead and to the left: on the left of the view ahead, which is not mirrored
+    await pg.evaluate((o) => window.__parking.setConfig({ garage: { ...o.g, obstacles: [o.box] } }), { g: S.START_GARAGE, box: { kind: 'box', x: 3.2, y: 4.6, w: 0.8, h: 0.8, rot: 0 } });
+    await pg.evaluate(() => Object.assign(window.__parking.state, { x: -0.2, y: 3, th: 0, v: 0, steer: 0 }));
+    await pg.waitForTimeout(250);
+    const ahead = await readView(pg, {}, GREEN);
+    if (!(ahead.rest.n > 100 && ahead.rest.x < 0.5)) bad.push(`ahead left: ${ahead.rest.n} px at ${ahead.rest.x} across the view`);
+    await shot(pg, 'desktop-light-driver-mirrors');
+  } finally {
+    await pg.evaluate(() => {
+      const s = document.documentElement.style;
+      s.removeProperty('--obstacle');
+      s.removeProperty('--obstacle-edge');
+      document.documentElement.removeAttribute('data-theme');
+    });
+  }
+  assert(bad.length === 0, bad.join(' | '));
+});
+
+await check('the rear sensors read less and less while reversing to the lane end, the beeps quicken, and a tone holds there', async () => {
+  await fresh(pg, 0.5);
+  await pg.evaluate(() => window.__parking.setView('plan'));
+  const start = await pg.evaluate(() => window.__parking.sensors.rear.dist);
+  assert(!(start < 1.45), `the rear sensors find something ${start} m away at the start`);
+  await pg.keyboard.down('ArrowDown');
+  const seen = [];
+  const t0 = Date.now();
+  for (;;) {
+    await pg.waitForTimeout(60);
+    const r = await pg.evaluate(() => ({ dist: window.__parking.sensors.rear.dist, v: window.__parking.state.v, a: window.__parking.audio }));
+    seen.push(r);
+    if ((r.v === 0 && Date.now() - t0 > 800) || Date.now() - t0 > 9000) break;
+  }
+  await pg.waitForTimeout(300);
+  const held = await audio(pg);
+  await shot(pg, 'desktop-light-plan-sensors');
+  await pg.keyboard.up('ArrowDown');
+  await pg.waitForTimeout(250);
+  const after = await audio(pg);
+  await pg.evaluate(() => window.__parking.setTimeScale(1));
+  const dists = seen.map((r) => r.dist).filter((d) => d < Infinity);
+  assert(dists.length >= 8, `only ${dists.length} readings in range on the way back`);
+  for (let i = 1; i < dists.length; i++) assert(dists[i] <= dists[i - 1] + 1e-9, `the reading rose from ${dists[i - 1].toFixed(3)} to ${dists[i].toFixed(3)} m`);
+  assert(dists[0] > 1.2 && dists[dists.length - 1] < 0.05, `readings ran from ${dists[0].toFixed(2)} to ${dists[dists.length - 1].toFixed(2)} m`);
+  const beeps = seen.filter((r) => r.a.mode === 'beep').map((r) => r.a.interval);
+  assert(beeps.length >= 5, `only ${beeps.length} samples of beeping`);
+  for (let i = 1; i < beeps.length; i++) assert(beeps[i] <= beeps[i - 1] + 1e-9, `the beeps slowed from every ${beeps[i - 1].toFixed(3)} to ${beeps[i].toFixed(3)} s`);
+  assert(beeps[0] - beeps[beeps.length - 1] > 0.3, `the beeps only went from every ${beeps[0].toFixed(2)} to ${beeps[beeps.length - 1].toFixed(2)} s`);
+  assert(seen.every((r) => r.a.group === 'rear' || r.v === 0), 'other sensors than the rear ones sounded while reversing');
+  assert(held.mode === 'tone' && held.toneOn, 'no steady tone at the lane end with reverse held: ' + JSON.stringify(held));
+  assert(held.unlocked && held.running && held.beeps > 0, 'the sound never started: ' + JSON.stringify(held));
+  assert(after.mode === 'off' && !after.toneOn && after.group === null, 'not quiet once the pedal is up: ' + JSON.stringify(after));
+});
+
+await check('the sensors are quiet in neutral, and M and the sound button mute them', async () => {
+  // at the lane end, touching it
+  await fresh(pg, 4);
+  await hold(pg, 'ArrowDown', 1200);
+  await waitStopped(pg);
+  await pg.evaluate(() => window.__parking.setTimeScale(1));
+  await pg.waitForTimeout(150);
+  const neutral = await pg.evaluate(() => ({ a: window.__parking.audio, dist: window.__parking.sensors.rear.dist }));
+  assert(neutral.dist < 0.05, `the car stopped ${neutral.dist} m from the lane end`);
+  assert(neutral.a.mode === 'off' && !neutral.a.toneOn, 'standing in neutral it sounds: ' + JSON.stringify(neutral.a));
+  const sound = () => pg.evaluate(() => ({ a: window.__parking.audio, pressed: document.getElementById('btn-sound').getAttribute('aria-pressed'), box: document.getElementById('sound-on').checked, on: window.__parking.opts.sound }));
+  await pg.keyboard.down('ArrowDown');
+  try {
+    await pg.waitForTimeout(250);
+    const on = await sound();
+    assert(on.a.mode === 'tone' && on.a.toneOn && on.pressed === 'true' && on.box && on.on, 'no tone with reverse held at the lane end: ' + JSON.stringify(on));
+    await pg.keyboard.press('m');
+    await pg.waitForTimeout(150);
+    const muted = await sound();
+    assert(!muted.a.enabled && muted.a.mode === 'off' && !muted.a.toneOn && muted.pressed === 'false' && !muted.box && !muted.on, 'M did not mute: ' + JSON.stringify(muted));
+    await pg.keyboard.press('m');
+    await pg.waitForTimeout(150);
+    const back = await sound();
+    assert(back.a.enabled && back.a.mode === 'tone' && back.pressed === 'true' && back.box, 'M again did not bring the sound back: ' + JSON.stringify(back));
+    await pg.locator('#btn-sound').click();
+    await pg.waitForTimeout(150);
+    const button = await sound();
+    assert(!button.a.enabled && button.a.mode === 'off' && !button.a.toneOn && button.pressed === 'false' && !button.box, 'the button did not mute: ' + JSON.stringify(button));
+    await pg.locator('#btn-sound').click();
+    await pg.waitForTimeout(150);
+    assert((await sound()).a.mode === 'tone', 'the button did not bring the sound back');
+  } finally {
+    await pg.keyboard.up('ArrowDown');
+  }
+});
+
+await check('Q and E glance over a shoulder in the driver’s view, and only while held', async () => {
+  await fresh(pg);
+  await pg.evaluate(() => window.__parking.setView('driver'));
+  await pg.waitForTimeout(150);
+  const glance = () => pg.evaluate(() => window.__parking.fpv.glance);
+  await pg.keyboard.down('q');
+  await pg.waitForTimeout(500);
+  const left = await glance();
+  await pg.keyboard.up('q');
+  await pg.waitForTimeout(500);
+  const ahead = await glance();
+  await pg.keyboard.down('e');
+  await pg.waitForTimeout(500);
+  const right = await glance();
+  await pg.keyboard.up('e');
+  await pg.waitForTimeout(500);
+  assert(left > 1.1 && right < -1.1 && Math.abs(ahead) < 0.01 && Math.abs(await glance()) < 0.01, `glances: Q ${left}, released ${ahead}, E ${right}`);
+  assert((await state(pg)).dist === 0, 'a glance moved the car');
+});
+
+await check('the plan keeps the corner of the scene buttons clear, in every layout', async () => {
+  const bad = [];
+  const measure = (p) =>
+    p.evaluate(() => {
+      const c = document.getElementById('view');
+      const cb = c.getBoundingClientRect();
+      const tb = document.getElementById('scene-tools').getBoundingClientRect();
+      const k = c.width / cb.width;
+      const probe = document.createElement('canvas').getContext('2d');
+      probe.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--ground').trim();
+      probe.fillRect(0, 0, 1, 1);
+      const ground = probe.getImageData(0, 0, 1, 1).data;
+      // the buttons and a few pixels round them
+      const x0 = Math.max(0, Math.floor((tb.left - cb.left - 4) * k));
+      const y0 = Math.max(0, Math.floor((tb.top - cb.top - 4) * k));
+      const x1 = Math.min(c.width, Math.ceil((tb.right - cb.left + 4) * k));
+      const y1 = Math.min(c.height, Math.ceil((tb.bottom - cb.top + 4) * k));
+      const d = c.getContext('2d').getImageData(x0, y0, x1 - x0, y1 - y0).data;
+      let drawn = 0;
+      for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - ground[0]) + Math.abs(d[i + 1] - ground[1]) + Math.abs(d[i + 2] - ground[2]) > 6) drawn++;
+      return { drawn, w: Math.round(cb.width), h: Math.round(cb.height) };
+    });
+  await fresh(pg);
+  await pg.evaluate(() => window.__parking.setView('plan'));
+  for (const orient of ['bottom', 'left']) {
+    await pg.locator('#plan-view').selectOption(orient);
+    await pg.waitForTimeout(200);
+    const r = await measure(pg);
+    if (r.drawn) bad.push(`1360x860, door ${orient}: ${r.drawn} px of the plan under the buttons`);
+  }
+  await pg.locator('#plan-view').selectOption('bottom');
+  const ph = await open({ ...phoneOpts, colorScheme: 'light' });
+  await fresh(ph.page);
+  for (const [w, h] of [[390, 844], [360, 640], [844, 390], [640, 360], [1024, 768]]) {
+    await ph.page.setViewportSize({ width: w, height: h });
+    await ph.page.waitForTimeout(200);
+    const r = await measure(ph.page);
+    if (r.drawn) bad.push(`${w}x${h}: ${r.drawn} px of the plan under the buttons`);
+  }
+  await ph.ctx.close();
+  assert(bad.length === 0, bad.join(' | '));
+});
+
+await check('the driver’s view settings, the sound and the view are kept on reload, and stay out of the link', async () => {
+  await fresh(pg);
+  await pg.evaluate(() => window.__parking.setView('plan'));
+  await pg.locator('#fpv-seat').selectOption('right');
+  for (const id of ['fpv-mirrors', 'fpv-map']) await pg.locator(`label[for="${id}"]`).click();
+  await setField(pg, 'sound-volume', 35);
+  await pg.locator('#btn-sound').click();
+  await pg.keyboard.press('v');
+  await pg.waitForTimeout(600);
+  const before = await pg.evaluate(() => window.__parking.opts);
+  assert(before.seat === 'right' && !before.mirrors && before.dip && !before.map && !before.sound && before.volume === 0.35 && before.view === 'driver', 'the controls did not set the options: ' + JSON.stringify(before));
+  await pg.reload();
+  await pg.waitForFunction(() => window.__parking && window.__parking.world, null, { timeout: 15000 });
+  await pg.waitForTimeout(400);
+  const r = await pg.evaluate(() => ({
+    opts: window.__parking.opts,
+    fpv: window.__parking.fpv.options,
+    active: window.__parking.fpv.active,
+    audio: window.__parking.audio,
+    seat: document.getElementById('fpv-seat').value,
+    mirrors: document.getElementById('fpv-mirrors').checked,
+    dip: document.getElementById('fpv-dip').checked,
+    map: document.getElementById('fpv-map').checked,
+    sound: document.getElementById('sound-on').checked,
+    pressed: document.getElementById('btn-sound').getAttribute('aria-pressed'),
+    volume: document.getElementById('sound-volume').value,
+    range: document.getElementById('sound-volume-range').value,
+    hash: location.hash,
+  }));
+  const o = r.opts;
+  assert(o.seat === 'right' && !o.mirrors && o.dip && !o.map && !o.sound && o.volume === 0.35 && o.view === 'driver', 'options after the reload: ' + JSON.stringify(o));
+  assert(r.active && r.fpv.seat === 'right' && !r.fpv.mirrors && !r.fpv.map, 'the driver’s view did not take them: ' + JSON.stringify(r.fpv));
+  assert(!r.audio.enabled && r.audio.volume === 0.35, 'the sound did not take them: ' + JSON.stringify(r.audio));
+  assert(r.seat === 'right' && !r.mirrors && r.dip && !r.map && !r.sound && r.pressed === 'false' && r.volume === '35' && r.range === '35', 'the controls show other values: ' + JSON.stringify(r));
+  assert(/^#g=/.test(r.hash) && !/right|driver|seat|sound|volume|mirror/i.test(decodeURIComponent(r.hash)), 'the link carries more than the set-up: ' + r.hash);
+});
+await fp.ctx.close();
+
+await check('without WebGL the plan stays, and the view button and V say and do nothing more', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 }, colorScheme: 'light' });
+  await ctx.addInitScript(() => {
+    const real = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+      return /webgl/i.test(String(kind)) ? null : real.call(this, kind, ...rest);
+    };
+  });
+  const p = await ctx.newPage();
+  listen(p);
+  try {
+    await p.goto(url);
+    await p.waitForFunction(() => window.__parking && window.__parking.world, null, { timeout: 15000 });
+    await p.waitForTimeout(300);
+    const r = await p.evaluate(() => ({ fpv: window.__parking.fpv, disabled: document.getElementById('btn-view').getAttribute('aria-disabled'), title: document.getElementById('btn-view').title, canvases: document.querySelectorAll('#fpv canvas').length }));
+    assert(!r.fpv.supported && r.disabled === 'true' && /WebGL/.test(r.title) && r.canvases === 0, 'no sign of the missing WebGL: ' + JSON.stringify(r));
+    // a press on it all the same (it is only marked disabled, so that it keeps its title for a pointer)
+    await p.locator('#btn-view').click({ force: true });
+    await p.keyboard.press('v');
+    await p.waitForTimeout(200);
+    const v = await viewState(p);
+    assert(v.view === 'plan' && v.planShown && !v.fpvShown && v.pressed === 'false', 'the view changed: ' + JSON.stringify(v));
+    await hold(p, 'ArrowDown', 500);
+    await waitStopped(p);
+    const s = await p.evaluate(() => ({ dist: window.__parking.state.dist, rear: window.__parking.sensors.rear.dist, audio: window.__parking.audio }));
+    assert(s.dist > 0.1 && s.rear < 1.5 && s.audio.supported, 'driving and the sensors stopped working: ' + JSON.stringify(s));
+    await shot(p, 'desktop-light-no-webgl');
+  } finally {
+    await ctx.close();
+  }
+});
+
+await check('phone: the driver’s view keeps the buttons, mirrors, inset, sensor display and sign apart, with no page scroll', async () => {
+  const ph = await open({ ...phoneOpts, colorScheme: 'light' });
+  const p = ph.page;
+  const bad = [];
+  let signs = 0;
+  try {
+    await fresh(p);
+    await p.evaluate(() => window.__parking.setView('driver'));
+    await p.evaluate(() => Object.assign(window.__parking.state, { done: true, result: 'success', moves: 5, dist: 18.5, t: 24 }));
+    for (const [w, h] of [[390, 844], [360, 640], [412, 915], [844, 390], [667, 375], [640, 360], [812, 375], [720, 360]]) {
+      await p.setViewportSize({ width: w, height: h });
+      await p.waitForTimeout(300);
+      const r = await p.evaluate(() => {
+        const scene = document.getElementById('fpv').getBoundingClientRect();
+        const info = window.__parking.fpv;
+        const boxes = {};
+        for (const k of ['rear', 'left', 'right', 'map', 'pdc']) {
+          const b = info.rects[k];
+          if (b) boxes[k] = { left: scene.left + b.x, top: scene.top + b.y, right: scene.left + b.x + b.w, bottom: scene.top + b.y + b.h };
+        }
+        for (const id of ['btn-view', 'btn-sound']) boxes[id] = document.getElementById(id).getBoundingClientRect();
+        const sign = document.getElementById('result');
+        const shown = !sign.hidden && getComputedStyle(sign).visibility !== 'hidden';
+        if (shown) boxes.sign = sign.getBoundingClientRect();
+        const names = Object.keys(boxes);
+        const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+        const clashes = [];
+        for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) if (meet(boxes[names[i]], boxes[names[j]])) clashes.push(`${names[i]} over ${names[j]}`);
+        const outside = names.filter((n) => boxes[n].left < scene.left - 0.5 || boxes[n].top < scene.top - 0.5 || boxes[n].right > scene.right + 0.5 || boxes[n].bottom > scene.bottom + 0.5);
+        return {
+          clashes,
+          outside,
+          shown,
+          mirrors: !!(boxes.rear && boxes.left && boxes.right),
+          frames: info.frames,
+          size: [info.size.w, info.size.h],
+          down: document.documentElement.scrollHeight - window.innerHeight,
+          across: document.documentElement.scrollWidth - window.innerWidth,
+        };
+      });
+      if (r.shown) signs++;
+      if (r.clashes.length || r.outside.length || !r.mirrors || r.down > 0 || r.across > 0 || !r.frames) bad.push(`${w}x${h} ${JSON.stringify(r)}`);
+      if ([390, 844, 640].includes(w)) await shot(p, `phone-light-driver-done-${w}x${h}`);
+    }
+  } finally {
+    await ph.ctx.close();
+  }
+  assert(bad.length === 0, bad.join(' | '));
+  assert(signs > 0, 'the success sign was shown at none of the sizes');
+});
+
+// the driver's view in both colour schemes, for visual review
+for (const scheme of ['light', 'dark']) {
+  const d = await open({ viewport: { width: 1360, height: 860 }, colorScheme: scheme });
+  await fresh(d.page);
+  await d.page.evaluate(() => window.__parking.setView('driver'));
+  await hold(d.page, 'ArrowUp', 2600);
+  await hold(d.page, 'ArrowLeft', 2500);
+  await hold(d.page, 'ArrowUp', 1500);
+  await waitStopped(d.page).catch(() => {});
+  await d.page.keyboard.down('ArrowDown');
+  await d.page.waitForTimeout(500);
+  await shot(d.page, `desktop-${scheme}-driver-reversing`);
+  await d.page.keyboard.up('ArrowDown');
+  await d.ctx.close();
+  const m = await open({ ...phoneOpts, colorScheme: scheme });
+  await fresh(m.page);
+  await m.page.evaluate(() => window.__parking.setView('driver'));
+  await hold(m.page, 'ArrowUp', 2600);
+  await hold(m.page, 'ArrowLeft', 1500);
+  await hold(m.page, 'ArrowUp', 900);
+  await waitStopped(m.page).catch(() => {});
+  await shot(m.page, `phone-${scheme}-driver`);
+  await m.page.setViewportSize({ width: 844, height: 390 });
+  await m.page.waitForTimeout(300);
+  await shot(m.page, `phone-${scheme}-driver-844x390`);
+  await m.ctx.close();
+}
 
 await check('no console errors or uncaught exceptions', async () => {
   assert(errors.length === 0, `${errors.length} error(s): ${errors.slice(0, 3).join(' | ')}`);

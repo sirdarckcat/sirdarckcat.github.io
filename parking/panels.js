@@ -491,11 +491,18 @@ export function createPanels(app) {
   const speedRange = $('max-speed-range');
   const watch = $('watch-speed');
   const orient = $('plan-view');
+  const seat = $('fpv-seat');
+  const volume = $('sound-volume');
+  const volumeRange = $('sound-volume-range');
   const toggles = [
     ['auto-centre', 'autoCentre'],
     ['show-guides', 'guides'],
     ['show-trail', 'trail'],
     ['show-grid', 'grid'],
+    ['fpv-mirrors', 'mirrors'],
+    ['fpv-dip', 'dip'],
+    ['fpv-map', 'map'],
+    ['sound-on', 'sound'],
   ];
 
   speed.addEventListener('change', () => {
@@ -515,6 +522,21 @@ export function createPanels(app) {
     app.setOption('orient', orient.value);
     app.handBack(orient);
   });
+  seat.addEventListener('change', () => {
+    app.setOption('seat', seat.value);
+    app.handBack(seat);
+  });
+  // the volume is kept as a share; the fields count in per cent
+  volume.addEventListener('change', () => {
+    const v = parseFloat(volume.value);
+    if (Number.isFinite(v)) app.setOption('volume', v / 100);
+    syncOptions(volume);
+  });
+  volume.addEventListener('blur', () => syncOptions(null));
+  bindSlider(volumeRange, () => {
+    app.setOption('volume', Math.round(parseFloat(volumeRange.value)) / 100);
+    syncOptions(volumeRange);
+  });
   for (const [id, key] of toggles) {
     const el = $(id);
     el.addEventListener('change', () => {
@@ -529,6 +551,10 @@ export function createPanels(app) {
     if (speedRange !== origin) speedRange.value = String(o.maxSpeed);
     watch.value = String(o.watchSpeed);
     orient.value = o.orient;
+    seat.value = o.seat;
+    const pct = Math.round(o.volume * 100);
+    if (volume !== document.activeElement || volume === origin) volume.value = String(pct);
+    if (volumeRange !== origin) volumeRange.value = String(pct);
     for (const [id, key] of toggles) $(id).checked = !!o[key];
   }
 

@@ -89,6 +89,16 @@
   --sweep: 0.13;
   --shadow: rgba(16, 24, 32, 0.28);
 
+  /* the driver's view: sky, garage ceiling, the car's own trim, mirror
+     housings, parked cars, and the daylight level (0..1) */
+  --fpv-sky: #a9c8e6;
+  --fpv-horizon: #e3e9ee;
+  --fpv-ceiling: #d5dadd;
+  --fpv-trim: #2a3137;
+  --fpv-mirror: #161b20;
+  --fpv-parked: #8b7d70;
+  --fpv-light: 1;
+
   /* system colours, used only where a contrast theme forces the palette */
   --sys-bg: Canvas;
   --sys-ink: CanvasText;
@@ -156,6 +166,14 @@
     --beam: 0.17;
     --sweep: 0.17;
     --shadow: rgba(0, 0, 0, 0.55);
+
+    --fpv-sky: #070b10;
+    --fpv-horizon: #141d26;
+    --fpv-ceiling: #3a4651;
+    --fpv-trim: #0d1115;
+    --fpv-mirror: #05080a;
+    --fpv-parked: #6b625a;
+    --fpv-light: 0.35;
   }
 }
 
@@ -217,6 +235,14 @@
   --beam: 0.17;
   --sweep: 0.17;
   --shadow: rgba(0, 0, 0, 0.55);
+
+  --fpv-sky: #070b10;
+  --fpv-horizon: #141d26;
+  --fpv-ceiling: #3a4651;
+  --fpv-trim: #0d1115;
+  --fpv-mirror: #05080a;
+  --fpv-parked: #6b625a;
+  --fpv-light: 0.35;
 }
 
 /* Base */
@@ -504,6 +530,104 @@ h1 {
   width: 100%;
   height: 100%;
   display: block;
+}
+/* The driver's view: a WebGL canvas and its overlay, both made by fpv.js */
+.fpv {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--fpv-horizon);
+}
+/* The view and sound switches in the scene's top-right corner. The plan and
+   the driver's view are both laid out to keep that corner free for them. */
+.scene-tools {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 6px;
+}
+.tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 34px;
+  min-width: 34px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 1px 4px var(--shadow);
+  color: var(--ink);
+  font: 600 13.5px/1 var(--font-ui);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* wide enough for either label, so the corner it keeps free stays put */
+#btn-view {
+  min-width: 82px;
+}
+.tool-icon {
+  width: 34px;
+  padding: 0;
+}
+.tool svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tool svg .solid {
+  fill: currentColor;
+  stroke-width: 1.2;
+}
+.tool:hover:not([aria-disabled="true"]) {
+  border-color: var(--ink-2);
+}
+.tool:active:not([aria-disabled="true"]) {
+  border-bottom-width: 1px;
+  transform: translateY(1px);
+}
+.tool[aria-disabled="true"] {
+  color: var(--ink-3);
+  cursor: default;
+  opacity: 0.75;
+}
+/* Down the side, where the plan has room to spare across rather than down:
+   narrow, the view's label under its icon */
+.scene-tools.is-column {
+  flex-direction: column;
+}
+.scene-tools.is-column .tool {
+  width: 42px;
+  min-width: 0;
+  padding: 0;
+}
+.scene-tools.is-column #btn-view {
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  height: 44px;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+/* muted: the speaker crossed out */
+#btn-sound[aria-pressed="false"] {
+  color: var(--ink-3);
+}
+#btn-sound[aria-pressed="true"] .sound-off,
+#btn-sound[aria-pressed="false"] .sound-on {
+  display: none;
 }
 /* Success mark: a sign plate set on bare ground beside the lane */
 .stamp {
@@ -1589,6 +1713,19 @@ kbd {
   .btn {
     height: 40px;
   }
+  .tool {
+    height: 40px;
+    min-width: 40px;
+  }
+  .tool-icon {
+    width: 40px;
+  }
+  .scene-tools.is-column .tool {
+    width: 48px;
+  }
+  .scene-tools.is-column #btn-view {
+    height: 50px;
+  }
   .btn-small {
     height: 36px;
   }
@@ -2201,6 +2338,19 @@ kbd {
    whatever was shown by a fill alone. Those few parts opt out and use the
    system's own colours, or get a mark that needs no colour at all. */
 @media (forced-colors: active) {
+  /* The driver's view is drawn like the plan, in the scheme's colours; its
+     sky and ceiling take the system's background, and the mirror housings
+     its text colour, so that they frame what is seen in any contrast theme.
+     The car's own trim stays dark: a dashboard in a light system colour
+     would glare. Both selectors: every data-theme case. */
+  :root:not([data-theme="light"]),
+  :root[data-theme] {
+    --fpv-sky: Canvas;
+    --fpv-horizon: Canvas;
+    --fpv-ceiling: Canvas;
+    --fpv-mirror: CanvasText;
+    --fpv-parked: GrayText;
+  }
   .tabs button[aria-selected="true"],
   .ob-pick[aria-pressed="true"],
   .pedal.is-held,
@@ -2298,6 +2448,7 @@ kbd {
   .pedal,
   .steer-knob,
   .btn,
+  .tool,
   .statusbar {
     transition: background-color 0.08s, border-color 0.08s;
   }

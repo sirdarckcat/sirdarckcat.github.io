@@ -6,6 +6,7 @@
 // With the door on the left the same drawing is turned a quarter clockwise;
 // only the lettering and the scale bar are set upright again.
 import { DEG, clamp, collides, stepPose, wheelAngles } from './sim.js';
+import { beepPattern, sensorLayout } from './sensors.js';
 import { fmt, fmtLength } from './util.js';
 
 const WALL = 0.2; // drawn thickness of the garage walls, metres
@@ -16,6 +17,7 @@ const RUN_POSES = 128;
 const TRAIL_STEP = 0.04; // metres between two samples of the driven path
 const TRAIL_MAX = 2e6; // samples kept; the trail ends there
 const MAX_PIXELS = 8e6; // per layer
+const KEEP_CLEAR = 6; // px between the plan and the page's buttons in its corner
 
 const COLOURS = [
   'ground', 'floor', 'lane', 'grid', 'grid-strong', 'wall', 'kerb', 'dim', 'paint',
@@ -64,6 +66,11 @@ export function createScene(canvas, redraw) {
   const trail = { n: 0, x: new Float32Array(2048), y: new Float32Array(2048), runs: [], lx: 0, ly: 0, dirty: false };
   let world = null;
   let car = null;
+  let sensors = null; // the parking sensors of this car
+  // Ways the page's buttons can take the screen's top-right corner, [{ w, h }]
+  // in CSS px; the plan keeps clear the one that leaves it largest.
+  let reserves = [];
+  let reserveIndex = -1;
   let showGrid = true;
   let showDims = true; // dimension lines; dropped on a very small canvas, where only the scale bar stays
   let staticDirty = true;
@@ -124,19 +131,76 @@ export function createScene(canvas, redraw) {
   // Lettering along a dimension line; `upward` lines run up the plan.
   const dimText = (g, text, x, y, upward) => label(g, text, x, y, upward !== view.rot ? -Math.PI / 2 : 0);
 
+  // A corner kept for the page's buttons, in plan coordinates: the top right
+  // of the screen, which is the plan's top left while it lies on its side.
+  function reservedPlan(r) {
+    if (!(r.w > 0 && r.h > 0)) return null;
+    if (view.rot) return { x0: 0, x1: r.h, y0: 0, y1: r.w };
+    return { x0: view.w - r.w, x1: view.w, y0: 0, y1: r.h };
+  }
+
   function fit() {
     if (!world || !view.w) return;
     const g = world.garage;
     showDims = showGrid && Math.min(view.w, view.h) >= 200;
-    const pad = showDims ? { l: 34, r: 14, t: 34, b: 34 } : { l: 14, r: 14, t: 14, b: 18 };
+    const base = showDims ? { l: 34, r: 14, t: 34, b: 34 } : { l: 14, r: 14, t: 14, b: 18 };
     const wM = g.width + 2 * WALL;
     const hM = g.depth + world.laneLen + WALL;
-    const availW = Math.max(40, view.w - pad.l - pad.r);
-    const availH = Math.max(40, view.h - pad.t - pad.b);
-    const s = Math.min(availW / wM, availH / hM, 150);
-    view.s = s;
-    view.ox = Math.round(pad.l + (availW - wM * s) / 2 + (g.width / 2 + WALL) * s);
-    view.oy = Math.round(pad.t + (availH - hM * s) / 2 + (g.depth + WALL) * s);
+    const place = (pad) => {
+      const availW = Math.max(40, view.w - pad.l - pad.r);
+      const availH = Math.max(40, view.h - pad.t - pad.b);
+      const s = Math.min(availW / wM, availH / hM, 150);
+      return { s, ox: Math.round(pad.l + (availW - wM * s) / 2 + (g.width / 2 + WALL) * s), oy: Math.round(pad.t + (availH - hM * s) / 2 + (g.depth + WALL) * s) };
+    };
+    // what is drawn of the plan: the garage with its walls, the lane, and the
+    // dimension lines along the top, the left and under the lane
+    const dims = showDims ? 28 : 4;
+    const content = (p) => {
+      const t = Math.max(3, WALL * p.s);
+      return { x0: p.ox - (g.width / 2) * p.s - t - dims, x1: p.ox + (g.width / 2) * p.s + t + 4, y0: p.oy - g.depth * p.s - t - dims, y1: p.oy + world.laneLen * p.s + dims };
+    };
+    // how far a side of the plan has to give way to clear the corner; 0 when clear
+    const over = (p, R, side) => {
+      const c = content(p);
+      if (c.x1 <= R.x0 - KEEP_CLEAR || c.x0 >= R.x1 + KEEP_CLEAR || c.y0 >= R.y1 + KEEP_CLEAR || c.y1 <= R.y0 - KEEP_CLEAR) return 0;
+      if (side === 't') return R.y1 + KEEP_CLEAR - c.y0;
+      if (side === 'r') return c.x1 - (R.x0 - KEEP_CLEAR);
+      return R.x1 + KEEP_CLEAR - c.x0;
+    };
+    const free = place(base);
+    // the plan moves down from a corner, or away from it sideways, whichever
+    // leaves it larger; null when neither clears it
+    const around = (R) => {
+      if (!R || over(free, R, 't') <= 0) return free;
+      let found = null;
+      for (const side of ['t', R.x0 > 0 ? 'r' : 'l']) {
+        const pad = { ...base };
+        let p = free;
+        for (let i = 0; i < 12; i++) {
+          const d = over(p, R, side);
+          if (d <= 0) break;
+          pad[side] += Math.ceil(d);
+          p = place(pad);
+        }
+        if (over(p, R, side) <= 0 && (!found || p.s > found.s + 1e-9)) found = p;
+      }
+      return found;
+    };
+    // the first way is preferred, unless a later one leaves the plan larger by a step worth seeing
+    let best = null;
+    reserveIndex = reserves.length ? 0 : -1;
+    reserves.forEach((r, i) => {
+      const p = around(reservedPlan(r));
+      if (p && (!best || p.s > best.s * 1.02)) {
+        best = p;
+        reserveIndex = i;
+      }
+    });
+    // too small a canvas to keep any corner clear: the plan as it is
+    if (!best) best = free;
+    view.s = best.s;
+    view.ox = best.ox;
+    view.oy = best.oy;
     staticDirty = true;
     trail.dirty = true;
     runAt.x = NaN;
@@ -172,8 +236,22 @@ export function createScene(canvas, redraw) {
   function setWorld(nextWorld, nextCar) {
     world = nextWorld;
     car = nextCar;
+    sensors = sensorLayout(car);
     fit();
   }
+
+  // The ways the page's buttons can take the top-right corner of the canvas,
+  // [{ w, h }] in CSS px, the preferred first. The plan keeps clear the one
+  // that leaves it largest; reserveChoice() says which (-1 with none).
+  function setReserve(list) {
+    const next = (Array.isArray(list) ? list : [list]).filter(Boolean).map((r) => ({ w: Math.max(0, Math.ceil(r.w || 0)), h: Math.max(0, Math.ceil(r.h || 0)) }));
+    if (next.length === reserves.length && next.every((r, i) => r.w === reserves[i].w && r.h === reserves[i].h)) return false;
+    reserves = next;
+    fit();
+    return true;
+  }
+
+  const reserveChoice = () => reserveIndex;
 
   function setGrid(on) {
     showGrid = !!on;
@@ -1124,6 +1202,41 @@ export function createScene(canvas, redraw) {
     g.restore();
   }
 
+  // The parking sensors that find something: short arcs just off the bumper,
+  // one for a far reading, two near, three at the steady tone, in the colour
+  // of the zone. Drawn in the car's frame, where y runs the other way.
+  function drawSensors(state, reading) {
+    if (!reading || !Array.isArray(reading.sensors) || !sensors) return;
+    const g = ctx;
+    const s = view.s;
+    const r0 = Math.max(7, 0.15 * s) / s;
+    const step = Math.max(4, 0.06 * s) / s;
+    g.save();
+    g.translate(X(state.x), Y(state.y));
+    g.rotate(-state.th);
+    g.scale(s, s);
+    g.lineWidth = Math.max(2.5, 0.04 * s) / s;
+    g.lineCap = 'round';
+    for (let i = 0; i < sensors.length; i++) {
+      const sen = sensors[i];
+      const rd = reading.sensors[i];
+      if (!rd || rd.id !== sen.id) continue;
+      const zone = beepPattern(rd.dist, sen.range).zone;
+      if (!zone) continue;
+      const half = Math.min(sen.half, 0.42);
+      g.strokeStyle = zone >= 3 ? C.contact : zone === 2 ? C.warn : C.ok;
+      g.beginPath();
+      for (let k = 0; k < zone; k++) {
+        const r = r0 + k * step;
+        g.moveTo(sen.x + r * Math.cos(-sen.dir - half), -sen.y + r * Math.sin(-sen.dir - half));
+        g.arc(sen.x, -sen.y, r, -sen.dir - half, -sen.dir + half);
+      }
+      g.stroke();
+    }
+    g.lineCap = 'butt';
+    g.restore();
+  }
+
   function tyre(g, x, y, angle, length, width) {
     g.save();
     g.translate(x, y);
@@ -1211,7 +1324,7 @@ export function createScene(canvas, redraw) {
   // -------------------------------------------------------------- draw
 
   // m: { state, guides, trail, marks, flashes, clear, selected, playing,
-  //      atPlanStart, planMove, gear, touching, now }
+  //      atPlanStart, planMove, gear, touching, reading, now }
   function draw(m) {
     if (!world || !view.w) return;
     if (staticDirty) drawStatic();
@@ -1252,6 +1365,7 @@ export function createScene(canvas, redraw) {
 
     if (C.beam > 0) drawBeam(state);
     drawCar(state, m);
+    drawSensors(state, m.reading);
     // not at the untouched start: the tag would sit on the lane's lettering, and the instrument has the figure
     if (!state.done && state.dist > 0) drawClearance(m.clear);
     for (let i = 0; i < tagCount; i++) drawTag(tags[i].text, tags[i].x, tags[i].y, tags[i].colour);
@@ -1348,6 +1462,8 @@ export function createScene(canvas, redraw) {
 
   return {
     setWorld,
+    setReserve,
+    reserveChoice,
     setGrid,
     setOrient,
     setPlan,

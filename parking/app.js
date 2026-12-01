@@ -1,9 +1,13 @@
 // Parking turn-around simulator: the page. Runs the kernel at a fixed step,
 // reads the driver's hands (keys, pedals, steering slider) and drives the
-// instruments, the plan view and the solver.
+// instruments, the plan view or the driver's view, the parking sensors and
+// the solver.
 import * as S from './sim.js';
 import { createPlanner } from './planner.js';
 import { createScene } from './scene.js';
+import { createFpv } from './fpv.js';
+import { readSensors, sensorLayout } from './sensors.js';
+import { createBeeper } from './audio.js';
 import { createPanels } from './panels.js';
 import { loadStored, saveStored, readHash, writeHash, encodeHash, currentHash } from './store.js';
 import { fmtTime, lengthParts, plural, onMedia } from './util.js';
@@ -22,7 +26,12 @@ const pick = (obj, keys) => Object.fromEntries(keys.map((k) => [k, obj[k]]));
 
 // ------------------------------------------------------------- model
 
-const opts = { maxSpeed: S.DEFAULTS.maxSpeed, watchSpeed: 1, autoCentre: false, guides: true, trail: true, grid: true, orient: 'bottom' };
+// Saved with the set-up on this device, never put in the link: how the page
+// is shown and heard is the visitor's own business.
+const opts = {
+  maxSpeed: S.DEFAULTS.maxSpeed, watchSpeed: 1, autoCentre: false, guides: true, trail: true, grid: true, orient: 'bottom',
+  view: 'plan', seat: 'left', mirrors: true, dip: true, map: true, sound: true, volume: 0.6,
+};
 let garage = S.normalizeGarage(S.START_GARAGE);
 let car = S.normalizeCar(S.DEFAULT_CAR);
 
@@ -34,6 +43,14 @@ function setOptionValue(key, value) {
     if ([1, 2, 4].includes(Number(value))) opts.watchSpeed = Number(value);
   } else if (key === 'orient') {
     opts.orient = value === 'left' ? 'left' : 'bottom';
+  } else if (key === 'view') {
+    opts.view = value === 'driver' ? 'driver' : 'plan';
+  } else if (key === 'seat') {
+    opts.seat = value === 'right' ? 'right' : 'left';
+  } else if (key === 'volume') {
+    // a share of full volume, in whole per cent
+    const v = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+    if (Number.isFinite(v)) opts.volume = Math.round(S.clamp(v, 0, 1) * 100) / 100;
   } else if (key in opts) {
     opts[key] = !!value;
   }
@@ -88,9 +105,13 @@ let finishedBy = 'you';
 let selected = -1; // obstacle picked for editing
 let timeScale = 1;
 let sceneDirty = true;
+let stampAt = ''; // the driver's view's room for the success sign, where the sign was last put
+let fpvGuides = true; // guide lines in the driver's view
 
 // the driver's inputs: what holds each control, by key code or pointer
 const held = { fwd: new Set(), rev: new Set(), left: new Set(), right: new Set() };
+const glanceKeys = { left: new Set(), right: new Set() }; // Q and E, held to look over a shoulder
+let glanceNow = 0;
 let steerTarget = 0; // rad; where the steering slider sits
 let keySteer = false; // a steering key is turning the wheel
 let nudge = null; // the least a tap on a steering key turns the wheel
@@ -148,7 +169,15 @@ const el = {
   forward: $('btn-forward'),
   reverse: $('btn-reverse'),
   centre: $('btn-center'),
+  scene: $('scene'),
   canvas: $('view'),
+  fpv: $('fpv'),
+  tools: $('scene-tools'),
+  view: $('btn-view'),
+  viewLabel: $('btn-view-label'),
+  viewSeat: $('btn-view-seat'),
+  viewPlan: $('btn-view-plan'),
+  sound: $('btn-sound'),
 };
 
 const scene = createScene(el.canvas, () => {
@@ -159,6 +188,24 @@ scene.setGrid(opts.grid);
 scene.setOrient(opts.orient);
 scene.setWorld(world, car);
 el.app.classList.toggle('plan-left', opts.orient === 'left');
+
+// The driver's view: made once, as each one is a WebGL context of its own.
+// Without WebGL it says so (supported is false) and the plan stays.
+const fpv = createFpv(el.fpv);
+let view = 'plan'; // what the scene shows: the view asked for, where it can be drawn
+fpv.setWorld(world, car);
+fpv.setOptions({ seat: opts.seat, mirrors: opts.mirrors, dip: opts.dip, map: opts.map, grid: opts.grid, guides: opts.guides });
+fpv.setActive(false);
+
+// The parking sensors, read again whenever the car or the world moves, and
+// their sound. Nothing is heard before the first press or key: browsers
+// only let a page start sound from one.
+let sensorSpots = sensorLayout(car);
+let reading = null;
+const readAt = { x: NaN, y: NaN, th: NaN, world: null };
+const beeper = createBeeper();
+beeper.setEnabled(opts.sound);
+beeper.setVolume(opts.volume);
 
 // ------------------------------------------------------- run control
 
@@ -320,6 +367,9 @@ function applyConfig(partial, origin = null) {
   if (selected >= garage.obstacles.length) selected = -1;
   restart(false);
   scene.setWorld(world, car);
+  fpv.setWorld(world, car);
+  sensorSpots = sensorLayout(car);
+  readAt.world = null;
   clearAt.x = NaN;
   syncSteerScale();
   panels.sync(origin);
@@ -346,6 +396,98 @@ function applyOrient() {
   el.app.classList.toggle('plan-left', opts.orient === 'left');
 }
 
+// Shows the view asked for in opts.view, where it can be drawn. The plan is
+// not drawn while hidden, and its obstacles cannot be dragged.
+function applyView() {
+  const next = opts.view === 'driver' && fpv.supported ? 'driver' : 'plan';
+  if (next !== view) {
+    view = next;
+    const driver = view === 'driver';
+    el.fpv.hidden = !driver;
+    el.canvas.hidden = driver;
+    fpv.setActive(driver);
+    if (driver) drawFpv(performance.now());
+    if (driver && drag) dropDrag();
+    // a glance held over from before ends with the view it was for
+    glanceKeys.left.clear();
+    glanceKeys.right.clear();
+    syncGlance();
+    sceneDirty = true;
+    stampAt = '';
+  }
+  const driver = view === 'driver';
+  el.view.setAttribute('aria-pressed', String(driver));
+  el.viewLabel.textContent = driver ? 'Plan' : 'Driver';
+  el.viewSeat.toggleAttribute('hidden', driver);
+  el.viewPlan.toggleAttribute('hidden', !driver);
+  if (fpv.supported) el.view.title = driver ? 'Plan view (V)' : 'Driver’s view (V)';
+  placeStamp();
+}
+
+function setView(v) {
+  setOptionValue('view', v);
+  applyView();
+  schedulePersist();
+}
+
+function toggleView() {
+  if (fpv.supported) setView(view === 'driver' ? 'plan' : 'driver');
+}
+
+function applySound() {
+  beeper.setEnabled(opts.sound);
+  beeper.setVolume(opts.volume);
+  el.sound.setAttribute('aria-pressed', String(opts.sound));
+}
+
+// From the button or M, both a press: sound can start right here.
+function toggleSound() {
+  setOptionValue('sound', !opts.sound);
+  applySound();
+  if (opts.sound) beeper.unlock();
+  panels.syncOptions(null);
+  schedulePersist();
+}
+
+// The corner the scene's buttons take, in CSS px from the scene's top right,
+// set out in a row or, narrower, in a column. The plan keeps clear the one
+// that leaves it larger, and the driver's view keeps clear the same.
+let toolsCorners = [];
+let toolsShape = -1; // which of them the buttons take: 0 the row, 1 the column
+function measureTools() {
+  const s = el.scene.getBoundingClientRect();
+  if (!s.width || !el.tools.getBoundingClientRect().width) return; // not laid out
+  const corner = () => {
+    const t = el.tools.getBoundingClientRect();
+    return { w: Math.ceil(s.left + el.scene.clientLeft + el.scene.clientWidth - t.left), h: Math.ceil(t.bottom - s.top - el.scene.clientTop) };
+  };
+  // both shapes, measured without a paint in between
+  const column = el.tools.classList.contains('is-column');
+  el.tools.classList.remove('is-column');
+  const row = corner();
+  el.tools.classList.add('is-column');
+  const col = corner();
+  el.tools.classList.toggle('is-column', column);
+  toolsCorners = [row, col];
+  if (scene.setReserve(toolsCorners)) {
+    sceneDirty = true;
+    toolsShape = -1; // the driver's view takes the new corner too
+  }
+  shapeTools();
+}
+
+// The buttons take the shape the plan made room for. It changes with the
+// plan's own fit: a new garage, the other orientation, a new size.
+function shapeTools() {
+  const k = Math.max(0, scene.reserveChoice());
+  if (k === toolsShape || !toolsCorners[k]) return;
+  toolsShape = k;
+  el.tools.classList.toggle('is-column', k === 1);
+  fpv.setOptions({ reserve: toolsCorners[k] });
+  stampAt = '';
+  placeStamp();
+}
+
 const app = {
   get garage() {
     return garage;
@@ -369,6 +511,11 @@ const app = {
     setOptionValue(key, value);
     if (key === 'grid') scene.setGrid(opts.grid);
     if (key === 'orient') applyOrient();
+    if (key === 'seat' || key === 'mirrors' || key === 'dip' || key === 'map' || key === 'grid') fpv.setOptions({ [key]: opts[key] });
+    if (key === 'sound' || key === 'volume') applySound();
+    // turned on with a press: sound can start right here
+    if (key === 'sound' && opts.sound) beeper.unlock();
+    if (key === 'view') applyView();
     sceneDirty = true;
     placeStamp();
     schedulePersist();
@@ -642,6 +789,15 @@ function updateClearance() {
   clear = S.clearance(world, car, state);
 }
 
+function updateSensors() {
+  if (state.x === readAt.x && state.y === readAt.y && state.th === readAt.th && readAt.world === world) return;
+  readAt.x = state.x;
+  readAt.y = state.y;
+  readAt.th = state.th;
+  readAt.world = world;
+  reading = readSensors(world, car, state, sensorSpots);
+}
+
 // the knob stops short of the ends, where the L and R letters sit
 const KNOB_INSET = 43;
 let steerHalf = 100; // px from the middle of the steering track to its end
@@ -741,12 +897,15 @@ function planMove() {
   return seg.length ? seg[Math.min(ap.index, seg.length - 1)] : -1;
 }
 
-// Sets the success mark on bare ground beside the lane, clear of the plan.
-// Where there is no such ground it is left out: the status line has the result.
+// Sets the success mark on bare ground beside the lane, clear of the plan;
+// in the driver's view, where it covers no mirror, inset or display. Where
+// there is no such room it is left out: the status line has the result.
 function placeStamp() {
   const node = el.result;
   if (node.hidden) return;
-  const spot = scene.freeSpot();
+  const driver = view === 'driver';
+  const spot = driver ? fpv.freeSpot() : scene.freeSpot();
+  const room = driver ? el.fpv : el.canvas;
   node.style.visibility = spot ? '' : 'hidden';
   if (!spot) return;
   // where the ground is short of room: first the title alone, then smaller;
@@ -761,8 +920,8 @@ function placeStamp() {
   if (tight || node.offsetHeight > spot.h) node.classList.add('is-small');
   const w = node.offsetWidth;
   const h = node.offsetHeight;
-  const x = S.clamp(spot.x + (spot.w - w) / 2, 4, Math.max(4, el.canvas.clientWidth - w - 4));
-  const y = S.clamp(spot.y + (spot.h - h) / 2, 4, Math.max(4, el.canvas.clientHeight - h - 4));
+  const x = S.clamp(spot.x + (spot.w - w) / 2, 4, Math.max(4, room.clientWidth - w - 4));
+  const y = S.clamp(spot.y + (spot.h - h) / 2, 4, Math.max(4, room.clientHeight - h - 4));
   node.style.left = `${Math.round(x)}px`;
   node.style.top = `${Math.round(y)}px`;
 }
@@ -881,11 +1040,17 @@ function updateHud(now) {
 
 // ------------------------------------------------------------- frame
 
-const model = { state, guides: true, trail: true, marks: run.marks, flashes: run.flashes, clear: null, selected: -1, playing: false, atPlanStart: false, planMove: -1, gear: 0, touching: false, now: 0 };
+const model = { state, guides: true, trail: true, marks: run.marks, flashes: run.flashes, clear: null, selected: -1, playing: false, atPlanStart: false, planMove: -1, gear: 0, touching: false, reading: null, now: 0 };
 const drawn = { x: NaN, y: NaN, th: NaN, steer: NaN, gear: 0, touching: false, planMove: -1 };
 
 function drawScene(now) {
+  // the plan is not drawn while the driver's view is shown; it is again when it comes back
+  if (view !== 'plan') {
+    sceneDirty = true;
+    return;
+  }
   updateClearance();
+  updateSensors();
   model.state = state;
   // a fresh plan has the plan view to itself until the driver touches the wheel
   model.guides = opts.guides && !playback && !world.startBlocked && !(atPlanStart() && state.steer === plan.snapshot.steer);
@@ -898,6 +1063,7 @@ function drawScene(now) {
   model.atPlanStart = !!atPlanStart() || canResume();
   model.gear = gearNow();
   model.touching = touchingNow();
+  model.reading = reading;
   model.now = now;
   scene.draw(model);
   drawn.x = state.x;
@@ -912,6 +1078,33 @@ function drawScene(now) {
 
 const gearNow = () => (playback ? Math.sign(state.v) : throttleInput() || Math.sign(state.v));
 const touchingNow = () => state.contact || world.startBlocked;
+
+// The driver's view draws only what has changed since its last frame, so it
+// is handed the live state every frame.
+const fpvModel = { state, gear: 0, reading: null, done: false, now: 0 };
+function drawFpv(now) {
+  // guide lines as in the plan, which has them off while the autopilot drives
+  const guides = opts.guides && !playback && !world.startBlocked;
+  if (guides !== fpvGuides) {
+    fpvGuides = guides;
+    fpv.setOptions({ guides });
+  }
+  fpvModel.state = state;
+  fpvModel.gear = gearNow();
+  fpvModel.reading = reading;
+  fpvModel.done = state.done;
+  fpvModel.now = now;
+  fpv.draw(fpvModel);
+  // the room for the success sign moves with the view's layout
+  if (!el.result.hidden) {
+    const f = fpv.freeSpot();
+    const at = f ? `${f.x} ${f.y} ${f.w} ${f.h}` : 'none';
+    if (at !== stampAt) {
+      stampAt = at;
+      placeStamp();
+    }
+  }
+}
 
 let lastFrame = performance.now();
 let acc = 0;
@@ -928,9 +1121,13 @@ function frame(now) {
   searchSlice();
 
   updateClearance();
+  updateSensors();
+  beeper.update(reading, gearNow());
   updateHud(now);
+  shapeTools();
   while (run.flashes.length && now - run.flashes[0].t0 > 600) run.flashes.shift();
-  if (
+  if (view === 'driver') drawFpv(now);
+  else if (
     sceneDirty || run.flashes.length || state.x !== drawn.x || state.y !== drawn.y || state.th !== drawn.th || state.steer !== drawn.steer ||
     gearNow() !== drawn.gear || touchingNow() !== drawn.touching || planMove() !== drawn.planMove
   ) {
@@ -945,6 +1142,8 @@ window.addEventListener(
   'pointerdown',
   () => {
     pointerLast = true;
+    // the first press is where sound may start
+    if (opts.sound) beeper.unlock();
     // Shown inside another page, this one has the keyboard only once it is
     // focused, and a press on a pedal or the steering slider does not do that
     // by itself (they prevent the default). No effect where it has it already.
@@ -956,7 +1155,14 @@ window.addEventListener(
   },
   true
 );
-window.addEventListener('keydown', () => (pointerLast = false), true);
+window.addEventListener(
+  'keydown',
+  () => {
+    pointerLast = false;
+    if (opts.sound) beeper.unlock();
+  },
+  true
+);
 
 // After a click or tap on a control, give the keyboard back to driving.
 function handBack(node) {
@@ -977,15 +1183,16 @@ function commitField() {
 // the arrows, and W A S D where those places type something else. C, R and U
 // go by place only on a keyboard without Latin letters, so that no key with
 // another letter on it restarts the run; that holds for every letter of the
-// Latin script, the ones outside a to z (ı, é, ß) included.
-const LETTERS = { w: 'fwd', s: 'rev', a: 'left', d: 'right', c: 'centre', r: 'restart', u: 'undo' };
+// Latin script, the ones outside a to z (ı, é, ß) included. V, M, Q and E
+// (the view, the sound, a glance left or right) go the same way.
+const LETTERS = { w: 'fwd', s: 'rev', a: 'left', d: 'right', c: 'centre', r: 'restart', u: 'undo', v: 'view', m: 'sound', q: 'glanceLeft', e: 'glanceRight' };
 const KEYS = {
   ArrowUp: 'fwd', KeyW: 'fwd', ArrowDown: 'rev', KeyS: 'rev',
   ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
   Space: 'centre', Backspace: 'undo', Delete: 'remove', Escape: 'stop',
 };
-const PLACES = { KeyC: 'centre', KeyR: 'restart', KeyU: 'undo' };
-const KEY_NAMES = { w: 'KeyW', a: 'KeyA', s: 'KeyS', d: 'KeyD', c: 'KeyC', r: 'KeyR', u: 'KeyU', ' ': 'Space' };
+const PLACES = { KeyC: 'centre', KeyR: 'restart', KeyU: 'undo', KeyV: 'view', KeyM: 'sound', KeyQ: 'glanceLeft', KeyE: 'glanceRight' };
+const KEY_NAMES = { w: 'KeyW', a: 'KeyA', s: 'KeyS', d: 'KeyD', c: 'KeyC', r: 'KeyR', u: 'KeyU', v: 'KeyV', m: 'KeyM', q: 'KeyQ', e: 'KeyE', ' ': 'Space' };
 
 // One name per physical key, so two keys for the same action are held apart.
 const keyId = (e) => e.code || KEY_NAMES[String(e.key).toLowerCase()] || e.key;
@@ -1002,6 +1209,14 @@ function centreWheel() {
   takeControl(false);
   steerTarget = 0;
   nudge = null;
+}
+
+// Q and E turn the driver's head while held; both at once look ahead.
+function syncGlance() {
+  const dir = view === 'driver' ? (glanceKeys.right.size ? 1 : 0) - (glanceKeys.left.size ? 1 : 0) : 0;
+  if (dir === glanceNow) return;
+  glanceNow = dir;
+  fpv.setGlance(dir);
 }
 
 window.addEventListener('keydown', (e) => {
@@ -1063,7 +1278,13 @@ window.addEventListener('keydown', (e) => {
     }
     keySteer = true;
     held[action].add(id);
-  } else if (action === 'centre') centreWheel();
+  } else if (action === 'glanceLeft' || action === 'glanceRight') {
+    if (view !== 'driver') return;
+    glanceKeys[action === 'glanceLeft' ? 'left' : 'right'].add(id);
+    syncGlance();
+  } else if (action === 'view') toggleView();
+  else if (action === 'sound') toggleSound();
+  else if (action === 'centre') centreWheel();
   else if (action === 'restart') restart(true, true);
   else if (action === 'undo') undo();
   else if (action === 'remove') panels.removeSelected();
@@ -1083,16 +1304,27 @@ window.addEventListener('keyup', (e) => {
   const id = keyId(e);
   for (const set of Object.values(held)) set.delete(id);
   settleSteering();
+  glanceKeys.left.delete(id);
+  glanceKeys.right.delete(id);
+  syncGlance();
 });
 
 function releaseAll() {
   for (const set of Object.values(held)) set.clear();
   nudge = null;
   settleSteering();
+  glanceKeys.left.clear();
+  glanceKeys.right.clear();
+  syncGlance();
 }
 window.addEventListener('blur', releaseAll);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) return;
+  // the sound rests while nobody can see the page
+  if (!document.hidden) {
+    beeper.resume();
+    return;
+  }
+  beeper.suspend();
   releaseAll();
   // a hidden page may never be shown again: save what is pending
   if (persistTimer) persist(true);
@@ -1196,6 +1428,8 @@ onClick(el.play, () => {
   if (playback) pausePlayback();
   else play();
 });
+onClick(el.view, toggleView);
+onClick(el.sound, toggleSound);
 
 // obstacles: pick and drag them in the plan
 el.canvas.addEventListener('pointerdown', (e) => {
@@ -1260,6 +1494,7 @@ el.canvas.addEventListener(
 
 function retheme() {
   scene.readTheme();
+  fpv.readTheme();
   sceneDirty = true;
 }
 onMedia('(prefers-color-scheme: dark)', retheme);
@@ -1319,8 +1554,36 @@ window.__parking = {
   },
   solve,
   play,
+  // the latest parking sensor reading, what the sound is doing, and the driver's view
+  get sensors() {
+    return reading;
+  },
+  get audio() {
+    return beeper.state;
+  },
+  get fpv() {
+    return fpv.info();
+  },
+  get opts() {
+    return { ...opts };
+  },
+  setView,
 };
 
+if (!fpv.supported) {
+  el.view.setAttribute('aria-disabled', 'true');
+  el.view.title = 'Driver’s view: this browser cannot draw it (no WebGL)';
+  $('fpv-note').textContent = 'This browser cannot draw the driver’s view: it has no WebGL. The plan and the parking sensors work as before.';
+} else if (touchFirst) {
+  // the keys of the note are of no use here
+  $('fpv-note').textContent = 'The button at the top right of the plan switches to the view from the seat. Drag the view to look around, and tap it twice to look ahead again.';
+}
+new ResizeObserver(measureTools).observe(el.tools);
+new ResizeObserver(measureTools).observe(el.scene);
+measureTools();
+applyView();
+applySound();
+updateSensors();
 syncSteerScale();
 panels.sync(null);
 // the address still shows what the page had before its last save: bring it up to date

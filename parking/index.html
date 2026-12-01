@@ -52,9 +52,20 @@
 
   <main class="scene" id="scene">
     <canvas id="view" role="img" aria-label="Top-down plan of the garage, the lane and the car">Top-down plan of the garage, the lane and the car.</canvas>
+    <div class="fpv" id="fpv" role="img" aria-label="Driver’s view through the windscreen, with the mirrors, a small plan and the parking sensors" hidden></div>
     <div class="stamp" id="result" aria-hidden="true" hidden>
       <p class="stamp-title">Turned around</p>
       <p class="stamp-run" id="result-run"><span id="result-moves"></span><span id="result-dist"></span><span id="result-bumps"></span><span id="result-time"></span></p>
+    </div>
+    <div class="scene-tools" id="scene-tools">
+      <button type="button" class="tool" id="btn-view" aria-pressed="false" aria-label="Driver’s view" aria-keyshortcuts="V" title="Driver’s view (V)">
+        <svg id="btn-view-seat" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><circle cx="10" cy="10" r="1.8"/><path d="M3.3 8.6h4.9M11.8 8.6h4.9M10 11.8v5"/></svg>
+        <svg id="btn-view-plan" viewBox="0 0 20 20" aria-hidden="true" hidden><path d="M7.5 16.5h-4v-13h13v13h-4"/><rect x="8.3" y="6.5" width="3.4" height="6" rx="1"/></svg>
+        <span id="btn-view-label">Driver</span>
+      </button>
+      <button type="button" class="tool tool-icon" id="btn-sound" aria-pressed="true" aria-label="Parking sensor sound" aria-keyshortcuts="M" title="Parking sensor sound (M)">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path class="solid" d="M3.5 7.5h3l4-3.5v12l-4-3.5h-3z"/><path class="sound-on" d="M13.3 7.3a4 4 0 0 1 0 5.4M15.6 5.2a7 7 0 0 1 0 9.6"/><path class="sound-off" d="m13.5 7.5 5 5m0-5-5 5"/></svg>
+      </button>
     </div>
   </main>
 
@@ -124,6 +135,8 @@
       <div><dt><kbd>D</kbd><kbd>→</kbd></dt><dd>Steer right</dd></div>
       <div><dt><kbd>C</kbd><kbd>Space</kbd></dt><dd>Centre</dd></div>
       <div><dt><kbd>U</kbd> <kbd>R</kbd></dt><dd>Undo, restart</dd></div>
+      <div><dt><kbd>V</kbd> <kbd>M</kbd></dt><dd>View, sound</dd></div>
+      <div><dt><kbd>Q</kbd> <kbd>E</kbd></dt><dd>Glance left, right</dd></div>
     </dl>
 
     <section class="drive" id="panel-drive" aria-label="Driving controls">
@@ -296,6 +309,28 @@
       <label class="switch" for="show-trail"><input type="checkbox" id="show-trail" checked><span class="switch-ui" aria-hidden="true"></span>Trail of the path driven</label>
       <label class="switch" for="show-grid"><input type="checkbox" id="show-grid" checked><span class="switch-ui" aria-hidden="true"></span>Metre grid and dimensions</label>
       <p class="note">On a wide screen, the door on the left draws the plan larger. Forward then drives to the right.</p>
+
+      <h2 id="h-fpv">Driver’s view</h2>
+      <div class="field field-select">
+        <label for="fpv-seat">Seat</label>
+        <span class="select"><select id="fpv-seat">
+          <option value="left">Left-hand drive</option>
+          <option value="right">Right-hand drive</option>
+        </select></span>
+      </div>
+      <label class="switch" for="fpv-mirrors"><input type="checkbox" id="fpv-mirrors" checked><span class="switch-ui" aria-hidden="true"></span>Mirrors</label>
+      <label class="switch" for="fpv-dip"><input type="checkbox" id="fpv-dip" checked><span class="switch-ui" aria-hidden="true"></span>Door mirrors dip in reverse</label>
+      <label class="switch" for="fpv-map"><input type="checkbox" id="fpv-map" checked><span class="switch-ui" aria-hidden="true"></span>Plan inset</label>
+      <p class="note" id="fpv-note">V switches between the plan and the view from the seat. Drag the view to look around, and click or tap it twice to look ahead again; Q and E glance over a shoulder.</p>
+
+      <h2 id="h-sensors">Parking sensors</h2>
+      <label class="switch" for="sound-on"><input type="checkbox" id="sound-on" checked><span class="switch-ui" aria-hidden="true"></span>Sound</label>
+      <div class="field">
+        <label for="sound-volume" id="l-sound-volume">Volume</label>
+        <input type="range" id="sound-volume-range" aria-labelledby="l-sound-volume" min="0" max="100" step="1">
+        <span class="num"><input type="number" id="sound-volume" inputmode="numeric" min="0" max="100" step="1" value="60"><span class="unit">%</span></span>
+      </div>
+      <p class="note">Four sensors in each bumper beep faster as the car closes in, and hold a tone in the last 30 cm: the rear ones in reverse, the front ones going forward.</p>
     </section>
 
   </div>
