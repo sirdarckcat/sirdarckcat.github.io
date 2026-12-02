@@ -1,0 +1,189 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>fake-xr check page</title>
+<button id="enter">enter</button>
+<button id="enter-nolayer">enter without layer</button>
+<button id="enter-nocompat">enter without makeXRCompatible</button>
+<canvas id="c" width="300" height="200"></canvas>
+<script type="module">
+// A tiny renderer of its own: boxes at known places in XR coordinates
+// (y up, -z ahead), drawn for each view of each frame.
+const q = new URLSearchParams(location.search);
+// asked at once, before any press (and before a test's evaluate, which counts as one)
+let noGesture = 'pending';
+navigator.xr.requestSession('immersive-vr').then(() => { noGesture = 'resolved'; }, (e) => { noGesture = e.name; });
+const canvas = document.getElementById('c');
+const gl = canvas.getContext(q.get('gl') === '1' ? 'webgl' : 'webgl2', { stencil: true, antialias: false });
+const T = (window.__t = {
+  gl: q.get('gl') === '1' ? 1 : 2,
+  frames: 0, winTicks: 0, nullPoses: 0, views: 0, ends: 0, changes: 0, resets: 0, visChanges: 0,
+  sourcesAtStart: -1, inputs: [], gripNull: 0, times: [],
+  nearAfterCall: null, nearInFrame: null, stencilBits: null, stateOK: null, layerError: null,
+  selects: [], lastFrame: null, lastView: null, error: null,
+});
+const prog = gl.createProgram();
+const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(prog, s); };
+sh(gl.VERTEX_SHADER, 'attribute vec3 p; uniform mat4 m; void main(){ gl_Position = m * vec4(p, 1.0); }');
+sh(gl.FRAGMENT_SHADER, 'precision mediump float; uniform vec3 c; void main(){ gl_FragColor = vec4(c, 1.0); }');
+gl.bindAttribLocation(prog, 0, 'p');
+gl.linkProgram(prog);
+const uM = gl.getUniformLocation(prog, 'm');
+const uC = gl.getUniformLocation(prog, 'c');
+const cube = [];
+const F = [[0,1,2,0,2,3],[4,6,5,4,7,6],[0,4,5,0,5,1],[3,2,6,3,6,7],[0,3,7,0,7,4],[1,5,6,1,6,2]];
+const V = [[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1],[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1]];
+for (const f of F) for (const i of f) cube.push(...V[i]);
+const buf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(cube), gl.STATIC_DRAW);
+const mul = (a, b) => { const m = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) m[c*4+r] = a[r]*b[c*4] + a[4+r]*b[c*4+1] + a[8+r]*b[c*4+2] + a[12+r]*b[c*4+3]; return m; };
+const place = (x, y, z, s) => new Float32Array([s,0,0,0, 0,s,0,0, 0,0,s,0, x,y,z,1]);
+const BOXES = [
+  { at: [0.5, 0, -2], s: 0.1, c: [1, 0, 0] }, // red, to the right
+  { at: [-0.5, 0, -2], s: 0.1, c: [0, 1, 0] }, // green, to the left
+  { at: [0, 0.6, -3], s: 0.1, c: [0, 0, 1] }, // blue, up and farther
+];
+function box(vp, m, c) {
+  gl.uniformMatrix4fv(uM, false, mul(vp, m));
+  gl.uniform3fv(uC, c);
+  gl.drawArrays(gl.TRIANGLES, 0, 36);
+}
+const DIRTY = q.get('dirty') === '1';
+function dirty() {
+  // a state that would spoil a careless clear
+  gl.enable(gl.SCISSOR_TEST);
+  gl.scissor(3, 4, 5, 6);
+  gl.colorMask(false, true, true, true);
+  gl.depthMask(false);
+  gl.stencilMask(0x0f);
+  gl.clearColor(0.25, 0.5, 0.75, 0.5);
+  gl.clearDepth(0.5);
+  gl.clearStencil(3);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+function isDirty() {
+  const cc = gl.getParameter(gl.COLOR_CLEAR_VALUE);
+  const cm = gl.getParameter(gl.COLOR_WRITEMASK);
+  const sb = Array.from(gl.getParameter(gl.SCISSOR_BOX));
+  return gl.isEnabled(gl.SCISSOR_TEST) && sb.join() === '3,4,5,6' && cm[0] === false && cm[1] === true && gl.getParameter(gl.DEPTH_WRITEMASK) === false &&
+    gl.getParameter(gl.STENCIL_WRITEMASK) === 0x0f && gl.getParameter(gl.STENCIL_BACK_WRITEMASK) === 0x0f && Math.abs(cc[0] - 0.25) < 1e-6 && Math.abs(cc[3] - 0.5) < 1e-6 &&
+    gl.getParameter(gl.DEPTH_CLEAR_VALUE) === 0.5 && gl.getParameter(gl.STENCIL_CLEAR_VALUE) === 3 && gl.getParameter(gl.FRAMEBUFFER_BINDING) === null;
+}
+function clean() {
+  gl.disable(gl.SCISSOR_TEST);
+  gl.colorMask(true, true, true, true);
+  gl.depthMask(true);
+  gl.stencilMask(0xff);
+  gl.clearColor(0.02, 0.02, 0.05, 1);
+  gl.clearDepth(1);
+  gl.clearStencil(0);
+}
+
+let session = null, ref = null, layer = null;
+window.__t.checkBindings = () => {
+  const before = [gl.getParameter(gl.FRAMEBUFFER_BINDING), gl.getParameter(gl.TEXTURE_BINDING_2D), gl.getParameter(gl.RENDERBUFFER_BINDING), gl.isEnabled(gl.SCISSOR_TEST)];
+  window.__fakeXR.capture();
+  window.__fakeXR.readPixel('left', 0.5, 0.5);
+  const after = [gl.getParameter(gl.FRAMEBUFFER_BINDING), gl.getParameter(gl.TEXTURE_BINDING_2D), gl.getParameter(gl.RENDERBUFFER_BINDING), gl.isEnabled(gl.SCISSOR_TEST)];
+  return before.every((v, i) => v === after[i]);
+};
+window.__t.keptNaN = () => T.keptMatrix.map((m) => Array.from(m).every(Number.isNaN));
+if (q.get('keep') === '1') canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
+window.__t.tryCompat = async () => {
+  const seen = [];
+  canvas.addEventListener('webglcontextlost', () => seen.push('lost'));
+  canvas.addEventListener('webglcontextrestored', () => seen.push('restored'));
+  const t0 = performance.now();
+  let result;
+  try { await gl.makeXRCompatible(); result = 'resolved'; } catch (e) { result = e.name; }
+  const lostAtSettle = gl.isContextLost();
+  const ms = performance.now() - t0;
+  await new Promise((r) => setTimeout(r, 200));
+  return { result, lostAtSettle, lostLater: gl.isContextLost(), seen, ms };
+};
+window.__t.pulse = () => { for (const s of session.inputSources) s.gamepad.hapticActuators[0].pulse(0.5, 40); };
+window.__t.end = () => session.end();
+window.__t.staleFrame = () => { try { T.lastFrame.getViewerPose(ref); return 'no error'; } catch (e) { return e.name; } };
+window.__t.staleView = () => { try { layer.getViewport(T.lastView); return 'no error'; } catch (e) { return e.name; } };
+window.__t.request = () => navigator.xr.requestSession('immersive-vr').then(() => 'resolved', (e) => e.name);
+
+function onFrame(t, frame) {
+  session.requestAnimationFrame(onFrame);
+  T.frames++;
+  T.times.push(t);
+  T.lastFrame = frame;
+  if (T.nearInFrame === null) T.nearInFrame = session.renderState.depthNear;
+  if (DIRTY && T.frames > 1) T.stateOK = (T.stateOK === null ? true : T.stateOK) && isDirty();
+  clean();
+  const pose = frame.getViewerPose(ref);
+  if (!pose) { T.nullPoses++; if (DIRTY) dirty(); return; }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+  if (T.stencilBits === null) T.stencilBits = gl.getParameter(gl.STENCIL_BITS);
+  if (T.meddle) { T.meddle = false; T.meddled = gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE); gl.deleteFramebuffer(layer.framebuffer); }
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.useProgram(prog);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  T.views = pose.views.length;
+  T.inputs = [];
+  const grips = [];
+  for (const s of session.inputSources) {
+    const g = frame.getPose(s.gripSpace, ref);
+    if (!g) T.gripNull++;
+    else grips.push(g.transform.matrix);
+    T.inputs.push({ hand: s.handedness, mapping: s.gamepad.mapping, values: s.gamepad.buttons.map((b) => b.value), pressed: s.gamepad.buttons.map((b) => b.pressed), axes: Array.from(s.gamepad.axes), at: g ? Array.from(g.transform.matrix.slice(12, 15)) : null });
+  }
+  for (const view of pose.views) {
+    T.lastView = view;
+    if (!T.keptMatrix) T.keptMatrix = [view.projectionMatrix, view.transform.matrix, view.transform.inverse.matrix, pose.transform.matrix];
+    const r = layer.getViewport(view);
+    gl.viewport(r.x, r.y, r.width, r.height);
+    if (q.get('wipe') === '1') gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (T.glError) { T.glError = false; gl.enable(0x1234); }
+    const vp = mul(view.projectionMatrix, view.transform.inverse.matrix);
+    for (const b of BOXES) box(vp, place(b.at[0], b.at[1], b.at[2], b.s), b.c);
+    for (const m of grips) box(vp, mul(m, place(0, 0, 0, 0.04)), [1, 1, 1]);
+  }
+  if (DIRTY) dirty();
+}
+
+async function enter(mode) {
+  try {
+    session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
+    T.sourcesAtStart = session.inputSources.length;
+    session.addEventListener('end', () => { T.ends++; });
+    session.addEventListener('inputsourceschange', () => { T.changes++; });
+    session.addEventListener('visibilitychange', () => { T.visChanges++; });
+    for (const type of ['selectstart', 'select', 'selectend', 'squeezestart', 'squeeze', 'squeezeend']) session.addEventListener(type, (e) => T.selects.push(type + ':' + e.inputSource.handedness));
+    if (mode === 'nocompat') {
+      try { new XRWebGLLayer(session, gl); T.layerError = 'no error'; } catch (e) { T.layerError = e.name; }
+      await session.end();
+      return;
+    }
+    await gl.makeXRCompatible();
+    layer = new XRWebGLLayer(session, gl, { stencil: true });
+    if (mode !== 'nolayer') {
+      session.updateRenderState({ baseLayer: layer, depthNear: 0.05, depthFar: 100 });
+      T.nearAfterCall = session.renderState.depthNear;
+    }
+    ref = await session.requestReferenceSpace('local');
+    ref.addEventListener('reset', () => { T.resets++; });
+    session.requestAnimationFrame(onFrame);
+  } catch (e) {
+    T.error = e.name + ': ' + e.message;
+  }
+}
+document.getElementById('enter').onclick = () => enter('');
+document.getElementById('enter-nolayer').onclick = () => enter('nolayer');
+document.getElementById('enter-nocompat').onclick = () => enter('nocompat');
+T.docEvents = [];
+document.addEventListener('visibilitychange', () => T.docEvents.push(document.visibilityState + ':' + document.hidden));
+window.addEventListener('blur', () => T.docEvents.push('blur'));
+window.addEventListener('focus', () => T.docEvents.push('focus'));
+const win = () => { T.winTicks++; requestAnimationFrame(win); };
+requestAnimationFrame(win);
+window.__t.noGesture = () => noGesture;
+T.ready = true;
+</script>

@@ -24,7 +24,8 @@
 //
 //   config({ supported, supportError, rejectSession, stencil, views,
 //            eyeWidth, eyeHeight, ipd, holdWindowLoop, manual, countGL,
-//            startDelay, floorHeight, hideDocument })   before a session starts
+//            startDelay, floorHeight, hideDocument, compatible, checkErrors })
+//       before a session starts
 //   setHead({ position: [x, y, z], yaw, pitch, roll })   or { orientation: [x, y, z, w] }
 //       in the 'local' space, metres and radians: yaw turns to the left,
 //       pitch looks up, roll is about +z (the right-hand rule)
@@ -59,6 +60,8 @@
     startDelay: 20, // ms before requestSession resolves
     floorHeight: 1.2, // m from the floor up to the 'local' origin
     hideDocument: false, // the document counts as hidden while a session runs (as on some headsets)
+    compatible: 'ok', // makeXRCompatible: 'ok', 'slow' (300 ms), 'reject', or 'lose' (the context is lost and restored, as on a PC with two graphics cards)
+    checkErrors: true, // ask the context for a GL error after every frame
   };
   // fields of view of the left eye, degrees: wider outwards and downwards
   const FOV = { out: 52, in: 44, up: 48, down: 50 };
@@ -78,6 +81,8 @@
     drawsOutsideFrame: 0, // into the layer outside a frame's callback
     layerMeddled: 0, // attachments of the layer's framebuffer touched, read or deleted
     clearsLayer: 0,
+    clearsWipe: 0, // colour clears of the whole layer after a frame's first draw: they wipe the eye drawn before
+    glErrors: [], // GL errors found after a frame
     windowRafHeld: 0, // window.requestAnimationFrame calls made during a session
     rafAfterEnd: 0, // session.requestAnimationFrame calls after it ended
     makeXRCompatible: 0,
@@ -197,6 +202,10 @@
 
   // --------------------------------------------------------- WebXR classes
 
+  // Matrices read from a frame's poses and views are only good for that frame
+  // (a browser may hand out the same arrays again, overwritten): they are
+  // spoiled when the frame is over, so a page that kept one shows it.
+  let handed = [];
   class XRRigidTransform {
     constructor(position = {}, orientation = {}) {
       let m = null;
@@ -223,10 +232,14 @@
       return point(this._q[0], this._q[1], this._q[2], this._q[3]);
     }
     get matrix() {
-      return new Float32Array(this._m);
+      const m = new Float32Array(this._m);
+      if (this._ofFrame) handed.push(m);
+      return m;
     }
     get inverse() {
-      return new XRRigidTransform(invRigid(this._m));
+      const t = new XRRigidTransform(invRigid(this._m));
+      t._ofFrame = this._ofFrame;
+      return t;
     }
   }
 
@@ -253,6 +266,7 @@
   class XRPose {
     constructor(matrix) {
       this.transform = new XRRigidTransform(matrix);
+      this.transform._ofFrame = true;
       this.emulatedPosition = false;
       this.linearVelocity = null;
       this.angularVelocity = null;
@@ -264,11 +278,14 @@
       this._index = index;
       this.eye = eye;
       this.transform = new XRRigidTransform(matrix);
+      this.transform._ofFrame = true;
       this._proj = proj;
       this.recommendedViewportScale = null;
     }
     get projectionMatrix() {
-      return new Float32Array(this._proj);
+      const m = new Float32Array(this._proj);
+      handed.push(m);
+      return m;
     }
     requestViewportScale() {}
   }
@@ -656,6 +673,7 @@
         stats.clearsLayer++;
         if (frameCount) frameCount.clears++;
         if (!inFrame) stats.drawsOutsideFrame++;
+        if (frameCount && frameCount.draws > 0 && mask & gl.COLOR_BUFFER_BIT && !gl.isEnabled(gl.SCISSOR_TEST)) stats.clearsWipe++;
       }
       return proto.clear.call(this, mask);
     };
@@ -804,10 +822,18 @@
     }
     inFrame = false;
     frame._active = false;
+    for (const m of handed) m.fill(NaN);
+    handed = [];
     stats.frames++;
     stats.last = frameCount;
     frameCount = null;
-    if (!gl.isContextLost()) for (const w of leftovers(gl)) if (!stats.stateWarnings.includes(w)) stats.stateWarnings.push(w);
+    if (!gl.isContextLost()) {
+      for (const w of leftovers(gl)) if (!stats.stateWarnings.includes(w)) stats.stateWarnings.push(w);
+      if (cfg.checkErrors) {
+        const err = gl.getError();
+        if (err && stats.glErrors.length < 20) stats.glErrors.push('0x' + err.toString(16) + ' in frame ' + stats.frames);
+      }
+    }
     return true;
   }
   // the display's own loop drives the frames, unless the test steps them
@@ -860,10 +886,31 @@
   const makeCompatible = function () {
     stats.makeXRCompatible++;
     const gl = this;
+    const mode = cfg.compatible;
+    if (mode === 'reject') return new Promise((resolve, reject) => setTimeout(() => reject(fail('InvalidStateError', 'no compatible device')), 0));
+    if (mode === 'lose' && !compatible.has(gl)) {
+      // As where the headset hangs on another graphics card: the context is
+      // lost, and restored if the page asked for that (preventDefault on the
+      // loss). The promise settles before the page hears of the restore.
+      return new Promise((resolve, reject) => {
+        const ext = gl.getExtension('WEBGL_lose_context');
+        if (!ext) return reject(fail('InvalidStateError', 'fake-xr: no WEBGL_lose_context'));
+        const onLost = (e) => {
+          setTimeout(() => {
+            if (!e.defaultPrevented) return reject(fail('AbortError', 'the context was lost and the page did not ask for it back'));
+            ext.restoreContext();
+            compatible.add(gl);
+            resolve();
+          }, 30);
+        };
+        gl.canvas.addEventListener('webglcontextlost', onLost, { once: true });
+        ext.loseContext();
+      });
+    }
     return new Promise((resolve) => setTimeout(() => {
       compatible.add(gl);
       resolve();
-    }, 0));
+    }, mode === 'slow' ? 300 : 0));
   };
   for (const C of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) if (C) C.prototype.makeXRCompatible = makeCompatible;
 
