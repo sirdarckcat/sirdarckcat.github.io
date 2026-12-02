@@ -24,7 +24,7 @@
 //
 //   config({ supported, supportError, rejectSession, stencil, views,
 //            eyeWidth, eyeHeight, ipd, holdWindowLoop, manual, countGL,
-//            startDelay, floorHeight })      before a session starts
+//            startDelay, floorHeight, hideDocument })   before a session starts
 //   setHead({ position: [x, y, z], yaw, pitch, roll })   or { orientation: [x, y, z, w] }
 //       in the 'local' space, metres and radians: yaw turns to the left,
 //       pitch looks up, roll is about +z (the right-hand rule)
@@ -58,6 +58,7 @@
     countGL: true, // count the page's draws by wrapping a few GL calls
     startDelay: 20, // ms before requestSession resolves
     floorHeight: 1.2, // m from the floor up to the 'local' origin
+    hideDocument: false, // the document counts as hidden while a session runs (as on some headsets)
   };
   // fields of view of the left eye, degrees: wider outwards and downwards
   const FOV = { out: 52, in: 44, up: 48, down: 50 };
@@ -75,6 +76,7 @@
     drawsRight: 0,
     drawsOddViewport: 0, // into the layer, with neither eye's viewport
     drawsOutsideFrame: 0, // into the layer outside a frame's callback
+    layerMeddled: 0, // attachments of the layer's framebuffer touched, read or deleted
     clearsLayer: 0,
     windowRafHeld: 0, // window.requestAnimationFrame calls made during a session
     rafAfterEnd: 0, // session.requestAnimationFrame calls after it ended
@@ -511,6 +513,7 @@
           session = new XRSession([...new Set(features)]);
           stats.sessionsStarted++;
           clock = performance.now();
+          if (cfg.hideDocument) hideDocument(true);
           // the controllers turn up a moment after the start, with an event
           setTimeout(() => {
             if (session && !session._ended) for (const hand of ['left', 'right']) if (controllers[hand].on) attach(hand);
@@ -656,7 +659,25 @@
       }
       return proto.clear.call(this, mask);
     };
-    wrapped = { gl, names: [...names, 'bindFramebuffer', 'viewport', 'clear'] };
+    // The layer's framebuffer is the headset's: a page cannot change, read or
+    // delete what is attached to it (a real one refuses with a GL error).
+    for (const n of ['framebufferTexture2D', 'framebufferRenderbuffer', 'getFramebufferAttachmentParameter']) {
+      gl[n] = function (...a) {
+        if (session && layer && seen.fb === layer.framebuffer) {
+          stats.layerMeddled++;
+          return null;
+        }
+        return proto[n].apply(this, a);
+      };
+    }
+    gl.deleteFramebuffer = function (fb) {
+      if (layer && fb === layer.framebuffer) {
+        stats.layerMeddled++;
+        return undefined;
+      }
+      return proto.deleteFramebuffer.call(this, fb);
+    };
+    wrapped = { gl, names: [...names, 'bindFramebuffer', 'viewport', 'clear', 'framebufferTexture2D', 'framebufferRenderbuffer', 'getFramebufferAttachmentParameter', 'deleteFramebuffer'] };
   }
   function unwrap() {
     if (!wrapped) return;
@@ -796,6 +817,23 @@
   };
   nativeRAF(tick);
 
+  // Some headsets hide the document while a session shows (others keep it
+    // visible): the page must not take that for the user having left.
+  let hidden = false;
+  function hideDocument(on) {
+    if (on === hidden) return;
+    hidden = on;
+    if (on) {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    } else {
+      delete document.hidden;
+      delete document.visibilityState;
+    }
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event(on ? 'blur' : 'focus'));
+  }
+
   function shutdown(s) {
     s._ended = true;
     s._callbacks = [];
@@ -809,6 +847,7 @@
         if (session === s) session = null;
         unwrap();
         stats.sessionsEnded++;
+        hideDocument(false);
         releaseHeld();
         fire(s, 'end', { session: s });
         resolve();
