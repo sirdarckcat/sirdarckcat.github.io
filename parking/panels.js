@@ -503,7 +503,11 @@ export function createPanels(app) {
     ['fpv-dip', 'dip'],
     ['fpv-map', 'map'],
     ['sound-on', 'sound'],
+    ['sound-beeps', 'beeps'],
+    ['sound-car', 'carSounds'],
   ];
+  // the parts of the sound, which the Sound switch overrides while it is off
+  const soundParts = ['sound-beeps', 'sound-car'].map((id) => $(id).closest('.switch'));
 
   speed.addEventListener('change', () => {
     app.setOption('maxSpeed', parseFloat(speed.value));
@@ -541,6 +545,7 @@ export function createPanels(app) {
     const el = $(id);
     el.addEventListener('change', () => {
       app.setOption(key, el.checked);
+      syncOptions(el);
       app.handBack(el);
     });
   }
@@ -556,6 +561,7 @@ export function createPanels(app) {
     if (volume !== document.activeElement || volume === origin) volume.value = String(pct);
     if (volumeRange !== origin) volumeRange.value = String(pct);
     for (const [id, key] of toggles) $(id).checked = !!o[key];
+    for (const part of soundParts) part.classList.toggle('is-overridden', !o.sound);
   }
 
   // -------------------------------------------------------------- tabs

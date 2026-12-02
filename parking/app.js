@@ -8,6 +8,7 @@ import { createScene } from './scene.js';
 import { createFpv } from './fpv.js';
 import { readSensors, sensorLayout } from './sensors.js';
 import { createBeeper } from './audio.js';
+import { createCarSounds } from './carsound.js';
 import { createPanels } from './panels.js';
 import { loadStored, saveStored, readHash, writeHash, encodeHash, currentHash } from './store.js';
 import { fmtTime, lengthParts, plural, onMedia } from './util.js';
@@ -30,7 +31,9 @@ const pick = (obj, keys) => Object.fromEntries(keys.map((k) => [k, obj[k]]));
 // is shown and heard is the visitor's own business.
 const opts = {
   maxSpeed: S.DEFAULTS.maxSpeed, watchSpeed: 1, autoCentre: false, guides: true, trail: true, grid: true, orient: 'bottom',
-  view: 'plan', seat: 'left', mirrors: true, dip: true, map: true, sound: true, volume: 0.6,
+  view: 'plan', seat: 'left', mirrors: true, dip: true, map: true,
+  // sound: all of it (the button and M), beeps: the parking sensors, carSounds: the engine, brakes and steering
+  sound: true, volume: 0.6, beeps: true, carSounds: true,
 };
 let garage = S.normalizeGarage(S.START_GARAGE);
 let car = S.normalizeCar(S.DEFAULT_CAR);
@@ -104,6 +107,13 @@ let lamp = 'idle'; // state shown by the lamp beside the status line
 let finishedBy = 'you';
 let selected = -1; // obstacle picked for editing
 let timeScale = 1;
+// For the car sounds: the pedal and the steering the latest step used (the
+// driver's or the autopilot's), the hardest bump of this frame's steps, and
+// whether the car was put somewhere since the last frame (restart, undo, a
+// new set-up, a plan played from its start), which must make no sound.
+const stepInput = { throttle: 0, steer: 0 };
+let frameBump = null;
+let carPut = false;
 let sceneDirty = true;
 let stampAt = ''; // the driver's view's room for the success sign, where the sign was last put
 let fpvGuides = true; // guide lines in the driver's view
@@ -204,8 +214,11 @@ let sensorSpots = sensorLayout(car);
 let reading = null;
 const readAt = { x: NaN, y: NaN, th: NaN, world: null };
 const beeper = createBeeper();
-beeper.setEnabled(opts.sound);
-beeper.setVolume(opts.volume);
+// The engine, the brakes and the steering play on the beeper's context: one
+// for the page, so the press that starts the beeps starts them too.
+const carSound = createCarSounds({ getContext: () => beeper.context });
+// Is any sound wanted? Then a press may start it.
+const wantSound = () => opts.sound && (opts.beeps || opts.carSounds);
 
 // ------------------------------------------------------- run control
 
@@ -258,6 +271,7 @@ function restart(keepPlan, byHand = false) {
   if (byHand && state.dist > 0) run.before = { state: { ...state, v: 0 }, history: run.history.slice(), marks: run.marks.slice(), trail: scene.trailSave() };
   else if (!byHand) run.before = null;
   state = S.createState(world);
+  carPut = true;
   run.history.length = 0;
   run.marks.length = 0;
   run.flashes.length = 0;
@@ -299,6 +313,7 @@ function undo() {
     parked = null;
     run.before = null;
     state = b.state;
+    carPut = true;
     run.history.push(...b.history);
     run.marks.push(...b.marks);
     scene.trailRestore(b.trail);
@@ -310,6 +325,7 @@ function undo() {
   }
   parked = null;
   state = h.state;
+  carPut = true;
   truncateRun({ ...h.mark, historyLen: run.history.length });
   steerTarget = state.steer;
   nudge = null;
@@ -437,9 +453,13 @@ function toggleView() {
   if (fpv.supported) setView(view === 'driver' ? 'plan' : 'driver');
 }
 
+// The Sound switch (the button, M) mutes all of it; the two below it each
+// one part, and the volume is for both.
 function applySound() {
-  beeper.setEnabled(opts.sound);
+  beeper.setEnabled(opts.sound && opts.beeps);
   beeper.setVolume(opts.volume);
+  carSound.setEnabled(opts.sound && opts.carSounds);
+  carSound.setVolume(opts.volume);
   el.sound.setAttribute('aria-pressed', String(opts.sound));
 }
 
@@ -447,7 +467,7 @@ function applySound() {
 function toggleSound() {
   setOptionValue('sound', !opts.sound);
   applySound();
-  if (opts.sound) beeper.unlock();
+  if (wantSound()) beeper.unlock();
   panels.syncOptions(null);
   schedulePersist();
 }
@@ -515,9 +535,10 @@ const app = {
     if (key === 'grid') scene.setGrid(opts.grid);
     if (key === 'orient') applyOrient();
     if (key === 'seat' || key === 'mirrors' || key === 'dip' || key === 'map' || key === 'grid') fpv.setOptions({ [key]: opts[key] });
-    if (key === 'sound' || key === 'volume') applySound();
+    const sound = key === 'sound' || key === 'beeps' || key === 'carSounds';
+    if (sound || key === 'volume') applySound();
     // turned on with a press: sound can start right here
-    if (key === 'sound' && opts.sound) beeper.unlock();
+    if (sound && opts[key] && wantSound()) beeper.unlock();
     if (key === 'view') applyView();
     sceneDirty = true;
     placeStamp();
@@ -662,7 +683,10 @@ function play() {
   const ap = canResume() ? parked.ap : null;
   parked = null;
   if (!ap) {
-    if (!atPlanStart() || state.v !== 0) state = { ...plan.snapshot };
+    if (!atPlanStart() || state.v !== 0) {
+      state = { ...plan.snapshot };
+      carPut = true;
+    }
     truncateRun(plan.mark);
     // when the plan carries on in the direction of the last move, no new move
     // starts here: keep a snapshot anyway, so undo can return to this point
@@ -719,6 +743,8 @@ function step() {
   }
   Object.assign(before, state);
   const ev = S.stepSim(state, world, car, input, DT);
+  stepInput.throttle = input.throttle;
+  stepInput.steer = input.steer;
   if (ev.newMove) {
     run.before = null;
     run.history.push({ state: { ...before, v: 0 }, mark: runMark() });
@@ -733,6 +759,7 @@ function step() {
     }
   }
   if (ev.bump) {
+    frameBump = Math.max(frameBump || 0, ev.bumpSpeed || 0);
     // a touch is news: it takes the status line from any note still standing there
     if (!playback) notice = '';
     const c = S.clearance(world, car, state);
@@ -1112,11 +1139,40 @@ function drawFpv(now) {
 let lastFrame = performance.now();
 let acc = 0;
 
+// The car sounds follow what the steps of this frame did.
+const carInput = {
+  v: 0, throttle: 0, steer: 0, steerTarget: 0, maxSteer: 0, maxSpeed: 0,
+  steerRate: S.DEFAULTS.steerRate, brakeDecel: S.DEFAULTS.brake, accel: S.DEFAULTS.accel,
+  active: true, done: false, duck: 0, pace: 1, jumped: false,
+};
+function updateCarSound(now, pace) {
+  if (frameBump !== null) carSound.event('bump', frameBump);
+  frameBump = null;
+  carInput.v = state.v;
+  carInput.throttle = stepInput.throttle;
+  carInput.steer = state.steer;
+  carInput.steerTarget = stepInput.steer;
+  carInput.maxSteer = car.maxSteer;
+  carInput.maxSpeed = opts.maxSpeed;
+  // The sim keeps stepping while the solver searches (it first brakes the car
+  // to rest, and the wheel still turns), so the sounds follow it; the pedal is
+  // held at 0 then, so the engine idles. Once out, it idles down and fades.
+  carInput.active = !state.done;
+  carInput.done = state.done;
+  // a step back while the sensor tone holds, so the warning cuts through
+  carInput.duck = beeper.state.toneOn ? 1 : 0;
+  carInput.pace = pace;
+  carInput.jumped = carPut;
+  carPut = false;
+  carSound.update(carInput, now);
+}
+
 function frame(now) {
   requestAnimationFrame(frame);
   const real = Math.min(0.1, Math.max(0, (now - lastFrame) / 1000)); // capped: a stalled tab does not fast-forward
   lastFrame = now;
-  acc += real * timeScale * (playback ? opts.watchSpeed : 1);
+  const pace = timeScale * (playback ? opts.watchSpeed : 1);
+  acc += real * pace;
   let n = Math.floor(acc / DT);
   acc -= n * DT;
   if (n > MAX_STEPS) n = MAX_STEPS;
@@ -1126,6 +1182,7 @@ function frame(now) {
   updateClearance();
   updateSensors();
   beeper.update(reading, gearNow());
+  updateCarSound(now, pace);
   updateHud(now);
   shapeTools();
   while (run.flashes.length && now - run.flashes[0].t0 > 600) run.flashes.shift();
@@ -1146,7 +1203,7 @@ window.addEventListener(
   () => {
     pointerLast = true;
     // the first press is where sound may start
-    if (opts.sound) beeper.unlock();
+    if (wantSound()) beeper.unlock();
     // Shown inside another page, this one has the keyboard only once it is
     // focused, and a press on a pedal or the steering slider does not do that
     // by itself (they prevent the default). No effect where it has it already.
@@ -1162,7 +1219,7 @@ window.addEventListener(
   'keydown',
   () => {
     pointerLast = false;
-    if (opts.sound) beeper.unlock();
+    if (wantSound()) beeper.unlock();
   },
   true
 );
@@ -1173,7 +1230,7 @@ for (const type of ['pointerup', 'touchend']) {
   window.addEventListener(
     type,
     () => {
-      if (opts.sound) beeper.unlock();
+      if (wantSound()) beeper.unlock();
     },
     true
   );
@@ -1341,13 +1398,20 @@ function releaseAll() {
   syncGlance();
 }
 window.addEventListener('blur', releaseAll);
+// the shared context rests a moment after the page is hidden: the car's fade
+// plays first (a hidden page's timers may run late, which only rests it later)
+let soundRest = 0;
 document.addEventListener('visibilitychange', () => {
   // the sound rests while nobody can see the page
+  clearTimeout(soundRest);
   if (!document.hidden) {
+    // the car first, so that it starts silent and fades in
+    carSound.resume();
     beeper.resume();
     return;
   }
-  beeper.suspend();
+  carSound.suspend();
+  soundRest = setTimeout(() => beeper.suspend(), 150);
   releaseAll();
   // a hidden page may never be shown again: save what is pending
   if (persistTimer) persist(true);
@@ -1583,6 +1647,10 @@ window.__parking = {
   },
   get audio() {
     return beeper.state;
+  },
+  // and what the engine, brakes and steering are doing
+  get carAudio() {
+    return carSound.state;
   },
   get fpv() {
     return fpv.info();

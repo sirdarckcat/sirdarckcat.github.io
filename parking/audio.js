@@ -411,6 +411,12 @@ export function createBeeper({ AudioContextClass } = {}) {
     update,
     suspend,
     resume,
+    // The context the beeps play on, or null before the first unlock and once
+    // it has closed. The car sounds share it: one context for the page, so
+    // one gesture starts all sound.
+    get context() {
+      return ctx && ctx.state !== 'closed' ? ctx : null;
+    },
     get state() {
       const open = !!ctx && ctx.state !== 'closed';
       return {

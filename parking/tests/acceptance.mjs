@@ -1466,6 +1466,32 @@ const viewState = (p) =>
     title: document.getElementById('btn-view').title,
   }));
 const audio = (p) => p.evaluate(() => window.__parking.audio);
+const carAudio = (p) => p.evaluate(() => window.__parking.carAudio);
+// The car sounds and the car, sampled in the page every frame while fn runs:
+// a brake hiss or a squeal lasts a few frames only. busy: the solver searching.
+async function recordCar(p, fn) {
+  await p.evaluate(() => {
+    const rec = (window.__carRec = []);
+    const tick = (t) => {
+      if (window.__carRec !== rec) return;
+      const s = window.__parking.state;
+      const busy = document.getElementById('btn-solve').classList.contains('is-busy');
+      rec.push({ ...window.__parking.carAudio, v: s.v, steer: s.steer, done: s.done, busy, t });
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  // from a frame before fn begins
+  await p.waitForFunction(() => window.__carRec && window.__carRec.length >= 2);
+  await fn();
+  return p.evaluate(() => {
+    const rec = window.__carRec;
+    window.__carRec = null;
+    return rec;
+  });
+}
+const most = (rec, key) => rec.reduce((m, r) => Math.max(m, r[key]), -Infinity);
+const brief = (r) => JSON.stringify(r, (k, v) => (typeof v === 'number' ? Math.round(v * 1000) / 1000 : v));
 // The WebGL canvas of the driver's view, read back at its own resolution
 // (it keeps its picture between frames): what a test function picks out of
 // the given CSS-px boxes, and of everything outside them.
@@ -1663,7 +1689,7 @@ await check('the sensors are quiet in neutral, and M and the sound button mute t
   const neutral = await pg.evaluate(() => ({ a: window.__parking.audio, dist: window.__parking.sensors.rear.dist }));
   assert(neutral.dist < 0.05, `the car stopped ${neutral.dist} m from the lane end`);
   assert(neutral.a.mode === 'off' && !neutral.a.toneOn, 'standing in neutral it sounds: ' + JSON.stringify(neutral.a));
-  const sound = () => pg.evaluate(() => ({ a: window.__parking.audio, pressed: document.getElementById('btn-sound').getAttribute('aria-pressed'), box: document.getElementById('sound-on').checked, on: window.__parking.opts.sound }));
+  const sound = () => pg.evaluate(() => ({ a: window.__parking.audio, car: window.__parking.carAudio, pressed: document.getElementById('btn-sound').getAttribute('aria-pressed'), box: document.getElementById('sound-on').checked, on: window.__parking.opts.sound }));
   await pg.keyboard.down('ArrowDown');
   try {
     await pg.waitForTimeout(250);
@@ -1673,19 +1699,342 @@ await check('the sensors are quiet in neutral, and M and the sound button mute t
     await pg.waitForTimeout(150);
     const muted = await sound();
     assert(!muted.a.enabled && muted.a.mode === 'off' && !muted.a.toneOn && muted.pressed === 'false' && !muted.box && !muted.on, 'M did not mute: ' + JSON.stringify(muted));
+    // M is all sound: the car's too
+    assert(!muted.car.enabled && muted.car.master === 0, 'M left the car sounds on: ' + JSON.stringify(muted.car));
     await pg.keyboard.press('m');
     await pg.waitForTimeout(150);
     const back = await sound();
     assert(back.a.enabled && back.a.mode === 'tone' && back.pressed === 'true' && back.box, 'M again did not bring the sound back: ' + JSON.stringify(back));
+    assert(back.car.enabled && back.car.master > 0, 'M again did not bring the car sounds back: ' + JSON.stringify(back.car));
     await pg.locator('#btn-sound').click();
     await pg.waitForTimeout(150);
     const button = await sound();
     assert(!button.a.enabled && button.a.mode === 'off' && !button.a.toneOn && button.pressed === 'false' && !button.box, 'the button did not mute: ' + JSON.stringify(button));
+    assert(!button.car.enabled && button.car.master === 0, 'the button left the car sounds on: ' + JSON.stringify(button.car));
     await pg.locator('#btn-sound').click();
     await pg.waitForTimeout(150);
     assert((await sound()).a.mode === 'tone', 'the button did not bring the sound back');
   } finally {
     await pg.keyboard.up('ArrowDown');
+  }
+});
+
+await check('holding forward revs the engine up, and letting go brakes with a hiss and settles with a thump at rest', async () => {
+  await fresh(pg);
+  await pg.evaluate(() => window.__parking.setView('plan'));
+  // a key press, as the sound starts only from one
+  await pg.keyboard.press('c');
+  await pg.waitForTimeout(300);
+  const rec = await recordCar(pg, async () => {
+    await hold(pg, 'ArrowUp', 1300);
+    await waitStopped(pg);
+    await pg.waitForTimeout(300);
+  });
+  const first = rec[0];
+  const last = rec[rec.length - 1];
+  assert(first.supported && first.running && first.enabled && first.master > 0 && first.nodes > 0, 'the car sounds are not playing: ' + brief(first));
+  assert(first.v === 0 && first.rpm < 900 && first.load < 0.1, 'standing, the engine does not idle: ' + brief(first));
+  // up to top speed: the load first, then the rpm with the speed
+  const top = rec.findIndex((r) => r.v >= 1.5 - 1e-9);
+  assert(top > 0, 'the car never reached top speed');
+  const pulling = rec.slice(0, top);
+  assert(most(pulling, 'load') > 0.8, `the load only reached ${most(pulling, 'load').toFixed(2)} pulling away`);
+  for (let i = 1; i < pulling.length; i++) assert(pulling[i].rpm >= pulling[i - 1].rpm - 1, `the rpm fell from ${pulling[i - 1].rpm.toFixed(0)} to ${pulling[i].rpm.toFixed(0)} while speeding up`);
+  assert(most(rec, 'rpm') > 1600, `the rpm only reached ${most(rec, 'rpm').toFixed(0)}`);
+  // let go: braking from the first frame that is slower than the one before
+  const slow = rec.findIndex((r, i) => i > top && r.v < rec[i - 1].v);
+  assert(slow > top, 'the car never slowed down');
+  const braking = rec.slice(slow, rec.findIndex((r, i) => i > slow && r.v === 0));
+  assert(braking.length > 0, 'no frames while braking');
+  assert(most(braking, 'hiss') > 0.3, `the brake hiss only reached ${most(braking, 'hiss').toFixed(2)}`);
+  assert(braking.slice(3).every((r) => r.load < 0.1), 'the engine kept its load while braking: ' + brief(braking.map((r) => r.load)));
+  assert(most(rec.slice(slow), 'squeal') > 0.1, 'no brake squeal at the end of the stop');
+  // the thump: once, as the car comes to rest
+  const thumped = rec.findIndex((r) => r.thumps > first.thumps);
+  assert(last.thumps === first.thumps + 1, `${last.thumps - first.thumps} thumps for one stop`);
+  assert(rec[thumped].v === 0, `the thump came at ${rec[thumped].v} m/s, not at rest`);
+  assert(last.hiss < 0.05 && last.squeal < 0.05 && last.load < 0.05 && last.rpm < 900, 'still braking once at rest: ' + brief(last));
+  assert(last.nodes === first.nodes, `the graph grew from ${first.nodes} to ${last.nodes} nodes`);
+});
+
+await check('turning the wheel while standing whines the power steering and scrubs the tyres, and the pump rises against the lock', async () => {
+  await fresh(pg);
+  const rec = await recordCar(pg, async () => {
+    await hold(pg, 'ArrowLeft', 1300);
+    await pg.waitForTimeout(800);
+  });
+  const c = await car(pg);
+  const turning = rec.filter((r, i) => i > 0 && r.steer > rec[i - 1].steer && r.steer < c.maxSteer - 1e-6);
+  const atLock = rec.filter((r) => r.steer >= c.maxSteer - 1e-6);
+  const last = rec[rec.length - 1];
+  assert(rec.every((r) => r.v === 0), 'the car moved');
+  assert(turning.length >= 10 && atLock.length > 0, `${turning.length} frames turning, ${atLock.length} at the lock`);
+  assert(rec[0].pump < 0.05 && rec[0].scrub < 0.05, 'steering sounds before the wheel turned: ' + brief(rec[0]));
+  assert(most(turning, 'pump') > 0.6 && most(turning, 'scrub') > 0.6, `turning: pump ${most(turning, 'pump').toFixed(2)}, scrub ${most(turning, 'scrub').toFixed(2)}`);
+  const turnPitch = most(turning, 'pumpPitch');
+  assert(most(atLock, 'pumpPitch') > turnPitch * 1.2, `against the lock the pump went from ${turnPitch.toFixed(0)} to ${most(atLock, 'pumpPitch').toFixed(0)} Hz only`);
+  assert(last.pump < 0.1 && last.scrub < 0.05, 'the steering sounds go on with the wheel still: ' + brief(last));
+  await pg.keyboard.press('c');
+  await pg.waitForTimeout(900);
+});
+
+await check('Solve pressed while driving: the brakes are heard to rest, and a wheel turned while it searches is heard', async () => {
+  await fresh(pg);
+  await pg.keyboard.press('c');
+  // the search waits for the car to stop, and the car brakes all the while
+  await pg.keyboard.down('ArrowUp');
+  let rec;
+  try {
+    await pg.waitForFunction(() => window.__parking.state.v >= 1.5 - 1e-9, null, { timeout: 5000 });
+    rec = await recordCar(pg, async () => {
+      await pg.evaluate(() => window.__parking.solve());
+      await pg.waitForTimeout(300);
+    });
+  } finally {
+    await pg.keyboard.up('ArrowUp');
+  }
+  const braking = rec.filter((r) => r.busy && r.v > 0);
+  const rest = rec.findIndex((r, i) => i > 0 && r.v === 0 && rec[i - 1].v > 0);
+  assert(braking.length >= 8 && rest > 0 && rec[rest].busy, `${braking.length} frames braking while the solver searched`);
+  assert(most(braking.slice(5), 'hiss') > 0.3, `the brake hiss only reached ${most(braking.slice(5), 'hiss').toFixed(2)} while the solver searched`);
+  assert(most(rec.filter((r) => r.busy), 'squeal') > 0.1, 'no brake squeal at the end of the stop');
+  assert(rec[rest].thumps === rec[rest - 1].thumps + 1 && rec[rec.length - 1].thumps === rec[0].thumps + 1, 'the stop did not settle with one thump at rest');
+  assert(braking.every((r) => r.rpm > 770 + (1000 * r.v) / 1.5), 'the rpm fell ahead of the speed: ' + brief(braking.map((r) => [r.v, r.rpm])));
+  // a garage where the search takes a while: the wheel turned meanwhile
+  await pg.evaluate(() => {
+    window.__parking.setConfig({ garage: { width: 5.6, depth: 5.4, doorWidth: 2.4, doorOffset: 0, obstacles: [] } });
+    window.__parking.reset();
+  });
+  await pg.waitForTimeout(200);
+  const steer = await recordCar(pg, async () => {
+    const found = pg.evaluate(() => window.__parking.solve());
+    await pg.waitForFunction(() => document.getElementById('btn-solve').classList.contains('is-busy'));
+    await pg.keyboard.down('ArrowLeft');
+    try {
+      await found;
+    } finally {
+      await pg.keyboard.up('ArrowLeft');
+    }
+  });
+  const turning = steer.filter((r, i) => i > 0 && r.busy && r.steer > steer[i - 1].steer);
+  assert(turning.length >= 5, `only ${turning.length} frames turning the wheel while the solver searched`);
+  assert(most(turning, 'pump') > 0.6 && most(turning, 'scrub') > 0.6, `turning while it searched: pump ${most(turning, 'pump').toFixed(2)}, scrub ${most(turning, 'scrub').toFixed(2)}`);
+  await pg.keyboard.press('c');
+  await pg.waitForTimeout(300);
+});
+
+await check('a touch on a wall thuds once, however long the pedal holds the car against it', async () => {
+  await fresh(pg, 4);
+  const before = await carAudio(pg);
+  await pg.keyboard.down('ArrowUp');
+  try {
+    await pg.waitForFunction(() => window.__parking.state.bumps >= 1, null, { timeout: 9000 });
+    await pg.waitForTimeout(800);
+  } finally {
+    await pg.keyboard.up('ArrowUp');
+  }
+  await pg.evaluate(() => window.__parking.setTimeScale(1));
+  await pg.waitForTimeout(200);
+  const after = await pg.evaluate(() => ({ bumps: window.__parking.state.bumps, car: window.__parking.carAudio }));
+  assert(after.bumps === 1 && after.car.bumps === before.bumps + 1, `${after.bumps} touch(es), ${after.car.bumps - before.bumps} thud(s)`);
+  assert(after.car.voices === 0 && after.car.nodes === before.nodes, 'the thud did not clear up: ' + brief(after.car));
+});
+
+await check('M mutes the beeps and the car, and each switch under Sound mutes only its own part', async () => {
+  // at the lane end with reverse held: the steady tone
+  await fresh(pg, 4);
+  await hold(pg, 'ArrowDown', 1200);
+  await waitStopped(pg);
+  await pg.evaluate(() => window.__parking.setTimeScale(1));
+  await pg.waitForTimeout(150);
+  const read = () =>
+    pg.evaluate(() => ({
+      beeps: window.__parking.audio,
+      car: window.__parking.carAudio,
+      opts: window.__parking.opts,
+      boxes: ['sound-on', 'sound-beeps', 'sound-car'].map((id) => document.getElementById(id).checked),
+      greyed: ['sound-beeps', 'sound-car'].map((id) => document.getElementById(id).closest('.switch').classList.contains('is-overridden')),
+      pressed: document.getElementById('btn-sound').getAttribute('aria-pressed'),
+    }));
+  const flip = async (id) => {
+    await pg.locator(`label[for="${id}"]`).click();
+    await pg.waitForTimeout(150);
+  };
+  const press = async () => {
+    await pg.keyboard.press('m');
+    await pg.waitForTimeout(150);
+  };
+  const beeping = (r) => r.beeps.enabled && r.beeps.mode === 'tone' && r.beeps.toneOn;
+  const quietBeeps = (r) => !r.beeps.enabled && r.beeps.mode === 'off' && !r.beeps.toneOn;
+  const carOn = (r) => r.car.enabled && r.car.master > 0;
+  const carOff = (r) => !r.car.enabled && r.car.master === 0;
+  await pg.keyboard.down('ArrowDown');
+  try {
+    await pg.waitForTimeout(250);
+    const on = await read();
+    assert(beeping(on) && carOn(on) && on.boxes.every(Boolean) && on.pressed === 'true' && !on.greyed.some(Boolean), 'at the start: ' + brief(on));
+    // the tone holds: the car steps back under it
+    assert(on.car.duck === 1, 'the car sounds do not duck under the sensor tone: ' + brief(on.car));
+    await flip('sound-beeps');
+    const noBeeps = await read();
+    assert(quietBeeps(noBeeps) && carOn(noBeeps) && noBeeps.car.duck === 0, 'the beeps switch: ' + brief(noBeeps));
+    assert(noBeeps.opts.sound && !noBeeps.opts.beeps && noBeeps.opts.carSounds && noBeeps.pressed === 'true', 'the beeps switch set: ' + brief(noBeeps.opts));
+    await flip('sound-beeps');
+    await flip('sound-car');
+    const noCar = await read();
+    assert(beeping(noCar) && carOff(noCar), 'the car switch: ' + brief(noCar));
+    assert(noCar.opts.sound && noCar.opts.beeps && !noCar.opts.carSounds && noCar.pressed === 'true', 'the car switch set: ' + brief(noCar.opts));
+    // M is all sound, and keeps each part's own switch as it was
+    await press();
+    const muted = await read();
+    assert(quietBeeps(muted) && carOff(muted) && muted.pressed === 'false' && !muted.opts.sound, 'M: ' + brief(muted));
+    assert(!muted.boxes[0] && muted.boxes[1] && !muted.boxes[2] && muted.greyed.every(Boolean), 'the switches under M: ' + brief(muted));
+    await press();
+    const half = await read();
+    assert(beeping(half) && carOff(half) && half.pressed === 'true' && !half.greyed.some(Boolean), 'M again brought back what was off by its own switch: ' + brief(half));
+    await flip('sound-car');
+    await press();
+    const all = await read();
+    assert(quietBeeps(all) && carOff(all), 'M with every part on: ' + brief(all));
+    await press();
+    const back = await read();
+    assert(beeping(back) && carOn(back) && back.boxes.every(Boolean), 'M did not bring every part back: ' + brief(back));
+  } finally {
+    await pg.keyboard.up('ArrowDown');
+  }
+});
+
+await check('Watch plays the engine: it pulls and brakes with the autopilot, idles down and fades out once out, and a restart brings it back', async () => {
+  await fresh(pg);
+  await pg.keyboard.press('c');
+  const r = await pg.evaluate(() => window.__parking.solve());
+  assert(r && r.status === 'found', 'no plan: ' + JSON.stringify(r));
+  await pg.evaluate(() => window.__parking.setTimeScale(4));
+  const rec = await recordCar(pg, async () => {
+    await pg.evaluate(() => window.__parking.play());
+    await pg.waitForTimeout(2600);
+  });
+  await pg.evaluate(() => window.__parking.setTimeScale(1));
+  const s = await state(pg);
+  assert(s.done && s.result === 'success', 'the autopilot did not get out: ' + JSON.stringify(s));
+  const driving = rec.filter((x) => !x.done);
+  const end = rec.findIndex((x) => x.done);
+  const backing = driving.filter((x) => x.v < -0.3);
+  assert(driving.length > 20 && end > 0, `${driving.length} frames of driving`);
+  assert(driving.every((x) => x.running && x.enabled), 'the sound stopped during Watch');
+  assert(most(driving, 'rpm') > 1500 && most(driving, 'load') > 0.6, `while Watch drove: rpm up to ${most(driving, 'rpm').toFixed(0)}, load up to ${most(driving, 'load').toFixed(2)}`);
+  assert(most(driving, 'hiss') > 0.1, `no brakes heard as the autopilot stopped (hiss up to ${most(driving, 'hiss').toFixed(2)})`);
+  assert(rec[end].thumps > rec[0].thumps, 'no stop of the autopilot settled with a thump');
+  assert(backing.length === 0 || most(backing, 'reverse') > 0.3, 'the reverse gear does not whine while the autopilot reverses');
+  assert(most(driving, 'pump') > 0.3, 'the autopilot turned the wheel in silence');
+  const last = rec[rec.length - 1];
+  assert(last.engine < 0.02 && last.load === 0 && last.hiss < 0.01 && last.pump < 0.01, 'still sounding 2.6 s after the run: ' + brief(last));
+  assert(rec.slice(end).every((x) => x.thumps === last.thumps), 'a thump after the run was over');
+  await pg.keyboard.press('r');
+  await pg.waitForTimeout(1000);
+  const again = await carAudio(pg);
+  assert(again.engine > 0.5 && again.rpm < 900, 'a new run did not bring the engine back: ' + brief(again));
+});
+
+await check('Watch at its own pace settles every stop of the autopilot with a thump, after a whole squeal', async () => {
+  await fresh(pg);
+  await pg.keyboard.press('c');
+  const r = await pg.evaluate(() => window.__parking.solve());
+  assert(r && r.status === 'found', 'no plan: ' + JSON.stringify(r));
+  // the first stops are enough: the plan is not waited for
+  const rec = await recordCar(pg, async () => {
+    await pg.evaluate(() => {
+      window.__parking.play();
+    });
+    await pg.waitForFunction(
+      () => {
+        const rec = window.__carRec;
+        let n = 0;
+        for (let i = 1; i < rec.length; i++) if (rec[i].v === 0 && rec[i - 1].v !== 0) n++;
+        return n >= 2;
+      },
+      null,
+      { timeout: 20000, polling: 100 }
+    );
+    await pg.waitForTimeout(400);
+  });
+  await pg.keyboard.press('Escape');
+  await waitStopped(pg);
+  const stops = [];
+  let peak = 0;
+  let from = 0;
+  for (let i = 1; i < rec.length; i++) {
+    peak = Math.max(peak, Math.abs(rec[i - 1].v));
+    // at rest, or through rest into the other way within the frame
+    if (!(rec[i].v === 0 && rec[i - 1].v !== 0) && !(rec[i].v * rec[i - 1].v < 0)) continue;
+    if (peak >= 0.3) stops.push({ i, from });
+    peak = Math.abs(rec[i].v);
+    from = i;
+  }
+  assert(stops.length >= 2, `${stops.length} stops seen`);
+  for (const { i, from } of stops) {
+    assert(rec[i].thumps === rec[i - 1].thumps + 1, `the stop at frame ${i} did not settle with a thump: ` + brief(rec.slice(i - 2, i + 1).map((x) => [x.v, x.thumps])));
+    if (i + 20 >= rec.length) continue; // its squeal not all recorded
+    const loud = rec.slice(from, Math.min(rec.length, i + 40)).filter((x) => x.squeal > 0.1);
+    const held = loud.length ? loud[loud.length - 1].t - loud[0].t : 0;
+    assert(held >= 0.15 * 1000, `the squeal at the stop at frame ${i} lasted ${held.toFixed(0)} ms`);
+  }
+  assert(rec[rec.length - 1].thumps - rec[0].thumps === stops.length, `${rec[rec.length - 1].thumps - rec[0].thumps} thumps for ${stops.length} stops`);
+});
+
+await check('the car goes quiet while the page gets no frames (embedded in another and scrolled away), and comes back with them', async () => {
+  await fresh(pg);
+  await pg.keyboard.press('c');
+  await pg.waitForTimeout(300);
+  const playing = await carAudio(pg);
+  assert(playing.running && playing.master > 0, 'not playing to begin with: ' + brief(playing));
+  // the frames stop, as for a page in a frame scrolled out of view: the page stays shown
+  await pg.evaluate(() => {
+    window.__realFrame = window.requestAnimationFrame;
+    window.__heldFrames = [];
+    window.requestAnimationFrame = (cb) => window.__heldFrames.push(cb);
+  });
+  try {
+    await pg.waitForTimeout(600);
+    const stalled = await carAudio(pg);
+    assert(stalled.running && stalled.master === 0, 'still sounding with no frames: ' + brief(stalled));
+  } finally {
+    await pg.evaluate(() => {
+      window.requestAnimationFrame = window.__realFrame;
+      for (const cb of window.__heldFrames.splice(0)) window.requestAnimationFrame(cb);
+    });
+  }
+  await pg.waitForTimeout(300);
+  const back = await carAudio(pg);
+  assert(back.running && back.master > 0 && back.engine > 0.5, 'not back with the frames: ' + brief(back));
+});
+
+await check('the sound switches are kept on reload and stay out of the link', async () => {
+  const sp = await open({ viewport: { width: 1360, height: 860 }, colorScheme: 'light' });
+  const p = sp.page;
+  try {
+    for (const id of ['sound-beeps', 'sound-car']) await p.locator(`label[for="${id}"]`).click();
+    await p.waitForTimeout(600);
+    const o = await p.evaluate(() => window.__parking.opts);
+    assert(o.sound && !o.beeps && !o.carSounds, 'the switches did not set the options: ' + JSON.stringify(o));
+    await p.reload();
+    await p.waitForFunction(() => window.__parking && window.__parking.world, null, { timeout: 15000 });
+    await p.waitForTimeout(400);
+    const r = await p.evaluate(() => ({
+      opts: window.__parking.opts,
+      beeps: window.__parking.audio.enabled,
+      car: window.__parking.carAudio.enabled,
+      boxes: ['sound-on', 'sound-beeps', 'sound-car'].map((id) => document.getElementById(id).checked),
+      stored: localStorage.getItem('parking-turnaround:v1'),
+      hash: location.hash,
+    }));
+    assert(r.opts.sound && !r.opts.beeps && !r.opts.carSounds && !r.beeps && !r.car, 'after the reload: ' + JSON.stringify({ ...r, stored: undefined }));
+    assert(r.boxes[0] && !r.boxes[1] && !r.boxes[2], 'the switches show other values: ' + JSON.stringify(r.boxes));
+    const saved = JSON.parse(r.stored).opts;
+    assert(saved.beeps === false && saved.carSounds === false, 'not in the stored settings: ' + JSON.stringify(saved));
+    assert(/^#g=/.test(r.hash) && !/beep|car|sound|engine/i.test(decodeURIComponent(r.hash)), 'the link carries more than the set-up: ' + r.hash);
+  } finally {
+    await sp.ctx.close();
   }
 });
 
@@ -1771,6 +2120,7 @@ await check('the driver’s view settings, the sound and the view are kept on re
     fpv: window.__parking.fpv.options,
     active: window.__parking.fpv.active,
     audio: window.__parking.audio,
+    carAudio: window.__parking.carAudio,
     seat: document.getElementById('fpv-seat').value,
     mirrors: document.getElementById('fpv-mirrors').checked,
     dip: document.getElementById('fpv-dip').checked,
@@ -1785,6 +2135,7 @@ await check('the driver’s view settings, the sound and the view are kept on re
   assert(o.seat === 'right' && !o.mirrors && o.dip && !o.map && !o.sound && o.volume === 0.35 && o.view === 'driver', 'options after the reload: ' + JSON.stringify(o));
   assert(r.active && r.fpv.seat === 'right' && !r.fpv.mirrors && !r.fpv.map, 'the driver’s view did not take them: ' + JSON.stringify(r.fpv));
   assert(!r.audio.enabled && r.audio.volume === 0.35, 'the sound did not take them: ' + JSON.stringify(r.audio));
+  assert(!r.carAudio.enabled && r.carAudio.volume === 0.35, 'the car sounds did not take them: ' + JSON.stringify(r.carAudio));
   assert(r.seat === 'right' && !r.mirrors && r.dip && !r.map && !r.sound && r.pressed === 'false' && r.volume === '35' && r.range === '35', 'the controls show other values: ' + JSON.stringify(r));
   assert(/^#g=/.test(r.hash) && !/right|driver|seat|sound|volume|mirror/i.test(decodeURIComponent(r.hash)), 'the link carries more than the set-up: ' + r.hash);
 });

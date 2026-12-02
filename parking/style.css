@@ -1590,6 +1590,13 @@ kbd {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
+/* a part of the sound while all of it is off: kept as set, shown as not heard */
+.switch.is-overridden {
+  color: var(--ink-3);
+}
+.switch.is-overridden .switch-ui {
+  opacity: 0.55;
+}
 
 /* Short screens: a lower sheet leaves more of the plan */
 @media (max-height: 720px) {
@@ -2399,6 +2406,9 @@ kbd {
   }
   .switch input:focus-visible + .switch-ui {
     outline-color: var(--sys-ink);
+  }
+  .switch.is-overridden {
+    color: var(--sys-dim);
   }
   /* bars: lit ones in the text colour, the rest greyed */
   .sensor i,
