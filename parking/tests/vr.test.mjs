@@ -1825,9 +1825,106 @@ test('supported: a headset switched on or taken away after the page loaded is as
   assert.equal(heard, 0);
 });
 
-test('supported: where the permission policy says no, WebXR is not touched at all', async (t) => {
+test('supported: why Enter VR shows or not is kept, a step and words', async () => {
+  const renderer = { supported: true, gl: {}, canvas: new EventTarget(), lost: false };
+  const make = (o) => createVr({ Layer: class {}, renderer, ...o });
+  const yes = { isSessionSupported: () => Promise.resolve(true) };
+  const no = { isSessionSupported: () => Promise.resolve(false) };
+  const a = make({ xr: yes });
+  assert.equal(a.support.step, 'asking', 'before the answer');
+  await a.supported;
+  assert.deepEqual(a.support, { step: 'ok', detail: 'the headset can show an immersive VR session' });
+  assert.equal(a.info().support.step, 'ok');
+  const b = make({ xr: no });
+  await b.supported;
+  assert.equal(b.support.step, 'headset');
+  assert.match(b.support.detail, /cannot show an immersive VR session/);
+  const c = make({ xr: { isSessionSupported: () => Promise.reject(new DOMException('nope', 'SecurityError')) } });
+  assert.equal(await c.supported, false);
+  assert.equal(c.support.step, 'error');
+  assert.match(c.support.detail, /SecurityError|nope/);
+  const d = make({ xr: { isSessionSupported: () => { throw new Error('thrown'); } } });
+  assert.equal(await d.supported, false);
+  assert.equal(d.support.step, 'error');
+  const e = createVr({ xr: yes, Layer: class {}, renderer: { supported: false } });
+  await e.supported;
+  assert.equal(e.support.step, 'webgl');
+  const f = make({ xr: null });
+  await f.supported;
+  assert.equal(f.support.step, 'webxr');
+  const g = createVr({ xr: yes, Layer: null, renderer });
+  const keep = globalThis.XRWebGLLayer;
+  delete globalThis.XRWebGLLayer;
+  await g.supported;
+  if (keep !== undefined) globalThis.XRWebGLLayer = keep;
+  // Layer null and no browser class: the layer step, decided at creation
+  assert.equal(g.support.step, 'layer');
+});
+
+test('supported: a headset that said no while the page loaded is asked once more, at the first press on the page', async (t) => {
+  // the page's window, as far as presses go
+  const win = new EventTarget();
+  globalThis.addEventListener = win.addEventListener.bind(win);
+  globalThis.removeEventListener = win.removeEventListener.bind(win);
+  t.after(() => {
+    delete globalThis.addEventListener;
+    delete globalThis.removeEventListener;
+  });
+  let answer = false;
+  let asked = 0;
+  const xr = new EventTarget();
+  xr.isSessionSupported = () => {
+    asked++;
+    return Promise.resolve(answer);
+  };
+  const said = [];
+  const renderer = { supported: true, gl: {}, canvas: new EventTarget(), lost: false };
+  const vr = createVr({ xr, Layer: class {}, renderer, onSupport: (ok) => said.push(ok) });
+  assert.equal(await vr.supported, false);
+  await settle();
+  answer = true; // the headset is ready now
+  win.dispatchEvent(new Event('pointerdown'));
+  await settle();
+  assert.equal(asked, 2, 'asked again at the first press');
+  assert.deepEqual(said, [true]);
+  assert.equal(vr.support.step, 'ok');
+  win.dispatchEvent(new Event('pointerdown'));
+  win.dispatchEvent(new Event('keydown'));
+  await settle();
+  assert.equal(asked, 2, 'once only');
+  // a key counts as a press too; a headset that said yes at once is not asked again
+  const v2 = createVr({ xr, Layer: class {}, renderer, onSupport: (ok) => said.push(ok) });
+  assert.equal(await v2.supported, true);
+  await settle();
+  win.dispatchEvent(new Event('keydown'));
+  await settle();
+  assert.equal(asked, 3);
+  answer = false;
+  const v3 = createVr({ xr, Layer: class {}, renderer, onSupport: (ok) => said.push(ok) });
+  assert.equal(await v3.supported, false);
+  await settle();
+  win.dispatchEvent(new Event('keydown'));
+  await settle();
+  assert.equal(asked, 5, 'a key is a press as well');
+  assert.deepEqual(said, [true, false]);
+  // a devicechange already asked again: the press does not ask a third time
+  const v4 = createVr({ xr, Layer: class {}, renderer, onSupport: (ok) => said.push(ok) });
+  assert.equal(await v4.supported, false);
+  await settle();
+  xr.dispatchEvent(new Event('devicechange'));
+  await settle();
+  const before = asked;
+  win.dispatchEvent(new Event('pointerdown'));
+  await settle();
+  assert.equal(asked, before, 'asked by the devicechange, not by the press as well');
+});
+
+test('supported: in a frame where the permission policy says no, WebXR is not touched at all; at the top of a tab the policy is not asked', async (t) => {
   const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   let touched = 0;
+  // shown inside a frame: the frame's window is not the top one
+  globalThis.window = { top: {}, self: {} };
+  t.after(() => delete globalThis.window);
   let allowed = false;
   const asked = [];
   const system = { isSessionSupported: () => Promise.resolve(true) };
@@ -1858,6 +1955,27 @@ test('supported: where the permission policy says no, WebXR is not touched at al
   assert.equal(await a.vr.supported, false);
   assert.deepEqual(asked, ['xr-spatial-tracking']);
   assert.equal(touched, 0, 'navigator.xr was never read');
+  assert.equal(a.vr.support.step, 'frame');
+  // the same policy answer at the top of a tab: not asked, and the headset is
+  // (a browser that answers the policy wrongly cannot hide the button)
+  const self = {};
+  globalThis.window = { top: self, self };
+  const top = rig({ xr: undefined });
+  assert.equal(await top.vr.supported, true, 'at the top of a tab: asked, and supported');
+  assert.deepEqual(asked, ['xr-spatial-tracking'], 'the policy was asked at the top of a tab');
+  assert.equal(touched, 1);
+  assert.equal(top.vr.support.step, 'ok');
+  // a frame whose parent cannot even be compared counts as a frame
+  globalThis.window = {
+    self,
+    get top() {
+      throw new Error('blocked');
+    },
+  };
+  assert.equal(await rig({ xr: undefined }).vr.supported, false);
+  assert.equal(touched, 1);
+  globalThis.window = { top: {}, self: {} };
+  touched = 0;
   allowed = true;
   const b = rig({ xr: undefined });
   assert.equal(await b.vr.supported, true, 'allowed: asked, and supported');

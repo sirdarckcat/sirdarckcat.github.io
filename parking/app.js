@@ -210,6 +210,7 @@ const el = {
   vrLabel: $('btn-vr-label'),
   vrNote: $('vr-note'),
   vrGrab: $('vr-grab-switch'),
+  vrCheck: $('vr-check'),
 };
 
 const scene = createScene(el.canvas, () => {
@@ -245,6 +246,7 @@ const vr = createVr({
   onSupport: (ok) => {
     vrSupport = ok;
     if (vr.state === 'off' && ok !== vrShown) showVrButton(ok);
+    showSupport();
   },
   // what the controllers can ask for, each as its key or button does it
   actions: {
@@ -1564,6 +1566,18 @@ function syncVr() {
   else el.vr.removeAttribute('aria-disabled');
   el.vr.title = s === 'on' ? 'Leave the headset’s view' : s === 'entering' ? '' : 'Drive from the seat in a VR headset';
   el.vrNote.hidden = s !== 'on';
+  showSupport();
+}
+
+// With ?vrdebug in the address: a line on the page says why Enter VR is
+// there or not (vr.js keeps the step that decided), for a headset where the
+// button does not come.
+function showSupport() {
+  if (!vrDebug || !el.vrCheck) return;
+  const s = vr.support;
+  el.vrCheck.textContent = s.step === 'ok' ? 'VR check: ready, ' + s.detail + '.' : 'VR check: no Enter VR button, because ' + s.detail + '.';
+  el.vrCheck.dataset.step = s.step;
+  el.vrCheck.hidden = vr.state !== 'off';
 }
 
 // The session has started, ended, failed to start, or its headset was put on
@@ -2106,6 +2120,7 @@ function showVrButton(ok) {
 }
 vr.supported.then((ok) => {
   if (ok && vrSupport === null) showVrButton(true);
+  showSupport();
 });
 new ResizeObserver(measureTools).observe(el.tools);
 new ResizeObserver(measureTools).observe(el.scene);

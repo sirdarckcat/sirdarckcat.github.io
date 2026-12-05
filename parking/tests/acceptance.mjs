@@ -2490,7 +2490,7 @@ await vrCheck('Enter VR shows where a headset can be used: first of the scene’
   }
 });
 
-await vrCheck('Enter VR stays away without a headset, without WebGL, and where the permission policy forbids WebXR, in which case navigator.xr is not touched', { config: { supported: false } }, async (p) => {
+await vrCheck('Enter VR stays away without a headset and without WebGL; a policy answer at the top of a tab does not hide it', { config: { supported: false } }, async (p) => {
   const shownIn = async (setup) => {
     const o = await openVr(setup);
     try {
@@ -2523,8 +2523,112 @@ await vrCheck('Enter VR stays away without a headset, without WebGL, and where t
       Object.defineProperty(Document.prototype, 'featurePolicy', { configurable: true, get: () => ({ allowsFeature: (f) => f !== 'xr-spatial-tracking' }) });
     },
   });
-  assert(!barred.shown && barred.reads === 0, 'where the policy forbids it: ' + JSON.stringify(barred));
+  // at the top of a tab a page may always use a headset: a browser whose policy
+  // answer says otherwise (as some headsets' browsers may) does not hide the button
+  assert(barred.shown && barred.reads > 0 && barred.hook, 'at the top of a tab, with the policy saying no: ' + JSON.stringify(barred));
   assert(errors.length === before, 'console errors: ' + errors.slice(before).join(' | '));
+});
+
+await check('in a frame of another site that was not given xr-spatial-tracking (as claude.ai shows the page), Enter VR stays away, navigator.xr is not touched and nothing is logged; given it, the button comes', async () => {
+  const before = errors.length;
+  for (const allow of ['', 'xr-spatial-tracking']) {
+    const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 } });
+    try {
+      await ctx.addInitScript({ path: FAKE_XR });
+      await ctx.addInitScript(() => {
+        window.__xrReads = 0;
+        const d = Object.getOwnPropertyDescriptor(Navigator.prototype, 'xr');
+        Object.defineProperty(Navigator.prototype, 'xr', { configurable: true, get() { window.__xrReads++; return d.get.call(this); } });
+      });
+      // the parent page comes from another origin than the simulator
+      await ctx.route('http://parent.test/**', (r) => r.fulfill({ contentType: 'text/html', body: `<!doctype html><iframe src="${url}?vrdebug" ${allow ? `allow="${allow}"` : ''} style="width:1300px;height:820px;border:0"></iframe>` }));
+      const p = await ctx.newPage();
+      listen(p);
+      await p.goto('http://parent.test/');
+      let frame = null;
+      for (let i = 0; i < 100 && !frame; i++) {
+        frame = p.frames().find((f) => f.url().startsWith(url));
+        if (!frame) await p.waitForTimeout(50);
+      }
+      assert(frame, 'the simulator did not load in the frame');
+      await frame.waitForFunction(() => window.__parking && window.__parking.world, null, { timeout: 15000 });
+      await frame.waitForFunction(() => window.__parking.vr.support.step !== 'asking', null, { timeout: 5000 }).catch(() => {});
+      await p.waitForTimeout(300);
+      const seen = await frame.evaluate(() => ({
+        shown: !document.getElementById('btn-vr').hidden,
+        reads: window.__xrReads,
+        step: window.__parking.vr.support.step,
+        line: document.getElementById('vr-check').hidden ? '' : document.getElementById('vr-check').textContent,
+      }));
+      if (allow) assert(seen.shown && seen.step === 'ok', 'given xr-spatial-tracking: ' + JSON.stringify(seen));
+      else assert(!seen.shown && seen.reads === 0 && seen.step === 'frame' && /in a frame/.test(seen.line), 'not given xr-spatial-tracking: ' + JSON.stringify(seen));
+    } finally {
+      await ctx.close();
+    }
+  }
+  assert(errors.length === before, 'console errors: ' + errors.slice(before).join(' | '));
+});
+
+await vrCheck('with ?vrdebug a line on the page says why Enter VR is there or not; without it, no line', { config: { supported: false }, query: '?vrdebug' }, async (p) => {
+  const line = (page = p) => page.evaluate(() => { const n = document.getElementById('vr-check'); return n.hidden ? null : { text: n.textContent, step: n.dataset.step }; });
+  await p.waitForFunction(() => !document.getElementById('vr-check').hidden, null, { timeout: 5000 }).catch(() => {});
+  const no = await line();
+  assert(no && no.step === 'headset' && /^VR check: no Enter VR button, because the browser says it cannot show an immersive VR session/.test(no.text), 'with no headset: ' + JSON.stringify(no));
+  const o = await openVr({ query: '?vrdebug', config: SMALL });
+  try {
+    await o.page.waitForFunction(() => !document.getElementById('btn-vr').hidden, null, { timeout: 5000 });
+    const yes = await line(o.page);
+    assert(yes && yes.step === 'ok' && /^VR check: ready/.test(yes.text), 'with a headset: ' + JSON.stringify(yes));
+    // in the session the line goes, and comes back after
+    await enterVr(o.page);
+    assert(await o.page.evaluate(() => document.getElementById('vr-check').hidden), 'the line shows during the session');
+    await leaveVr(o.page);
+    assert(!(await o.page.evaluate(() => document.getElementById('vr-check').hidden)), 'the line did not come back after the session');
+  } finally {
+    await o.ctx.close();
+  }
+  const plain = await openVr({ config: SMALL });
+  try {
+    await plain.page.waitForFunction(() => !document.getElementById('btn-vr').hidden, null, { timeout: 5000 });
+    assert(await plain.page.evaluate(() => document.getElementById('vr-check').hidden), 'the line shows without ?vrdebug');
+  } finally {
+    await plain.ctx.close();
+  }
+});
+
+await vrCheck('a headset that said no while the page loaded is asked once more at the first press on the page, and the button comes', { config: { supported: false } }, async (p) => {
+  await p.waitForTimeout(200);
+  assert(!(await vrButton(p)).shown, 'Enter VR shows before the headset is ready');
+  // the headset is ready now, and says nothing of it (no devicechange)
+  await p.evaluate(() => window.__fakeXR.config({ supported: true }));
+  const box = await p.evaluate(() => { const r = document.getElementById('view').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await p.mouse.click(box.x, box.y);
+  await p.waitForFunction(() => !document.getElementById('btn-vr').hidden, null, { timeout: 3000 }).catch(() => {});
+  assert((await vrButton(p)).shown, 'no Enter VR after the first press: ' + JSON.stringify(await vrButton(p)));
+  assert((await vrInfo(p)).support.step === 'ok', 'support: ' + JSON.stringify((await vrInfo(p)).support));
+});
+
+await vrCheck('the check page (vr-check.html) goes through each step, says the button should show, and opens and ends a bare session cleanly', { config: SMALL }, async (p) => {
+  await p.goto(url + 'vr-check.html');
+  await p.waitForFunction(() => document.getElementById('summary').dataset.ok, null, POLL);
+  const first = await p.evaluate(() => ({ ok: document.getElementById('summary').dataset.ok, text: document.getElementById('summary').textContent, report: document.getElementById('report').value, can: !document.getElementById('try').disabled }));
+  assert(first.ok === 'true' && /should show Enter VR/.test(first.text) && first.can, 'with a headset: ' + JSON.stringify(first));
+  assert(!/\[FAIL\]/.test(first.report) && /all 16 modules load/.test(first.report) && /answered true/.test(first.report), 'the report: ' + first.report);
+  await p.click('#try');
+  await p.waitForFunction(() => /VR session/.test(document.getElementById('report').value), null, POLL);
+  const after = await p.evaluate(() => document.getElementById('report').value);
+  assert(/\[ok\] +VR session: opened and drew \d+ frames .* in 2 view\(s\), framebuffer \d+ × \d+, stencil bits 8; ended because 5 seconds passed; controllers: left controller/.test(after), 'the session: ' + after.split('\n').pop());
+  assert(!(await p.evaluate(() => document.getElementById('try').disabled)), 'the button stays disabled after the session');
+  // no headset: the page says why, and nothing is logged
+  const o = await openVr({ config: { supported: false } });
+  try {
+    await o.page.goto(url + 'vr-check.html');
+    await o.page.waitForFunction(() => document.getElementById('summary').dataset.ok, null, POLL);
+    const none = await o.page.evaluate(() => ({ ok: document.getElementById('summary').dataset.ok, text: document.getElementById('summary').textContent }));
+    assert(none.ok === 'false' && /cannot show an immersive VR session/.test(none.text), 'with no headset: ' + JSON.stringify(none));
+  } finally {
+    await o.ctx.close();
+  }
 });
 
 await vrCheck('Enter VR comes when a headset is switched on after the page loaded, and goes when it is taken away, though not while a session runs', { config: { ...SMALL, supported: false } }, async (p) => {

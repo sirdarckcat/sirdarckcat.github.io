@@ -129,6 +129,30 @@ export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, act
     }
   }
 
+  // Why the button is there or not, for ?vrdebug: the step that decided, and
+  // in words. step: 'asking' (no answer yet), 'ok', 'webgl', 'frame',
+  // 'webxr', 'layer', 'headset' (it said no) or 'error'.
+  const support = { step: 'asking', detail: 'asking the headset' };
+  const refuse = (step, detail) => {
+    support.step = step;
+    support.detail = detail;
+    return null;
+  };
+
+  // Whether this document is shown inside a frame. Only there can a
+  // permission policy keep WebXR from it (claude.ai shows the page so); a
+  // page at the top of its tab may always ask. So the policy is asked only
+  // in a frame: a browser that answers it wrongly cannot hide the button
+  // from a page that may use a headset.
+  function framed() {
+    try {
+      const w = globalThis.window;
+      return !!w && w.top !== w.self;
+    } catch {
+      return true; // the frame's parent could not even be compared
+    }
+  }
+
   // The XRSystem, where a headset may be asked about at all; null otherwise.
   // Where the document's permission policy forbids WebXR (the page shown in
   // a frame that was not given "xr-spatial-tracking"), asking would make the
@@ -136,42 +160,69 @@ export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, act
   // even looked at.
   function allowed() {
     try {
-      if (!renderer || renderer.supported === false || !renderer.gl) return null;
-      const doc = globalThis.document;
-      const policy = doc && doc.featurePolicy;
-      if (policy && typeof policy.allowsFeature === 'function' && !policy.allowsFeature('xr-spatial-tracking')) return null;
+      if (!renderer || renderer.supported === false || !renderer.gl) return refuse('webgl', 'this browser gave the page no WebGL');
+      if (framed()) {
+        const doc = globalThis.document;
+        const policy = doc && doc.featurePolicy;
+        if (policy && typeof policy.allowsFeature === 'function' && !policy.allowsFeature('xr-spatial-tracking')) {
+          return refuse('frame', 'the page is shown in a frame that may not use a headset; open it in a tab of its own');
+        }
+      }
       const sys = system();
-      if (!sys || typeof sys.isSessionSupported !== 'function') return null;
-      if (typeof (Layer || globalThis.XRWebGLLayer) !== 'function') return null;
+      if (!sys || typeof sys.isSessionSupported !== 'function') {
+        return refuse('webxr', globalThis.isSecureContext === false ? 'WebXR needs the page to come over https' : 'this browser has no WebXR (navigator.xr)');
+      }
+      if (typeof (Layer || globalThis.XRWebGLLayer) !== 'function') return refuse('layer', 'this browser has no XRWebGLLayer');
       return sys;
-    } catch {
-      return null;
+    } catch (e) {
+      return refuse('error', 'the check failed: ' + message(e));
     }
   }
   // Whether the button may show: a headset can show an immersive session.
-  // Never rejects.
+  // Never rejects. Notes the answer in support.
   function ask(sys) {
+    const answer = (ok, why) => {
+      if (ok) refuse('ok', 'the headset can show an immersive VR session');
+      else refuse(why ? 'error' : 'headset', why ? 'asking the headset failed: ' + why : "the browser says it cannot show an immersive VR session (isSessionSupported('immersive-vr') is false)");
+      return ok;
+    };
     try {
       return Promise.resolve(sys.isSessionSupported('immersive-vr')).then(
-        (ok) => ok === true,
-        () => false,
+        (ok) => answer(ok === true),
+        (e) => answer(false, message(e)),
       );
-    } catch {
-      return Promise.resolve(false);
+    } catch (e) {
+      return Promise.resolve(answer(false, message(e)));
     }
   }
   const xrSystem = allowed();
   const supported = xrSystem ? ask(xrSystem) : Promise.resolve(false);
-  // On a computer the headset may be plugged in or switched on after the page
-  // has loaded, or taken away: the XRSystem says so, and it is asked again.
-  // Only the answer to the latest change counts.
+  // Asked again, as a headset plugged in or taken away, or a second try:
+  // only the answer to the latest question counts.
   let asked = 0;
-  listen(xrSystem, 'devicechange', () => {
+  function askAgain() {
     const n = ++asked;
     ask(xrSystem).then((ok) => {
       if (n === asked && typeof onSupport === 'function') onSupport(ok);
     });
-  });
+  }
+  // On a computer the headset may be plugged in or switched on after the page
+  // has loaded, or taken away: the XRSystem says so, and it is asked again.
+  listen(xrSystem, 'devicechange', askAgain);
+  // A headset that said no while the page loaded is asked once more at the
+  // first press on the page: a browser may not have its headset ready that
+  // early. Once only, so a computer without one is not asked over and over.
+  if (xrSystem && typeof globalThis.addEventListener === 'function') {
+    supported.then((ok) => {
+      if (ok) return;
+      const types = ['pointerdown', 'keydown'];
+      const once = () => {
+        for (const type of types) globalThis.removeEventListener(type, once, true);
+        if (asked === 0 && support.step !== 'ok') askAgain();
+      };
+      for (const type of types) globalThis.addEventListener(type, once, true);
+    });
+  }
 
   // ------------------------------------------------- entering and leaving
 
@@ -648,6 +699,7 @@ export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, act
       visibility,
       notice,
       lastError,
+      support: { step: support.step, detail: support.detail },
       frames, // bodies of the session's loop since it started
       drawn,
       stencil, // as the renderer reported it
@@ -676,6 +728,10 @@ export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, act
 
   return {
     supported,
+    // { step, detail }: why Enter VR shows or not, as last asked
+    get support() {
+      return { step: support.step, detail: support.detail };
+    },
     get state() {
       return state;
     },

@@ -646,6 +646,21 @@ h1 {
   text-align: center;
   white-space: normal;
 }
+/* With ?vrdebug: why Enter VR is there or not, at the scene's foot. */
+.vr-check {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 2;
+  max-width: calc(100% - 16px);
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink);
+  font: 500 13px/1.35 var(--font-ui);
+}
 /* While the picture is in the headset the page's own stands still: a note
    over it says so, and how to get out. The buttons stay on top of it. */
 .vr-note {

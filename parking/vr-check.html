@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VR Check</title>
+<meta name="description" content="Checks, one step at a time, whether this browser and headset can show the parking simulator in VR, and why not.">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f5f7;
+    --panel: #ffffff;
+    --ink: #17191c;
+    --soft: #5b6270;
+    --line: #d5d9e0;
+    --ok: #157f3b;
+    --bad: #b3261e;
+    --info: #5b6270;
+    --accent: #1958c7;
+    --accent-ink: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #111316;
+      --panel: #1b1e23;
+      --ink: #eceef2;
+      --soft: #a3aab6;
+      --line: #343944;
+      --ok: #4cc27a;
+      --bad: #ff8a80;
+      --info: #a3aab6;
+      --accent: #4b8bf5;
+      --accent-ink: #0b1020;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #111316;
+    --panel: #1b1e23;
+    --ink: #eceef2;
+    --soft: #a3aab6;
+    --line: #343944;
+    --ok: #4cc27a;
+    --bad: #ff8a80;
+    --info: #a3aab6;
+    --accent: #4b8bf5;
+    --accent-ink: #0b1020;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 17px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  .lede { margin: 0 0 20px; color: var(--soft); }
+  .summary {
+    padding: 16px 18px;
+    border: 2px solid var(--line);
+    border-radius: 10px;
+    background: var(--panel);
+    font-size: 19px;
+    font-weight: 600;
+  }
+  .summary[data-ok="true"] { border-color: var(--ok); }
+  .summary[data-ok="false"] { border-color: var(--bad); }
+  ol { list-style: none; margin: 18px 0; padding: 0; }
+  li {
+    display: grid;
+    grid-template-columns: 30px 1fr;
+    gap: 2px 8px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .mark { font-weight: 700; font-size: 20px; line-height: 1.2; }
+  .mark[data-ok="true"] { color: var(--ok); }
+  .mark[data-ok="false"] { color: var(--bad); }
+  .mark[data-ok="info"] { color: var(--info); }
+  .name { font-weight: 600; }
+  .detail { grid-column: 2; color: var(--soft); overflow-wrap: anywhere; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0; }
+  button, .link {
+    min-height: 48px;
+    padding: 10px 18px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 17px;
+    font-weight: 600;
+    line-height: 1.2;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    cursor: pointer;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  textarea {
+    width: 100%;
+    min-height: 220px;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--ink);
+    font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace;
+  }
+  h2 { font-size: 19px; margin: 26px 0 6px; }
+  p.note { color: var(--soft); margin: 6px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>VR check</h1>
+  <p class="lede">Checks each thing the parking simulator needs before it shows its Enter VR button, on this browser and headset.</p>
+  <div class="summary" id="summary" role="status">Checking…</div>
+  <ol id="steps"></ol>
+
+  <h2>Try a VR session</h2>
+  <p class="note">Opens a bare VR session with nothing in it but a green glow, the way the simulator opens one, and ends it after 5 seconds or when you pull a trigger. The result is added to the list above.</p>
+  <div class="actions">
+    <button type="button" class="primary" id="try" disabled>Try a VR session</button>
+    <a class="link" href="./">Back to the simulator</a>
+  </div>
+
+  <h2>Report</h2>
+  <p class="note">Everything above as text, to copy and send.</p>
+  <textarea id="report" readonly aria-label="Report"></textarea>
+  <div class="actions"><button type="button" id="copy">Copy report</button></div>
+</main>
+<script>
+'use strict';
+(function () {
+  var stepsEl = document.getElementById('steps');
+  var summaryEl = document.getElementById('summary');
+  var reportEl = document.getElementById('report');
+  var tryBtn = document.getElementById('try');
+  var lines = [];
+  var verdict = null;
+
+  function text(e) {
+    if (!e) return 'unknown error';
+    var name = e.name && e.name !== 'Error' ? e.name + ': ' : '';
+    return name + (e.message || String(e));
+  }
+  // ok: true, false or 'info'
+  function add(name, ok, detail) {
+    var li = document.createElement('li');
+    var mark = document.createElement('span');
+    mark.className = 'mark';
+    mark.dataset.ok = String(ok);
+    mark.textContent = ok === true ? '✓' : ok === false ? '✗' : 'i';
+    mark.setAttribute('aria-label', ok === true ? 'passed' : ok === false ? 'failed' : 'note');
+    var n = document.createElement('span');
+    n.className = 'name';
+    n.textContent = name;
+    var d = document.createElement('span');
+    d.className = 'detail';
+    d.textContent = detail;
+    li.append(mark, n, d);
+    stepsEl.append(li);
+    lines.push((ok === true ? '[ok]   ' : ok === false ? '[FAIL] ' : '[info] ') + name + ': ' + detail);
+    report();
+    return li;
+  }
+  function report() {
+    reportEl.value = 'VR check, ' + new Date().toISOString() + '\n' + (verdict ? verdict + '\n' : '') + '\n' + lines.join('\n') + '\n';
+  }
+  function say(ok, msg) {
+    verdict = msg;
+    summaryEl.dataset.ok = String(ok);
+    summaryEl.textContent = msg;
+    report();
+  }
+
+  // The same WebGL context the simulator asks for.
+  var ATTRS = { alpha: false, antialias: true, depth: true, stencil: true, preserveDrawingBuffer: true };
+  function context(canvas) {
+    var gl = null, version = 0;
+    try { gl = canvas.getContext('webgl2', ATTRS); if (gl) version = 2; } catch (e) { gl = null; }
+    if (!gl) {
+      try { gl = canvas.getContext('webgl', ATTRS) || canvas.getContext('experimental-webgl', ATTRS); if (gl) version = 1; } catch (e) { gl = null; }
+    }
+    return { gl: gl, version: version };
+  }
+  function framed() {
+    try { return window.top !== window.self; } catch (e) { return true; }
+  }
+
+  var MODULES = ['util.js', 'store.js', 'sim.js', 'planner.js', 'scene.js', 'fpv-math.js', 'fpv.js', 'sensors.js', 'audio.js', 'carsound.js', 'panels.js', 'vr-math.js', 'vr-input.js', 'vr-mesh.js', 'vr-screen.js', 'vr.js'];
+
+  async function run() {
+    var ua = navigator.userAgent || '';
+    var quest = /OculusBrowser\/([\d.]+)/.exec(ua);
+    var chrome = /Chrome\/([\d.]+)/.exec(ua);
+    add('Browser', 'info', (quest ? 'Meta Quest Browser ' + quest[1] + ', ' : '') + (chrome ? 'Chromium ' + chrome[1] + '. ' : '') + ua);
+
+    var inFrame = framed();
+    add('Page', inFrame ? false : true, location.href + (inFrame ? ' — shown inside a frame: open it in a tab of its own' : ' — in a tab of its own') + (window.isSecureContext ? ', a secure page' : ', NOT a secure page: WebXR needs https'));
+
+    var made = context(document.createElement('canvas'));
+    var webgl = !!made.gl;
+    if (webgl) {
+      var gl = made.gl;
+      var detail = 'WebGL ' + made.version + ' with the simulator’s settings; ' + gl.getParameter(gl.VERSION) + '; renderer ' + gl.getParameter(gl.RENDERER) + '; stencil bits ' + gl.getParameter(gl.STENCIL_BITS);
+      add('WebGL', true, detail);
+      var lose = gl.getExtension('WEBGL_lose_context');
+      if (lose) lose.loseContext();
+    } else {
+      add('WebGL', false, 'this browser gave the page no WebGL context (the driver’s view and VR need it)');
+    }
+
+    var xr = navigator.xr;
+    add('WebXR', !!xr, xr ? 'navigator.xr is there' : window.isSecureContext ? 'this browser has no navigator.xr' : 'no navigator.xr: the page is not secure (https)');
+
+    var policy = document.featurePolicy;
+    var allowed = true;
+    if (policy && typeof policy.allowsFeature === 'function') {
+      allowed = !!policy.allowsFeature('xr-spatial-tracking');
+      add('Permission policy', inFrame ? allowed : 'info', 'xr-spatial-tracking ' + (allowed ? 'allowed' : 'NOT allowed') + (inFrame ? '' : ' (in a tab of its own the simulator does not ask this)'));
+    } else {
+      add('Permission policy', 'info', 'this browser does not report it (document.featurePolicy)');
+    }
+    var mayAsk = !!xr && (!inFrame || allowed);
+
+    var layer = typeof window.XRWebGLLayer === 'function';
+    add('XRWebGLLayer', layer, layer ? 'there' : 'this browser has no XRWebGLLayer');
+
+    var supported = null;
+    if (!xr) {
+      add('Immersive VR', false, 'not asked: no WebXR');
+    } else if (!mayAsk) {
+      add('Immersive VR', false, 'not asked: WebXR is not allowed in this frame');
+    } else {
+      var t0 = performance.now();
+      try {
+        supported = (await navigator.xr.isSessionSupported('immersive-vr')) === true;
+        add('Immersive VR', supported, "isSessionSupported('immersive-vr') answered " + supported + ' in ' + Math.round(performance.now() - t0) + ' ms');
+      } catch (e) {
+        supported = false;
+        add('Immersive VR', false, "isSessionSupported('immersive-vr') failed: " + text(e));
+      }
+    }
+
+    // the simulator's own code: does every module load in this browser?
+    var failed = [];
+    var base = new URL('./', location.href).href;
+    for (var i = 0; i < MODULES.length; i++) {
+      try {
+        await import(base + MODULES[i]);
+      } catch (e) {
+        failed.push(MODULES[i] + ' (' + text(e) + ')');
+      }
+    }
+    add('Simulator’s code', failed.length === 0, failed.length ? 'these did not load: ' + failed.join('; ') : 'all ' + MODULES.length + ' modules load');
+
+    var reasons = [];
+    if (inFrame && !allowed) reasons.push('the page is inside a frame that may not use a headset (open https://sirdarckcat.github.io/parking/ in a tab of its own)');
+    if (!window.isSecureContext) reasons.push('the page is not secure (https)');
+    if (!webgl) reasons.push('there is no WebGL');
+    if (!xr) reasons.push('the browser has no WebXR');
+    if (xr && !layer) reasons.push('the browser has no XRWebGLLayer');
+    if (mayAsk && supported === false) reasons.push('the browser says it cannot show an immersive VR session');
+    if (failed.length) reasons.push('some of the simulator’s code does not load in this browser');
+    if (reasons.length) say(false, 'The simulator will not show Enter VR here, because ' + reasons.join(', and ') + '.');
+    else say(true, 'The simulator should show Enter VR here. If it does not, reload it, then send the report below.');
+
+    tryBtn.disabled = !(mayAsk && layer && webgl);
+  }
+
+  // A bare session made the way the simulator makes one: the same request,
+  // context, layer, depth range and reference space; green in each eye.
+  var busy = false;
+  tryBtn.addEventListener('click', function () {
+    if (busy) return;
+    busy = true;
+    tryBtn.disabled = true;
+    var step = 'request';
+    var asked;
+    try {
+      asked = navigator.xr.requestSession('immersive-vr'); // first, while the press still counts
+    } catch (e) {
+      asked = Promise.reject(e);
+    }
+    var info = { views: 0, size: '', stencil: -1, frames: 0, inputs: [], t0: 0, ended: false, why: '' };
+    var session = null;
+    var reported = false; // the outcome is added to the list once
+    (async function () {
+      session = await asked;
+      session.addEventListener('end', function () { info.ended = true; done(); });
+      step = 'context';
+      var made = context(document.createElement('canvas'));
+      if (!made.gl) throw new Error('no WebGL context');
+      var gl = made.gl;
+      step = 'makeXRCompatible';
+      if (typeof gl.makeXRCompatible === 'function') await gl.makeXRCompatible();
+      step = 'layer';
+      var lay = new XRWebGLLayer(session, gl, { antialias: true, depth: true, stencil: true, alpha: false });
+      session.updateRenderState({ baseLayer: lay, depthNear: 0.05, depthFar: 400 });
+      info.size = lay.framebufferWidth + ' × ' + lay.framebufferHeight;
+      step = 'reference space';
+      var space = await session.requestReferenceSpace('local');
+      step = 'frames';
+      session.addEventListener('select', function () { info.why = 'a trigger was pulled'; session.end().catch(function () {}); });
+      info.t0 = performance.now();
+      var frame = function (t, f) {
+        if (info.ended) return;
+        session.requestAnimationFrame(frame);
+        var pose = f.getViewerPose(space);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, lay.framebuffer);
+        if (info.stencil < 0) info.stencil = gl.getParameter(gl.STENCIL_BITS) | 0;
+        var k = 0.5 + 0.3 * Math.sin((performance.now() - info.t0) / 300);
+        gl.clearColor(0.05, k, 0.2, 1);
+        if (pose) {
+          info.views = pose.views.length;
+          for (var i = 0; i < pose.views.length; i++) {
+            var v = lay.getViewport(pose.views[i]);
+            gl.viewport(v.x, v.y, v.width, v.height);
+            gl.enable(gl.SCISSOR_TEST);
+            gl.scissor(v.x, v.y, v.width, v.height);
+            gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+            gl.disable(gl.SCISSOR_TEST);
+          }
+        }
+        info.frames++;
+        if (!info.inputs.length && session.inputSources.length) {
+          for (var j = 0; j < session.inputSources.length; j++) {
+            var s = session.inputSources[j];
+            info.inputs.push(s.handedness + (s.gamepad ? ' controller (' + s.gamepad.buttons.length + ' buttons)' : s.hand ? ' hand' : '') + (s.profiles && s.profiles.length ? ' ' + s.profiles[0] : ''));
+          }
+        }
+        if (performance.now() - info.t0 > 5000 && !info.why) {
+          info.why = '5 seconds passed';
+          session.end().catch(function () {});
+        }
+      };
+      session.requestAnimationFrame(frame);
+    })().catch(function (e) {
+      if (!reported) {
+        reported = true;
+        add('VR session', false, 'failed at “' + step + '”: ' + text(e));
+      }
+      if (session && !info.ended) session.end().catch(function () {});
+      busy = false;
+      tryBtn.disabled = false;
+    });
+    function done() {
+      if (reported) return;
+      reported = true;
+      var secs = info.t0 ? (performance.now() - info.t0) / 1000 : 0;
+      var fps = secs > 0.5 ? Math.round(info.frames / secs) : 0;
+      var ok = info.frames > 0 && info.views > 0;
+      add('VR session', ok, ok
+        ? 'opened and drew ' + info.frames + ' frames (' + fps + ' a second) in ' + info.views + ' view(s), framebuffer ' + info.size + ', stencil bits ' + info.stencil + (info.stencil < 8 ? ' (the simulator’s mirrors need 8)' : '') + '; ended because ' + (info.why || 'the headset ended it') + '; controllers: ' + (info.inputs.join(', ') || 'none seen')
+        : 'the session ended before a frame was drawn (' + (info.why || 'ended by the headset') + ')');
+      busy = false;
+      tryBtn.disabled = false;
+    }
+  });
+
+  document.getElementById('copy').addEventListener('click', function () {
+    reportEl.select();
+    var copied = function () { document.getElementById('copy').textContent = 'Copied'; };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(reportEl.value).then(copied, function () { try { document.execCommand('copy'); copied(); } catch (e) {} });
+    else { try { document.execCommand('copy'); copied(); } catch (e) {} }
+  });
+
+  run().catch(function (e) {
+    add('Check', false, 'the check itself failed: ' + text(e));
+    say(false, 'The check could not finish: ' + text(e));
+  });
+})();
+</script>
+</body>
+</html>
