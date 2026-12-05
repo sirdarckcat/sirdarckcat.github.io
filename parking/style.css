@@ -1,0 +1,2519 @@
+/* Tokens.
+   Layout concept: the plan is the windscreen and gets the full height, with the instruments on a dark binnacle, the wheel under the left hand, the pedals under the right and the spec sheets folded away at the side.
+
+   Palette (a parking deck by day, the same deck by night)
+     signal blue      forward, the car, primary actions
+     survey magenta   reverse
+     line yellow      floor paint: door line, lane arrow, selection
+     lamp green / amber / red   state only: free or done, tight, contact
+     concrete         neutrals with a blue-grey bias
+     binnacle         the instrument panel, dark in both themes like the real thing
+   Type
+     Barlow Semi Condensed   labels and copy (road-sign grotesque)
+     B612                    readouts, dimensions, fields (cockpit display face, even-width digits) */
+/* Stand-in for the label face while it loads, or where web fonts are blocked: a
+   system grotesque set smaller, so that it runs about as wide as the condensed
+   face and no label outgrows the box that was measured for it. */
+@font-face {
+  font-family: "Turnaround Fallback";
+  font-weight: 100 500;
+  src: local("Arial"), local("ArialMT"), local("Helvetica Neue"), local("Helvetica"), local("Liberation Sans"), local("Roboto");
+  size-adjust: 85%;
+}
+@font-face {
+  font-family: "Turnaround Fallback";
+  font-weight: 600 900;
+  src: local("Arial Bold"), local("Arial-BoldMT"), local("Helvetica Neue Bold"), local("Helvetica-Bold"), local("Liberation Sans Bold"), local("Roboto Bold");
+  size-adjust: 82%;
+}
+
+:root {
+  color-scheme: light;
+
+  --font-ui: "Barlow Semi Condensed", "Roboto Condensed", "Arial Narrow", "Turnaround Fallback", "Helvetica Neue", Arial, sans-serif;
+  --font-num: "B612", "Segoe UI", "Helvetica Neue", Roboto, Arial, sans-serif;
+
+  --bg: #e4e8eb;
+  --panel: #f7f8f9;
+  --well: #eceff1;
+  --line: #ccd3d8;
+  --line-strong: #98a4ad;
+  --ink: #131c23;
+  --ink-2: #404e59;
+  --ink-3: #5c6a75;
+
+  --fwd: #1958c7;
+  --fwd-soft: #dbe6fa;
+  --rev: #a61e9b;
+  --rev-soft: #f5def3;
+  --paint: #e3a800;
+  --ok: #1a8449;
+  --warn: #b06400;
+  --contact: #cf291d;
+  --ok-soft: #d9eee1;
+  --warn-soft: #f6e6c8;
+  --contact-soft: #f8dbd6;
+  --on-accent: #ffffff;
+  --focus: #1958c7;
+
+  --dash: #10171d;
+  --dash-line: #2b3842;
+  --dash-ink: #edf2f5;
+  --dash-dim: #92a1ad;
+  --dash-off: #44535f;
+  --dash-fwd: #72aaff;
+  --dash-rev: #f08cec;
+  --dash-ok: #4fd08c;
+  --dash-warn: #f6b13c;
+  --dash-contact: #ff6f61;
+
+  --ground: #dbe0e4;
+  --floor: #f4f6f7;
+  --lane: #c9d0d6;
+  --grid: #e1e6e9;
+  --grid-strong: #cdd4d9;
+  --wall: #1f2a33;
+  --kerb: #596772;
+  --dim: #3d4b56;
+  --car: #1f5fd1;
+  --car-roof: #4d86ea;
+  --car-edge: #0d3683;
+  --glass: #0d1c30;
+  --tyre: #14191d;
+  --headlight: #fff0b0;
+  --taillight: #e2382b;
+  --glint: #ffffff;
+  --obstacle: #aab4bc;
+  --obstacle-edge: #55636e;
+  --beam: 0;
+  --sweep: 0.13;
+  --shadow: rgba(16, 24, 32, 0.28);
+
+  /* the driver's view: sky, garage ceiling, the car's own trim, mirror
+     housings, parked cars, and the daylight level (0..1) */
+  --fpv-sky: #a9c8e6;
+  --fpv-horizon: #e3e9ee;
+  --fpv-ceiling: #d5dadd;
+  --fpv-trim: #2a3137;
+  --fpv-mirror: #161b20;
+  --fpv-parked: #8b7d70;
+  --fpv-light: 1;
+
+  /* system colours, used only where a contrast theme forces the palette */
+  --sys-bg: Canvas;
+  --sys-ink: CanvasText;
+  --sys-dim: GrayText;
+  --sys-mark: Highlight;
+  --sys-on-mark: HighlightText;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --bg: #0c1115;
+    --panel: #141b21;
+    --well: #0e1419;
+    --line: #27323b;
+    --line-strong: #4c5b67;
+    --ink: #e7edf1;
+    --ink-2: #aeb9c2;
+    --ink-3: #8795a0;
+
+    --fwd: #5c9bff;
+    --fwd-soft: #152a4d;
+    --rev: #ec7fe8;
+    --rev-soft: #3b1a3b;
+    --paint: #f2c230;
+    --ok: #45c886;
+    --warn: #f2a93b;
+    --contact: #ff6f61;
+    --ok-soft: #11301f;
+    --warn-soft: #37280c;
+    --contact-soft: #3d1613;
+    --on-accent: #07101b;
+    --focus: #8bb8ff;
+
+    --dash: #080c0f;
+    --dash-line: #2b3842;
+    --dash-ink: #edf2f5;
+    --dash-dim: #92a1ad;
+    --dash-off: #44535f;
+    --dash-fwd: #72aaff;
+    --dash-rev: #f08cec;
+    --dash-ok: #4fd08c;
+    --dash-warn: #f6b13c;
+    --dash-contact: #ff6f61;
+
+    --ground: #090d10;
+    --floor: #222b33;
+    --lane: #171e24;
+    --grid: #2b353e;
+    --grid-strong: #3a4651;
+    --wall: #95a3ae;
+    --kerb: #62717d;
+    --dim: #aab7c1;
+    --car: #3f82f5;
+    --car-roof: #77a9ff;
+    --car-edge: #cfe0ff;
+    --glass: #071224;
+    --tyre: #05080a;
+    --headlight: #fff5cc;
+    --taillight: #ff4a3d;
+    --glint: #ffffff;
+    --obstacle: #4b5863;
+    --obstacle-edge: #95a3ae;
+    --beam: 0.17;
+    --sweep: 0.17;
+    --shadow: rgba(0, 0, 0, 0.55);
+
+    --fpv-sky: #070b10;
+    --fpv-horizon: #141d26;
+    --fpv-ceiling: #3a4651;
+    --fpv-trim: #0d1115;
+    --fpv-mirror: #05080a;
+    --fpv-parked: #6b625a;
+    --fpv-light: 0.35;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #0c1115;
+  --panel: #141b21;
+  --well: #0e1419;
+  --line: #27323b;
+  --line-strong: #4c5b67;
+  --ink: #e7edf1;
+  --ink-2: #aeb9c2;
+  --ink-3: #8795a0;
+
+  --fwd: #5c9bff;
+  --fwd-soft: #152a4d;
+  --rev: #ec7fe8;
+  --rev-soft: #3b1a3b;
+  --paint: #f2c230;
+  --ok: #45c886;
+  --warn: #f2a93b;
+  --contact: #ff6f61;
+  --ok-soft: #11301f;
+  --warn-soft: #37280c;
+  --contact-soft: #3d1613;
+  --on-accent: #07101b;
+  --focus: #8bb8ff;
+
+  --dash: #080c0f;
+  --dash-line: #2b3842;
+  --dash-ink: #edf2f5;
+  --dash-dim: #92a1ad;
+  --dash-off: #44535f;
+  --dash-fwd: #72aaff;
+  --dash-rev: #f08cec;
+  --dash-ok: #4fd08c;
+  --dash-warn: #f6b13c;
+  --dash-contact: #ff6f61;
+
+  --ground: #090d10;
+  --floor: #222b33;
+  --lane: #171e24;
+  --grid: #2b353e;
+  --grid-strong: #3a4651;
+  --wall: #95a3ae;
+  --kerb: #62717d;
+  --dim: #aab7c1;
+  --car: #3f82f5;
+  --car-roof: #77a9ff;
+  --car-edge: #cfe0ff;
+  --glass: #071224;
+  --tyre: #05080a;
+  --headlight: #fff5cc;
+  --taillight: #ff4a3d;
+  --glint: #ffffff;
+  --obstacle: #4b5863;
+  --obstacle-edge: #95a3ae;
+  --beam: 0.17;
+  --sweep: 0.17;
+  --shadow: rgba(0, 0, 0, 0.55);
+
+  --fpv-sky: #070b10;
+  --fpv-horizon: #141d26;
+  --fpv-ceiling: #3a4651;
+  --fpv-trim: #0d1115;
+  --fpv-mirror: #05080a;
+  --fpv-parked: #6b625a;
+  --fpv-light: 0.35;
+}
+
+/* Base */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font: 500 15px/1.35 var(--font-ui);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+[hidden] {
+  display: none !important;
+}
+h1,
+h2,
+p,
+dl,
+dd {
+  margin: 0;
+}
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+svg {
+  display: block;
+}
+
+/* App shell: one screen, no page scroll. Compact stack by default. */
+.app {
+  height: 100%;
+  min-height: 500px;
+  display: grid;
+  gap: 8px;
+  padding-block: max(8px, env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-bottom, 0px));
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+  grid-template-areas: "bar" "scene" "cluster" "tabs" "deck";
+  /* the console's unit: 1px, larger on tall wide screens */
+  --k: 1;
+  --u: calc(var(--k) * 1px);
+}
+.bar {
+  grid-area: bar;
+}
+.scene {
+  grid-area: scene;
+}
+.console {
+  display: contents;
+}
+.cluster {
+  grid-area: cluster;
+}
+.drive,
+.setup {
+  grid-area: deck;
+}
+.tabs {
+  grid-area: tabs;
+}
+.keys {
+  display: none;
+}
+
+/* Header: name, status line, run actions. On small screens the status line
+   takes a row of its own under the other two. */
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  min-width: 0;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-right: auto;
+}
+.mark {
+  width: 28px;
+  height: 28px;
+  flex: none;
+}
+.mark-plate {
+  fill: var(--fwd);
+}
+.mark-arrow {
+  fill: none;
+  stroke: var(--on-accent);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+h1 {
+  font: 700 17px/1 var(--font-ui);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.actions-gap {
+  width: 1px;
+  height: 20px;
+  background: var(--line-strong);
+  margin-inline: 2px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  font: 600 14px/1 var(--font-ui);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.btn svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.btn svg .solid {
+  fill: currentColor;
+  stroke-width: 1.2;
+}
+.btn:hover:not(:disabled) {
+  border-color: var(--ink-2);
+}
+.btn:active:not(:disabled) {
+  border-bottom-width: 1px;
+  transform: translateY(1px);
+}
+.btn:disabled {
+  color: var(--ink-3);
+  border-color: var(--line);
+  background: transparent;
+  cursor: default;
+  opacity: 0.75;
+}
+.btn-primary {
+  background: var(--fwd);
+  border-color: var(--fwd);
+  color: var(--on-accent);
+}
+.btn-primary:hover:not(:disabled) {
+  border-color: var(--ink);
+}
+.btn.is-busy {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--bg);
+}
+.btn-small {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+/* wide enough for either label, so the header does not shift when they swap */
+#btn-solve {
+  min-width: 96px;
+}
+#btn-play {
+  min-width: 98px;
+}
+
+/* Status line: the message centre above the plan, room for two lines.
+   Tinted when it has something to report: done, a warning, contact. */
+.statusbar {
+  order: 3;
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 3px 10px;
+  border-radius: 8px;
+}
+.statusbar[data-tone="ok"] {
+  background: var(--ok-soft);
+}
+.statusbar[data-tone="warn"] {
+  background: var(--warn-soft);
+}
+.statusbar[data-tone="contact"] {
+  background: var(--contact-soft);
+}
+.lamp {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  box-shadow: 0 0 0 3px var(--line);
+}
+.lamp[data-state="go"] {
+  background: var(--fwd);
+}
+.lamp[data-state="ok"],
+.lamp[data-state="auto"] {
+  background: var(--ok);
+}
+.lamp[data-state="warn"],
+.lamp[data-state="busy"] {
+  background: var(--paint);
+}
+.lamp[data-state="contact"] {
+  background: var(--contact);
+}
+.status {
+  flex: 1;
+  min-width: 0;
+  font: 500 14.5px/1.3 var(--font-ui);
+  color: var(--ink);
+  text-wrap: pretty;
+}
+.status-aux {
+  flex: none;
+  font: 400 12px/1 var(--font-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+
+/* Scene */
+.scene {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--ground);
+  overflow: hidden;
+}
+#view {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+/* The driver's view: a WebGL canvas and its overlay, both made by fpv.js */
+.fpv {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--fpv-horizon);
+}
+/* The view and sound switches in the scene's top-right corner. The plan and
+   the driver's view are both laid out to keep that corner free for them. */
+.scene-tools {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 6px;
+}
+.tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 34px;
+  min-width: 34px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 1px 4px var(--shadow);
+  color: var(--ink);
+  font: 600 13.5px/1 var(--font-ui);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* wide enough for either label, so the corner it keeps free stays put */
+#btn-view {
+  min-width: 82px;
+}
+.tool-icon {
+  width: 34px;
+  padding: 0;
+}
+.tool svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tool svg .solid {
+  fill: currentColor;
+  stroke-width: 1.2;
+}
+.tool:hover:not([aria-disabled="true"]) {
+  border-color: var(--ink-2);
+}
+.tool:active:not([aria-disabled="true"]) {
+  border-bottom-width: 1px;
+  transform: translateY(1px);
+}
+.tool[aria-disabled="true"] {
+  color: var(--ink-3);
+  cursor: default;
+  opacity: 0.75;
+}
+/* Down the side, where the plan has room to spare across rather than down:
+   narrow, the view's label under its icon */
+.scene-tools.is-column {
+  flex-direction: column;
+}
+.scene-tools.is-column .tool {
+  width: 42px;
+  min-width: 0;
+  padding: 0;
+}
+.scene-tools.is-column #btn-view {
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  height: 44px;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+/* Enter VR: there only where a headset can be used, and then the first
+   thing to press; tall enough for a headset's pointer */
+.tool-vr {
+  min-height: 48px;
+  /* wide enough for any of its labels, so the corner it keeps free stays put */
+  min-width: 112px;
+  padding: 0 14px;
+  border-color: var(--fwd);
+  background: var(--fwd);
+  color: var(--on-accent);
+  font-size: 15px;
+}
+.tool-vr:hover:not([aria-disabled="true"]) {
+  border-color: var(--ink);
+}
+.tool-vr[aria-disabled="true"] {
+  color: var(--on-accent);
+}
+.scene-tools.is-column .tool-vr {
+  font-size: 11px;
+  line-height: 1.15;
+  letter-spacing: 0.02em;
+  text-align: center;
+  white-space: normal;
+}
+/* While the picture is in the headset the page's own stands still: a note
+   over it says so, and how to get out. The buttons stay on top of it. */
+.vr-note {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  padding: 64px 20px 20px;
+  background: color-mix(in srgb, var(--bg) 80%, transparent);
+  color: var(--ink);
+  font: 600 16px/1.4 var(--font-ui);
+  text-align: center;
+  text-wrap: balance;
+}
+.vr-note span {
+  max-width: 26em;
+  padding: 12px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 1px 4px var(--shadow);
+}
+.scene-tools {
+  z-index: 2;
+}
+/* muted: the speaker crossed out */
+#btn-sound[aria-pressed="false"] {
+  color: var(--ink-3);
+}
+#btn-sound[aria-pressed="true"] .sound-off,
+#btn-sound[aria-pressed="false"] .sound-on {
+  display: none;
+}
+/* Success mark: a sign plate set on bare ground beside the lane */
+.stamp {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 7px 11px 8px;
+  border: 2px solid var(--ok);
+  border-radius: 6px;
+  background: var(--ok);
+  box-shadow: inset 0 0 0 1px var(--on-accent);
+  color: var(--on-accent);
+  pointer-events: none;
+}
+.stamp-title {
+  font: 700 15px/1.1 var(--font-ui);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.stamp-run {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: start;
+  gap: 1px 12px;
+  margin-top: 5px;
+  font: 400 11.5px/1.25 var(--font-num);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* a narrow strip of ground: one figure to a line */
+.stamp.is-narrow .stamp-run {
+  grid-template-columns: auto;
+}
+.stamp.is-small {
+  padding: 3px 8px 4px;
+}
+.stamp.is-small .stamp-title {
+  font-size: 12px;
+  letter-spacing: 0.03em;
+}
+
+/* Instrument cluster */
+.cluster {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  min-width: 0;
+  border-radius: 10px;
+  background: var(--dash-line);
+  border: 1px solid var(--dash-line);
+  color: var(--dash-ink);
+  overflow: hidden;
+}
+.gauge {
+  position: relative;
+  min-width: 0;
+  padding: 6px 8px 7px;
+  background: var(--dash);
+  display: grid;
+  align-content: start;
+  gap: 2px;
+}
+.gauge-label {
+  font: 600 11px/1.1 var(--font-ui);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--dash-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gauge-value {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  font: 700 17px/1.15 var(--font-num);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.gauge-value small {
+  font: 500 11px/1 var(--font-ui);
+  letter-spacing: 0.03em;
+  color: var(--dash-dim);
+}
+.gauge-sub {
+  display: none;
+  font: 500 12px/1.1 var(--font-ui);
+  color: var(--dash-dim);
+  white-space: nowrap;
+}
+/* the gear in words is always there for a screen reader (the letters are
+   decoration); it is shown in the wide layout, where there is room */
+#hud-gear-text {
+  display: block;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.gear-letters {
+  display: flex;
+  gap: 7px;
+  font: 700 17px/1.15 var(--font-num);
+}
+.gear-letters b {
+  color: var(--dash-off);
+}
+.gauge-gear[data-gear="d"] b[data-g="d"] {
+  color: var(--dash-fwd);
+}
+.gauge-gear[data-gear="r"] b[data-g="r"] {
+  color: var(--dash-rev);
+}
+.gauge-gear[data-gear="n"] b[data-g="n"] {
+  color: var(--dash-ink);
+}
+.auto-tag {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--dash-ok);
+  color: var(--dash);
+  font: 700 10px/1.2 var(--font-ui);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.dial {
+  display: none;
+}
+.dial-track {
+  fill: none;
+  stroke: var(--dash-off);
+  stroke-width: 10;
+}
+.dial-zone {
+  fill: none;
+  stroke: var(--dash-ok);
+  stroke-width: 10;
+  opacity: 0.5;
+}
+.dial-fill {
+  fill: none;
+  stroke: var(--dash-ink);
+  stroke-width: 10;
+  stroke-dasharray: 0 180;
+}
+.gauge-turn.is-out .dial-fill {
+  stroke: var(--dash-ok);
+}
+.dial-ticks path {
+  stroke: var(--dash-dim);
+  stroke-width: 1.5;
+}
+.dial-num {
+  font: 400 10px var(--font-num);
+  fill: var(--dash-dim);
+}
+.dial-needle path {
+  stroke: var(--dash-ink);
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+.turn-bar {
+  display: block;
+  height: 3px;
+  margin-top: 2px;
+  border-radius: 2px;
+  background: var(--dash-off);
+  overflow: hidden;
+}
+.turn-bar i {
+  display: block;
+  height: 100%;
+  width: 100%;
+  background: var(--dash-ink);
+  transform-origin: 0 50%;
+  transform: scaleX(0);
+}
+.gauge-turn.is-out .turn-bar i {
+  background: var(--dash-ok);
+}
+.gauge-turn.is-out #hud-turn {
+  color: var(--dash-ok);
+}
+.gauge-turn .gauge-value small {
+  display: none;
+}
+.sensor {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 2px;
+  height: 3px;
+  margin-top: 2px;
+}
+.sensor i {
+  border-radius: 1px;
+  background: var(--dash-off);
+}
+.gauge-clear[data-bars="1"] .sensor i:nth-child(-n + 1),
+.gauge-clear[data-bars="2"] .sensor i:nth-child(-n + 2),
+.gauge-clear[data-bars="3"] .sensor i:nth-child(-n + 3) {
+  background: var(--dash-ok);
+}
+.gauge-clear[data-bars="4"] .sensor i:nth-child(-n + 4) {
+  background: var(--dash-warn);
+}
+.gauge-clear[data-bars="5"] .sensor i {
+  background: var(--dash-contact);
+}
+.gauge-clear[data-level="warn"] #hud-clear {
+  color: var(--dash-warn);
+}
+.gauge-clear[data-level="contact"] #hud-clear {
+  color: var(--dash-contact);
+}
+#hud-bumps-cell.has-bumps #hud-bumps {
+  color: var(--dash-contact);
+}
+#hud-bumps-cell.is-flash {
+  background: var(--dash-contact);
+}
+#hud-bumps-cell.is-flash .gauge-label,
+#hud-bumps-cell.is-flash #hud-bumps {
+  color: var(--dash);
+}
+
+/* Driving controls: wheel under the left thumb, pedals under the right */
+.drive {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(100px, 33%, 180px);
+  gap: 10px;
+  min-width: 0;
+  align-self: end;
+}
+.steering {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "wheel read centre" "slider slider slider";
+  align-items: center;
+  gap: 8px 10px;
+  min-width: 0;
+}
+.wheel {
+  grid-area: wheel;
+  width: 54px;
+  height: 54px;
+}
+.wheel-rim {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 9;
+}
+.wheel-spoke {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 8;
+  stroke-linecap: round;
+}
+.wheel-hub {
+  fill: var(--ink);
+}
+.wheel-mark {
+  fill: none;
+  stroke: var(--paint);
+  stroke-width: 9;
+}
+.steer-read {
+  grid-area: read;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.steer-label {
+  font: 600 10px/1.1 var(--font-ui);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.steer-angle {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  min-width: 0;
+  white-space: nowrap;
+}
+#steer-angle {
+  width: 3.7em;
+  padding: 2px 3px;
+  margin-left: -4px;
+  border: 1px solid transparent;
+  border-bottom-color: var(--line-strong);
+  border-radius: 4px 4px 0 0;
+  background: transparent;
+  font: 700 19px/1.1 var(--font-num);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+#steer-angle:hover,
+#steer-angle:focus {
+  background: var(--well);
+  border-color: var(--line-strong);
+}
+.deg {
+  font: 700 19px/1.1 var(--font-num);
+}
+.steer-dir {
+  font: 700 11px/1.1 var(--font-ui);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.btn-centre {
+  grid-area: centre;
+  height: 44px;
+  padding: 0 12px;
+}
+.steer {
+  grid-area: slider;
+  position: relative;
+  height: 54px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--well);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  cursor: ew-resize;
+}
+.steer-track {
+  position: absolute;
+  left: 43px;
+  right: 43px;
+  top: 50%;
+  height: 6px;
+  margin-top: -3px;
+  border-radius: 3px;
+  background: var(--line-strong);
+}
+.steer-ticks {
+  position: absolute;
+  inset: -9px 0;
+  pointer-events: none;
+}
+.steer-ticks i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--line-strong);
+}
+.steer-ticks i.is-zero {
+  width: 2px;
+  margin-left: -1px;
+  inset-block: -4px;
+  background: var(--ink-2);
+}
+.steer-fill {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 50%;
+  border-radius: 3px;
+  background: var(--ink);
+  transform-origin: 0 50%;
+  transform: scaleX(0);
+}
+.steer-end {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  font: 700 12px/1 var(--font-ui);
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.steer-end-l {
+  left: 8px;
+}
+.steer-end-r {
+  right: 8px;
+}
+.steer-knob {
+  position: absolute;
+  left: 50%;
+  top: 6px;
+  bottom: 6px;
+  width: 46px;
+  margin-left: -23px;
+  border-radius: 10px;
+  border: 1px solid var(--ink);
+  border-bottom-width: 3px;
+  background: var(--panel);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  will-change: transform;
+}
+.steer-knob i {
+  width: 2px;
+  height: 16px;
+  border-radius: 1px;
+  background: var(--ink-2);
+}
+.steer.is-held .steer-knob {
+  background: var(--ink);
+  border-bottom-width: 1px;
+}
+.steer.is-held .steer-knob i {
+  background: var(--panel);
+}
+.steer:focus-visible {
+  outline-offset: 3px;
+}
+
+.pedals {
+  display: grid;
+  grid-template-rows: 1fr 1fr;
+  gap: 8px;
+  min-width: 0;
+}
+.pedal {
+  --tone: var(--fwd);
+  --tone-soft: var(--fwd-soft);
+  position: relative;
+  min-width: 0;
+  min-height: 52px;
+  padding: 4px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--tone);
+  border-bottom-width: 4px;
+  border-radius: 12px;
+  background: var(--tone-soft);
+  color: var(--ink);
+  font: 700 15px/1 var(--font-ui);
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  overflow: hidden;
+}
+.pedal-rev {
+  --tone: var(--rev);
+  --tone-soft: var(--rev-soft);
+}
+.pedal svg {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.pedal.is-held {
+  background: var(--tone);
+  color: var(--on-accent);
+  border-bottom-width: 1px;
+  transform: translateY(3px);
+}
+.pedal.is-held svg {
+  stroke: var(--on-accent);
+}
+.pedal[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Tabs (compact layouts only) */
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.tabs button {
+  height: 40px;
+  min-width: 0;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  font: 600 14px/1 var(--font-ui);
+  letter-spacing: 0.02em;
+  color: var(--ink-2);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.tabs button:first-child {
+  border-left: 0;
+}
+.tabs button[aria-selected="true"] {
+  background: var(--ink);
+  color: var(--bg);
+}
+.tabs button:focus-visible {
+  outline-offset: -3px;
+}
+/* on the dark fill of the selected tab the ring takes the tab's own text colour */
+.tabs button[aria-selected="true"]:focus-visible,
+.ob-pick[aria-pressed="true"]:focus-visible {
+  outline-color: var(--bg);
+}
+/* The Drive tab carries the steering angle while its panel is folded away:
+   the keys still steer with another sheet open */
+.tab-peek {
+  display: block;
+  margin-top: 3px;
+  font: 400 10.5px/1 var(--font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.tabs button[aria-selected="true"] .tab-peek {
+  display: none;
+}
+
+/* Spec sheets */
+.setup {
+  min-width: 0;
+  min-height: 0;
+  height: 236px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  scrollbar-width: thin;
+}
+.sheet {
+  padding: 4px 12px 12px;
+}
+.sheet h2 {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0 -12px 2px;
+  padding: 9px 12px 6px;
+  background: var(--panel);
+  border-bottom: 2px solid var(--ink);
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font: 700 13px/1 var(--font-ui);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.sheet h2 ~ h2 {
+  margin-top: 14px;
+}
+/* stays in sight at the foot of a short sheet, so what follows is not missed */
+.sheet h2.h-peek {
+  bottom: 0;
+  box-shadow: 0 -1px 0 var(--line-strong);
+}
+.h-count {
+  margin-left: auto;
+  font: 400 12px/1 var(--font-num);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ink-3);
+}
+.field {
+  display: grid;
+  grid-template-columns: minmax(84px, 0.95fr) minmax(48px, 1.2fr) 94px;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  border-bottom: 1px solid var(--line);
+}
+.field label {
+  min-width: 0;
+  font: 500 14px/1.15 var(--font-ui);
+  color: var(--ink);
+}
+.field-select {
+  grid-template-columns: minmax(84px, 0.95fr) minmax(0, 2.2fr);
+}
+.num {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+.num input {
+  width: 100%;
+  height: 30px;
+  padding: 0 24px 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--well);
+  color: var(--ink);
+  font: 400 13.5px/1 var(--font-num);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.num input::-webkit-outer-spin-button,
+.num input::-webkit-inner-spin-button,
+#steer-angle::-webkit-outer-spin-button,
+#steer-angle::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.num .unit {
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  font: 500 12px/1 var(--font-ui);
+  color: var(--ink-3);
+  pointer-events: none;
+}
+#max-speed {
+  padding-right: 32px;
+}
+.select {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+.select::after {
+  content: "";
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  margin-top: -6px;
+  border-right: 2px solid var(--ink-2);
+  border-bottom: 2px solid var(--ink-2);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.select select {
+  width: 100%;
+  height: 30px;
+  padding: 0 26px 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--well);
+  font: 500 14px/1 var(--font-ui);
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+input[type="range"] {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  background: transparent;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+input[type="range"]::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 22px;
+  margin-top: -9px;
+  border: 1px solid var(--ink);
+  border-radius: 4px;
+  background: var(--panel);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 12px;
+  height: 20px;
+  border: 1px solid var(--ink);
+  border-radius: 4px;
+  background: var(--panel);
+}
+.note {
+  margin: 8px 0 0;
+  font: 400 12.5px/1.35 var(--font-ui);
+  color: var(--ink-3);
+  text-wrap: pretty;
+}
+.facts {
+  margin-top: 10px;
+  border-top: 1px solid var(--line-strong);
+}
+.facts div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.facts dt {
+  min-width: 0;
+  font: 500 13.5px/1.2 var(--font-ui);
+  color: var(--ink-2);
+}
+.facts dd {
+  flex: none;
+  font: 400 13.5px/1.2 var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+.facts dd[data-tone="warn"] {
+  color: var(--warn);
+  font-weight: 700;
+}
+.facts dd[data-tone="contact"] {
+  color: var(--contact);
+  font-weight: 700;
+}
+.facts-inline {
+  margin-top: 0;
+  border-top: 0;
+}
+.diagram {
+  width: 100%;
+  max-width: 340px;
+  height: auto;
+  margin: 8px auto 2px;
+}
+.diagram .d-body {
+  fill: var(--fwd-soft);
+}
+.diagram .d-edge {
+  fill: none;
+  stroke: var(--fwd);
+  stroke-width: 1.4;
+}
+.diagram .d-wheel {
+  fill: var(--ink);
+}
+.diagram .d-glass {
+  fill: var(--fwd);
+  opacity: 0.3;
+}
+.diagram .d-roof {
+  fill: var(--fwd-soft);
+}
+.diagram .d-nose {
+  fill: none;
+  stroke: var(--fwd);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.diagram .d-lamp {
+  fill: var(--paint);
+}
+.diagram .d-tail {
+  fill: var(--contact);
+}
+.diagram .d-dim {
+  fill: none;
+  stroke: var(--ink-3);
+  stroke-width: 1;
+}
+.diagram text {
+  font: 400 11px var(--font-num);
+  fill: var(--ink-2);
+  text-anchor: middle;
+}
+
+/* Obstacles: add row, list, and the fields of the one picked */
+.adders {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.adders-label {
+  margin-right: 4px;
+  font: 500 14px/1.15 var(--font-ui);
+}
+.obstacles {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  border-top: 1px solid var(--line-strong);
+}
+.obstacles li {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--line);
+}
+.ob-pick {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 0;
+  background: transparent;
+  font: 500 14px/1.15 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.ob-size {
+  flex: none;
+  font: 400 12.5px/1.2 var(--font-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+.ob-pick[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--bg);
+}
+.ob-pick[aria-pressed="true"] .ob-size {
+  color: inherit;
+}
+.ob-pick:focus-visible,
+.ob-remove:focus-visible {
+  outline-offset: -2px;
+}
+.ob-remove {
+  flex: none;
+  width: 40px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.ob-remove svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.ob-remove:hover {
+  color: var(--contact);
+}
+.obstacle-editor {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
+  gap: 8px;
+}
+.obstacle-editor label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  font: 500 13px/1.15 var(--font-ui);
+  color: var(--ink-2);
+}
+
+/* Key legend (wide layouts only) */
+.keys div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.keys dt {
+  display: flex;
+  gap: 3px;
+  flex: none;
+}
+.keys dd {
+  font: 500 13px/1.1 var(--font-ui);
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--panel);
+  font: 400 11px/1 var(--font-num);
+  color: var(--ink);
+}
+
+.switch {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  border-bottom: 1px solid var(--line);
+  font: 500 14px/1.2 var(--font-ui);
+  cursor: pointer;
+}
+.switch input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.switch-ui {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--well);
+}
+.switch-ui::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ink-3);
+}
+.switch input:checked + .switch-ui {
+  background: var(--fwd);
+  border-color: var(--fwd);
+}
+.switch input:checked + .switch-ui::after {
+  transform: translateX(14px);
+  background: var(--on-accent);
+}
+.switch input:focus-visible + .switch-ui {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+/* a part of the sound while all of it is off: kept as set, shown as not heard */
+.switch.is-overridden {
+  color: var(--ink-3);
+}
+.switch.is-overridden .switch-ui {
+  opacity: 0.55;
+}
+
+/* Short screens: a lower sheet leaves more of the plan */
+@media (max-height: 720px) {
+  .setup {
+    height: 188px;
+  }
+}
+@media (max-height: 600px) {
+  .setup {
+    height: 150px;
+  }
+}
+
+/* Small screens: icon-only Undo and Restart, and no title, for as long as
+   the mark and the actions would not share one row otherwise. The landscape
+   layouts keep the icons longer: there the status line is in that row too. */
+@media (max-width: 469px), (min-width: 520px) and (max-width: 839px) and (min-aspect-ratio: 5/4) {
+  .btn-quiet {
+    width: 40px;
+    padding: 0;
+  }
+  .btn-quiet span {
+    display: none;
+  }
+  .actions {
+    gap: 5px;
+  }
+}
+@media (max-width: 579px) {
+  h1 {
+    display: none;
+  }
+}
+/* narrower still, the actions close up */
+@media (max-width: 374px), (min-width: 520px) and (max-width: 699px) and (min-aspect-ratio: 5/4) {
+  .actions {
+    gap: 4px;
+  }
+  .actions-gap {
+    display: none;
+  }
+  #btn-solve,
+  #btn-play {
+    padding-inline: 8px;
+  }
+  #btn-solve {
+    min-width: 86px;
+  }
+  #btn-play {
+    min-width: 90px;
+  }
+}
+@media (max-width: 350px) {
+  .btn {
+    padding: 0 8px;
+  }
+  #btn-solve,
+  #btn-play {
+    min-width: 0;
+    padding-inline: 6px;
+    gap: 4px;
+  }
+  /* room for three shorter lines, so a long message does not move the plan */
+  .statusbar {
+    min-height: 56px;
+    padding-inline: 8px;
+    gap: 8px;
+  }
+  .status {
+    font-size: 13px;
+    line-height: 1.25;
+  }
+}
+/* four instruments across a narrow phone: closer letters keep the longest label whole in a wider fallback face */
+@media (max-width: 389px) {
+  .gauge-label {
+    letter-spacing: 0.05em;
+  }
+}
+/* the smallest instruments and controls: narrow phones, and the narrow
+   console beside the plan on a small screen held sideways */
+@media (max-width: 350px), (min-width: 520px) and (max-width: 699px) and (min-aspect-ratio: 5/4) {
+  .steering {
+    gap: 8px 6px;
+  }
+  .wheel {
+    width: 42px;
+    height: 42px;
+  }
+  .btn-centre {
+    padding: 0 8px;
+    font-size: 13px;
+  }
+  #steer-angle,
+  .deg {
+    font-size: 16px;
+  }
+  #steer-angle {
+    width: 3.3em;
+  }
+  .gauge {
+    padding-inline: 6px;
+  }
+  .gauge-label {
+    font-size: 9.5px;
+    letter-spacing: 0.04em;
+  }
+  .gauge-value {
+    font-size: 15px;
+  }
+  .pedal {
+    gap: 4px;
+    font-size: 14px;
+  }
+  .pedal svg {
+    width: 18px;
+    height: 18px;
+  }
+}
+@media (pointer: coarse) {
+  .btn {
+    height: 40px;
+  }
+  .tool {
+    height: 40px;
+    min-width: 40px;
+  }
+  .tool-icon {
+    width: 40px;
+  }
+  .scene-tools.is-column .tool {
+    width: 48px;
+  }
+  .scene-tools.is-column #btn-view {
+    height: 50px;
+  }
+  .btn-small {
+    height: 36px;
+  }
+  .tabs button {
+    height: 44px;
+  }
+  .ob-pick {
+    min-height: 40px;
+  }
+  .num input,
+  .select select {
+    height: 34px;
+    font-size: 16px;
+  }
+  /* sliders: a thumb a finger can hold, and a strip as tall as its row to press */
+  input[type="range"] {
+    height: 38px;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    width: 28px;
+    height: 28px;
+    margin-top: -12px;
+    border-radius: 6px;
+  }
+  input[type="range"]::-moz-range-thumb {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+  }
+}
+
+/* Phones with height to spare: larger controls under the thumbs */
+@media (max-width: 699px) and (min-height: 740px) {
+  .wheel {
+    width: 60px;
+    height: 60px;
+  }
+  .steer {
+    height: 64px;
+  }
+  .pedal {
+    min-height: 64px;
+    font-size: 16px;
+  }
+}
+
+/* Short phones held upright: tighter instruments and controls, so the plan
+   keeps what height there is */
+@media (max-width: 699px) and (max-height: 680px) {
+  .app {
+    gap: 6px;
+  }
+  .gauge {
+    padding-block: 4px 5px;
+  }
+  .gauge-value,
+  .gear-letters {
+    font-size: 15px;
+  }
+  .wheel {
+    width: 44px;
+    height: 44px;
+  }
+  #steer-angle,
+  .deg {
+    font-size: 16px;
+  }
+  .steer {
+    height: 48px;
+  }
+  .pedal {
+    min-height: 46px;
+  }
+}
+
+/* Roomy stack (tablet portrait): one row of gauges */
+@media (min-width: 700px) {
+  .cluster {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+  .gauge {
+    padding: 8px 10px 9px;
+  }
+  .wheel {
+    width: 72px;
+    height: 72px;
+  }
+  .steer {
+    height: 60px;
+  }
+  .pedal {
+    min-height: 64px;
+    font-size: 17px;
+  }
+}
+
+/* Wider than tall, short of the wide layout: plan left, console right. The
+   rows of the console keep their full height (the instruments and the tabs
+   clip, so "auto" would let them be squeezed) and the last one is never lower
+   than the driving controls: nothing rides up over the tabs, and a screen too
+   short for the column scrolls instead. */
+@media (min-width: 520px) and (max-width: 1159px) and (min-aspect-ratio: 5/4), (min-width: 1160px) and (max-height: 699px) {
+  .app {
+    min-height: 340px;
+    gap: 8px;
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 344px);
+    grid-template-rows: auto min-content min-content minmax(116px, 1fr);
+    grid-template-areas: "bar bar" "scene cluster" "scene tabs" "scene deck";
+    column-gap: 12px;
+  }
+  .cluster {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .gauge {
+    padding: 6px 8px 7px;
+  }
+  .wheel {
+    width: 54px;
+    height: 54px;
+  }
+  .steer {
+    height: 54px;
+  }
+  .pedal {
+    min-height: 52px;
+    font-size: 15px;
+  }
+  .setup {
+    height: auto;
+    align-self: stretch;
+  }
+}
+/* the same on a small screen held sideways: a narrower console, and the
+   header's width goes to the status line and the actions */
+@media (min-width: 520px) and (max-width: 699px) and (min-aspect-ratio: 5/4) {
+  .app {
+    min-height: 336px;
+    grid-template-columns: minmax(0, 1fr) 264px;
+    grid-template-rows: auto min-content min-content minmax(106px, 1fr);
+  }
+  .brand {
+    display: none;
+  }
+  .gauge {
+    padding-inline: 6px;
+  }
+  .wheel {
+    width: 42px;
+    height: 42px;
+  }
+  .steer {
+    height: 48px;
+  }
+  .pedal {
+    min-height: 48px;
+    font-size: 14px;
+  }
+  .drive {
+    grid-template-columns: minmax(0, 1fr) 88px;
+  }
+  .sheet {
+    padding-inline: 8px;
+  }
+  .sheet h2 {
+    margin-inline: -8px;
+    padding-inline: 8px;
+  }
+  .field {
+    gap: 8px;
+  }
+  /* a list gets what its label leaves, so that the longest preset name shows whole */
+  .field-select {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  /* small enough to sit beside the label of the narrow gear instrument, above its letters */
+  .auto-tag {
+    top: 3px;
+    right: 3px;
+    padding: 0 3px;
+    font-size: 9px;
+    letter-spacing: 0.04em;
+  }
+}
+/* very short (a phone held sideways): what there is goes to the fields of
+   the open sheet. Tighter instruments, no car drawing, and the heading that
+   waits at the foot of the sheet gives up its place. */
+@media (max-height: 420px) {
+  .gauge {
+    padding-block: 4px 5px;
+  }
+  .gauge-value,
+  .gear-letters {
+    font-size: 15px;
+  }
+  .diagram {
+    display: none;
+  }
+  .sheet h2.h-peek {
+    bottom: auto;
+    box-shadow: none;
+  }
+}
+
+/* The same with height to spare: the sheets stay open between instruments and controls */
+@media (min-width: 700px) and (max-width: 1159px) and (min-aspect-ratio: 5/4) and (min-height: 700px) {
+  .app {
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: "bar bar" "scene cluster" "scene setup" "scene drive";
+  }
+  .setup {
+    grid-area: setup;
+  }
+  .drive {
+    grid-area: drive;
+  }
+  .tabs {
+    display: none;
+  }
+}
+
+/* Touch screens held sideways: the console goes to the left and the pedals
+   to a strip at the right edge, so two thumbs can drive, the left one on the
+   wheel and the right one on the pedals as in every other layout. The pedals
+   stay there whichever sheet is open; only the steering folds away with its
+   tab. */
+@media (pointer: coarse) and (min-width: 640px) and (max-width: 1159px) and (min-aspect-ratio: 5/4), (pointer: coarse) and (min-width: 1160px) and (max-height: 699px) {
+  .app {
+    grid-template-columns: minmax(300px, 344px) minmax(0, 1fr) 92px;
+    grid-template-areas: "bar bar bar" "cluster scene pedals" "tabs scene pedals" "deck scene pedals";
+  }
+  .drive,
+  #panel-drive[hidden] {
+    display: contents !important;
+  }
+  #panel-drive[hidden] .steering {
+    display: none;
+  }
+  .steering {
+    grid-area: deck;
+    align-self: end;
+  }
+  .pedals {
+    grid-area: pedals;
+    align-self: end;
+    grid-template-rows: none;
+    grid-auto-rows: auto;
+  }
+  .pedal {
+    flex-direction: column;
+    gap: 3px;
+    min-height: 68px;
+    padding-inline: 4px;
+  }
+}
+@media (pointer: coarse) and (min-width: 640px) and (max-width: 699px) and (min-aspect-ratio: 5/4) {
+  .app {
+    grid-template-columns: 264px minmax(0, 1fr) 84px;
+  }
+}
+@media (pointer: coarse) and (min-width: 700px) and (max-width: 1159px) and (min-aspect-ratio: 5/4) and (min-height: 700px) {
+  .app {
+    grid-template-areas: "bar bar bar" "cluster scene pedals" "setup scene pedals" "drive scene pedals";
+  }
+  .steering {
+    grid-area: drive;
+  }
+}
+
+/* Beside the plan and on wide screens the status line sits in the header,
+   between the mark and the actions, and the plan gains its row */
+@media (min-width: 520px) and (min-aspect-ratio: 5/4), (min-width: 1160px) {
+  .bar {
+    flex-wrap: nowrap;
+  }
+  .brand {
+    margin-right: 0;
+  }
+  .statusbar {
+    order: 0;
+    flex: 1 1 0;
+  }
+}
+@media (min-width: 520px) and (max-width: 1159px) and (min-aspect-ratio: 5/4), (min-width: 1160px) and (max-height: 699px) {
+  h1 {
+    display: none;
+  }
+}
+
+/* Wide: spec sheets at the right, every sheet open */
+@media (min-width: 1160px) and (min-height: 700px) {
+  .app {
+    gap: 10px 14px;
+    padding-block: max(12px, env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-bottom, 0px));
+  }
+  .tabs {
+    display: none;
+  }
+  .setup {
+    grid-area: setup;
+    height: auto;
+  }
+  h1 {
+    font-size: 19px;
+  }
+  /* two lines of the larger type still fit the header's height */
+  .statusbar {
+    padding-block: 2px;
+  }
+  .status {
+    font-size: 15.5px;
+    line-height: 1.25;
+  }
+  .sheet {
+    padding: 4px 14px 16px;
+  }
+  .sheet h2 {
+    margin-inline: -14px;
+    padding-inline: 14px;
+  }
+  .keys {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px 10px;
+  }
+
+  /* Door at the bottom: the plan stands tall in the middle, instruments and
+     controls in a column at its left. Sizes in the column follow --u. */
+  .app:not(.plan-left) {
+    grid-template-columns: calc(292 * var(--u)) minmax(0, 1fr) 348px;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: "bar bar bar" "console scene setup";
+  }
+  .app:not(.plan-left) .brand {
+    /* the status line starts where the plan does */
+    width: calc(292 * var(--u) + 4px);
+    flex: none;
+  }
+  .app:not(.plan-left) .console {
+    grid-area: console;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 14px;
+    min-width: 0;
+    min-height: 0;
+    /* room for focus rings inside the scroll box */
+    margin: -5px;
+    padding: 5px;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  .app:not(.plan-left) .cluster {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-areas: "gear gear speed speed" "turn turn turn turn" "clear clear clear clear" "m d b t";
+    flex: none;
+  }
+  .app:not(.plan-left) .gauge {
+    padding: calc(10 * var(--u)) calc(12 * var(--u)) calc(11 * var(--u));
+  }
+  .app:not(.plan-left) .gauge-label {
+    font-size: calc(11 * var(--u));
+  }
+  .app:not(.plan-left) .gauge-value {
+    font-size: calc(17 * var(--u));
+  }
+  .app:not(.plan-left) .gauge-value small {
+    font-size: calc(11.5 * var(--u));
+  }
+  .app:not(.plan-left) .gauge-gear {
+    grid-area: gear;
+  }
+  .app:not(.plan-left) .gauge-speed {
+    grid-area: speed;
+  }
+  .app:not(.plan-left) .gauge-turn {
+    grid-area: turn;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    padding-bottom: calc(12 * var(--u));
+  }
+  .app:not(.plan-left) .gauge-clear {
+    grid-area: clear;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    column-gap: calc(12 * var(--u));
+  }
+  .app:not(.plan-left) .gauge-sub {
+    display: block;
+    font-size: calc(12.5 * var(--u));
+  }
+  .app:not(.plan-left) #hud-gear-text {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+  }
+  .app:not(.plan-left) .gear-letters {
+    gap: calc(12 * var(--u));
+    font-size: calc(30 * var(--u));
+    line-height: 1.1;
+  }
+  .app:not(.plan-left) .auto-tag {
+    top: calc(9 * var(--u));
+    right: calc(10 * var(--u));
+    font-size: calc(10.5 * var(--u));
+  }
+  .app:not(.plan-left) .gauge-speed .gauge-value {
+    font-size: calc(30 * var(--u));
+    line-height: 1.1;
+  }
+  .app:not(.plan-left) .gauge-turn .gauge-label {
+    justify-self: start;
+  }
+  .app:not(.plan-left) .dial {
+    display: block;
+    width: 100%;
+    max-width: calc(240 * var(--u));
+    height: auto;
+    margin-top: calc(-8 * var(--u));
+  }
+  .app:not(.plan-left) .gauge-turn .gauge-value {
+    margin-top: calc(-62 * var(--u));
+    padding-bottom: calc(14 * var(--u));
+    flex-direction: column;
+    align-items: center;
+    gap: calc(4 * var(--u));
+    font-size: calc(28 * var(--u));
+    line-height: 1;
+  }
+  .app:not(.plan-left) .gauge-turn .gauge-value small {
+    display: block;
+  }
+  .app:not(.plan-left) .turn-bar {
+    display: none;
+  }
+  .app:not(.plan-left) .gauge-clear .gauge-label {
+    grid-column: 1 / -1;
+  }
+  .app:not(.plan-left) .gauge-clear .gauge-value {
+    font-size: calc(20 * var(--u));
+    min-width: 5.6ch;
+  }
+  .app:not(.plan-left) .sensor {
+    height: calc(10 * var(--u));
+    gap: 3px;
+    margin: 0;
+  }
+  .app:not(.plan-left) .sensor i {
+    border-radius: 2px;
+  }
+  .app:not(.plan-left) .gauge-trip {
+    padding: calc(8 * var(--u)) calc(4 * var(--u)) calc(9 * var(--u)) calc(10 * var(--u));
+  }
+  .app:not(.plan-left) .gauge-trip .gauge-value {
+    font-size: calc(15 * var(--u));
+  }
+
+  .app:not(.plan-left) .keys {
+    gap: calc(5 * var(--u)) 10px;
+    padding: 0 2px;
+  }
+  .app:not(.plan-left) .keys dd {
+    font-size: calc(13 * var(--u));
+  }
+  .app:not(.plan-left) kbd {
+    min-width: calc(20 * var(--u));
+    height: calc(20 * var(--u));
+    font-size: calc(11 * var(--u));
+  }
+
+  .app:not(.plan-left) .drive {
+    grid-template-columns: minmax(0, 1fr);
+    gap: calc(12 * var(--u));
+    align-self: stretch;
+    flex: none;
+  }
+  .app:not(.plan-left) .steering {
+    gap: calc(10 * var(--u)) 12px;
+  }
+  .app:not(.plan-left) .wheel {
+    width: calc(84 * var(--u));
+    height: calc(84 * var(--u));
+  }
+  .app:not(.plan-left) .steer-label {
+    font-size: calc(11 * var(--u));
+  }
+  .app:not(.plan-left) #steer-angle,
+  .app:not(.plan-left) .deg {
+    font-size: calc(20 * var(--u));
+  }
+  .app:not(.plan-left) .steer-dir {
+    font-size: calc(11.5 * var(--u));
+  }
+  .app:not(.plan-left) .steer {
+    height: calc(52 * var(--u));
+  }
+  .app:not(.plan-left) .btn-centre {
+    height: calc(40 * var(--u));
+    font-size: calc(14 * var(--u));
+  }
+  .app:not(.plan-left) .pedals {
+    grid-template-rows: none;
+    grid-template-columns: 1fr 1fr;
+  }
+  .app:not(.plan-left) .pedal-rev {
+    order: -1;
+  }
+  .app:not(.plan-left) .pedal {
+    min-height: calc(64 * var(--u));
+    font-size: calc(16 * var(--u));
+  }
+
+  /* Door on the left: the plan lies wide, so it takes the width and the
+     instruments and controls run in two strips under it */
+  .app.plan-left {
+    /* the controls keep a hand's width on the left; the key legend takes the rest */
+    grid-template-columns: minmax(0, 760px) minmax(290px, 1fr) 348px;
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    grid-template-areas: "bar bar bar" "scene scene setup" "cluster cluster setup" "drive keys setup";
+  }
+  .app.plan-left .cluster {
+    grid-area: cluster;
+  }
+  .app.plan-left .gauge-value {
+    font-size: 20px;
+  }
+  .app.plan-left .gear-letters {
+    font-size: 20px;
+    gap: 9px;
+  }
+  .app.plan-left .drive {
+    grid-area: drive;
+    grid-template-columns: minmax(0, 1fr) 180px;
+    align-self: stretch;
+  }
+  .app.plan-left .keys {
+    grid-area: keys;
+    align-content: center;
+    justify-self: start;
+    width: 290px;
+    padding-left: 6px;
+  }
+}
+
+/* The wide layout on a touch screen: the pedals leave the console for the
+   foot of the sheets, so the right thumb has them while the left one steers */
+@media (pointer: coarse) and (min-width: 1160px) and (min-height: 700px) {
+  .app {
+    position: relative;
+    --pedal: calc(64 * var(--u));
+  }
+  .pedals {
+    position: absolute;
+    right: max(16px, env(safe-area-inset-right, 0px));
+    bottom: max(14px, env(safe-area-inset-bottom, 0px));
+    width: 348px;
+    grid-template-rows: none;
+    grid-template-columns: 1fr 1fr;
+  }
+  .pedal-rev {
+    order: -1;
+  }
+  .pedal {
+    min-height: var(--pedal);
+  }
+  .setup {
+    margin-bottom: calc(var(--pedal) + 10px);
+  }
+  .app.plan-left .drive {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Wide but not tall: the key legend makes way for the controls */
+@media (min-width: 1160px) and (min-height: 700px) and (max-height: 799px) {
+  .app:not(.plan-left) .keys {
+    display: none;
+  }
+}
+
+/* Tall and wide: the console column grows with the room there is */
+@media (min-width: 1300px) and (min-height: 840px) {
+  .app {
+    --k: 1.1;
+  }
+}
+@media (min-width: 1440px) and (min-height: 900px) {
+  .app {
+    --k: 1.2;
+  }
+}
+@media (min-width: 1560px) and (min-height: 960px) {
+  .app {
+    --k: 1.28;
+  }
+}
+@media (min-width: 1680px) and (min-height: 1040px) {
+  .app {
+    --k: 1.4;
+  }
+}
+@media (min-width: 1800px) and (min-height: 1120px) {
+  .app {
+    --k: 1.5;
+  }
+}
+
+/* Contrast themes (forced colours) repaint every background, which wipes out
+   whatever was shown by a fill alone. Those few parts opt out and use the
+   system's own colours, or get a mark that needs no colour at all. */
+@media (forced-colors: active) {
+  /* The driver's view is drawn like the plan, in the scheme's colours; its
+     sky and ceiling take the system's background, and the mirror housings
+     its text colour, so that they frame what is seen in any contrast theme.
+     The car's own trim stays dark: a dashboard in a light system colour
+     would glare. Both selectors: every data-theme case. */
+  :root:not([data-theme="light"]),
+  :root[data-theme] {
+    --fpv-sky: Canvas;
+    --fpv-horizon: Canvas;
+    --fpv-ceiling: Canvas;
+    --fpv-mirror: CanvasText;
+    --fpv-parked: GrayText;
+  }
+  .tabs button[aria-selected="true"],
+  .ob-pick[aria-pressed="true"],
+  .pedal.is-held,
+  .btn.is-busy {
+    forced-color-adjust: none;
+    background: var(--sys-mark);
+    border-color: var(--sys-mark);
+    color: var(--sys-on-mark);
+  }
+  .pedal.is-held svg {
+    stroke: var(--sys-on-mark);
+  }
+  .tabs button[aria-selected="true"]:focus-visible,
+  .ob-pick[aria-pressed="true"]:focus-visible {
+    outline-color: var(--sys-on-mark);
+  }
+  /* the gear in use is underlined */
+  .gauge-gear[data-gear="d"] b[data-g="d"],
+  .gauge-gear[data-gear="r"] b[data-g="r"],
+  .gauge-gear[data-gear="n"] b[data-g="n"] {
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+  }
+  .switch-ui,
+  .sensor i,
+  .turn-bar,
+  .steer-track,
+  .steer-ticks i,
+  input[type="range"] {
+    forced-color-adjust: none;
+  }
+  .switch-ui {
+    background: var(--sys-bg);
+    border-color: var(--sys-ink);
+  }
+  .switch-ui::after {
+    background: var(--sys-ink);
+  }
+  .switch input:checked + .switch-ui {
+    background: var(--sys-mark);
+    border-color: var(--sys-mark);
+  }
+  .switch input:checked + .switch-ui::after {
+    background: var(--sys-on-mark);
+  }
+  .switch input:focus-visible + .switch-ui {
+    outline-color: var(--sys-ink);
+  }
+  .switch.is-overridden {
+    color: var(--sys-dim);
+  }
+  /* bars: lit ones in the text colour, the rest greyed */
+  .sensor i,
+  .turn-bar,
+  .steer-track,
+  .steer-ticks i {
+    background: var(--sys-dim);
+  }
+  .gauge-clear[data-bars="1"] .sensor i:nth-child(-n + 1),
+  .gauge-clear[data-bars="2"] .sensor i:nth-child(-n + 2),
+  .gauge-clear[data-bars="3"] .sensor i:nth-child(-n + 3),
+  .gauge-clear[data-bars="4"] .sensor i:nth-child(-n + 4),
+  .gauge-clear[data-bars="5"] .sensor i,
+  .turn-bar i,
+  .gauge-turn.is-out .turn-bar i,
+  .steer-fill,
+  .steer-ticks i.is-zero {
+    forced-color-adjust: none;
+    background: var(--sys-ink);
+  }
+  input[type="range"]::-webkit-slider-runnable-track {
+    background: var(--sys-dim);
+  }
+  input[type="range"]::-moz-range-track {
+    background: var(--sys-dim);
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    border-color: var(--sys-ink);
+    background: var(--sys-bg);
+  }
+  input[type="range"]::-moz-range-thumb {
+    border-color: var(--sys-ink);
+    background: var(--sys-bg);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lamp[data-state="busy"],
+  .lamp[data-state="auto"] {
+    animation: lamp 0.9s ease-in-out infinite alternate;
+  }
+  @keyframes lamp {
+    to {
+      opacity: 0.35;
+    }
+  }
+  .pedal,
+  .steer-knob,
+  .btn,
+  .tool,
+  .statusbar {
+    transition: background-color 0.08s, border-color 0.08s;
+  }
+  .switch-ui::after {
+    transition: transform 0.12s;
+  }
+}

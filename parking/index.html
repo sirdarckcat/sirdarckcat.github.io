@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Garage Turn-around Simulator</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=B612:wght@400;700&family=Barlow+Semi+Condensed:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app" id="app">
+
+  <header class="bar">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 28 28" aria-hidden="true">
+        <rect class="mark-plate" width="28" height="28" rx="6"/>
+        <path class="mark-arrow" d="M9 21.5V12.5a5 5 0 0 1 10 0v6.5"/>
+        <path class="mark-arrow" d="M15.4 16.2 19 20l3.6-3.8"/>
+      </svg>
+      <h1>Turn-around</h1>
+    </div>
+    <div class="statusbar" id="statusbar" data-tone="plain">
+      <span class="lamp" id="status-lamp" data-state="idle" aria-hidden="true"></span>
+      <p class="status" id="status" aria-live="polite">Drive in, turn around inside, leave nose-first.</p>
+      <span class="status-aux" id="solve-progress" hidden></span>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn btn-quiet" id="btn-undo" title="Undo the last move (U)" aria-label="Undo the last move" disabled>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5 4 9l4 4"/><path d="M4 9h8a4 4 0 0 1 0 8H9"/></svg>
+        <span>Undo</span>
+      </button>
+      <button type="button" class="btn btn-quiet" id="btn-reset" title="Restart from the lane (R)" aria-label="Restart from the lane">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 1 1-2-4.5"/><path d="M16.2 3.6v4.2H12"/></svg>
+        <span>Restart</span>
+      </button>
+      <span class="actions-gap" aria-hidden="true"></span>
+      <button type="button" class="btn btn-primary" id="btn-solve" title="Find a way to turn around from where the car is (Esc cancels)">
+        <svg id="btn-solve-idle" viewBox="0 0 20 20" aria-hidden="true"><circle cx="5" cy="15.5" r="1.8"/><circle cx="15" cy="4.5" r="1.8"/><path d="M7 15.5h5.2a3 3 0 0 0 0-6H7.8a3 3 0 0 1 0-6H13"/></svg>
+        <svg id="btn-solve-busy" viewBox="0 0 20 20" aria-hidden="true" hidden><path d="m5.5 5.5 9 9m0-9-9 9"/></svg>
+        <span id="btn-solve-label">Solve</span>
+      </button>
+      <button type="button" class="btn" id="btn-play" title="Watch the autopilot drive the plan (Esc stops it)" disabled>
+        <svg id="btn-play-idle" viewBox="0 0 20 20" aria-hidden="true"><path class="solid" d="M7 4.6v10.8l8.6-5.4z"/></svg>
+        <svg id="btn-play-busy" viewBox="0 0 20 20" aria-hidden="true" hidden><rect class="solid" x="5.5" y="5.5" width="9" height="9" rx="1"/></svg>
+        <span id="btn-play-label">Watch</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="scene" id="scene">
+    <canvas id="view" role="img" aria-label="Top-down plan of the garage, the lane and the car">Top-down plan of the garage, the lane and the car.</canvas>
+    <div class="fpv" id="fpv" role="img" aria-label="Driver’s view through the windscreen, with the mirrors, a small plan and the parking sensors" hidden></div>
+    <div class="stamp" id="result" aria-hidden="true" hidden>
+      <p class="stamp-title">Turned around</p>
+      <p class="stamp-run" id="result-run"><span id="result-moves"></span><span id="result-dist"></span><span id="result-bumps"></span><span id="result-time"></span></p>
+    </div>
+    <p class="vr-note" id="vr-note" role="status" hidden><span>In VR. To leave: bring up the card with Y and press B, or use the headset’s menu button.</span></p>
+    <div class="scene-tools" id="scene-tools">
+      <button type="button" class="tool tool-vr" id="btn-vr" title="Drive from the seat in a VR headset" hidden><span id="btn-vr-label">Enter VR</span></button>
+      <button type="button" class="tool" id="btn-view" aria-label="Driver’s view" aria-keyshortcuts="V" title="Driver’s view (V)">
+        <svg id="btn-view-seat" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><circle cx="10" cy="10" r="1.8"/><path d="M3.3 8.6h4.9M11.8 8.6h4.9M10 11.8v5"/></svg>
+        <svg id="btn-view-plan" viewBox="0 0 20 20" aria-hidden="true" hidden><path d="M7.5 16.5h-4v-13h13v13h-4"/><rect x="8.3" y="6.5" width="3.4" height="6" rx="1"/></svg>
+        <span id="btn-view-label">Driver</span>
+      </button>
+      <button type="button" class="tool tool-icon" id="btn-sound" aria-pressed="true" aria-label="Sound" aria-keyshortcuts="M" title="Sound (M)">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path class="solid" d="M3.5 7.5h3l4-3.5v12l-4-3.5h-3z"/><path class="sound-on" d="M13.3 7.3a4 4 0 0 1 0 5.4M15.6 5.2a7 7 0 0 1 0 9.6"/><path class="sound-off" d="m13.5 7.5 5 5m0-5-5 5"/></svg>
+      </button>
+    </div>
+  </main>
+
+  <nav class="tabs" id="tabs" role="tablist" aria-label="Panels">
+    <button type="button" role="tab" id="tab-drive" data-panel="panel-drive" aria-controls="panel-drive" aria-selected="true">Drive<span class="tab-peek" id="tab-drive-peek">straight</span></button>
+    <button type="button" role="tab" id="tab-garage" data-panel="panel-garage" aria-controls="panel-garage" aria-selected="false">Garage</button>
+    <button type="button" role="tab" id="tab-car" data-panel="panel-car" aria-controls="panel-car" aria-selected="false">Car</button>
+    <button type="button" role="tab" id="tab-options" data-panel="panel-options" aria-controls="panel-options" aria-selected="false">Options</button>
+  </nav>
+
+  <div class="console">
+
+    <section class="cluster" id="cluster" aria-label="Instruments">
+      <div class="gauge gauge-gear" id="hud-gear" data-gear="n">
+        <span class="gauge-label">Gear</span>
+        <span class="gear-letters" aria-hidden="true"><b data-g="r">R</b><b data-g="n">N</b><b data-g="d">D</b></span>
+        <span class="gauge-sub" id="hud-gear-text">Stopped</span>
+        <span class="auto-tag" id="hud-auto" hidden>Auto</span>
+      </div>
+      <div class="gauge gauge-speed">
+        <span class="gauge-label">Speed</span>
+        <span class="gauge-value"><span id="hud-speed">0.00</span><small>m/s</small></span>
+        <span class="gauge-sub"><span id="hud-kmh">0.0</span> km/h</span>
+      </div>
+      <div class="gauge gauge-turn" id="hud-turn-cell">
+        <span class="gauge-label">Turned</span>
+        <svg class="dial" viewBox="0 0 220 122" aria-hidden="true">
+          <path class="dial-track" d="M26 106a84 84 0 0 1 168 0"/>
+          <path class="dial-zone" d="M182.7 64a84 84 0 0 1 11.3 42"/>
+          <path class="dial-fill" id="dial-fill" d="M26 106a84 84 0 0 1 168 0" pathLength="180"/>
+          <g class="dial-ticks" id="dial-ticks"></g>
+          <text class="dial-num" x="26" y="121" text-anchor="middle">0</text>
+          <text class="dial-num" x="110" y="52" text-anchor="middle">90</text>
+          <text class="dial-num" x="194" y="121" text-anchor="middle">180</text>
+          <g class="dial-needle" id="dial-needle"><path d="M10 106H42"/></g>
+        </svg>
+        <span class="gauge-value"><span id="hud-turn">0°</span><small>of 180°</small></span>
+        <span class="turn-bar" aria-hidden="true"><i id="turn-bar-fill"></i></span>
+      </div>
+      <div class="gauge gauge-clear" id="hud-clear-cell" data-level="ok">
+        <span class="gauge-label">Clearance</span>
+        <span class="gauge-value"><span id="hud-clear">0</span><small id="hud-clear-unit">cm</small></span>
+        <span class="sensor" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      </div>
+      <div class="gauge gauge-trip">
+        <span class="gauge-label">Moves</span>
+        <span class="gauge-value"><span id="hud-moves">0</span></span>
+      </div>
+      <div class="gauge gauge-trip">
+        <span class="gauge-label">Distance</span>
+        <span class="gauge-value"><span id="hud-dist">0.0</span><small>m</small></span>
+      </div>
+      <div class="gauge gauge-trip" id="hud-bumps-cell">
+        <span class="gauge-label">Bumps</span>
+        <span class="gauge-value"><span id="hud-bumps">0</span></span>
+      </div>
+      <div class="gauge gauge-trip">
+        <span class="gauge-label">Time</span>
+        <span class="gauge-value"><span id="hud-time">0:00</span></span>
+      </div>
+    </section>
+
+    <dl class="keys" aria-label="Keys">
+      <div><dt><kbd>W</kbd><kbd>↑</kbd></dt><dd>Forward</dd></div>
+      <div><dt><kbd>S</kbd><kbd>↓</kbd></dt><dd>Reverse</dd></div>
+      <div><dt><kbd>A</kbd><kbd>←</kbd></dt><dd>Steer left</dd></div>
+      <div><dt><kbd>D</kbd><kbd>→</kbd></dt><dd>Steer right</dd></div>
+      <div><dt><kbd>C</kbd><kbd>Space</kbd></dt><dd>Centre</dd></div>
+      <div><dt><kbd>U</kbd> <kbd>R</kbd></dt><dd>Undo, restart</dd></div>
+      <div><dt><kbd>V</kbd> <kbd>M</kbd></dt><dd>View, sound</dd></div>
+      <div><dt><kbd>Q</kbd> <kbd>E</kbd></dt><dd>Glance left, right</dd></div>
+    </dl>
+
+    <section class="drive" id="panel-drive" aria-label="Driving controls">
+      <div class="steering">
+        <svg class="wheel" viewBox="0 0 100 100" aria-hidden="true">
+          <g class="wheel-rot" id="wheel-rot">
+            <circle class="wheel-rim" cx="50" cy="50" r="41"/>
+            <path class="wheel-spoke" d="M11 52h26M63 52h26M50 63v27"/>
+            <circle class="wheel-hub" cx="50" cy="52" r="14"/>
+            <path class="wheel-mark" d="M41.5 9.9A41 41 0 0 1 58.5 9.9"/>
+          </g>
+        </svg>
+        <div class="steer-read">
+          <span class="steer-label" id="steer-label">Steering</span>
+          <span class="steer-angle">
+            <input type="number" id="steer-angle" inputmode="decimal" step="0.1" value="0" aria-label="Steering angle in degrees, negative is left">
+            <span class="deg">°</span>
+          </span>
+          <span class="steer-dir" id="steer-dir">straight</span>
+        </div>
+        <button type="button" class="btn btn-centre" id="btn-center" title="Straighten the wheel (C)">Centre</button>
+        <div class="steer" id="steer" role="slider" tabindex="0" aria-labelledby="steer-label" aria-orientation="horizontal" aria-valuemin="-34" aria-valuemax="34" aria-valuenow="0" aria-valuetext="straight">
+          <span class="steer-end steer-end-l" aria-hidden="true">L</span>
+          <span class="steer-end steer-end-r" aria-hidden="true">R</span>
+          <span class="steer-track"><span class="steer-ticks" id="steer-ticks"></span><span class="steer-fill" id="steer-fill"></span></span>
+          <span class="steer-knob" id="steer-knob"><i></i><i></i><i></i></span>
+        </div>
+      </div>
+      <div class="pedals">
+        <button type="button" class="pedal pedal-fwd" id="btn-forward" aria-label="Forward, hold to drive" aria-disabled="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 13 7-7 7 7M5 19l7-7 7 7"/></svg>
+          <span class="pedal-name">Forward</span>
+        </button>
+        <button type="button" class="pedal pedal-rev" id="btn-reverse" aria-label="Reverse, hold to drive" aria-disabled="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 7 7 7-7M5 11l7 7 7-7"/></svg>
+          <span class="pedal-name">Reverse</span>
+        </button>
+      </div>
+    </section>
+
+  </div>
+
+  <div class="setup" id="setup" hidden>
+
+    <section class="sheet" id="panel-garage" aria-labelledby="h-garage">
+      <h2 id="h-garage">Garage</h2>
+      <div class="field field-select">
+        <label for="garage-preset">Preset</label>
+        <span class="select"><select id="garage-preset"></select></span>
+      </div>
+      <div class="field">
+        <label for="garage-width" id="l-garage-width">Width</label>
+        <input type="range" id="garage-width-range" aria-labelledby="l-garage-width" min="2" max="16" step="0.1">
+        <span class="num"><input type="number" id="garage-width" inputmode="decimal" min="2" max="50" step="0.01"><span class="unit">m</span></span>
+      </div>
+      <div class="field">
+        <label for="garage-depth" id="l-garage-depth">Depth</label>
+        <input type="range" id="garage-depth-range" aria-labelledby="l-garage-depth" min="2" max="16" step="0.1">
+        <span class="num"><input type="number" id="garage-depth" inputmode="decimal" min="2" max="50" step="0.01"><span class="unit">m</span></span>
+      </div>
+      <div class="field">
+        <label for="door-width" id="l-door-width">Door width</label>
+        <input type="range" id="door-width-range" aria-labelledby="l-door-width" min="1" max="6" step="0.05">
+        <span class="num"><input type="number" id="door-width" inputmode="decimal" min="1" max="50" step="0.01"><span class="unit">m</span></span>
+      </div>
+      <div class="field">
+        <label for="door-offset" id="l-door-offset">Door position</label>
+        <input type="range" id="door-offset-range" aria-labelledby="l-door-offset" min="-2" max="2" step="0.05">
+        <span class="num"><input type="number" id="door-offset" inputmode="decimal" step="0.01"><span class="unit">m</span></span>
+      </div>
+      <dl class="facts facts-inline">
+        <div><dt>Door clearance, each side</dt><dd id="fact-door" data-tone="plain">–</dd></div>
+      </dl>
+      <p class="note">Door position is measured from the middle of the wall. Negative is to the driver’s left on the way in.</p>
+
+      <h2 id="h-obstacles" class="h-peek">Obstacles<span class="h-count" id="obstacle-count">none</span></h2>
+      <div class="adders" role="group" aria-labelledby="l-add">
+        <span class="adders-label" id="l-add">Add</span>
+        <button type="button" class="btn btn-small" id="add-pillar">Pillar</button>
+        <button type="button" class="btn btn-small" id="add-car">Parked car</button>
+        <button type="button" class="btn btn-small" id="add-box">Box</button>
+      </div>
+      <ul class="obstacles" id="obstacle-list" aria-labelledby="h-obstacles" hidden></ul>
+      <div class="obstacle-editor" id="obstacle-editor" hidden>
+        <label for="obs-x">Across<span class="num"><input type="number" id="obs-x" inputmode="decimal" step="0.01"><span class="unit">m</span></span></label>
+        <label for="obs-y">From door wall<span class="num"><input type="number" id="obs-y" inputmode="decimal" min="0" step="0.01"><span class="unit">m</span></span></label>
+        <label for="obs-w">Width<span class="num"><input type="number" id="obs-w" inputmode="decimal" min="0.1" max="12" step="0.01"><span class="unit">m</span></span></label>
+        <label for="obs-h">Length<span class="num"><input type="number" id="obs-h" inputmode="decimal" min="0.1" max="12" step="0.01"><span class="unit">m</span></span></label>
+        <label for="obs-rot">Angle<span class="num"><input type="number" id="obs-rot" inputmode="decimal" step="1"><span class="unit">°</span></span></label>
+      </div>
+      <p class="note" id="obstacle-hint">Add one, then drag it into place in the plan.</p>
+    </section>
+
+    <section class="sheet" id="panel-car" aria-labelledby="h-car">
+      <h2 id="h-car">Car</h2>
+      <div class="field field-select">
+        <label for="car-preset">Preset</label>
+        <span class="select"><select id="car-preset"></select></span>
+      </div>
+      <svg class="diagram" id="car-diagram" viewBox="0 0 320 122" role="img" aria-label="Plan of the car with its length, width, wheelbase and overhangs, front wheels at full lock"></svg>
+      <div class="field">
+        <label for="car-length" id="l-car-length">Length</label>
+        <input type="range" id="car-length-range" aria-labelledby="l-car-length" min="2" max="8" step="0.01">
+        <span class="num"><input type="number" id="car-length" inputmode="decimal" min="2" max="12" step="0.01"><span class="unit">m</span></span>
+      </div>
+      <div class="field">
+        <label for="car-width" id="l-car-width">Width</label>
+        <input type="range" id="car-width-range" aria-labelledby="l-car-width" min="1" max="3" step="0.01">
+        <span class="num"><input type="number" id="car-width" inputmode="decimal" min="1" max="3" step="0.01"><span class="unit">m</span></span>
+      </div>
+      <div class="field">
+        <label for="car-wheelbase" id="l-car-wheelbase">Wheelbase</label>
+        <input type="range" id="car-wheelbase-range" aria-labelledby="l-car-wheelbase" min="1" max="6" step="0.01">
+        <span class="num"><input type="number" id="car-wheelbase" inputmode="decimal" min="1" max="11.8" step="0.01"><span class="unit">m</span></span>
+      </div>
+      <div class="field">
+        <label for="car-front-overhang" id="l-car-front-overhang">Front overhang</label>
+        <input type="range" id="car-front-overhang-range" aria-labelledby="l-car-front-overhang" min="0.1" max="2" step="0.01">
+        <span class="num"><input type="number" id="car-front-overhang" inputmode="decimal" min="0.1" max="5" step="0.01"><span class="unit">m</span></span>
+      </div>
+      <div class="field">
+        <label for="car-max-steer" id="l-car-max-steer">Max steering angle</label>
+        <input type="range" id="car-max-steer-range" aria-labelledby="l-car-max-steer" min="5" max="60" step="0.5">
+        <span class="num"><input type="number" id="car-max-steer" inputmode="decimal" min="5" max="60" step="0.01"><span class="unit">°</span></span>
+      </div>
+      <div class="field">
+        <label for="car-turning-circle" id="l-car-turning-circle">Turning circle</label>
+        <input type="range" id="car-turning-circle-range" aria-labelledby="l-car-turning-circle" min="4" max="30" step="0.05">
+        <span class="num"><input type="number" id="car-turning-circle" inputmode="decimal" min="1" step="0.01"><span class="unit">m</span></span>
+      </div>
+      <div class="field">
+        <label for="car-margin" id="l-car-margin">Safety margin</label>
+        <input type="range" id="car-margin-range" aria-labelledby="l-car-margin" min="0" max="0.5" step="0.01">
+        <span class="num"><input type="number" id="car-margin" inputmode="decimal" min="0" max="0.5" step="0.01"><span class="unit">m</span></span>
+      </div>
+      <p class="note">Turning circle is kerb to kerb and follows the max steering angle. The margin is kept free around the body.</p>
+      <dl class="facts">
+        <div><dt>Rear overhang</dt><dd id="fact-rear">0.00 m</dd></div>
+        <div><dt>Turning circle, wall to wall</dt><dd id="fact-wall">0.00 m</dd></div>
+        <div><dt>Path width at full lock</dt><dd id="fact-swept">0.00 m</dd></div>
+      </dl>
+    </section>
+
+    <section class="sheet" id="panel-options" aria-labelledby="h-driving">
+      <h2 id="h-driving">Driving</h2>
+      <div class="field">
+        <label for="max-speed" id="l-max-speed">Top speed</label>
+        <input type="range" id="max-speed-range" aria-labelledby="l-max-speed" min="0.2" max="4" step="0.1">
+        <span class="num"><input type="number" id="max-speed" inputmode="decimal" min="0.2" max="4" step="0.01" value="1.5"><span class="unit">m/s</span></span>
+      </div>
+      <div class="field field-select">
+        <label for="watch-speed">Autopilot pace</label>
+        <span class="select"><select id="watch-speed">
+          <option value="1">Real time</option>
+          <option value="2">2× faster</option>
+          <option value="4">4× faster</option>
+        </select></span>
+      </div>
+      <label class="switch" for="auto-centre"><input type="checkbox" id="auto-centre"><span class="switch-ui" aria-hidden="true"></span>Wheel springs back to straight</label>
+
+      <h2 id="h-view">View</h2>
+      <div class="field field-select">
+        <label for="plan-view">Plan</label>
+        <span class="select"><select id="plan-view">
+          <option value="bottom">Door at the bottom</option>
+          <option value="left">Door on the left</option>
+        </select></span>
+      </div>
+      <label class="switch" for="show-guides"><input type="checkbox" id="show-guides" checked><span class="switch-ui" aria-hidden="true"></span>Guide lines</label>
+      <label class="switch" for="show-trail"><input type="checkbox" id="show-trail" checked><span class="switch-ui" aria-hidden="true"></span>Trail of the path driven</label>
+      <label class="switch" for="show-grid"><input type="checkbox" id="show-grid" checked><span class="switch-ui" aria-hidden="true"></span>Metre grid and dimensions</label>
+      <p class="note">On a wide screen, the door on the left draws the plan larger. Forward then drives to the right.</p>
+
+      <h2 id="h-fpv">Driver’s view</h2>
+      <div class="field field-select">
+        <label for="fpv-seat">Seat</label>
+        <span class="select"><select id="fpv-seat">
+          <option value="left">Left-hand drive</option>
+          <option value="right">Right-hand drive</option>
+        </select></span>
+      </div>
+      <label class="switch" for="fpv-mirrors"><input type="checkbox" id="fpv-mirrors" checked><span class="switch-ui" aria-hidden="true"></span>Mirrors</label>
+      <label class="switch" for="fpv-dip"><input type="checkbox" id="fpv-dip" checked><span class="switch-ui" aria-hidden="true"></span>Door mirrors dip in reverse</label>
+      <label class="switch" for="fpv-map"><input type="checkbox" id="fpv-map" checked><span class="switch-ui" aria-hidden="true"></span>Plan inset</label>
+      <label class="switch" for="vr-grab" id="vr-grab-switch" hidden><input type="checkbox" id="vr-grab" checked><span class="switch-ui" aria-hidden="true"></span>VR: grab the wheel</label>
+      <p class="note" id="fpv-note">V switches between the plan and the view from the seat. Drag the view to look around, and click or tap it twice to look ahead again; Q and E glance over a shoulder.</p>
+
+      <h2 id="h-sound">Sound</h2>
+      <label class="switch" for="sound-on"><input type="checkbox" id="sound-on" checked><span class="switch-ui" aria-hidden="true"></span>Sound</label>
+      <div class="field">
+        <label for="sound-volume" id="l-sound-volume">Volume</label>
+        <input type="range" id="sound-volume-range" aria-labelledby="l-sound-volume" min="0" max="100" step="1">
+        <span class="num"><input type="number" id="sound-volume" inputmode="numeric" min="0" max="100" step="1" value="60"><span class="unit">%</span></span>
+      </div>
+      <label class="switch" for="sound-beeps"><input type="checkbox" id="sound-beeps" checked><span class="switch-ui" aria-hidden="true"></span>Parking sensor beeps</label>
+      <label class="switch" for="sound-car"><input type="checkbox" id="sound-car" checked><span class="switch-ui" aria-hidden="true"></span>Engine, brakes and steering</label>
+      <p class="note">The speaker button and M turn all sound on or off. Sensors in each bumper beep faster as the car closes in and hold a tone in the last 30 cm: the rear ones in reverse, the front ones going forward.</p>
+    </section>
+
+  </div>
+
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
