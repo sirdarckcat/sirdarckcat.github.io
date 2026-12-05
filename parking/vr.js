@@ -33,8 +33,8 @@ const listen = (target, type, fn) => {
   if (target && typeof target.addEventListener === 'function') target.addEventListener(type, fn);
 };
 
-// createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, actions, onChange, getDrive })
-//   xr        the XRSystem; navigator.xr when left out (looked up late, see check())
+// createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, actions, onChange, getDrive, onSupport })
+//   xr        the XRSystem; navigator.xr when left out (looked up late, see allowed())
 //   Layer     the XRWebGLLayer class; the browser's own when left out
 //   renderer  createFpv()'s result: supported, gl, canvas, lost, xrBegin(), xrDraw(f), xrEnd()
 //   getCar(), getSeat()   the car (as sim.js normalises it) and 'left' or 'right'
@@ -42,18 +42,22 @@ const listen = (target, type, fn) => {
 //   fill(f)   writes f.model, f.fade and f.hud for the frame about to be drawn
 //   actions   { takeControl(driving), undo(), restart(), solveOrWatch(), stop(), centre(), toggleSound() }
 //   onChange() something the page shows has changed: state, visibility or notice
+//   onSupport(ok)  the XRSystem said its headsets changed (one plugged in or
+//             switched on after the page loaded, or taken away), and was
+//             asked again: whether a headset can show an immersive session now
 //   getDrive() what the controls need to know of the run, read once a frame:
 //             { busy, rest, steer, grab, wheel, reading, gear } as createInput's update() takes them
 //
 // Returns { supported, state, visibility, notice, input, toggle(),
 //           release(only), seat(), buzz(kind, share), info() }; each is
 //           described where it is defined below.
-export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, actions, onChange, getDrive } = {}) {
+export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, actions, onChange, getDrive, onSupport } = {}) {
   let state = 'off'; // 'off', 'entering' or 'on'
   let session = null; // the session while 'on'
   let layer = null;
   let ref = null; // its 'local' reference space
   let visibility = null; // the session's: 'visible', 'visible-blurred' or 'hidden'
+  let wasHidden = false; // it has been 'hidden' since it was last 'visible': the headset was off
   let notice = ''; // for the status line, after the latest change
   let stopNote = ''; // why a running session is being ended
   let lastError = '';
@@ -89,7 +93,7 @@ export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, act
     model: { state: null, pose: null, steer: 0, gear: 0, reading: null, done: false, now: 0 },
     fade: 0,
     hud: {
-      status: '', lamp: 'idle', gear: 0, auto: false, turnedDeg: 0, clearText: '', clearZone: 0, moves: 0, bumps: 0, timeText: '',
+      status: '', lamp: 'idle', gear: 0, auto: false, turnedDeg: 0, out: false, clearText: '', clearZone: 0, moves: 0, bumps: 0, timeText: '',
       progress: null, hold: 0, holdFor: '', result: null, card: null, legend: null, map: false, debug: null,
     },
   };
@@ -125,19 +129,29 @@ export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, act
     }
   }
 
-  // Whether the button may show. Never rejects. Where the document's
-  // permission policy forbids WebXR (the page shown in a frame that was not
-  // given "xr-spatial-tracking"), asking would make the browser log an error
-  // the page cannot catch, so there navigator.xr is not even looked at.
-  function check() {
+  // The XRSystem, where a headset may be asked about at all; null otherwise.
+  // Where the document's permission policy forbids WebXR (the page shown in
+  // a frame that was not given "xr-spatial-tracking"), asking would make the
+  // browser log an error the page cannot catch, so there navigator.xr is not
+  // even looked at.
+  function allowed() {
     try {
-      if (!renderer || renderer.supported === false || !renderer.gl) return Promise.resolve(false);
+      if (!renderer || renderer.supported === false || !renderer.gl) return null;
       const doc = globalThis.document;
       const policy = doc && doc.featurePolicy;
-      if (policy && typeof policy.allowsFeature === 'function' && !policy.allowsFeature('xr-spatial-tracking')) return Promise.resolve(false);
+      if (policy && typeof policy.allowsFeature === 'function' && !policy.allowsFeature('xr-spatial-tracking')) return null;
       const sys = system();
-      if (!sys || typeof sys.isSessionSupported !== 'function') return Promise.resolve(false);
-      if (typeof (Layer || globalThis.XRWebGLLayer) !== 'function') return Promise.resolve(false);
+      if (!sys || typeof sys.isSessionSupported !== 'function') return null;
+      if (typeof (Layer || globalThis.XRWebGLLayer) !== 'function') return null;
+      return sys;
+    } catch {
+      return null;
+    }
+  }
+  // Whether the button may show: a headset can show an immersive session.
+  // Never rejects.
+  function ask(sys) {
+    try {
       return Promise.resolve(sys.isSessionSupported('immersive-vr')).then(
         (ok) => ok === true,
         () => false,
@@ -146,7 +160,18 @@ export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, act
       return Promise.resolve(false);
     }
   }
-  const supported = check();
+  const xrSystem = allowed();
+  const supported = xrSystem ? ask(xrSystem) : Promise.resolve(false);
+  // On a computer the headset may be plugged in or switched on after the page
+  // has loaded, or taken away: the XRSystem says so, and it is asked again.
+  // Only the answer to the latest change counts.
+  let asked = 0;
+  listen(xrSystem, 'devicechange', () => {
+    const n = ++asked;
+    ask(xrSystem).then((ok) => {
+      if (n === asked && typeof onSupport === 'function') onSupport(ok);
+    });
+  });
 
   // ------------------------------------------------- entering and leaving
 
@@ -301,6 +326,7 @@ export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, act
     state = 'on';
     session = s;
     visibility = s.visibilityState || 'visible';
+    wasHidden = false;
     notice = '';
     stopNote = '';
     fails = 0;
@@ -355,6 +381,7 @@ export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, act
     layer = null;
     ref = null;
     visibility = null;
+    wasHidden = false;
     f.framebuffer = null;
     f.views.length = 0;
     f.hands[0].gripToRef = f.hands[1].gripToRef = null;
@@ -367,15 +394,20 @@ export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, act
   }
 
   // The session's visibility changed: the system menu came up over the
-  // picture ('visible-blurred'), or the headset was taken off ('hidden').
+  // picture ('visible-blurred'), or the headset was taken off ('hidden'). A
+  // headset put back on may come back by way of 'visible-blurred' (the
+  // picture shows a moment before the input is handed back): it still
+  // counts as having been off.
   function seen(s) {
     if (session !== s) return;
     const was = visibility;
     visibility = s.visibilityState || 'visible';
     if (visibility === was) return;
+    if (visibility === 'hidden') wasHidden = true;
     if (visibility !== 'visible') machine.blur();
-    else if (was === 'hidden') {
+    else if (wasHidden) {
       // back on the head, perhaps somewhere else: the seat is taken anew
+      wasHidden = false;
       machine.showCard();
       seat.loosen();
     } else machine.release();

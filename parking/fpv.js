@@ -1398,10 +1398,12 @@ export function createFpv(container, { forceWebGL1 = false } = {}) {
   // is then drawn once more inside them, through a matrix that puts every
   // thing where its image in a convex mirror lies. Each eye gets its own
   // picture in the glass, so the reflection has depth as a real one has.
-  // Stencil bits: 0x80 marks a guide line, the low seven hold a mirror's id.
+  // Stencil bits: 0x80 marks a guide line, the low seven hold a mirror's id,
+  // and, once the mirrors are drawn, CARD_ID where the card is.
 
   const GUIDE_BIT = 0x80;
   const ID_BITS = 0x7f;
+  const CARD_ID = 4; // the mirrors' ids are 1 to 3
   // The mirrors, in the order of their ids. spec: where the glass is in the
   // car (V.mirrorSetup). toWorld: mirror frame -> world, for the frame being
   // drawn. through: the world as the mirror shows it. on, box: whether this
@@ -1680,13 +1682,14 @@ export function createFpv(container, { forceWebGL1 = false } = {}) {
   // program in use, with its uniforms set. On entry: depth test on, LEQUAL,
   // depth writes on, culling on, blending off, stencil test off (in a mirror:
   // on, passing only inside the glass, and the winding clockwise). All of
-  // that is left as it was found.
+  // that is left as it was found. The card is not drawn there but by
+  // xrCard(), once the mirrors are done (step 7).
 
   const SCREEN_MS = 100; // a screen's picture is made again ten times a second at most
   const PLAN_ZOOM = 512 / 192; // the plan is drawn as on a box 192 px wide, so that its lines keep their weight
   const HAND_GLOW = 0.45;
   const NO_HUD = {};
-  const SCREEN_ORDER = ['display', 'map', 'sign', 'card']; // as they are drawn: the card last, over everything
+  const SCREEN_ORDER = ['display', 'map', 'sign', 'card']; // as they are drawn; the card comes after the mirrors (xrCard)
 
   const extras = {
     prog: null, // the screens' program
@@ -1879,6 +1882,7 @@ export function createFpv(container, { forceWebGL1 = false } = {}) {
         put(num(result.moves));
         put(num(result.bumps));
         put(result.timeText);
+        put(result.plan !== false);
       } else put(result);
     }
     end();
@@ -1892,6 +1896,8 @@ export function createFpv(container, { forceWebGL1 = false } = {}) {
     put(Math.sign(num(hud.gear)));
     put(!!hud.auto);
     put(Math.round(num(hud.turnedDeg)));
+    put(!!hud.out);
+    put(!!hud.result);
     put(hud.clearText);
     put(hud.clearZone);
     put(num(hud.moves));
@@ -1993,36 +1999,73 @@ export function createFpv(container, { forceWebGL1 = false } = {}) {
     }
 
     if (!mirror) {
-      // the screens: no mirror shows them. The card is drawn over whatever
-      // stands before it, so that someone who sat down after the session
-      // began, and looks up at it through the dashboard, can still read it.
+      // the screens in the car: no mirror shows them. The card comes later.
       const vi = f.views.indexOf(view);
       if (vi >= 0) V.mulInto(extras.vps[vi] || (extras.vps[vi] = V.mat4()), sc.viewProj, sc.car);
-      const P2 = extras.prog;
-      gl.useProgram(P2.p);
-      gl.disableVertexAttribArray(2);
-      gl.bindBuffer(gl.ARRAY_BUFFER, extras.quads);
-      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
-      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.uniform1i(P2.uTex, 0);
-      setMatrix(P2.uViewProj, sc.viewProj);
-      setMatrix(P2.uModel, sc.car);
-      for (let i = 0; i < SCREEN_ORDER.length; i++) {
-        const s = screenOf[SCREEN_ORDER[i]];
-        if (!s.on || !s.ready) continue;
-        const over = s.key === 'card';
-        if (over) gl.depthFunc(gl.ALWAYS);
-        gl.bindTexture(gl.TEXTURE_2D, s.tex);
-        gl.drawArrays(gl.TRIANGLES, s.first, 6);
-        if (over) gl.depthFunc(gl.LEQUAL);
-        X.triangles += 2;
-        X.draws++;
-      }
-      xrScene(prog);
+      if (xrScreens(false)) xrScene(prog);
     }
+    xrHands(prog, f);
+  }
 
-    // the hands: a ball at each controller's grip, or on the rim at its angle while it holds the wheel
+  // The screens' quads with their pictures: those in the car, or the card
+  // alone. Returns whether any was drawn (the screens' program is then in use).
+  function xrScreens(card) {
+    let set = false;
+    for (let i = 0; i < SCREEN_ORDER.length; i++) {
+      const s = screenOf[SCREEN_ORDER[i]];
+      if (!s.on || !s.ready || (s.key === 'card') !== card) continue;
+      if (!set) {
+        const P2 = extras.prog;
+        gl.useProgram(P2.p);
+        gl.disableVertexAttribArray(2);
+        gl.bindBuffer(gl.ARRAY_BUFFER, extras.quads);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
+        gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.uniform1i(P2.uTex, 0);
+        setMatrix(P2.uViewProj, sc.viewProj);
+        setMatrix(P2.uModel, sc.car);
+        set = true;
+      }
+      gl.bindTexture(gl.TEXTURE_2D, s.tex);
+      gl.drawArrays(gl.TRIANGLES, s.first, 6);
+      X.triangles += 2;
+      X.draws++;
+    }
+    return set;
+  }
+
+  // Step 7 of a view: the card, once the mirrors are drawn, over whatever
+  // stands before it. Someone who sat down after the session began and looks
+  // up at it through the dashboard, or who leans over to the middle of the
+  // car where the interior mirror comes before it, can still read all of it.
+  // A hand nearer than the card is drawn again, over the card only (marked
+  // CARD_ID in the stencil): inside a mirror's glass the depth is that of
+  // the picture, and a hand behind the glass would come out over it.
+  // On entry the stencil test is off and the depth test on, LEQUAL; so on
+  // the way out.
+  function xrCard(f, marks) {
+    if (!screenOf.card.on || !screenOf.card.ready) return;
+    if (marks) {
+      gl.enable(gl.STENCIL_TEST);
+      gl.stencilMask(0xff);
+      gl.stencilFunc(gl.ALWAYS, CARD_ID, 0xff);
+      gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+    }
+    gl.depthFunc(gl.ALWAYS);
+    xrScreens(true);
+    gl.depthFunc(gl.LEQUAL);
+    if (marks) {
+      gl.stencilFunc(gl.EQUAL, CARD_ID, ID_BITS);
+      gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+    }
+    xrScene(X.P);
+    xrHands(X.P, f);
+    gl.disable(gl.STENCIL_TEST);
+  }
+
+  // the hands: a ball at each controller's grip, or on the rim at its angle while it holds the wheel
+  function xrHands(prog, f) {
     const hands = f.hands;
     if (!hands) return;
     for (let i = 0; i < hands.length; i++) {
@@ -2098,6 +2141,8 @@ export function createFpv(container, { forceWebGL1 = false } = {}) {
   //   gear        its sign lights R, N or D
   //   auto        the autopilot is driving
   //   turnedDeg   degrees turned since the start, shown "112°" of 180
+  //   out         the car points out of the door, near enough to count: the
+  //               turn shows green (and its bar is full once the run is done)
   //   clearText   the nearest obstacle as the page words it, "42 cm" or
   //               "1.25 m"; empty for none
   //   clearZone   0 to 3 (or 'ok', 'warn', 'contact'): its colour, and how
@@ -2105,8 +2150,10 @@ export function createFpv(container, { forceWebGL1 = false } = {}) {
   //   moves, bumps, timeText   the run so far: numbers, and "1:23"
   //   hold        0..1: how far a held A or B has come, a ring that fills;
   //               holdFor ('undo' or 'restart'), if there, is named in it
-  //   result      null, or once the run is done { moves, bumps, timeText }
-  //               (or the line of figures itself): the sign is up
+  //   result      null, or once the run is done { moves, bumps, timeText,
+  //               plan } (or the line of figures itself): the sign is up,
+  //               and the display's turn is full. plan false: no plan is
+  //               left to watch, and the sign says X finds one
   //   card        null, or { text, foot, legend }: the card is up, with
   //               these words; legend true adds the rows of
   //   legend      [{ hand: 'left', 'right' or 'both', control, action }]
@@ -2334,7 +2381,10 @@ export function createFpv(container, { forceWebGL1 = false } = {}) {
       gl.disable(gl.STENCIL_TEST);
       gl.scissor(v.x, v.y, v.w, v.h);
 
-      // 7. the dip to the fog colour, over everything
+      // 7. the card, over the mirrors too
+      xrCard(f, marks);
+
+      // 8. the dip to the fog colour, over everything
       if (fade > 0) {
         gl.disable(gl.DEPTH_TEST);
         gl.disable(gl.CULL_FACE);

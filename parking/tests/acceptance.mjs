@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from './pw.mjs';
 import { startServer } from './serve.mjs';
 import * as S from '../sim.js';
-import { mirrorGlass } from '../fpv-math.js';
+import { mirrorGlass, eyeLocal } from '../fpv-math.js';
+import { wheelFrame, wheelRim } from '../vr-math.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -2222,6 +2223,1536 @@ await check('phone: the driver’s view keeps the buttons, mirrors, inset, senso
   }
   assert(bad.length === 0, bad.join(' | '));
   assert(signs > 0, 'the success sign was shown at none of the sizes');
+});
+
+// ------------------------------------------------------------------ VR
+
+// No headset is attached where these checks run: tests/fake-xr.js stands in
+// for one (its header says how far that goes). Each check has a browser
+// context of its own, with the stand-in added before the page's scripts and
+// set up by a second init script, and ends by asking the stand-in what it
+// saw the page do wrong: a draw onto the page's canvas or outside a frame, a
+// clear that wipes an eye, a GL error. The window's own animation frames are
+// held back during a session in some checks, as on a standalone headset, and
+// left running in others, as with a headset on a computer.
+const FAKE_XR = path.join(here, 'fake-xr.js');
+// the stand-in may hold the window's animation frames, which waitForFunction polls on unless told otherwise
+const POLL = { polling: 30, timeout: 20000 };
+// an eye of the stand-in sees 52 degrees outwards and 44 inwards: how wide that is, and where straight ahead lies across the left and the right eye's picture
+const XR_ACROSS = Math.tan(52 * S.DEG) + Math.tan(44 * S.DEG);
+const XR_AHEAD = [Math.tan(52 * S.DEG) / XR_ACROSS, Math.tan(44 * S.DEG) / XR_ACROSS];
+// small eyes, where a check does not look at the picture: the frames come as fast as a headset's
+const SMALL = { eyeWidth: 224, eyeHeight: 232 };
+const LEFT_VR = 'Left VR. The run is as you left it.';
+const MAGENTA = 'r > 90 && b > 90 && r > 2 * g + 30 && b > 2 * g + 30';
+// a browser with WebGL 1 only
+const noWebGL2 = () => {
+  const real = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+    return kind === 'webgl2' ? null : real.call(this, kind, ...rest);
+  };
+};
+
+// setup: { config: for the stand-in, query: for the address, options: for the
+// browser context, early: a script to run before the stand-in, init: one to run after it }
+async function openVr(setup = {}) {
+  const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 }, colorScheme: 'light', ...setup.options });
+  if (setup.early) await ctx.addInitScript(setup.early);
+  await ctx.addInitScript({ path: FAKE_XR });
+  await ctx.addInitScript((c) => window.__fakeXR.config(c), setup.config || {});
+  if (setup.init) await ctx.addInitScript(setup.init);
+  const p = await ctx.newPage();
+  listen(p);
+  await p.goto(url + (setup.query || ''));
+  await p.waitForFunction(() => window.__parking && window.__parking.state && window.__parking.world, null, { timeout: 15000 });
+  await p.waitForTimeout(300);
+  return { ctx, page: p };
+}
+// What the stand-in headset saw the page do wrong, in words; '' for nothing.
+const xrFaults = (p) =>
+  p.evaluate(() => {
+    const s = window.__fakeXR.stats;
+    const counted = ['drawsCanvas', 'drawsOther', 'drawsOddViewport', 'drawsOutsideFrame', 'layerMeddled', 'clearsWipe'].filter((k) => s[k] !== 0).map((k) => `${k} ${s[k]}`);
+    return [...counted, ...s.glErrors.map((e) => 'GL error ' + e), ...s.errors.map((e) => 'error in a frame: ' + e), ...s.stateWarnings].join(', ');
+  });
+// A check on a page of its own with the stand-in headset, which has the last word.
+async function vrCheck(name, setup, fn) {
+  await check(name, async () => {
+    const { ctx, page: p } = await openVr(setup);
+    try {
+      await fn(p);
+      const seen = await xrFaults(p);
+      assert(seen === '', 'the stand-in headset saw: ' + seen);
+    } finally {
+      await ctx.close();
+    }
+  });
+}
+const vrInfo = (p) => p.evaluate(() => window.__parking.vr);
+const vrButton = (p) =>
+  p.evaluate(() => {
+    const b = document.getElementById('btn-vr');
+    return {
+      shown: !b.hidden && b.getBoundingClientRect().width > 0,
+      label: b.textContent.trim(),
+      disabled: b.getAttribute('aria-disabled'),
+      note: document.getElementById('vr-note').hidden ? '' : document.getElementById('vr-note').textContent.trim(),
+      status: document.getElementById('status').textContent,
+      state: window.__parking.vr.state,
+    };
+  });
+// a press on the button: a click made by the page's own script counts as the user's
+const pressVr = (p) => p.evaluate(() => document.getElementById('btn-vr').click());
+async function enterVr(p) {
+  await pressVr(p);
+  await p.waitForFunction(() => window.__parking.vr.state === 'on', null, POLL);
+}
+async function leaveVr(p) {
+  await pressVr(p);
+  await p.waitForFunction(() => window.__parking.vr.state === 'off', null, POLL);
+  await p.waitForTimeout(200);
+}
+// waits until the session has shown n more frames
+const xrFrames = (p, n = 3) =>
+  p.evaluate(async (count) => {
+    const from = window.__parking.loop.xr;
+    const t0 = performance.now();
+    while (window.__parking.loop.xr < from + count && performance.now() - t0 < 8000) await new Promise((r) => setTimeout(r, 10));
+  }, n);
+// Waits until the simulation has run s seconds more. On a busy machine a
+// frame can come a second late, and the simulation counts a tenth of a
+// second of it at most: a wait by the clock may see the car go no way at all.
+const simWait = (p, s) =>
+  p.evaluate(async (d) => {
+    const from = window.__parking.loop.sim;
+    const t0 = performance.now();
+    while (window.__parking.loop.sim < from + d && performance.now() - t0 < 15000) await new Promise((r) => setTimeout(r, 10));
+  }, s);
+const head = (p, o = {}) => p.evaluate((q) => window.__fakeXR.setHead({ position: [0, 0, 0], yaw: 0, pitch: 0, roll: 0, ...q }), o);
+const hand = (p, side, o) => p.evaluate(([s, q]) => window.__fakeXR.setController(s, q), [side, o]);
+// a button pressed and let go, each for long enough to be seen in a frame
+async function press(p, side, name) {
+  await hand(p, side, { buttons: { [name]: 1 } });
+  await xrFrames(p, 2);
+  await hand(p, side, { buttons: { [name]: 0 } });
+  await xrFrames(p, 2);
+}
+// Until a held A or B has acted: each one that does is felt in the right hand.
+// Called while it is held, well before the 0.6 s it takes.
+async function held(p) {
+  const felt = () => window.__fakeXR.stats.pulses.filter((q) => q.hand === 'right' && q.value === 0.5 && q.ms === 40).length;
+  const n = await p.evaluate(felt);
+  await p.waitForFunction(new Function('n', `return (${felt})() > n;`), n, POLL);
+}
+// Takes the seat with the head where it is: a trigger let go, pulled, and let go again.
+async function takeSeat(p) {
+  await p.waitForFunction(() => window.__parking.vr.controllers === 2 && window.__parking.vr.anchor.state !== 'none', null, POLL);
+  await hand(p, 'right', { buttons: { trigger: 0 } });
+  await xrFrames(p, 2);
+  await hand(p, 'right', { buttons: { trigger: 1 } });
+  await p.waitForFunction(() => window.__parking.vr.card === '', null, POLL);
+  await hand(p, 'right', { buttons: { trigger: 0 } });
+  await xrFrames(p, 2);
+}
+// The seat taken with the head at the origin of the headset's space, looking
+// along -z: from then on a point of the car is at carToXr(point, eye) there.
+async function sitDown(p) {
+  await enterVr(p);
+  await head(p);
+  await takeSeat(p);
+}
+const carToXr = (q, e) => [-(q[1] - e.y), q[2] - e.z, -(q[0] - e.x)];
+// What `test` picks out of each eye of the headset's last picture: within
+// the given boxes (one set per eye; shares of the eye, x from its left and y
+// from its bottom, as __parking.vr.mirrors gives each glass; a later box
+// wins over an earlier one) and in the rest of the eye. n: how many pixels;
+// x: where across its box (or the eye) they lie on average, 0 left to 1 right.
+const readEyes = (p, boxes, test) =>
+  p.evaluate(
+    async ([sets, t]) => {
+      const cap = window.__fakeXR.capture();
+      const pick = new Function('r', 'g', 'b', 'return ' + t);
+      const out = [];
+      for (const [i, eye] of ['left', 'right'].entries()) {
+        if (!cap[eye]) break;
+        const img = new Image();
+        await new Promise((ok, no) => {
+          img.onload = ok;
+          img.onerror = no;
+          img.src = cap[eye];
+        });
+        const c = document.createElement('canvas');
+        c.width = img.width;
+        c.height = img.height;
+        const g = c.getContext('2d');
+        g.drawImage(img, 0, 0);
+        const d = g.getImageData(0, 0, c.width, c.height).data;
+        const b = (sets && sets[i]) || {};
+        const names = Object.keys(b).filter((k) => b[k]);
+        const o = { rest: { n: 0, sx: 0 } };
+        for (const k of names) o[k] = { n: 0, sx: 0 };
+        for (let y = 0; y < c.height; y++) {
+          const v = 1 - (y + 0.5) / c.height;
+          for (let x = 0; x < c.width; x++) {
+            const at = (y * c.width + x) * 4;
+            if (!pick(d[at], d[at + 1], d[at + 2])) continue;
+            const u = (x + 0.5) / c.width;
+            let home = 'rest';
+            for (const k of names) if (u >= b[k].x && u < b[k].x + b[k].w && v >= b[k].y && v < b[k].y + b[k].h) home = k;
+            o[home].n++;
+            o[home].sx += home === 'rest' ? u : (u - b[home].x) / b[home].w;
+          }
+        }
+        for (const k of Object.keys(o)) {
+          o[k].x = o[k].n ? o[k].sx / o[k].n : null;
+          delete o[k].sx;
+        }
+        out.push(o);
+      }
+      return out;
+    },
+    [boxes, test]
+  );
+// The car in a garage wide enough to see far along it, nose to +x (its left
+// is +y), with one box painted pure green; the headset's plan screen off, as
+// it would show the box too, and the hands down by the seat. A box ahead is
+// far enough off not to stand beside a door mirror's glass from the seat.
+async function boxScene(p, box) {
+  await p.evaluate(() => {
+    const s = document.documentElement.style;
+    s.setProperty('--obstacle', '#00ff00');
+    s.setProperty('--obstacle-edge', '#00ff00');
+    document.documentElement.setAttribute('data-theme', 'light'); // the page reads its colours again
+  });
+  if (await p.evaluate(() => window.__parking.opts.map)) await p.locator('label[for="fpv-map"]').click();
+  await putBox(p, box);
+  for (const [side, x] of [['left', -0.3], ['right', 0.3]]) await hand(p, side, { position: [x, -0.6, 0.05] });
+}
+const WIDE = { width: 20, depth: 8, doorWidth: 2.6, doorOffset: 0 };
+async function putBox(p, box) {
+  await p.evaluate((o) => window.__parking.setConfig({ garage: { ...o.g, obstacles: [o.box] } }), { g: WIDE, box });
+  await p.evaluate(() => Object.assign(window.__parking.state, { x: -1, y: 4, th: 0, v: 0, steer: 0 }));
+}
+// 6.5 m ahead of the rear axle and 1.7 m to the left; 5 m behind it and 1.6 m to a side
+const BOX_AHEAD = { kind: 'box', x: 5.5, y: 5.7, w: 0.8, h: 0.8, rot: 0 };
+const boxBehind = (side) => ({ kind: 'box', x: -6, y: 4 + (side === 'left' ? 1.6 : -1.6), w: 0.8, h: 0.8, rot: 0 });
+// the dip to the fog colour is over and each screen has been painted
+const settled = (p) => p.waitForTimeout(700);
+// where the head turns to look into each mirror from the left seat
+const LOOKS = { rear: { yaw: -0.45, pitch: 0.2 }, left: { yaw: 0.85, pitch: -0.15 }, right: { yaw: -0.95, pitch: -0.12 } };
+
+await vrCheck('Enter VR shows where a headset can be used: first of the scene’s buttons, 48 px high, in the primary colours, and the status line says what it is for', { init: () => {
+  // count how often the page asks for navigator.xr
+  window.__xrReads = 0;
+  const d = Object.getOwnPropertyDescriptor(Navigator.prototype, 'xr');
+  Object.defineProperty(Navigator.prototype, 'xr', { configurable: true, get() { window.__xrReads++; return d.get.call(this); } });
+} }, async (p) => {
+  const r = await p.evaluate(() => {
+    const b = document.getElementById('btn-vr');
+    const box = b.getBoundingClientRect();
+    const cs = getComputedStyle(b);
+    const solve = getComputedStyle(document.getElementById('btn-solve'));
+    return {
+      h: box.height,
+      first: document.getElementById('scene-tools').firstElementChild === b,
+      colours: [cs.backgroundColor, cs.color],
+      primary: [solve.backgroundColor, solve.color],
+      grab: !document.getElementById('vr-grab-switch').hidden,
+      hook: window.__parking.vr.shown,
+      reads: window.__xrReads,
+    };
+  });
+  const b = await vrButton(p);
+  assert(b.shown && b.label === 'Enter VR' && b.disabled === null && b.state === 'off' && b.note === '' && r.hook, 'the button: ' + JSON.stringify(b));
+  assert(r.first && r.h >= 48, `first of the buttons: ${r.first}, ${r.h} px high`);
+  assert(r.colours.join() === r.primary.join(), `its colours ${r.colours} are not the primary button’s ${r.primary}`);
+  assert(/ Enter VR puts you in the driver’s seat\.$/.test(b.status), 'the status line: ' + b.status);
+  assert(r.grab, 'the option to grab the wheel is not shown');
+  assert(r.reads >= 1, 'the count of reads of navigator.xr does not work');
+  // and in every layout of the page the buttons stay inside the scene, clear of each other
+  for (const [w, h] of [[1360, 860], [1366, 650], [390, 844], [844, 390]]) {
+    await p.setViewportSize({ width: w, height: h });
+    await p.waitForTimeout(300);
+    const l = await p.evaluate(() => {
+      const scene = document.getElementById('scene').getBoundingClientRect();
+      const boxes = ['btn-vr', 'btn-view', 'btn-sound'].map((id) => document.getElementById(id).getBoundingClientRect());
+      const meet = (a, c) => a.left < c.right - 0.5 && c.left < a.right - 0.5 && a.top < c.bottom - 0.5 && c.top < a.bottom - 0.5;
+      const label = document.getElementById('btn-vr-label').getBoundingClientRect();
+      return {
+        inside: boxes.every((q) => q.left >= scene.left && q.right <= scene.right && q.top >= scene.top && q.bottom <= scene.bottom),
+        apart: !meet(boxes[0], boxes[1]) && !meet(boxes[0], boxes[2]) && !meet(boxes[1], boxes[2]),
+        h: boxes[0].height,
+        fits: label.left >= boxes[0].left - 0.5 && label.right <= boxes[0].right + 0.5,
+        across: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    assert(l.inside && l.apart && l.h >= 48 && l.fits && l.across <= 0, `at ${w}x${h}: ` + JSON.stringify(l));
+  }
+});
+
+await vrCheck('Enter VR stays away without a headset, without WebGL, and where the permission policy forbids WebXR, in which case navigator.xr is not touched', { config: { supported: false } }, async (p) => {
+  const shownIn = async (setup) => {
+    const o = await openVr(setup);
+    try {
+      const b = await vrButton(o.page);
+      const more = await o.page.evaluate(() => ({ reads: window.__xrReads, grab: !document.getElementById('vr-grab-switch').hidden, hook: window.__parking.vr.shown }));
+      return { ...b, ...more };
+    } finally {
+      await o.ctx.close();
+    }
+  };
+  const before = errors.length;
+  const none = await vrButton(p);
+  assert(!none.shown && !/VR/.test(none.status), 'with no headset: ' + JSON.stringify(none));
+  const refused = await shownIn({ config: { supportError: true } });
+  assert(!refused.shown && !refused.hook && !refused.grab, 'when the question about support is refused: ' + JSON.stringify(refused));
+  const flat = await shownIn({
+    early: () => {
+      const real = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+        return /webgl/i.test(String(kind)) ? null : real.call(this, kind, ...rest);
+      };
+    },
+  });
+  assert(!flat.shown && !/VR/.test(flat.status), 'without WebGL: ' + JSON.stringify(flat));
+  const barred = await shownIn({
+    init: () => {
+      window.__xrReads = 0;
+      const d = Object.getOwnPropertyDescriptor(Navigator.prototype, 'xr');
+      Object.defineProperty(Navigator.prototype, 'xr', { configurable: true, get() { window.__xrReads++; return d.get.call(this); } });
+      Object.defineProperty(Document.prototype, 'featurePolicy', { configurable: true, get: () => ({ allowsFeature: (f) => f !== 'xr-spatial-tracking' }) });
+    },
+  });
+  assert(!barred.shown && barred.reads === 0, 'where the policy forbids it: ' + JSON.stringify(barred));
+  assert(errors.length === before, 'console errors: ' + errors.slice(before).join(' | '));
+});
+
+await vrCheck('Enter VR comes when a headset is switched on after the page loaded, and goes when it is taken away, though not while a session runs', { config: { ...SMALL, supported: false } }, async (p) => {
+  // the stand-in never says by itself that its headsets changed: the test does, as a browser would
+  const change = (ok) =>
+    p.evaluate((q) => {
+      window.__fakeXR.config({ supported: q });
+      navigator.xr.dispatchEvent(new Event('devicechange'));
+    }, ok);
+  const grabSwitch = () => p.evaluate(() => !document.getElementById('vr-grab-switch').hidden);
+  const shown = async () => (await vrButton(p)).shown && (await grabSwitch());
+  await p.waitForTimeout(200);
+  assert(!(await vrButton(p)).shown, 'Enter VR shows with no headset');
+  await change(true);
+  await p.waitForFunction(() => !document.getElementById('btn-vr').hidden, null, { timeout: 3000 }).catch(() => {});
+  assert(await shown(), 'a headset switched on: no Enter VR, or no switch for the wheel: ' + JSON.stringify(await vrButton(p)));
+  await p.waitForFunction(() => / Enter VR puts you in the driver’s seat\.$/.test(document.getElementById('status').textContent), null, { ...POLL, timeout: 3000 }).catch(() => {});
+  assert(/ Enter VR puts you in the driver’s seat\.$/.test(await statusText(p)), 'the status line does not say what the button is for: ' + (await statusText(p)));
+  await enterVr(p);
+  // taken away while the session runs: the button stays (it is the way out) until the session has ended
+  await change(false);
+  await xrFrames(p, 3);
+  assert((await vrButton(p)).shown && (await vrInfo(p)).state === 'on', 'the button went while the session ran');
+  await leaveVr(p);
+  assert(!(await vrButton(p)).shown && !(await grabSwitch()), 'the headset gone and the session over: Enter VR, or the switch for the wheel, still shows');
+  await change(true);
+  await p.waitForFunction(() => !document.getElementById('btn-vr').hidden, null, { timeout: 3000 }).catch(() => {});
+  assert((await vrButton(p)).shown, 'switched on again: no Enter VR');
+});
+
+await vrCheck('a press on Enter VR starts a session once, the headset’s frames take over from the window’s, and Exit VR gives the page back; then again', { config: { ...SMALL, holdWindowLoop: false } }, async (p) => {
+  await fresh(p);
+  const loop = () => p.evaluate(() => window.__parking.loop);
+  // two presses in a row: the second finds it starting
+  await p.evaluate(() => {
+    const b = document.getElementById('btn-vr');
+    b.click();
+    b.click();
+  });
+  const mid = await vrButton(p);
+  assert(mid.state === 'entering' && mid.label === 'Starting VR…' && mid.disabled === 'true', 'right after the press: ' + JSON.stringify(mid));
+  await p.waitForFunction(() => window.__parking.vr.state === 'on', null, POLL);
+  await xrFrames(p, 5);
+  const on = await vrButton(p);
+  assert(on.label === 'Exit VR' && on.disabled === null && /^In VR\. To leave: bring up the card with Y and press B, or use the headset’s menu button\.$/.test(on.note), 'while on: ' + JSON.stringify(on));
+  const made = await p.evaluate(() => ({ ...window.__fakeXR.state(), started: window.__fakeXR.stats.sessionsStarted, compatible: window.__fakeXR.stats.makeXRCompatible }));
+  assert(made.started === 1 && made.compatible === 1 && made.hasLayer && made.stencil && made.depthNear === 0.05 && made.depthFar === 400 && made.features.join() === 'viewer,local', 'the session and its layer: ' + JSON.stringify(made));
+  const v = await vrInfo(p);
+  assert(v.stencil === 8 && v.drawn >= 4 && v.card === 'seat' && v.xr.on && v.mirrors.length === 2, 'the first frames: ' + JSON.stringify({ stencil: v.stencil, drawn: v.drawn, card: v.card, views: v.mirrors.length }));
+  // one loop at a time: the window's stands still although its frames keep coming
+  const a = await loop();
+  await p.waitForTimeout(400);
+  const b = await loop();
+  assert(b.window === a.window && b.xr > a.xr + 3, `while on, the window’s loop ran ${b.window - a.window} time(s) and the session’s ${b.xr - a.xr}`);
+  await leaveVr(p);
+  const off = await vrButton(p);
+  assert(off.state === 'off' && off.label === 'Enter VR' && off.disabled === null && off.note === '' && off.status === LEFT_VR, 'after leaving: ' + JSON.stringify(off));
+  const c = await loop();
+  await p.waitForTimeout(400);
+  const d = await loop();
+  assert(d.window > c.window + 3 && d.xr === c.xr, `after leaving, the window’s loop ran ${d.window - c.window} time(s) and the session’s ${d.xr - c.xr}`);
+  assert(typeof d.slowest === 'number' && d.slowest > 0 && d.slowest < 1000, `the slowest frame of the last second: ${d.slowest}`);
+  await hold(p, 'ArrowUp', 400);
+  assert((await waitStopped(p)).dist > 0.05, 'the keys do not drive after leaving');
+  // and once more in the same page
+  await enterVr(p);
+  await xrFrames(p, 5);
+  const again = await vrInfo(p);
+  assert(again.drawn >= 4 && again.card === 'seat' && again.anchor.state === 'provisional', 'the second session: ' + JSON.stringify({ drawn: again.drawn, card: again.card, anchor: again.anchor.state }));
+  // the car's display shows the status line: the note about the first session is not left standing there
+  const second = (await vrButton(p)).status;
+  assert(!/^(Left VR|VR )/.test(second), 'in the second session the status line says: ' + second);
+  await leaveVr(p);
+  const ends = await p.evaluate(() => ({ started: window.__fakeXR.stats.sessionsStarted, ended: window.__fakeXR.stats.sessionsEnded, state: window.__parking.vr.state }));
+  assert(ends.started === 2 && ends.ended === 2 && ends.state === 'off', 'after the second: ' + JSON.stringify(ends));
+  // a restart on the page that can be undone, then a session: its note names the page's Undo there, and A in the headset
+  await p.evaluate(() => window.__parking.reset());
+  await p.waitForFunction(() => document.getElementById('status').textContent === 'Back at the start. Undo brings the last run back.', null, { ...POLL, timeout: 3000 }).catch(() => {});
+  assert((await statusText(p)) === 'Back at the start. Undo brings the last run back.', 'after a restart on the page: ' + (await statusText(p)));
+  await enterVr(p);
+  await p.waitForFunction(() => / Hold A to bring the last run back\.$/.test(document.getElementById('status').textContent), null, { ...POLL, timeout: 3000 }).catch(() => {});
+  assert((await statusText(p)) === 'Back at the start. Hold A to bring the last run back.', 'in the session after a restart on the page: ' + (await statusText(p)));
+  await leaveVr(p);
+});
+
+for (const gl of [2, 1]) {
+  // the window's frames held in one, running in the other
+  const setup = { config: { holdWindowLoop: gl === 2 }, early: gl === 1 ? noWebGL2 : null };
+
+  await vrCheck(`VR, WebGL ${gl}: each eye has its own picture of what is ahead, and it moves with the head as it should`, setup, async (p) => {
+    await boxScene(p, BOX_AHEAD);
+    assert((await p.evaluate(() => window.__parking.fpv.webgl)) === gl, 'not the WebGL version this check is for');
+    await sitDown(p);
+    await settled(p);
+    const v = await vrInfo(p);
+    assert(v.stencil === 8 && v.portals && !v.screens.find((s) => s.key === 'map').on, 'the session: ' + JSON.stringify({ stencil: v.stencil, portals: v.portals }));
+    const a = await readEyes(p, null, GREEN);
+    assert(a.length === 2 && a[0].rest.n > 100 && a[1].rest.n > 100, 'the box ahead is not in both eyes: ' + JSON.stringify(a));
+    assert(a[0].rest.x < XR_AHEAD[0] - 0.05 && a[1].rest.x < XR_AHEAD[1] - 0.05, `a box ahead on the left is not left of straight ahead: ${a[0].rest.x.toFixed(3)} and ${a[1].rest.x.toFixed(3)} across`);
+    assert(a[0].rest.x > a[1].rest.x + 0.05, `it is not further right in the left eye’s picture: ${a[0].rest.x.toFixed(3)} against ${a[1].rest.x.toFixed(3)}`);
+    // the head 10 cm to the right: the box moves left, a little
+    await head(p, { position: [0.1, 0, 0] });
+    await xrFrames(p, 3);
+    const b = await readEyes(p, null, GREEN);
+    for (const i of [0, 1]) {
+      const d = b[i].rest.x - a[i].rest.x;
+      assert(d < -0.002 && d > -0.04, `eye ${i}: the head 10 cm to the right moved the box by ${d.toFixed(4)} of the width`);
+    }
+    // the head 20 degrees to the left: the box moves right by what 20 degrees are in that picture
+    await head(p, { yaw: 20 * S.DEG });
+    await xrFrames(p, 3);
+    const c = await readEyes(p, null, GREEN);
+    for (const i of [0, 1]) {
+      const was = Math.atan((XR_AHEAD[i] - a[i].rest.x) * XR_ACROSS);
+      const want = XR_AHEAD[i] - Math.tan(was - 20 * S.DEG) / XR_ACROSS - a[i].rest.x;
+      const d = c[i].rest.x - a[i].rest.x;
+      assert(Math.abs(d - want) < 0.2 * want, `eye ${i}: the head 20 degrees to the left moved the box by ${d.toFixed(4)} of the width, not ${want.toFixed(4)}`);
+    }
+  });
+
+  await vrCheck(`VR, WebGL ${gl}: the three mirrors show what is behind the car, the right way round, and nothing of what is ahead`, setup, async (p) => {
+    await boxScene(p, boxBehind('left'));
+    await sitDown(p);
+    // every look into a mirror: the green in each glass, in the eye that has most of it, and outside the glasses
+    const lookAll = async () => {
+      const seen = { rear: { n: 0, x: null, looked: false }, left: { n: 0, x: null, looked: false }, right: { n: 0, x: null, looked: false }, rest: 0 };
+      await settled(p);
+      for (const key of Object.keys(LOOKS)) {
+        await head(p, LOOKS[key]);
+        await xrFrames(p, 3);
+        const rects = (await vrInfo(p)).mirrors;
+        const eyes = await readEyes(p, rects, GREEN);
+        eyes.forEach((o, i) => {
+          seen.rest += o.rest.n;
+          for (const k of ['rear', 'left', 'right']) {
+            if (!rects[i][k]) continue;
+            if (k === key && rects[i][k].w > 0.03) seen[k].looked = true;
+            if (o[k].n > seen[k].n) Object.assign(seen[k], { n: o[k].n, x: o[k].x });
+          }
+        });
+      }
+      return seen;
+    };
+    const bad = [];
+    for (const side of ['left', 'right']) {
+      await putBox(p, boxBehind(side));
+      const o = await lookAll();
+      const other = side === 'left' ? 'right' : 'left';
+      for (const k of ['rear', 'left', 'right']) if (!o[k].looked) bad.push(`the ${k} glass was not in view when looked at`);
+      if (!(o.rear.n > 20)) bad.push(`behind ${side}: ${o.rear.n} px in the interior mirror`);
+      else if (side === 'left' ? !(o.rear.x < 0.45) : !(o.rear.x > 0.55)) bad.push(`behind ${side}: in the interior mirror at ${o.rear.x.toFixed(2)} across`);
+      if (!(o[side].n > 20)) bad.push(`behind ${side}: ${o[side].n} px in the ${side} door mirror`);
+      if (o[other].n) bad.push(`behind ${side}: ${o[other].n} px in the ${other} door mirror`);
+      if (o.rest) bad.push(`behind ${side}: ${o.rest} px outside the glasses`);
+    }
+    await putBox(p, BOX_AHEAD);
+    const ahead = await lookAll();
+    if (ahead.rear.n || ahead.left.n || ahead.right.n) bad.push(`ahead: ${ahead.rear.n}, ${ahead.left.n} and ${ahead.right.n} px in the glasses`);
+    if (!(ahead.rest > 100)) bad.push(`ahead: only ${ahead.rest} px of the box seen past the mirrors`);
+    if (shots && gl === 2) fs.writeFileSync(path.join(shots, 'vr-eyes-mirror.png'), Buffer.from((await p.evaluate(() => window.__fakeXR.capture().both)).split(',')[1], 'base64'));
+    assert(bad.length === 0, bad.join(' | '));
+  });
+}
+
+for (const gl of [2, 1]) {
+await vrCheck(`VR, WebGL ${gl}: the card is whole with the head leant over to the middle of the car, where the interior mirror comes before it`, { config: { eyeWidth: 448, eyeHeight: 464 }, early: gl === 1 ? noWebGL2 : null }, async (p) => {
+  assert((await p.evaluate(() => window.__parking.fpv.webgl)) === gl, 'not the WebGL version this check is for');
+  // From there the interior mirror shows the inside of the far door: the
+  // car's trim is painted green. Whatever of the cabin stands before the
+  // card, mirrors and all, the card is drawn over it.
+  await boxScene(p, BOX_AHEAD);
+  await p.evaluate(() => {
+    document.documentElement.style.setProperty('--fpv-trim', '#00ff00');
+    document.documentElement.setAttribute('data-theme', 'light');
+  });
+  await sitDown(p);
+  await press(p, 'left', 'y');
+  await head(p, { position: [0.38, 0.16, 0.15], pitch: 0.15 });
+  await settled(p);
+  const v = await vrInfo(p);
+  assert(v.card === 'seat', 'the card is not up: ' + v.card);
+  const quads = v.screens.find((q) => q.key === 'card').views;
+  assert(quads.every(Boolean), 'the card is not before both eyes');
+  // the card's quad is seen at a slant: the box inside its four corners
+  const inner = quads.map((q) => {
+    const x0 = Math.max(q[0][0], q[3][0]);
+    const x1 = Math.min(q[1][0], q[2][0]);
+    const y0 = Math.max(q[0][1], q[1][1]);
+    const y1 = Math.min(q[2][1], q[3][1]);
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  });
+  assert(v.mirrors.some((m, i) => m.rear && m.rear.x + m.rear.w > inner[i].x && m.rear.x < inner[i].x + inner[i].w), 'from this head the interior mirror is not before the card: the check sees nothing');
+  const eyes = await readEyes(p, v.mirrors.map((m, i) => ({ rear: m.rear, card: inner[i] })), GREEN);
+  if (shots) fs.writeFileSync(path.join(shots, `vr-eyes-card-leant-gl${gl}.png`), Buffer.from((await p.evaluate(() => window.__fakeXR.capture().both)).split(',')[1], 'base64'));
+  assert(eyes.some((o) => o.rear.n > 20), 'the trim is not in the interior mirror: ' + JSON.stringify(eyes));
+  assert(eyes.every((o) => o.card.n === 0), 'the interior mirror shows over the card: ' + JSON.stringify(eyes.map((o) => o.card.n)));
+  // a hand between the eye and the card is still drawn over it
+  const centre = carToXr(v.screens.find((q) => q.key === 'card').centre, eyeLocal(await car(p), 'left'));
+  const leant = [0.38, 0.16, 0.15];
+  const coloured = 'Math.abs(r - g) > 40 || Math.abs(g - b) > 40 || Math.abs(r - b) > 40';
+  const before = await readEyes(p, inner.map((q) => ({ card: q })), coloured);
+  await hand(p, 'right', { position: leant.map((h, i) => h + 0.4 * (centre[i] - h)) });
+  await xrFrames(p, 3);
+  const after = await readEyes(p, inner.map((q) => ({ card: q })), coloured);
+  assert(after.every((o, i) => o.card.n > before[i].card.n + 30), 'a hand before the card is not drawn over it: ' + JSON.stringify([before.map((o) => o.card.n), after.map((o) => o.card.n)]));
+});
+}
+
+await vrCheck('VR on a headset whose picture has no stencil: the mirrors’ glass is dark, in housings that are there, and the rest is drawn', { config: { stencil: false } }, async (p) => {
+  await boxScene(p, boxBehind('left'));
+  // the housings' rims painted magenta, to tell them from the glass
+  await p.evaluate(() => {
+    document.documentElement.style.setProperty('--fpv-mirror', '#ff00ff');
+    document.documentElement.setAttribute('data-theme', 'light');
+  });
+  await sitDown(p);
+  await settled(p);
+  const v = await vrInfo(p);
+  assert(v.stencil === 0 && v.portals === false && v.drawn > 3, 'the session: ' + JSON.stringify({ stencil: v.stencil, portals: v.portals, drawn: v.drawn }));
+  const bad = [];
+  for (const key of Object.keys(LOOKS)) {
+    await head(p, LOOKS[key]);
+    await xrFrames(p, 3);
+    const info = await vrInfo(p);
+    const i = info.mirrors.findIndex((m) => m[key] && m[key].w > 0.03);
+    if (i < 0) {
+      bad.push(`the ${key} glass is not in view`);
+      continue;
+    }
+    const r = info.mirrors[i][key];
+    // around the glass, as far out again as half its size
+    const round = { x: r.x - r.w / 2, y: r.y - r.h / 2, w: 2 * r.w, h: 2 * r.h };
+    const sets = [null, null];
+    sets[i] = { round, glass: r };
+    const rim = (await readEyes(p, sets, MAGENTA))[i];
+    const green = (await readEyes(p, sets, GREEN))[i];
+    const middle = await p.evaluate(([eye, u, w]) => window.__fakeXR.readPixel(eye, u, w), [i ? 'right' : 'left', r.x + r.w / 2, r.y + r.h / 2]);
+    if (middle.slice(0, 3).join() !== info.xr.glass.join()) bad.push(`the middle of the ${key} glass is ${middle.slice(0, 3)}, not the dark ${info.xr.glass}`);
+    if (green.glass.n || green.round.n) bad.push(`${green.glass.n + green.round.n} px of the box in or around the ${key} glass`);
+    if (!(rim.round.n > 15)) bad.push(`only ${rim.round.n} px of a housing around the ${key} glass`);
+    if (rim.glass.n > rim.round.n) bad.push(`the ${key} glass is not dark: ${rim.glass.n} px of the rim’s colour in it`);
+  }
+  assert(bad.length === 0, bad.join(' | '));
+});
+
+await vrCheck('VR opens with the card: the car waits, a trigger takes the seat wherever the head was, Y brings the card back, A is the sound and B the way out', {}, async (p) => {
+  await boxScene(p, BOX_AHEAD);
+  // standing, turned away, and with a finger on the trigger from before the start
+  await hand(p, 'right', { buttons: { trigger: 1 } });
+  await p.evaluate(() => window.__fakeXR.setHead({ position: [0.4, 0.35, 0.2], yaw: 2.2 }));
+  await enterVr(p);
+  await p.waitForFunction(() => window.__parking.vr.controllers === 2, null, POLL);
+  await settled(p);
+  let v = await vrInfo(p);
+  const near = (a, b) => a.every((q, i) => Math.abs(q - b[i]) < 1e-5);
+  assert(v.card === 'seat' && v.input.paused && v.anchor.state === 'provisional' && near(v.anchor.h0, [0.4, 0.35, 0.2]) && Math.abs(v.anchor.psi0 - 2.2) < 1e-5, 'at the start: ' + JSON.stringify({ card: v.card, anchor: v.anchor }));
+  // the card is in front of both eyes, wherever the head was
+  const card = v.screens.find((s) => s.key === 'card');
+  assert(card.on && card.uploads >= 1 && card.views.length === 2 && card.views.every((q) => q), 'the card is not shown: ' + JSON.stringify(card));
+  card.views.forEach((q, i) => {
+    const u = q.reduce((sum, c) => sum + c[0], 0) / 4;
+    const w = q.reduce((sum, c) => sum + c[1], 0) / 4;
+    assert(Math.abs(u - XR_AHEAD[i]) < 0.03 && q.every((c) => c[0] > 0 && c[0] < 1 && c[1] > 0 && c[1] < 1), `eye ${i}: the card is at ${u.toFixed(2)}, ${w.toFixed(2)}, corners ${JSON.stringify(q)}`);
+  });
+  // nothing drives while it is up: not the trigger held from the start, not a key
+  await p.keyboard.down('ArrowUp');
+  await p.waitForTimeout(500);
+  await p.keyboard.up('ArrowUp');
+  let s = await state(p);
+  v = await vrInfo(p);
+  assert(s.dist === 0 && s.v === 0 && v.card === 'seat' && v.anchor.state === 'provisional', `under the card the car moved ${s.dist} m, or the held trigger took the seat (${v.anchor.state})`);
+  // sitting down somewhere else, looking another way: let go and pull
+  await p.evaluate(() => window.__fakeXR.setHead({ position: [0.1, -0.25, 0.3], yaw: -0.7 }));
+  await hand(p, 'right', { buttons: { trigger: 0 } });
+  await xrFrames(p, 2);
+  await hand(p, 'right', { buttons: { trigger: 1 } });
+  await p.waitForFunction(() => window.__parking.vr.card === '', null, POLL);
+  v = await vrInfo(p);
+  assert(v.anchor.state === 'taken' && near(v.anchor.h0, [0.1, -0.25, 0.3]) && Math.abs(v.anchor.psi0 + 0.7) < 1e-5 && !v.input.paused, 'the seat: ' + JSON.stringify(v.anchor));
+  // the pull that took the seat does not drive
+  await p.waitForTimeout(400);
+  s = await state(p);
+  assert(s.dist === 0 && s.v === 0, `the trigger that took the seat drove ${s.dist} m`);
+  await hand(p, 'right', { buttons: { trigger: 0 } });
+  await settled(p);
+  // the view is the driver's: the box ahead on the left is where it is from the seat
+  const a = await readEyes(p, null, GREEN);
+  assert(a[0].rest.n > 100 && a[1].rest.n > 100 && a[0].rest.x < XR_AHEAD[0] - 0.05 && a[1].rest.x < XR_AHEAD[1] - 0.05 && a[0].rest.x > a[1].rest.x + 0.05, 'from the seat taken: ' + JSON.stringify(a));
+  if (shots) fs.writeFileSync(path.join(shots, 'vr-eyes-seat.png'), Buffer.from((await p.evaluate(() => window.__fakeXR.capture().both)).split(',')[1], 'base64'));
+  // Y brings the card back, and the car waits again
+  await press(p, 'left', 'y');
+  v = await vrInfo(p);
+  assert(v.card === 'seat' && v.input.paused, 'Y did not bring the card back: ' + JSON.stringify(v.input));
+  // A turns the sound off and on
+  await press(p, 'right', 'a');
+  const quiet = await p.evaluate(() => ({ sound: window.__parking.opts.sound, pressed: document.getElementById('btn-sound').getAttribute('aria-pressed') }));
+  await press(p, 'right', 'a');
+  const loud = await p.evaluate(() => window.__parking.opts.sound);
+  assert(quiet.sound === false && quiet.pressed === 'false' && loud === true, `A under the card: sound ${quiet.sound}, then ${loud}`);
+  // the seat taken again with the head somewhere else: the same view
+  await head(p);
+  await takeSeat(p);
+  await settled(p);
+  const b = await readEyes(p, null, GREEN);
+  for (const i of [0, 1]) assert(Math.abs(b[i].rest.n - a[i].rest.n) <= 0.02 * a[i].rest.n && Math.abs(b[i].rest.x - a[i].rest.x) < 0.004, `eye ${i}: another seat, another view: ${JSON.stringify(a[i].rest)} against ${JSON.stringify(b[i].rest)}`);
+  // the headset recentres its space: the card is back
+  await p.evaluate(() => window.__fakeXR.emitReset());
+  await xrFrames(p, 3);
+  v = await vrInfo(p);
+  assert(v.card === 'seat' && v.anchor.state === 'provisional', 'after the space was recentred: ' + JSON.stringify({ card: v.card, anchor: v.anchor.state }));
+  // B leaves
+  await hand(p, 'right', { buttons: { b: 1 } });
+  await p.waitForFunction(() => window.__parking.vr.state === 'off', null, POLL);
+  await p.waitForTimeout(200);
+  const off = await vrButton(p);
+  assert(off.label === 'Enter VR' && off.note === '' && off.status === LEFT_VR, 'after B: ' + JSON.stringify(off));
+});
+
+await vrCheck('VR: the driver display shows the turn in green once the car points out near enough to count, as the page’s dial does', { config: { eyeWidth: 448, eyeHeight: 464 } }, async (p) => {
+  await fresh(p);
+  // the display's green made pure, to be told from everything else
+  await p.evaluate(() => {
+    document.documentElement.style.setProperty('--dash-ok', '#00ff00');
+    document.documentElement.setAttribute('data-theme', 'light');
+  });
+  await p.evaluate((g) => window.__parking.setConfig({ garage: { ...g, obstacles: [] } }), WIDE);
+  await sitDown(p);
+  // The car in the middle of the garage, turned by hand to `deg` from the
+  // way it started, pointing out of the door where it can, and not out yet;
+  // then the display's turn (its middle column) in each eye: the green
+  // there, and the page's dial.
+  const turned = async (deg) => {
+    await p.evaluate((d) => {
+      const P = window.__parking;
+      const a = P.world.start.th + (d * Math.PI) / 180;
+      const b = P.world.start.th - (d * Math.PI) / 180;
+      Object.assign(P.state, { x: 0, y: 4, v: 0, th: -Math.sin(a) >= -Math.sin(b) ? a : b });
+    }, deg);
+    await settled(p);
+    const v = await vrInfo(p);
+    const quads = v.screens.find((q) => q.key === 'display').views;
+    // canvas x 360-670 of 1024 and y 200-430 of 512 (from its top), through the quad's corners
+    const at = (q, u, w) => [0, 1].map((k) => (1 - u) * (1 - w) * q[0][k] + u * (1 - w) * q[1][k] + u * w * q[2][k] + (1 - u) * w * q[3][k]);
+    const boxes = quads.map((q) => {
+      const [tl, tr, br, bl] = [[360, 200], [670, 200], [670, 430], [360, 430]].map(([x, y]) => at(q, x / 1024, 1 - y / 512));
+      const x0 = Math.max(tl[0], bl[0]);
+      const y0 = Math.max(bl[1], br[1]);
+      return { turn: { x: x0, y: y0, w: Math.min(tr[0], br[0]) - x0, h: Math.min(tl[1], tr[1]) - y0 } };
+    });
+    const eyes = await readEyes(p, boxes, GREEN);
+    const dial = await p.evaluate(() => document.getElementById('hud-turn-cell').classList.contains('is-out'));
+    return { green: eyes.map((o) => o.turn.n), dial, done: (await state(p)).done };
+  };
+  const half = await turned(120);
+  const out = await turned(171);
+  if (shots) fs.writeFileSync(path.join(shots, 'vr-eyes-display-171.png'), Buffer.from((await p.evaluate(() => window.__fakeXR.capture().both)).split(',')[1], 'base64'));
+  assert(!half.dial && out.dial && !half.done && !out.done, 'the page’s dial, and the run: ' + JSON.stringify({ half, out }));
+  assert(half.green.every((n) => n === 0), 'at 120 degrees the turn shows green: ' + JSON.stringify(half));
+  assert(out.green.every((n) => n > 40), 'at 171 degrees, pointing out, the turn is not green: ' + JSON.stringify(out));
+});
+
+await vrCheck('under the VR card the autopilot waits and drives on after, in real time whatever its pace on the page, and a search goes on', { config: SMALL }, async (p) => {
+  await fresh(p);
+  await p.locator('#watch-speed').selectOption('4');
+  const found = await p.evaluate(() => window.__parking.solve());
+  assert(found.status === 'found', 'no plan to watch: ' + JSON.stringify(found));
+  await p.evaluate(() => {
+    window.__parking.play();
+  });
+  await p.waitForFunction(() => window.__parking.state.dist > 0.3);
+  await enterVr(p);
+  await p.waitForTimeout(900);
+  const a = await state(p);
+  await p.waitForTimeout(400);
+  const b = await state(p);
+  const auto = () => p.evaluate(() => !document.getElementById('hud-auto').hidden);
+  assert(a.v === 0 && b.v === 0 && b.dist === a.dist && (await auto()), `under the card the autopilot drove ${(b.dist - a.dist).toFixed(3)} m at ${a.v} m/s, or let go`);
+  await takeSeat(p);
+  const t0 = Date.now();
+  // a distance, not a time: a frame late on a busy machine loses time (simWait)
+  await p.waitForFunction((d) => window.__parking.state.dist > d + 0.1, b.dist, POLL).catch(() => {});
+  await p.waitForTimeout(Math.max(0, 800 - (Date.now() - t0)));
+  const c = await state(p);
+  const dt = (Date.now() - t0) / 1000 + 0.15;
+  assert(c.dist > b.dist + 0.1 && (await auto()), `with the seat taken the autopilot drove ${(c.dist - b.dist).toFixed(3)} m`);
+  assert(c.dist - b.dist < 1.5 * dt * 1.3, `the autopilot drove ${(c.dist - b.dist).toFixed(2)} m in ${dt.toFixed(2)} s: faster than real time`);
+  // the card again: it waits again, X does nothing, and a search runs to its end
+  await press(p, 'left', 'y');
+  await p.waitForTimeout(900);
+  const d = await state(p);
+  await press(p, 'left', 'x');
+  await p.waitForTimeout(300);
+  const e = await state(p);
+  assert(d.v === 0 && e.dist === d.dist && (await auto()), 'with the card up again the autopilot drove on, or X stopped it');
+  const again = await p.evaluate(() => window.__parking.solve());
+  assert(again.status === 'found' && (await vrInfo(p)).card === 'seat', 'the search under the card: ' + JSON.stringify(again));
+});
+
+await vrCheck('VR: a search takes 3 ms of a headset’s frame, not the page’s 8, and the page’s instruments are brought up to date four times a second', { config: SMALL }, async (p) => {
+  await fresh(p);
+  // A search from the start, and how long its slices take: the test hook's
+  // figure for the latest one, read once a frame while it runs.
+  const search = () =>
+    p.evaluate(async () => {
+      const P = window.__parking;
+      const out = [];
+      let over = false;
+      // a slice made before this search is not counted
+      let at = P.loop.window + P.loop.xr;
+      P.solve().then(() => (over = true));
+      while (!over) {
+        const l = P.loop;
+        const n = l.window + l.xr;
+        if (n !== at && l.slice > 0) out.push(l.slice);
+        at = n;
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      out.sort((x, y) => x - y);
+      return { n: out.length, median: out[out.length >> 1] };
+    });
+  // on the page: the page's 8 ms
+  const flat = await search();
+  await sitDown(p);
+  await p.evaluate(() => window.__parking.reset());
+  await xrFrames(p, 3);
+  // in the headset: the same search, in slices of 3 ms
+  const inVr = await search();
+  assert(flat.n >= 3 && inVr.n >= 3, 'too few slices to tell: ' + JSON.stringify({ flat, inVr }));
+  assert(flat.median >= 6, 'on the page a slice of the search takes ' + flat.median.toFixed(1) + ' ms: the measure does not tell');
+  assert(inVr.median < 5, `in the headset a slice of the search takes ${inVr.median.toFixed(1)} ms (on the page ${flat.median.toFixed(1)} ms)`);
+  // at rest with nothing going on, the instruments: about four times a second, though the frames come 72 times
+  await p.evaluate(() => window.__parking.reset());
+  await xrFrames(p, 10);
+  const a = await p.evaluate(() => ({ ...window.__parking.loop, t: performance.now() }));
+  await p.waitForTimeout(1500);
+  const b = await p.evaluate(() => ({ ...window.__parking.loop, t: performance.now() }));
+  const seconds = (b.t - a.t) / 1000;
+  const perSecond = (b.hud - a.hud) / seconds;
+  assert((b.xr - a.xr) / seconds > 20, 'too few frames to tell: ' + (b.xr - a.xr));
+  assert(perSecond > 2 && perSecond < 7, `in the headset the instruments were brought up to date ${perSecond.toFixed(1)} times a second, at ${((b.xr - a.xr) / seconds).toFixed(0)} frames a second`);
+});
+
+await vrCheck('VR: the right trigger drives and the left one reverses, by how far each is pulled, and both together brake', { config: SMALL }, async (p) => {
+  await fresh(p);
+  await sitDown(p);
+  const s0 = await state(p);
+  await hand(p, 'right', { buttons: { trigger: 1 } });
+  await p.waitForFunction(() => window.__parking.state.v === 1.5, null, POLL);
+  let s = await state(p);
+  assert(s.y > s0.y + 0.3 && s.moves === 1, `the right trigger: ${(s.y - s0.y).toFixed(2)} m forward, ${s.v.toFixed(2)} m/s`);
+  assert((await p.evaluate(() => document.getElementById('hud-gear').dataset.gear)) === 'd', 'the gear does not show D');
+  // half a pull is a crawl
+  await hand(p, 'right', { buttons: { trigger: 0.5 } });
+  const crawl = ((0.5 - 0.12) / 0.88) ** 2 * 1.5;
+  await p.waitForFunction((c) => Math.abs(window.__parking.state.v - c) < 0.02, crawl, POLL).catch(() => {});
+  await p.waitForTimeout(200);
+  s = await state(p);
+  assert(Math.abs(s.v - crawl) < 0.02, `half a pull drives at ${s.v.toFixed(3)} m/s, not ${crawl.toFixed(3)}`);
+  // both pulled: the brakes
+  await hand(p, 'left', { buttons: { trigger: 1 } });
+  await p.waitForFunction(() => window.__parking.state.v === 0, null, POLL).catch(() => {});
+  await p.waitForTimeout(200);
+  s = await state(p);
+  assert(s.v === 0, `with both triggers pulled the car does ${s.v} m/s`);
+  // the right one let go: the left one reverses
+  await hand(p, 'right', { buttons: { trigger: 0 } });
+  await p.waitForFunction(() => window.__parking.state.v < -1, null, POLL).catch(() => {});
+  const r = await state(p);
+  assert(r.v < -1 && r.y < s.y - 0.2 && r.moves === 2, `the left trigger: ${(r.y - s.y).toFixed(2)} m, ${r.v.toFixed(2)} m/s, ${r.moves} moves`);
+  await hand(p, 'left', { buttons: { trigger: 0 } });
+  const rest = await waitStopped(p);
+  // a finger resting on a trigger does nothing
+  await hand(p, 'right', { buttons: { trigger: 0.1 } });
+  await p.waitForTimeout(400);
+  s = await state(p);
+  assert(s.dist === rest.dist && s.v === 0, 'a trigger inside its dead zone moved the car');
+});
+
+await vrCheck('VR: a thumbstick turns the wheel and a click centres it; a hand squeezed at the rim turns it by going round the hub, and lets go when the squeeze does', { config: SMALL }, async (p) => {
+  await fresh(p);
+  await sitDown(p);
+  const c = await car(p);
+  // A stick held for a while, measured in the simulation's own time, which
+  // a busy machine can make run slower than the clock: the stick is set,
+  // and let go, in one call with the reading of that time.
+  const stickFor = async (side, x, ms) => {
+    const t0 = await p.evaluate(([s, q]) => (window.__fakeXR.setController(s, { stick: [q, 0] }), window.__parking.loop.sim), [side, x]);
+    await p.waitForTimeout(ms);
+    const t1 = await p.evaluate((s) => (window.__fakeXR.setController(s, { stick: [0, 0] }), window.__parking.loop.sim), side);
+    await xrFrames(p, 3);
+    return t1 - t0;
+  };
+  // the stick: to the left, at the full steering rate
+  const t = await stickFor('left', -1, 500);
+  const a = await state(p);
+  assert(t > 0.1 && Math.abs(a.steer - S.DEFAULTS.steerRate * t) < 0.02 && a.dist === 0, `${t.toFixed(2)} s of stick to the left: ${(a.steer / S.DEG).toFixed(1)} degrees, not ${((S.DEFAULTS.steerRate * t) / S.DEG).toFixed(1)}`);
+  await p.waitForTimeout(400);
+  const b = await state(p);
+  assert(b.steer === a.steer, 'the wheel moved after the stick was let go');
+  // the other hand's stick, part way to the right: (0.6 - 0.2) / 0.8, half the rate
+  const t2 = await stickFor('right', 0.6, 500);
+  const h = await state(p);
+  const turned = b.steer - h.steer;
+  assert(t2 > 0.1 && Math.abs(turned - 0.5 * S.DEFAULTS.steerRate * t2) < 0.02, `${t2.toFixed(2)} s of half a stick to the right: ${(turned / S.DEG).toFixed(1)} degrees, not ${((0.5 * S.DEFAULTS.steerRate * t2) / S.DEG).toFixed(1)}`);
+  // a click with the stick in the middle: straight ahead
+  await press(p, 'left', 'thumbstick');
+  await p.waitForFunction(() => window.__parking.state.steer === 0, null, POLL);
+  // the right hand at 12 o'clock on the rim: the rim lights up
+  const e = eyeLocal(c, 'left');
+  const w = wheelFrame(c, 'left');
+  const rim = (deg, k = 1) => {
+    const q = wheelRim(w, deg * S.DEG);
+    return carToXr(q.map((x, i) => w.hub[i] + k * (x - w.hub[i])), e);
+  };
+  await hand(p, 'right', { position: rim(0) });
+  await xrFrames(p, 3);
+  let v = await vrInfo(p);
+  assert(v.xr.wheel.lit && !v.input.grab, 'the rim does not light up under a hand: ' + JSON.stringify(v.xr.wheel));
+  await hand(p, 'right', { buttons: { squeeze: 1 } });
+  await xrFrames(p, 3);
+  v = await vrInfo(p);
+  const pulses = await p.evaluate(() => window.__fakeXR.stats.pulses);
+  assert(v.input.grab && pulses.some((q) => q.hand === 'right' && q.value === 0.3 && q.ms === 20), 'the squeeze did not take the wheel, or was not felt: ' + JSON.stringify({ grab: v.input.grab, pulses }));
+  // round the hub towards 9 o'clock, 60 degrees: the wheel follows, and the car's wheels by 60 of its 270
+  for (let d = 5; d <= 60; d += 5) {
+    await hand(p, 'right', { position: rim(d) });
+    await xrFrames(p, 2);
+  }
+  v = await vrInfo(p);
+  const want = (60 / 270) * c.maxSteer;
+  assert(Math.abs(v.wheel - 60) < 0.5 && Math.abs(v.input.steerTarget - want) < 1e-3, `60 degrees round the hub turned the wheel ${v.wheel.toFixed(1)} degrees (target ${v.input.steerTarget})`);
+  await p.waitForFunction((t) => Math.abs(window.__parking.state.steer - t) < 1e-6, want, POLL);
+  // the hand far out along the same spoke: still held, and nothing turns
+  await hand(p, 'right', { position: rim(60, 3) });
+  await xrFrames(p, 3);
+  v = await vrInfo(p);
+  assert(v.input.grab && Math.abs(v.wheel - 60) < 0.5, 'a hand moved away let go of the wheel, or turned it: ' + JSON.stringify(v.input));
+  await hand(p, 'right', { buttons: { squeeze: 0 } });
+  await xrFrames(p, 3);
+  v = await vrInfo(p);
+  const s = await state(p);
+  assert(!v.input.grab && Math.abs(s.steer - want) < 1e-6 && s.dist === 0, 'after letting go: ' + JSON.stringify({ grab: v.input.grab, steer: s.steer }));
+});
+
+await vrCheck('VR: A and B act when held, not on a tap; X solves, watches and stops; a trigger held across a restart does not drive', { config: SMALL }, async (p) => {
+  await fresh(p);
+  await sitDown(p);
+  // held for ms, and on until the car has gone 0.1 m: frames late on a busy machine lose time (simWait)
+  const pull = async (side, ms) => {
+    const from = (await state(p)).dist;
+    await hand(p, side, { buttons: { trigger: 1 } });
+    await p.waitForTimeout(ms);
+    await p.waitForFunction((d) => window.__parking.state.dist > d + 0.1, from, { ...POLL, timeout: 5000 }).catch(() => {});
+    await hand(p, side, { buttons: { trigger: 0 } });
+    return waitStopped(p);
+  };
+  const one = await pull('right', 600);
+  const two = await pull('left', 400);
+  assert(one.moves === 1 && two.moves === 2, 'two moves to undo were not made');
+  // a tap on A undoes nothing
+  await press(p, 'right', 'a');
+  await p.waitForTimeout(300);
+  assert((await state(p)).moves === 2, 'a tap on A undid a move');
+  // held, it undoes one move, once
+  await hand(p, 'right', { buttons: { a: 1 } });
+  await p.waitForTimeout(300);
+  const ring = (await vrInfo(p)).input;
+  await held(p);
+  await p.waitForTimeout(700);
+  let s = await state(p);
+  await hand(p, 'right', { buttons: { a: 0 } });
+  assert(ring.hold > 0.1 && ring.hold < 1 && ring.holdFor === 'undo', 'the ring does not fill while A is held: ' + JSON.stringify(ring));
+  assert(s.moves === 1 && Math.abs(s.y - one.y) < 1e-6, `A held: ${s.moves} move(s) left, the car at ${s.y}`);
+  // B held restarts
+  await hand(p, 'right', { buttons: { b: 1 } });
+  await held(p);
+  await hand(p, 'right', { buttons: { b: 0 } });
+  // a restart wants each trigger seen let go before it drives: a frame or two for that
+  await xrFrames(p, 2);
+  s = await state(p);
+  assert(s.dist === 0 && s.moves === 0, 'B held did not restart');
+  // in a headset the way back to the run is A, held: there is no Undo button there
+  assert((await statusText(p)) === 'Back at the start. Hold A to bring the last run back.', 'the status after B held: ' + (await statusText(p)));
+  let pulses = await p.evaluate(() => window.__fakeXR.stats.pulses);
+  assert(pulses.filter((q) => q.hand === 'right' && q.value === 0.5 && q.ms === 40).length === 2, 'the two holds were not felt in the right hand: ' + JSON.stringify(pulses));
+  // driving, then B held with the trigger still pulled: back at the start, and it stays there
+  await hand(p, 'right', { buttons: { trigger: 1 } });
+  // a distance, not a time (simWait)
+  const drove = await p.waitForFunction(() => window.__parking.state.dist > 0.1, null, { ...POLL, timeout: 5000 }).then(() => true, () => false);
+  assert(drove, 'the trigger does not drive');
+  await hand(p, 'right', { buttons: { b: 1 } });
+  await held(p);
+  await hand(p, 'right', { buttons: { b: 0 } });
+  await simWait(p, 0.5);
+  s = await state(p);
+  assert(s.dist === 0 && s.v === 0, `a trigger held across the restart drove ${s.dist.toFixed(3)} m`);
+  await hand(p, 'right', { buttons: { trigger: 0 } });
+  await xrFrames(p, 2);
+  assert((await pull('right', 400)).dist > 0.05, 'let go and pulled again, the trigger does not drive');
+  // X at rest: a search; then the autopilot; then stop
+  const felt = (await p.evaluate(() => window.__fakeXR.stats.pulses.length));
+  await press(p, 'left', 'x');
+  await p.waitForFunction(() => /^Found a way/.test(document.getElementById('status').textContent), null, POLL);
+  const foundText = await statusText(p);
+  assert(/ X drives it in about \d+ s\.$/.test(foundText), 'the status with a plan: ' + foundText);
+  pulses = (await p.evaluate(() => window.__fakeXR.stats.pulses)).slice(felt);
+  const found = pulses.filter((q) => q.value === 0.5 && q.ms === 40).map((q) => q.hand).sort();
+  assert(found.join() === 'left,right', 'the plan found was not felt once in each hand: ' + JSON.stringify(pulses));
+  await p.waitForTimeout(500);
+  const before = await state(p);
+  await press(p, 'left', 'x');
+  await p.waitForFunction((d) => window.__parking.state.dist > d + 0.2, before.dist, POLL);
+  assert(/^Autopilot driving/.test(await statusText(p)), 'X did not start the autopilot: ' + (await statusText(p)));
+  await p.waitForTimeout(500);
+  await press(p, 'left', 'x');
+  await p.waitForFunction(() => /^Autopilot paused/.test(document.getElementById('status').textContent) && window.__parking.state.v === 0, null, POLL);
+  assert(/ X carries on from here\.$/.test(await statusText(p)), 'the status with the autopilot stopped: ' + (await statusText(p)));
+});
+
+await vrCheck('VR: an undo with the trigger still pulled leaves the car where it was put, and the view dips; the stick or a hand on the wheel takes the car from the autopilot', { config: SMALL }, async (p) => {
+  await fresh(p);
+  await sitDown(p);
+  // a move under way, then A held with the trigger still pulled: back to where the move began, and it stays there
+  await hand(p, 'right', { buttons: { trigger: 1 } });
+  await p.waitForFunction(() => window.__parking.state.dist > 0.3, null, POLL);
+  await hand(p, 'right', { buttons: { a: 1 } });
+  await held(p);
+  const fade = (await vrInfo(p)).fade;
+  await hand(p, 'right', { buttons: { a: 0 } });
+  await simWait(p, 0.5);
+  let s = await state(p);
+  assert(s.dist === 0 && s.v === 0 && s.moves === 0, `a trigger held across the undo drove ${s.dist.toFixed(3)} m`);
+  assert(fade > 0.2, 'the view did not dip when the undo put the car back: ' + fade);
+  await hand(p, 'right', { buttons: { trigger: 0 } });
+  await xrFrames(p, 2);
+  // the autopilot, and a push on the stick: the driver has the car
+  const found = await p.evaluate(() => window.__parking.solve());
+  assert(found.status === 'found', 'no plan: ' + JSON.stringify(found));
+  const watch = async () => {
+    await press(p, 'left', 'x');
+    await p.waitForFunction(() => /^Autopilot driving/.test(document.getElementById('status').textContent) && window.__parking.state.v !== 0, null, POLL);
+  };
+  await watch();
+  const mine = () => p.waitForFunction(() => /^You have the car/.test(document.getElementById('status').textContent), null, { ...POLL, timeout: 5000 }).then(() => true, () => false);
+  await hand(p, 'left', { stick: [-1, 0] });
+  assert(await mine(), 'a push on the stick did not take the car from the autopilot: ' + (await statusText(p)));
+  await hand(p, 'left', { stick: [0, 0] });
+  await waitStopped(p);
+  // and again (X waits a moment after it acted), with a hand that takes the wheel
+  await p.waitForTimeout(500);
+  await watch();
+  const c = await car(p);
+  const e = eyeLocal(c, 'left');
+  const w = wheelFrame(c, 'left');
+  await hand(p, 'right', { position: carToXr(wheelRim(w, 0), e) });
+  await xrFrames(p, 2);
+  await hand(p, 'right', { buttons: { squeeze: 1 } });
+  assert(await mine(), 'a hand on the wheel did not take the car from the autopilot: ' + (await statusText(p)));
+  assert((await vrInfo(p)).input.grab, 'the squeeze at the rim did not take the wheel');
+  await hand(p, 'right', { buttons: { squeeze: 0 } });
+});
+
+await vrCheck('VR: X and the page’s centre button take a hand off the wheel: a search, the autopilot and a centred wheel do not leave it held', { config: SMALL }, async (p) => {
+  await fresh(p);
+  await sitDown(p);
+  const c = await car(p);
+  const e = eyeLocal(c, 'left');
+  const w = wheelFrame(c, 'left');
+  const grab = async () => {
+    await hand(p, 'right', { position: carToXr(wheelRim(w, 0), e), buttons: { squeeze: 0 } });
+    await xrFrames(p, 2);
+    await hand(p, 'right', { buttons: { squeeze: 1 } });
+    await p.waitForFunction(() => window.__parking.vr.input.grab, null, { ...POLL, timeout: 5000 });
+  };
+  const grip = () => p.evaluate(() => window.__parking.vr.input.grab);
+  // X with the right hand on the wheel: a search, and the hand lets go (it would steer under the plan)
+  await grab();
+  await press(p, 'left', 'x');
+  await p.waitForFunction(() => /^Found a way/.test(document.getElementById('status').textContent), null, POLL);
+  assert(!(await grip()), 'the hand still holds the wheel after X began a search');
+  // X again with it on the wheel: the autopilot, and the hand lets go
+  await grab();
+  await p.waitForTimeout(500);
+  await press(p, 'left', 'x');
+  await p.waitForFunction(() => /^Autopilot driving/.test(document.getElementById('status').textContent), null, POLL);
+  assert(!(await grip()), 'the hand still holds the wheel under the autopilot');
+  await p.waitForTimeout(500);
+  await press(p, 'left', 'x');
+  await p.waitForFunction(() => /^Autopilot paused/.test(document.getElementById('status').textContent) && window.__parking.state.v === 0, null, POLL);
+  // the page's centre button (on a computer, the mouse is at hand): the wheel goes straight, and the hand lets go
+  await grab();
+  await p.evaluate(() => document.getElementById('btn-center').click());
+  await xrFrames(p, 2);
+  assert(!(await grip()), 'the hand still holds the wheel after it was centred');
+  await hand(p, 'right', { buttons: { squeeze: 0 } });
+});
+
+await vrCheck('VR: a bump is felt in both hands, the steady tone in the hand on its side, and a lock of the wheel in the hand that holds it', { config: SMALL }, async (p) => {
+  await p.evaluate(([g, c]) => {
+    window.__parking.setTimeScale(1);
+    window.__parking.setConfig({ garage: g, car: c });
+    window.__parking.reset();
+  }, [{ ...WIDE, obstacles: [{ kind: 'box', x: 2.5, y: 4.6, w: 0.6, h: 0.6, rot: 0 }] }, { ...S.DEFAULT_CAR, margin: 0 }]);
+  await p.waitForTimeout(100);
+  await p.evaluate(() => Object.assign(window.__parking.state, { x: -4, y: 4, th: 0, v: 0, steer: 0 }));
+  await sitDown(p);
+  const pulses = () => p.evaluate(() => window.__fakeXR.stats.pulses.slice());
+  const n0 = (await pulses()).length;
+  // creep towards the box ahead and to the left until it is touched
+  await hand(p, 'right', { buttons: { trigger: 0.55 } });
+  await p.waitForFunction(() => window.__parking.state.bumps > 0, null, POLL);
+  await hand(p, 'right', { buttons: { trigger: 0 } });
+  await xrFrames(p, 3);
+  const got = (await pulses()).slice(n0);
+  const tone = got.filter((q) => q.value === 0.4 && q.ms === 60);
+  assert(tone.length === 1 && tone[0].hand === 'left', 'the steady tone on the left was not felt once in the left hand: ' + JSON.stringify(got));
+  const bump = got.filter((q) => q.ms === 100);
+  assert(bump.length === 2 && bump.map((q) => q.hand).sort().join() === 'left,right' && bump.every((q) => q.value >= 0.4 && q.value <= 1), 'the bump was not felt in both hands: ' + JSON.stringify(got));
+  // the wheel turned to a lock by hand: felt once, in that hand
+  const c = await car(p);
+  const e = eyeLocal(c, 'left');
+  const w = wheelFrame(c, 'left');
+  const rim = (deg) => carToXr(wheelRim(w, deg * S.DEG), e);
+  await hand(p, 'right', { position: rim(-60) });
+  await xrFrames(p, 2);
+  await hand(p, 'right', { buttons: { squeeze: 1 } });
+  await xrFrames(p, 2);
+  const n1 = (await pulses()).length;
+  for (let a = -50; a <= 300; a += 10) {
+    await hand(p, 'right', { position: rim(a) });
+    await xrFrames(p, 1);
+  }
+  const v = await vrInfo(p);
+  const lock = (await pulses()).slice(n1).filter((q) => q.value === 0.5 && q.ms === 30);
+  assert(Math.abs(v.wheel - 270) < 1e-6 && lock.length === 1 && lock[0].hand === 'right', 'the lock: ' + JSON.stringify({ wheel: v.wheel, lock }));
+  await hand(p, 'right', { buttons: { squeeze: 0 } });
+});
+
+await vrCheck('VR: at 72 frames a second the car is drawn moving evenly although its steps come one and two to a frame, exactly where it is at rest, and the view dips when the car is put back', { config: { manual: true, eyeWidth: 96, eyeHeight: 96 } }, async (p) => {
+  await fresh(p);
+  await enterVr(p);
+  await p.evaluate(async () => {
+    const X = window.__fakeXR;
+    X.setHead({ position: [0, 0, 0], yaw: 0 });
+    await X.step(3);
+    X.setController('right', { buttons: { trigger: 1 } });
+    await X.step(2);
+    X.setController('right', { buttons: { trigger: 0 } });
+    await X.step(2);
+  });
+  assert((await vrInfo(p)).anchor.state === 'taken', 'the seat was not taken');
+  // frames at a headset's rate, by the page's own clock: a timer is too coarse for that
+  const run = (n) =>
+    p.evaluate(async (count) => {
+      const out = [];
+      const dt = 1000 / 72;
+      let next = performance.now();
+      for (let i = 0; i < count; i++) {
+        next += dt;
+        while (performance.now() < next);
+        await window.__fakeXR.step(1, dt);
+        const v = window.__parking.vr;
+        const s = window.__parking.state;
+        out.push({ x: v.pose.x, y: v.pose.y, th: v.pose.th, steer: v.steer, at: v.at, sx: s.x, sy: s.y, sth: s.th, ssteer: s.steer, v: s.v });
+      }
+      return out;
+    }, n);
+  await hand(p, 'right', { buttons: { trigger: 1 } });
+  await run(60);
+  const rows = (await run(90)).filter((r) => r.v === 1.5);
+  assert(rows.length > 60, `the car was at its top speed in only ${rows.length} of 90 frames`);
+  const speeds = [];
+  const steps = new Set();
+  for (let i = 1; i < rows.length; i++) {
+    speeds.push((Math.hypot(rows[i].x - rows[i - 1].x, rows[i].y - rows[i - 1].y) * 1000) / (rows[i].at - rows[i - 1].at));
+    steps.add(Math.round(Math.hypot(rows[i].sx - rows[i - 1].sx, rows[i].sy - rows[i - 1].sy) / (1.5 / 120)));
+  }
+  assert(steps.size >= 2, `every frame held ${[...steps]} step(s): this run cannot tell a stutter`);
+  const worst = speeds.reduce((m, q) => Math.max(m, Math.abs(q - 1.5) / 1.5), 0);
+  assert(worst < 0.05, `drawn from frame to frame the car’s speed is off by up to ${(worst * 100).toFixed(1)} % (frames of ${[...steps].sort()} steps)`);
+  // at rest it is drawn where it is, to the last bit
+  await hand(p, 'right', { buttons: { trigger: 0 } });
+  const last = (await run(50)).pop();
+  assert(last.v === 0 && last.x === last.sx && last.y === last.sy && last.th === last.sth && last.steer === last.ssteer, 'at rest the car is not drawn where it is: ' + JSON.stringify(last));
+  // the steering too: turned by the stick and by a key, each at its rate, it is drawn turning evenly
+  const lock = (await car(p)).maxSteer;
+  const even = (rows, rate, what) => {
+    const turns = [];
+    const stepped = new Set();
+    for (let i = 3; i < rows.length; i++) {
+      const q = rows[i];
+      const o = rows[i - 1];
+      if (Math.abs(q.ssteer) >= lock - 1e-9 || Math.abs(o.steer) >= lock - 1e-9) continue;
+      turns.push(((q.steer - o.steer) * 1000) / (q.at - o.at) / rate);
+      stepped.add(Math.round((q.ssteer - o.ssteer) / (rate / 120)));
+    }
+    assert(turns.length > 10 && stepped.size >= 2, `${what}: the wheel turned in ${turns.length} frames of ${[...stepped]} step(s): this run cannot tell a stutter`);
+    const uneven = turns.reduce((m, q) => Math.max(m, Math.abs(q - 1)), 0);
+    assert(uneven < 0.05, `${what}: drawn from frame to frame the steering turns at up to ${(uneven * 100).toFixed(1)} % off its rate`);
+  };
+  await hand(p, 'left', { stick: [-1, 0] });
+  even(await run(30), S.DEFAULTS.steerRate, 'the stick to the left');
+  await hand(p, 'left', { stick: [0, 0] });
+  await p.keyboard.down('ArrowRight');
+  even(await run(40), -S.DEFAULTS.steerRate, 'the key to the right');
+  await p.keyboard.up('ArrowRight');
+  await run(3);
+  // put back at the start: the view is at the fog colour at once, and back within a third of a second
+  const fades = await p.evaluate(async () => {
+    const out = [window.__parking.vr.fade];
+    window.__parking.reset();
+    await window.__fakeXR.step(1);
+    out.push(window.__parking.vr.fade);
+    await new Promise((r) => setTimeout(r, 150));
+    await window.__fakeXR.step(1);
+    out.push(window.__parking.vr.fade);
+    await new Promise((r) => setTimeout(r, 200));
+    await window.__fakeXR.step(1);
+    out.push(window.__parking.vr.fade);
+    return out;
+  });
+  assert(fades[0] === 0 && fades[1] > 0.85 && fades[2] > 0.2 && fades[2] < 0.6 && fades[3] === 0, 'the dip of the view after a restart: ' + fades.map((q) => q.toFixed(2)).join(', '));
+});
+
+await vrCheck('VR sound follows the session: heard while driving though the document counts as hidden, silent with the headset off, and back with it', { config: { ...SMALL, hideDocument: true } }, async (p) => {
+  await fresh(p);
+  await sitDown(p);
+  assert(await p.evaluate(() => document.hidden), 'the stand-in did not hide the document');
+  await hand(p, 'right', { buttons: { trigger: 1 } });
+  await p.waitForTimeout(600);
+  const driving = await carAudio(p);
+  assert(driving.running && driving.master > 0 && driving.engine > 0.5, 'no engine while driving in VR with the document hidden: ' + brief(driving));
+  await hand(p, 'right', { buttons: { trigger: 0 } });
+  await p.evaluate(() => window.__fakeXR.setVisibility('hidden'));
+  await p.waitForTimeout(600);
+  const off = await carAudio(p);
+  assert(!(off.running && off.master > 0), 'still sounding with the headset off: ' + brief(off));
+  await p.evaluate(() => window.__fakeXR.setVisibility('visible'));
+  await p.waitForTimeout(600);
+  const back = await carAudio(p);
+  assert(back.running && back.master > 0, 'no sound once the headset is back on: ' + brief(back));
+  assert((await vrInfo(p)).card === 'seat', 'the card is not up after the headset was off');
+});
+
+await vrCheck('VR: a headset taken off and put back on by way of a blurred picture brings the card back, takes the seat anew, and the autopilot waits; the system menu alone does not', { config: SMALL }, async (p) => {
+  await fresh(p);
+  const found = await p.evaluate(() => window.__parking.solve());
+  assert(found.status === 'found', 'no plan: ' + JSON.stringify(found));
+  await sitDown(p);
+  await p.evaluate(() => {
+    window.__parking.play();
+  });
+  await p.waitForFunction(() => window.__parking.state.v > 0.5, null, POLL);
+  // off, and put on again standing elsewhere, turned away; the headset shows the picture before it hands the input back
+  await p.evaluate(() => window.__fakeXR.setVisibility('hidden'));
+  await p.waitForTimeout(300);
+  await head(p, { position: [0.5, 0.3, 0.4], yaw: 1.2 });
+  await p.evaluate(() => window.__fakeXR.setVisibility('visible-blurred'));
+  await xrFrames(p, 4);
+  await p.evaluate(() => window.__fakeXR.setVisibility('visible'));
+  await xrFrames(p, 4);
+  const v = await vrInfo(p);
+  const a = await state(p);
+  await simWait(p, 0.5);
+  const b = await state(p);
+  assert(v.card === 'seat' && v.anchor.state === 'provisional' && Math.abs(v.anchor.h0[0] - 0.5) < 1e-6 && Math.abs(v.anchor.h0[2] - 0.4) < 1e-6, 'back on: ' + JSON.stringify({ card: v.card, anchor: v.anchor }));
+  assert(b.dist - a.dist < 0.02 && (await p.evaluate(() => !document.getElementById('hud-auto').hidden)), `back on, under the card, the autopilot drove ${(b.dist - a.dist).toFixed(3)} m, or let go`);
+  // the seat taken there: the autopilot drives on
+  await takeSeat(p);
+  await p.waitForFunction((d) => window.__parking.state.dist > d + 0.1, b.dist, POLL);
+  // the system menu, and back: no card, and it drives on
+  await p.evaluate(() => window.__fakeXR.setVisibility('visible-blurred'));
+  await xrFrames(p, 4);
+  await p.evaluate(() => window.__fakeXR.setVisibility('visible'));
+  await xrFrames(p, 4);
+  const m = await vrInfo(p);
+  assert(m.card === '' && m.anchor.state === 'taken', 'after the system menu: ' + JSON.stringify({ card: m.card, anchor: m.anchor.state }));
+  const c = await state(p);
+  await p.waitForFunction((d) => window.__parking.state.dist > d + 0.1 || window.__parking.state.done, c.dist, POLL);
+});
+
+await vrCheck('VR: a beep stays on the car’s side when the driver looks back', { config: SMALL }, async (p) => {
+  // something close behind on the left, and the car creeping back towards it
+  await p.evaluate((o) => window.__parking.setConfig({ garage: { ...o.g, obstacles: [o.box] } }), { g: S.START_GARAGE, box: { kind: 'box', x: -3.6, y: 4.2, w: 0.8, h: 0.8, rot: 0 } });
+  await p.evaluate(() => Object.assign(window.__parking.state, { x: -1.6, y: 3, th: 0, v: 0, steer: 0 }));
+  await sitDown(p);
+  await hand(p, 'left', { buttons: { trigger: 0.25 } });
+  await p.waitForTimeout(500);
+  const ahead = await audio(p);
+  assert(ahead.mode !== 'off' && ahead.group === 'rear' && ahead.pan < -0.1, 'looking ahead, the beep of something behind on the left: ' + brief(ahead));
+  await head(p, { yaw: 0.9 * Math.PI });
+  await p.waitForTimeout(300);
+  const back = await audio(p);
+  assert(back.mode !== 'off' && back.pan > 0.1 && Math.abs(back.pan - ahead.pan * Math.cos(0.9 * Math.PI)) < 0.08, `looking back, the pan is ${back.pan.toFixed(3)}; ahead it was ${ahead.pan.toFixed(3)}`);
+  await head(p, { yaw: Math.PI / 2 });
+  await p.waitForTimeout(300);
+  const side = await audio(p);
+  assert(Math.abs(side.pan) < 0.05, `looking out of the side window, the pan is ${side.pan.toFixed(3)}`);
+});
+
+// The driver's view as the page's canvas holds it, for a comparison to the byte.
+const flatPicture = (p) =>
+  p.evaluate(async () => {
+    const gl = document.querySelector('#fpv canvas');
+    const c = document.createElement('canvas');
+    c.width = gl.width;
+    c.height = gl.height;
+    const g = c.getContext('2d');
+    g.drawImage(gl, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    const seen = new Set();
+    for (let i = 0; i < d.length; i += 4 * 61) seen.add((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]);
+    const h = new Uint8Array(await crypto.subtle.digest('SHA-256', d));
+    return { hash: [...h].map((q) => q.toString(16).padStart(2, '0')).join(''), colours: seen.size, size: `${c.width} x ${c.height}`, frames: window.__parking.fpv.frames };
+  });
+
+await vrCheck('leaving VR, the driver’s view is drawn again and is to the byte what it was', { config: { holdWindowLoop: false } }, async (p) => {
+  await fresh(p);
+  await p.evaluate(() => window.__parking.setView('driver'));
+  await p.waitForTimeout(500);
+  const before = await flatPicture(p);
+  assert(before.colours >= 16 && before.frames > 0, 'no driver’s view to compare: ' + JSON.stringify(before));
+  await sitDown(p);
+  for (const key of Object.keys(LOOKS)) {
+    await head(p, LOOKS[key]);
+    await xrFrames(p, 3);
+  }
+  const during = await flatPicture(p);
+  assert(during.frames === before.frames && during.hash === before.hash, 'the page’s own view was drawn during the session');
+  await leaveVr(p);
+  await p.waitForTimeout(400);
+  const after = await flatPicture(p);
+  assert(after.frames > before.frames, 'the driver’s view was not drawn again after leaving');
+  assert(after.hash === before.hash && after.size === before.size, `the driver’s view differs after VR (${before.size}, then ${after.size})`);
+});
+
+await vrCheck('VR entered from the plan, twice: the driver’s view shown afterwards is to the byte what it was before', {}, async (p) => {
+  await fresh(p);
+  await p.evaluate(() => window.__parking.setView('driver'));
+  await p.waitForTimeout(500);
+  const before = await flatPicture(p);
+  await p.evaluate(() => window.__parking.setView('plan'));
+  await p.waitForTimeout(200);
+  for (let i = 0; i < 2; i++) {
+    await sitDown(p);
+    await head(p, LOOKS.rear);
+    await xrFrames(p, 4);
+    const v = await vrInfo(p);
+    assert(v.drawn >= 4 && v.stencil === 8 && v.mirrors.some((m) => m.rear), `session ${i + 1} from the plan drew ${v.drawn} frame(s)`);
+    await leaveVr(p);
+  }
+  // the plan is drawn again too
+  const plan = await p.evaluate(() => !document.getElementById('view').hidden && document.getElementById('fpv').hidden);
+  assert(plan, 'the plan is not shown after leaving');
+  await p.evaluate(() => window.__parking.setView('driver'));
+  await p.waitForTimeout(500);
+  const after = await flatPicture(p);
+  assert(before.colours >= 16 && after.hash === before.hash && after.size === before.size, 'the driver’s view differs after VR was entered from the plan');
+});
+
+await vrCheck('VR refused with the run finished, and with the autopilot driving: the status line says why all the same, for a few seconds; a session after that, and one left with the run finished, word it the headset’s way', { config: { ...SMALL, rejectSession: true } }, async (p) => {
+  await fresh(p);
+  const found = await p.evaluate(() => window.__parking.solve());
+  assert(found.status === 'found', 'no plan: ' + JSON.stringify(found));
+  const want = 'VR did not start: the headset did not open a session.';
+  const refused = async (what) => {
+    const before = await statusText(p);
+    await pressVr(p);
+    await p.waitForFunction(() => window.__parking.vr.state === 'off' && window.__parking.vr.notice !== '', null, POLL);
+    await p.waitForTimeout(100);
+    const now = await statusText(p);
+    assert(now === want, `${what}: the status line said "${now}" (before: "${before}")`);
+  };
+  await p.evaluate(() => window.__parking.setTimeScale(16));
+  await p.evaluate(() => {
+    window.__parking.play();
+  });
+  await p.waitForFunction(() => window.__parking.state.done, null, POLL);
+  await p.evaluate(() => window.__parking.setTimeScale(1));
+  await refused('the run finished');
+  await p.evaluate(() => {
+    window.__parking.play();
+  });
+  await p.waitForFunction(() => /^Autopilot driving/.test(document.getElementById('status').textContent), null, POLL);
+  await refused('the autopilot driving');
+  // and then the line is the autopilot's again
+  await p.waitForFunction(() => /^Autopilot driving/.test(document.getElementById('status').textContent), null, { polling: 100, timeout: 8000 });
+  // to the end, and then a session that starts: the note is not on the car's display, and the finish is worded for the controllers
+  await p.evaluate(() => window.__parking.setTimeScale(16));
+  await p.waitForFunction(() => window.__parking.state.done, null, POLL);
+  await p.evaluate(() => {
+    window.__parking.setTimeScale(1);
+    window.__fakeXR.config({ rejectSession: false });
+  });
+  await enterVr(p);
+  // in a headset the page's instruments, the status line among them, are brought up to date four times a second
+  await p.waitForFunction(() => / Hold B to try it yourself\.$/.test(document.getElementById('status').textContent), null, { ...POLL, timeout: 3000 }).catch(() => {});
+  const seated = await statusText(p);
+  assert(/^Turned around by the autopilot: .*\. Hold B to try it yourself\.$/.test(seated), 'in the session after a refused one, the status line says: ' + seated);
+  // left with the run finished: the note says so, over the finish, for a few seconds
+  await leaveVr(p);
+  assert((await statusText(p)) === LEFT_VR, 'left with the run finished, the status line says: ' + (await statusText(p)));
+  await p.waitForFunction(() => /^Turned around by the autopilot: .*\. Restart to try it yourself\.$/.test(document.getElementById('status').textContent), null, { polling: 100, timeout: 8000 });
+});
+
+await vrCheck('VR: a run finished by hand is worded for the controllers, and X then finds a way from the start, as the display says', { config: SMALL }, async (p) => {
+  await fresh(p);
+  await p.evaluate((g) => window.__parking.setConfig({ garage: { ...g, obstacles: [] } }), WIDE);
+  await sitDown(p);
+  // inside by the door, pointing out: out under the trigger
+  await p.evaluate(() => Object.assign(window.__parking.state, { x: 0, y: 2.5, th: -Math.PI / 2, v: 0, steer: 0 }));
+  await hand(p, 'right', { buttons: { trigger: 1 } });
+  await p.waitForFunction(() => window.__parking.state.done, null, POLL);
+  await hand(p, 'right', { buttons: { trigger: 0 } });
+  await p.waitForFunction(() => / or X to find a way\.$/.test(document.getElementById('status').textContent), null, { ...POLL, timeout: 3000 }).catch(() => {});
+  const done = await statusText(p);
+  assert(/^Out nose-first\. .*\. Hold B to go again, or X to find a way\.$/.test(done), 'a run finished by hand, in the headset: ' + done);
+  // no plan is left: X goes back to the start and finds one
+  await xrFrames(p, 3);
+  await press(p, 'left', 'x');
+  await p.waitForFunction(() => /^Found a way/.test(document.getElementById('status').textContent), null, POLL);
+  const s = await state(p);
+  assert(s.dist === 0 && !s.done, 'X did not find a way from the start: ' + JSON.stringify({ dist: s.dist, done: s.done }));
+});
+
+for (const c of [
+  { name: 'the graphics take their time to be made ready for the headset', config: { compatible: 'slow' }, starts: true },
+  { name: 'the graphics cannot be made ready for the headset', config: { compatible: 'reject' }, note: 'VR did not start: the graphics could not be made ready for the headset.' },
+  { name: 'making the graphics ready loses the WebGL context and brings it back', config: { compatible: 'lose' }, starts: true },
+  { name: 'the headset refuses the session', config: { rejectSession: true }, note: 'VR did not start: the headset did not open a session.' },
+  { name: 'the headset ends the session by itself', config: {}, starts: true, end: 'headset' },
+  { name: 'three frames in a row fail', config: {}, starts: true, end: 'frames', note: /^VR stopped after an error: .*made to fail/ },
+]) {
+  await vrCheck(`VR, ${c.name}: the page ends up as it was, with its view drawn, the button back and the keys driving`, { config: { ...SMALL, ...c.config } }, async (p) => {
+    const before = errors.length;
+    await fresh(p);
+    await p.evaluate(() => window.__parking.setView('driver'));
+    await p.waitForTimeout(300);
+    await pressVr(p);
+    if (c.starts) {
+      if (c.config.compatible === 'slow') {
+        // still starting a quarter of a second on, and deaf to the button meanwhile
+        await p.waitForTimeout(250);
+        await pressVr(p);
+        const mid = await vrButton(p);
+        assert(mid.state === 'entering' && mid.label === 'Starting VR…', 'while the graphics are made ready: ' + JSON.stringify(mid));
+      }
+      await p.waitForFunction(() => window.__parking.vr.state === 'on', null, POLL);
+      await xrFrames(p, 5);
+      const v = await vrInfo(p);
+      assert(v.drawn >= 4 && v.stencil === 8 && v.card === 'seat', 'the session: ' + JSON.stringify({ drawn: v.drawn, stencil: v.stencil, card: v.card, lastError: v.lastError }));
+      if (c.end === 'headset') await p.evaluate(() => void window.__fakeXR.endSession());
+      else if (c.end === 'frames') {
+        await p.evaluate(() => {
+          window.__fakeXR.layer.getViewport = () => {
+            throw new Error('made to fail');
+          };
+        });
+      } else await pressVr(p);
+    }
+    await p.waitForFunction(() => window.__parking.vr.state === 'off', null, POLL);
+    await p.waitForTimeout(300);
+    const b = await vrButton(p);
+    const want = c.note || LEFT_VR;
+    assert(b.shown && b.label === 'Enter VR' && b.disabled === null && b.note === '', 'the button afterwards: ' + JSON.stringify(b));
+    assert(want instanceof RegExp ? want.test(b.status) : b.status === want, 'the status line afterwards: ' + b.status);
+    const r = await p.evaluate(() => ({ started: window.__fakeXR.stats.sessionsStarted, ended: window.__fakeXR.stats.sessionsEnded, lastError: window.__parking.vr.lastError, frames: window.__parking.fpv.frames, lost: window.__parking.fpv.lost }));
+    assert(r.started === r.ended && r.started === (c.config.rejectSession ? 0 : 1), 'sessions started and ended: ' + JSON.stringify(r));
+    if (c.end === 'frames') assert(/made to fail/.test(r.lastError), 'the error is not kept: ' + r.lastError);
+    await hold(p, 'ArrowUp', 400);
+    const s = await waitStopped(p);
+    await p.waitForTimeout(200);
+    const drawn = await p.evaluate(() => window.__parking.fpv.frames);
+    assert(s.dist > 0.05 && drawn > r.frames && !r.lost, `afterwards the keys drove ${s.dist.toFixed(2)} m and the driver’s view drew ${drawn - r.frames} frame(s)`);
+    assert(errors.length === before, 'console errors: ' + errors.slice(before).join(' | '));
+  });
+}
+
+await vrCheck('VR: the window losing focus leaves the triggers alone; the headset’s own menu releases them, and one still pulled when it closes does not drive', { config: SMALL }, async (p) => {
+  await fresh(p);
+  await sitDown(p);
+  await hand(p, 'right', { buttons: { trigger: 1 } });
+  await p.waitForFunction(() => window.__parking.state.v === 1.5, null, POLL);
+  await p.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await simWait(p, 0.4);
+  let s = await state(p);
+  assert(s.v > 1.2, `after the window lost focus the car does ${s.v.toFixed(2)} m/s under a pulled trigger`);
+  await p.evaluate(() => window.__fakeXR.setVisibility('visible-blurred'));
+  await simWait(p, 0.7);
+  s = await state(p);
+  let v = await vrInfo(p);
+  assert(s.v === 0 && v.input.throttle === 0 && v.input.paused && v.visibility === 'visible-blurred', 'with the headset’s menu up: ' + JSON.stringify({ v: s.v, input: v.input }));
+  const at = s.dist;
+  await p.evaluate(() => window.__fakeXR.setVisibility('visible'));
+  await simWait(p, 0.5);
+  s = await state(p);
+  v = await vrInfo(p);
+  assert(s.dist === at && s.v === 0 && !v.input.paused && v.card === '', `with the menu closed, the trigger still pulled drove ${(s.dist - at).toFixed(3)} m`);
+  await hand(p, 'right', { buttons: { trigger: 0 } });
+  await xrFrames(p, 2);
+  await hand(p, 'right', { buttons: { trigger: 1 } });
+  await simWait(p, 0.4);
+  s = await state(p);
+  await hand(p, 'right', { buttons: { trigger: 0 } });
+  assert(s.v > 0.5, 'let go and pulled again, the trigger does not drive');
+});
+
+await vrCheck('VR with the headset’s tracking lost: the car drives on and nothing is drawn until it is back', { config: SMALL }, async (p) => {
+  await fresh(p);
+  await sitDown(p);
+  await hand(p, 'right', { buttons: { trigger: 0.5 } });
+  await p.waitForTimeout(300);
+  const read = () => p.evaluate(() => ({ drawn: window.__parking.vr.drawn, frames: window.__parking.loop.xr, dist: window.__parking.state.dist }));
+  await p.evaluate(() => window.__fakeXR.loseTracking(true));
+  await xrFrames(p, 2);
+  const a = await read();
+  await simWait(p, 0.5);
+  const b = await read();
+  assert(b.frames > a.frames + 3 && b.drawn === a.drawn && b.dist > a.dist + 0.05, 'without a pose: ' + JSON.stringify([a, b]));
+  await p.evaluate(() => window.__fakeXR.loseTracking(false));
+  await p.waitForTimeout(300);
+  const c = await read();
+  assert(c.drawn > b.drawn + 3, 'with the pose back, nothing is drawn: ' + JSON.stringify([b, c]));
+});
+
+await vrCheck('VR on a headset with one view and no controllers: the card asks for them, Space takes the seat and the keys drive', { config: { ...SMALL, views: 1 } }, async (p) => {
+  await fresh(p);
+  await p.evaluate(() => {
+    window.__fakeXR.disconnect('left');
+    window.__fakeXR.disconnect('right');
+  });
+  await enterVr(p);
+  await p.waitForFunction(() => window.__parking.vr.card === 'controllers', null, POLL);
+  let v = await vrInfo(p);
+  assert(v.controllers === 0 && v.mirrors.length === 1 && v.drawn > 0, 'the session: ' + JSON.stringify({ controllers: v.controllers, views: v.mirrors.length, drawn: v.drawn }));
+  await p.keyboard.down('ArrowUp');
+  await p.waitForTimeout(300);
+  await p.keyboard.up('ArrowUp');
+  assert((await state(p)).dist === 0, 'a key drove the car under the card');
+  await p.keyboard.press('Space');
+  await p.waitForFunction(() => window.__parking.vr.card === '', null, POLL);
+  v = await vrInfo(p);
+  assert(v.anchor.state === 'taken' && v.state === 'on', 'Space did not take the seat: ' + JSON.stringify(v.anchor));
+  await hold(p, 'ArrowUp', 500);
+  assert((await waitStopped(p)).dist > 0.1, 'the keys do not drive in VR');
+  // the controllers picked up later work at once
+  await p.evaluate(() => {
+    window.__fakeXR.connect('left');
+    window.__fakeXR.connect('right');
+  });
+  await p.waitForFunction(() => window.__parking.vr.controllers === 2, null, POLL);
+  // a controller's trigger counts once it has been seen let go
+  await xrFrames(p, 2);
+  const at = (await state(p)).dist;
+  await hand(p, 'right', { buttons: { trigger: 1 } });
+  await simWait(p, 0.4);
+  await hand(p, 'right', { buttons: { trigger: 0 } });
+  assert((await waitStopped(p)).dist > at + 0.05, 'a controller picked up later does not drive');
+});
+
+await vrCheck('the switch “VR: grab the wheel” is kept on reload, stays out of the link, and off means a squeeze at the rim takes nothing', { config: SMALL }, async (p) => {
+  await fresh(p);
+  await p.locator('label[for="vr-grab"]').click();
+  await p.waitForTimeout(600);
+  assert((await p.evaluate(() => window.__parking.opts.vrGrab)) === false, 'the switch did not set the option');
+  await p.reload();
+  await p.waitForFunction(() => window.__parking && window.__parking.world, null, { timeout: 15000 });
+  await p.waitForTimeout(400);
+  const r = await p.evaluate(() => ({ opt: window.__parking.opts.vrGrab, box: document.getElementById('vr-grab').checked, stored: JSON.parse(localStorage.getItem('parking-turnaround:v1')).opts.vrGrab, hash: location.hash }));
+  assert(r.opt === false && r.box === false && r.stored === false && !/grab|vr/i.test(decodeURIComponent(r.hash)), 'after the reload: ' + JSON.stringify(r));
+  await sitDown(p);
+  const c = await car(p);
+  const top = carToXr(wheelRim(wheelFrame(c, 'left'), 0), eyeLocal(c, 'left'));
+  const squeeze = async () => {
+    await hand(p, 'right', { position: top, buttons: { squeeze: 0 } });
+    await xrFrames(p, 3);
+    const lit = (await vrInfo(p)).xr.wheel.lit;
+    await hand(p, 'right', { buttons: { squeeze: 1 } });
+    await xrFrames(p, 3);
+    return { lit, grab: (await vrInfo(p)).input.grab };
+  };
+  const off = await squeeze();
+  assert(!off.lit && !off.grab, 'with the switch off: ' + JSON.stringify(off));
+  // and on again, from the page while the session runs
+  await p.evaluate(() => document.getElementById('vr-grab').click());
+  const on = await squeeze();
+  assert(on.lit && on.grab, 'with the switch on again: ' + JSON.stringify(on));
+});
+
+await vrCheck('with ?vrdebug in the address the headset’s plan screen is up for the frame figures, also with the plan itself turned off', { config: SMALL, query: '?vrdebug' }, async (p) => {
+  await fresh(p);
+  await p.locator('label[for="fpv-map"]').click();
+  await sitDown(p);
+  await settled(p);
+  const v = await vrInfo(p);
+  const map = v.screens.find((s) => s.key === 'map');
+  assert(v.debug && !(await p.evaluate(() => window.__parking.opts.map)) && map.on && map.uploads >= 1, 'the plan screen: ' + JSON.stringify(map));
+  assert(v.fps > 0 || v.frames < 80, 'no frame rate after a second of frames: ' + v.fps);
+});
+
+await vrCheck('VR: the guide lines lie ahead of the car while it is driven by hand, and go while the autopilot drives', { config: { eyeWidth: 448, eyeHeight: 464 } }, async (p) => {
+  await fresh(p);
+  // the guides painted magenta (from the seat they are mostly seen through the bonnet,
+  // blended with it), the headset's plan screen off, which would show them too, and
+  // the hands down by the seat
+  await p.evaluate(() => {
+    document.documentElement.style.setProperty('--fwd', '#ff00ff');
+    document.documentElement.style.setProperty('--rev', '#ff00ff');
+    document.documentElement.setAttribute('data-theme', 'light');
+  });
+  if (await p.evaluate(() => window.__parking.opts.map)) await p.locator('label[for="fpv-map"]').click();
+  await sitDown(p);
+  for (const [side, x] of [['left', -0.3], ['right', 0.3]]) await hand(p, side, { position: [x, -0.6, 0.05] });
+  const TINGED = 'r > g + 40 && b > g + 40';
+  // the trigger pulled just past its dead zone: forward, at a crawl
+  await hand(p, 'right', { buttons: { trigger: 0.14 } });
+  await settled(p);
+  const by = (await readEyes(p, null, TINGED)).map((o) => o.rest.n);
+  assert(by[0] > 20 && by[1] > 20, `driven by hand, ${by.join(' and ')} px of guide line in the eyes`);
+  await hand(p, 'right', { buttons: { trigger: 0 } });
+  await waitStopped(p);
+  const found = await p.evaluate(() => window.__parking.solve());
+  assert(found.status === 'found', 'no plan: ' + JSON.stringify(found));
+  await press(p, 'left', 'x');
+  await p.waitForFunction(() => window.__parking.state.dist > 0.2, null, POLL);
+  await xrFrames(p, 3);
+  const auto = (await readEyes(p, null, TINGED)).map((o) => o.rest.n);
+  assert(auto[0] === 0 && auto[1] === 0, `under the autopilot, ${auto.join(' and ')} px of guide line in the eyes`);
 });
 
 // the driver's view in both colour schemes, for visual review

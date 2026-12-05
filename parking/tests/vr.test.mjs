@@ -1783,6 +1783,48 @@ test('supported: true only when everything is there, and it never rejects', asyn
   assert.equal(rig({ renderer: null }).vr.state, 'off');
 });
 
+test('supported: a headset switched on or taken away after the page loaded is asked about again', async () => {
+  let answer = false;
+  let asked = 0;
+  const xr = new EventTarget();
+  xr.isSessionSupported = () => {
+    asked++;
+    return Promise.resolve(answer);
+  };
+  const said = [];
+  const renderer = { supported: true, gl: {}, canvas: new EventTarget(), lost: false };
+  const vr = createVr({ xr, Layer: class {}, renderer, onSupport: (ok) => said.push(ok) });
+  assert.equal(await vr.supported, false);
+  assert.equal(asked, 1);
+  answer = true;
+  xr.dispatchEvent(new Event('devicechange'));
+  await settle();
+  assert.deepEqual(said, [true], 'switched on');
+  // two changes at once: only the answer to the later one counts
+  answer = false;
+  xr.dispatchEvent(new Event('devicechange'));
+  xr.dispatchEvent(new Event('devicechange'));
+  await settle();
+  assert.deepEqual(said, [true, false], 'taken away');
+  assert.equal(asked, 4);
+  // an answer that is refused is a no, and nothing is thrown
+  xr.isSessionSupported = () => Promise.reject(new DOMException('no', 'SecurityError'));
+  xr.dispatchEvent(new Event('devicechange'));
+  await settle();
+  assert.deepEqual(said, [true, false, false]);
+  // without WebGL the system is not listened to at all
+  const quiet = new EventTarget();
+  let heard = 0;
+  quiet.isSessionSupported = () => {
+    heard++;
+    return Promise.resolve(true);
+  };
+  createVr({ xr: quiet, Layer: class {}, renderer: { supported: false }, onSupport: () => heard++ });
+  quiet.dispatchEvent(new Event('devicechange'));
+  await settle();
+  assert.equal(heard, 0);
+});
+
 test('supported: where the permission policy says no, WebXR is not touched at all', async (t) => {
   const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   let touched = 0;
@@ -2168,7 +2210,7 @@ test('a frame: each view is copied, however many there are', async () => {
   // f has every field the renderer is promised
   assert.deepEqual(Object.keys(f).sort(), ['fade', 'framebuffer', 'hands', 'hud', 'model', 'refToCar', 'views']);
   assert.deepEqual(Object.keys(f.model).sort(), ['done', 'gear', 'now', 'pose', 'reading', 'state', 'steer']);
-  assert.deepEqual(Object.keys(f.hud).sort(), ['auto', 'bumps', 'card', 'clearText', 'clearZone', 'debug', 'gear', 'hold', 'holdFor', 'lamp', 'legend', 'map', 'moves', 'progress', 'result', 'status', 'timeText', 'turnedDeg']);
+  assert.deepEqual(Object.keys(f.hud).sort(), ['auto', 'bumps', 'card', 'clearText', 'clearZone', 'debug', 'gear', 'hold', 'holdFor', 'lamp', 'legend', 'map', 'moves', 'out', 'progress', 'result', 'status', 'timeText', 'turnedDeg']);
   assert.deepEqual(f.hands.map((h) => h.handedness), ['left', 'right']);
 });
 
@@ -2665,6 +2707,45 @@ test('visibility: hidden and back brings the card, and a new provisional seat', 
   assert.equal(info.anchor.state, 'provisional');
   assert.deepEqual(info.anchor.h0, [2, 1.5, 1]);
   assert.ok(r.renderer.frames[r.renderer.frames.length - 1].card);
+});
+
+test('visibility: hidden and back by way of visible-blurred brings the card too, and a new provisional seat', async () => {
+  const r = rig();
+  const s = await r.drive();
+  assert.equal(r.vr.info().anchor.state, 'taken');
+  s.see('hidden'); // the headset is taken off
+  // put back on somewhere else: the picture shows a moment before the input is handed back
+  r.head = { position: [2, 1.5, 1], q: quat(-60 * DEG, 0) };
+  s.see('visible-blurred');
+  r.show();
+  assert.equal(r.vr.input.paused, true);
+  assert.equal(r.vr.info().anchor.state, 'taken', 'nothing anchored while blurred');
+  s.see('visible');
+  assert.equal(r.vr.input.card, 'seat');
+  assert.equal(r.vr.input.paused, true);
+  r.show();
+  const info = r.vr.info();
+  assert.equal(info.anchor.state, 'provisional');
+  assert.deepEqual(info.anchor.h0, [2, 1.5, 1]);
+  // the seat taken again, the system menu after that is the menu only
+  r.press('right', 0, 0);
+  r.show();
+  r.press('right', 0, 1);
+  r.show();
+  assert.equal(r.vr.input.card, '');
+  assert.equal(r.vr.info().anchor.state, 'taken');
+  s.see('visible-blurred');
+  s.see('visible');
+  assert.equal(r.vr.input.card, '', 'no card after the system menu');
+  assert.equal(r.vr.info().anchor.state, 'taken');
+  // nor in a new session, whatever the old one saw last
+  s.see('hidden');
+  r.vr.toggle();
+  await settle();
+  const s2 = await r.drive();
+  s2.see('visible-blurred');
+  s2.see('visible');
+  assert.equal(r.vr.input.card, '', 'a new session: the menu only');
 });
 
 test('the reference space recentred: the card, and a new provisional seat', async () => {

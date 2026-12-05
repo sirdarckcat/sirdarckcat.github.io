@@ -17,6 +17,8 @@ export const SIGN = { w: 1024, h: 512, title: 100, figures: 54, hint: 47 };
 export const PLAN = { w: 512, h: 512, text: 42, pitch: 48 };
 export const SIGN_TITLE = 'Turned around';
 export const SIGN_HINT = 'Hold B to drive again. X: watch the autopilot';
+// after a run by hand no plan is left: X finds one first
+export const SIGN_HINT_FIND = 'Hold B to drive again. X: find a way';
 export const HOLD_STEPS = 24; // the ring that fills while A or B is held moves in this many steps
 
 // The colours and faces the painters use when handed none (the page's dark
@@ -43,8 +45,16 @@ export const THEME = {
 
 // Words into lines no wider than `width`, as `measure(text)` counts widths.
 // At most `max` lines: what is left over ends the last one with an ellipsis.
+// A figure stays on the line of the word after it: "18.5 m", "3 moves".
+const FIGURE = /^[-+]?\d+(?:[.,]\d+)*$/;
 export function wrapLines(measure, text, width, max = Infinity) {
-  const words = String(text == null ? '' : text).split(/\s+/).filter(Boolean);
+  const words = [];
+  for (const word of String(text == null ? '' : text).split(/\s+/)) {
+    if (!word) continue;
+    const n = words.length;
+    if (n && FIGURE.test(words[n - 1])) words[n - 1] += ` ${word}`;
+    else words.push(word);
+  }
   const lines = [];
   let line = '';
   for (let i = 0; i < words.length; i++) {
@@ -149,15 +159,18 @@ export function paintDisplay(g, hud, T = THEME) {
   const turned = Math.max(0, Number(hud.turnedDeg) || 0);
   g.textAlign = 'left';
   font(g, 700, D.big, T.num);
-  g.fillStyle = turned >= 179.5 ? T.ok : T.ink;
+  // green as the page's dial is: pointing out near enough to count, which a
+  // finished run always is (without word of that, half a turn made)
+  const out = !!hud.result || (typeof hud.out === 'boolean' ? hud.out : turned >= 179.5);
+  g.fillStyle = out ? T.ok : T.ink;
   g.fillText(`${Math.round(turned)}°`, 350, 300, 330);
   font(g, 500, D.small, T.ui);
   g.fillStyle = T.dim;
   g.fillText('of 180°', 350, 368, 330);
   g.fillStyle = T.off;
   g.fillRect(350, 396, 330, 24);
-  g.fillStyle = turned >= 179.5 ? T.ok : T.ink;
-  g.fillRect(350, 396, Math.round(330 * Math.min(1, turned / 180)), 24);
+  g.fillStyle = out ? T.ok : T.ink;
+  g.fillRect(350, 396, hud.result ? 330 : Math.round(330 * Math.min(1, turned / 180)), 24);
 
   // the nearest obstacle, in its zone's colour, and the zone as three blocks
   const zone = zoneOf(hud.clearZone);
@@ -351,7 +364,7 @@ export function paintSign(g, result, T = THEME) {
   g.fillText(resultText(result), N.w / 2, 304, N.w - 80);
   font(g, 500, N.hint, T.ui);
   g.fillStyle = T.dim;
-  g.fillText(SIGN_HINT, N.w / 2, 426, N.w - 60);
+  g.fillText(result && result.plan === false ? SIGN_HINT_FIND : SIGN_HINT, N.w / 2, 426, N.w - 60);
   g.textAlign = 'left';
 }
 

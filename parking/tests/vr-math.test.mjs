@@ -957,6 +957,12 @@ test('wrapping: words into lines no wider than the room, the last one cut with a
   assert.deepEqual(SC.wrapLines(measure, '', 5), []);
   assert.deepEqual(SC.wrapLines(measure, null, 5), []);
   for (const line of SC.wrapLines(measure, 'the quick brown fox jumps over the lazy dog again and again', 12, 3)) assert.ok(line.length <= 12, line);
+  // a figure stays with the word after it, its unit most of all
+  assert.deepEqual(SC.wrapLines(measure, 'moves, 18.5 m, 0 bumps', 12), ['moves,', '18.5 m,', '0 bumps'], 'a figure stays with its unit');
+  assert.deepEqual(SC.wrapLines(measure, 'in about 5 s.', 10), ['in about', '5 s.']);
+  assert.deepEqual(SC.wrapLines(measure, 'found 1,234 positions', 12), ['found', '1,234 positions']);
+  // but a figure that ends a sentence is a word as any other
+  assert.deepEqual(SC.wrapLines(measure, 'move 1 of 5. Any input', 9), ['move 1 of', '5. Any', 'input']);
 });
 
 test('the driver display: the status, the gear, the turn, the clearance and the run, none under 52 px', () => {
@@ -989,6 +995,25 @@ test('the driver display: the status, the gear, the turn, the clearance and the 
   assert.equal(by2('D').fill, SC.THEME.off);
   assert.ok(by2('Autopilot'), 'says the autopilot drives');
   assert.ok(by2('180°') && by2('180°').fill === SC.THEME.ok, 'the half turn made');
+  // 171° counts as pointing out, as the page's dial has it: green, the bar
+  // short of full until the run is done, then full
+  const bar = (r) => r.shapes.filter((s) => s.name === 'fillRect' && s.a[0] === 350 && s.a[1] === 396).pop();
+  const r4 = recorder();
+  SC.paintDisplay(r4.g, { ...HUD, turnedDeg: 171, out: false });
+  assert.equal(r4.texts.find((t) => t.text === '171°').fill, SC.THEME.ink, 'not pointing out: plain');
+  assert.ok(bar(r4).a[2] < 330 && bar(r4).fill === SC.THEME.ink);
+  const r5 = recorder();
+  SC.paintDisplay(r5.g, { ...HUD, turnedDeg: 171, out: true });
+  assert.equal(r5.texts.find((t) => t.text === '171°').fill, SC.THEME.ok, 'pointing out: green');
+  assert.ok(bar(r5).a[2] < 330 && bar(r5).fill === SC.THEME.ok);
+  const r6 = recorder();
+  SC.paintDisplay(r6.g, { ...HUD, turnedDeg: 171, out: true, result: { moves: 4, bumps: 0, timeText: '1:23' } });
+  assert.equal(r6.texts.find((t) => t.text === '171°').fill, SC.THEME.ok);
+  assert.ok(bar(r6).a[2] === 330 && bar(r6).fill === SC.THEME.ok, 'the run done: the bar full');
+  // a whole turn made, pointing in again: not out, whatever the figure
+  const r7 = recorder();
+  SC.paintDisplay(r7.g, { ...HUD, turnedDeg: 360, out: false });
+  assert.equal(r7.texts.find((t) => t.text === '360°').fill, SC.THEME.ink);
   assert.ok(by2('1 move, 2 bumps, 1:23'));
   assert.equal(by2('12.5').fill, SC.THEME.ink, 'nothing near: plain');
   assert.ok(by2('12.5').px >= 52 && by2('12.5').px <= 126 && by2('m'), 'a long distance still fits, no smaller than the rest');
@@ -1103,6 +1128,13 @@ test('the sign: "Turned around", the run\'s figures, what to do next', () => {
   assert.equal(SC.resultText({ moves: 1, bumps: 0, timeText: '0:09' }), '1 move, 0 bumps, 0:09');
   assert.equal(SC.resultText(null), '');
   SC.paintSign(recorder().g, true);
+  // after a run by hand no plan is left, and X finds one first
+  const r2 = recorder();
+  SC.paintSign(r2.g, { moves: 5, bumps: 1, timeText: '0:42', plan: false });
+  assert.equal(r2.texts[2].text, 'Hold B to drive again. X: find a way');
+  const r3 = recorder();
+  SC.paintSign(r3.g, { moves: 5, bumps: 1, timeText: '0:42', plan: true });
+  assert.equal(r3.texts[2].text, 'Hold B to drive again. X: watch the autopilot');
 });
 
 test('the plan screen: the plan above, the debug lines below at 42 px, wrapped; without the plan they take the screen', () => {
