@@ -1833,7 +1833,15 @@ test('supported: why Enter VR shows or not is kept, a step and words', async () 
   const a = make({ xr: yes });
   assert.equal(a.support.step, 'asking', 'before the answer');
   await a.supported;
-  assert.deepEqual(a.support, { step: 'ok', detail: 'the headset can show an immersive VR session' });
+  const told = a.support;
+  assert.equal(told.step, 'ok');
+  assert.equal(told.detail, 'the headset can show an immersive VR session');
+  assert.equal(told.history.length, 1);
+  assert.equal(told.history[0].by, 'load');
+  assert.equal(told.history[0].ok, true);
+  assert.ok(told.history[0].at >= 0);
+  told.history.push({});
+  assert.equal(a.support.history.length, 1, 'the history handed out is a copy');
   assert.equal(a.info().support.step, 'ok');
   const b = make({ xr: no });
   await b.supported;
@@ -1859,6 +1867,46 @@ test('supported: why Enter VR shows or not is kept, a step and words', async () 
   if (keep !== undefined) globalThis.XRWebGLLayer = keep;
   // Layer null and no browser class: the layer step, decided at creation
   assert.equal(g.support.step, 'layer');
+});
+
+test('supported: a headset that never answers is reported after the wait, and the page is told', async () => {
+  const renderer = { supported: true, gl: {}, canvas: new EventTarget(), lost: false };
+  let notes = 0;
+  const v = createVr({ xr: { isSessionSupported: () => new Promise(() => {}) }, Layer: class {}, renderer, supportWait: 20, onNote: () => notes++ });
+  assert.equal(v.support.step, 'asking');
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(v.support.step, 'silent');
+  assert.match(v.support.detail, /has not answered after 0\.02 s|has not answered after/);
+  assert.ok(notes >= 1, 'the page was not told');
+  // an answer that comes later still counts
+  let late;
+  const w = createVr({ xr: { isSessionSupported: () => new Promise((r) => (late = r)) }, Layer: class {}, renderer, supportWait: 10, onNote: () => notes++ });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(w.support.step, 'silent');
+  late(true);
+  assert.equal(await w.supported, true);
+  assert.equal(w.support.step, 'ok');
+  // an onNote that throws does not stop the check
+  const x = createVr({ xr: { isSessionSupported: () => Promise.resolve(false) }, Layer: class {}, renderer, onNote: () => { throw new Error('page'); } });
+  const was = globalThis.reportError;
+  let reported = 0;
+  globalThis.reportError = () => reported++;
+  try {
+    assert.equal(await x.supported, false);
+    await settle();
+  } finally {
+    globalThis.reportError = was;
+  }
+  assert.equal(x.support.step, 'headset');
+  assert.equal(reported, 1);
+});
+
+test('supported: a failed question is told without its trailing full stop', async () => {
+  const renderer = { supported: true, gl: {}, canvas: new EventTarget(), lost: false };
+  const v = createVr({ xr: { isSessionSupported: () => Promise.reject(new Error('The headset is asleep.  ')) }, Layer: class {}, renderer });
+  await v.supported;
+  assert.equal(v.support.step, 'error');
+  assert.match(v.support.detail, /The headset is asleep$/);
 });
 
 test('supported: a headset that said no while the page loaded is asked once more, at the first press on the page', async (t) => {

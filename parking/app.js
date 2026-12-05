@@ -248,6 +248,8 @@ const vr = createVr({
     if (vr.state === 'off' && ok !== vrShown) showVrButton(ok);
     showSupport();
   },
+  // why the button is there or not has changed (vr.js never calls it while loading)
+  onNote: () => showSupport(),
   // what the controllers can ask for, each as its key or button does it
   actions: {
     takeControl: (driving) => {
@@ -1570,12 +1572,32 @@ function syncVr() {
 }
 
 // With ?vrdebug in the address: a line on the page says why Enter VR is
-// there or not (vr.js keeps the step that decided), for a headset where the
-// button does not come.
+// there or not (vr.js keeps the step that decided, and the headset's answers
+// so far), for a headset where the button does not come. Without it the line
+// shows only in a frame that may not use a headset (as claude.ai shows the
+// page) in a headset's own browser, to say where VR does work.
+const HEADSET_BROWSER = /OculusBrowser|Quest|Pico|Wolvic|Mobile VR/i; // a hint only, never to decide what the page can do
+const PAGE_HOME = 'https://sirdarckcat.github.io/parking/';
 function showSupport() {
-  if (!vrDebug || !el.vrCheck) return;
+  if (!el.vrCheck) return;
   const s = vr.support;
-  el.vrCheck.textContent = s.step === 'ok' ? 'VR check: ready, ' + s.detail + '.' : 'VR check: no Enter VR button, because ' + s.detail + '.';
+  const hint = !vrDebug && s.step === 'frame' && HEADSET_BROWSER.test(navigator.userAgent || '');
+  if (!vrDebug && !hint) {
+    el.vrCheck.hidden = true;
+    return;
+  }
+  const answers = s.history.length ? ' Answers: ' + s.history.map((h) => `${h.by} ${h.ok ? 'yes' : h.step === 'error' ? 'error' : 'no'} at ${(h.at / 1000).toFixed(1)} s`).join(', ') + '.' : '';
+  if (hint) {
+    el.vrCheck.textContent = 'To drive in VR, open the simulator in a tab of its own: ';
+    const a = document.createElement('a');
+    a.href = PAGE_HOME;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.textContent = PAGE_HOME.replace(/^https:\/\//, '');
+    el.vrCheck.append(a);
+  } else if (s.step === 'ok') el.vrCheck.textContent = `VR check: ready, ${s.detail}.${answers}`;
+  else if (s.step === 'asking') el.vrCheck.textContent = `VR check: ${s.detail}…${answers}`;
+  else el.vrCheck.textContent = `VR check: no Enter VR button, because ${s.detail}.${answers}`;
   el.vrCheck.dataset.step = s.step;
   el.vrCheck.hidden = vr.state !== 'off';
 }
@@ -2122,6 +2144,7 @@ vr.supported.then((ok) => {
   if (ok && vrSupport === null) showVrButton(true);
   showSupport();
 });
+showSupport();
 new ResizeObserver(measureTools).observe(el.tools);
 new ResizeObserver(measureTools).observe(el.scene);
 measureTools();

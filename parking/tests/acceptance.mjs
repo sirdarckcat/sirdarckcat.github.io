@@ -1,10 +1,12 @@
 // Browser acceptance test for the parking simulator page.
 //
-//   node tests/acceptance.mjs [appDir] [--shots=DIR] [--times]
+//   node tests/acceptance.mjs [appDir] [--shots=DIR] [--times] [--only=PATTERN]
 //
 // appDir is the directory holding index.html, relative to parking/ (default
 // "."). With --shots the run also saves screenshots into DIR; with --times
-// each check prints how long it took. Exits non-zero when any check fails.
+// each check prints how long it took; with --only only the checks whose name
+// matches PATTERN (a regular expression, any case) run. Exits non-zero when
+// any check fails.
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -35,7 +37,10 @@ function assert(cond, msg) {
   if (!cond) throw new Error(msg);
 }
 const times = args.includes('--times'); // also print how long each check took
+const onlyArg = args.find((a) => a.startsWith('--only='));
+const only = onlyArg ? new RegExp(onlyArg.slice('--only='.length), 'i') : null;
 async function check(name, fn) {
+  if (only && !only.test(name)) return;
   const t0 = Date.now();
   try {
     await fn();
@@ -2591,7 +2596,7 @@ await vrCheck('with ?vrdebug a line on the page says why Enter VR is there or no
   try {
     await o.page.waitForFunction(() => !document.getElementById('btn-vr').hidden, null, { timeout: 5000 });
     const yes = await line(o.page);
-    assert(yes && yes.step === 'ok' && /^VR check: ready/.test(yes.text), 'with a headset: ' + JSON.stringify(yes));
+    assert(yes && yes.step === 'ok' && /^VR check: ready, .*\. Answers: load yes at [\d.]+ s\.$/.test(yes.text), 'with a headset: ' + JSON.stringify(yes));
     // in the session the line goes, and comes back after
     await enterVr(o.page);
     assert(await o.page.evaluate(() => document.getElementById('vr-check').hidden), 'the line shows during the session');
@@ -2621,26 +2626,124 @@ await vrCheck('a headset that said no while the page loaded is asked once more a
   assert((await vrInfo(p)).support.step === 'ok', 'support: ' + JSON.stringify((await vrInfo(p)).support));
 });
 
-await vrCheck('the check page (vr-check.html) goes through each step, says the button should show, and opens and ends a bare session cleanly', { config: SMALL }, async (p) => {
+// the check page's report, its summary, and whether its buttons may be pressed
+const checkPage = (p) =>
+  p.evaluate(() => ({
+    ok: document.getElementById('summary').dataset.ok,
+    text: document.getElementById('summary').textContent,
+    report: document.getElementById('report').value,
+    can: !document.getElementById('try').disabled,
+    again: !document.getElementById('again').disabled,
+  }));
+const reportHas = (p, re) => p.waitForFunction((src) => new RegExp(src).test(document.getElementById('report').value), re.source, POLL);
+
+await vrCheck('the check page (vr-check.html) goes through each step, asks the headset twice, starts the simulator in a frame, says the button should show, and opens and ends a bare session cleanly', { config: SMALL }, async (p) => {
   await p.goto(url + 'vr-check.html');
   await p.waitForFunction(() => document.getElementById('summary').dataset.ok, null, POLL);
-  const first = await p.evaluate(() => ({ ok: document.getElementById('summary').dataset.ok, text: document.getElementById('summary').textContent, report: document.getElementById('report').value, can: !document.getElementById('try').disabled }));
-  assert(first.ok === 'true' && /should show Enter VR/.test(first.text) && first.can, 'with a headset: ' + JSON.stringify(first));
-  assert(!/\[FAIL\]/.test(first.report) && /all 16 modules load/.test(first.report) && /answered true/.test(first.report), 'the report: ' + first.report);
+  const first = await checkPage(p);
+  assert(first.ok === 'true' && /should show Enter VR/.test(first.text) && first.can && first.again, 'with a headset: ' + JSON.stringify(first));
+  assert(!/\[FAIL\]/.test(first.report) && /all 16 modules load/.test(first.report) && /answered true in \d+ ms \(asked at [\d.]+ s, as the page loaded\)/.test(first.report), 'the report: ' + first.report);
+  assert(await p.evaluate(() => document.querySelector('a.link').getAttribute('href') === './?vrdebug'), 'the link to the simulator does not turn its VR check line on');
   await p.click('#try');
-  await p.waitForFunction(() => /VR session/.test(document.getElementById('report').value), null, POLL);
-  const after = await p.evaluate(() => document.getElementById('report').value);
-  assert(/\[ok\] +VR session: opened and drew \d+ frames .* in 2 view\(s\), framebuffer \d+ × \d+, stencil bits 8; ended because 5 seconds passed; controllers: left controller/.test(after), 'the session: ' + after.split('\n').pop());
+  await reportHas(p, /\] +VR session: /);
+  const after = (await checkPage(p)).report;
+  assert(/\[ok\] +VR session: opened and drew \d+ frames .* in 2 view\(s\), framebuffer \d+ × \d+, stencil bits 8; ended because 5 seconds passed; controllers: left controller/.test(after), 'the session: ' + after.split('\n').filter((l) => /\] +VR session: /.test(l)).join(' | '));
   assert(!(await p.evaluate(() => document.getElementById('try').disabled)), 'the button stays disabled after the session');
-  // no headset: the page says why, and nothing is logged
+  // asked again by itself, and by the button; the simulator in the frame shows its button
+  await reportHas(p, /Immersive VR, asked again: .*after the first answer/);
+  await reportHas(p, /Simulator in a frame/);
+  await p.click('#again');
+  await reportHas(p, /asked again: .*the button was pressed/);
+  const end = await checkPage(p);
+  assert(/\[ok\] +Immersive VR, asked again: isSessionSupported\('immersive-vr'\) answered true .*3\.0 s after the first answer/.test(end.report), 'asked again: ' + end.report);
+  assert(/\[ok\] +Simulator in a frame: started, and shows Enter VR \(ok, .*\); its answers: load yes at [\d.]+ s/.test(end.report), 'the simulator in the frame: ' + end.report);
+  assert(end.ok === 'true' && /should show Enter VR/.test(end.text) && !/\[FAIL\]/.test(end.report), 'at the end: ' + JSON.stringify(end));
+  // no headset: the page says why, the simulator in the frame agrees, and nothing is logged
   const o = await openVr({ config: { supported: false } });
   try {
     await o.page.goto(url + 'vr-check.html');
     await o.page.waitForFunction(() => document.getElementById('summary').dataset.ok, null, POLL);
-    const none = await o.page.evaluate(() => ({ ok: document.getElementById('summary').dataset.ok, text: document.getElementById('summary').textContent }));
-    assert(none.ok === 'false' && /cannot show an immersive VR session/.test(none.text), 'with no headset: ' + JSON.stringify(none));
+    const none = await checkPage(o.page);
+    assert(none.ok === 'false' && /cannot show an immersive VR session/.test(none.text) && none.can, 'with no headset: ' + JSON.stringify(none));
+    await reportHas(o.page, /Simulator in a frame/);
+    const sim = await checkPage(o.page);
+    assert(/\[FAIL\] Simulator in a frame: started, with no Enter VR \(headset, the browser says it cannot show an immersive VR session/.test(sim.report) && /cannot show an immersive VR session/.test(sim.text), 'the simulator in the frame, with no headset: ' + sim.report);
   } finally {
     await o.ctx.close();
+  }
+});
+
+await vrCheck('the check page says when the headset said no at first and yes when asked again', { config: { ...SMALL, supported: false } }, async (p) => {
+  await p.goto(url + 'vr-check.html');
+  await p.waitForFunction(() => document.getElementById('summary').dataset.ok, null, POLL);
+  assert((await checkPage(p)).ok === 'false', 'with no headset yet: ' + JSON.stringify(await checkPage(p)));
+  await p.evaluate(() => window.__fakeXR.config({ supported: true }));
+  await reportHas(p, /Immersive VR, asked again/);
+  const later = await checkPage(p);
+  assert(later.ok === 'true' && /did not say yes at first \(no\), and said yes when asked again/.test(later.text), 'yes when asked again: ' + JSON.stringify(later));
+});
+
+await check('a headset that never answers whether it can show VR: the simulator says so after 5 s, and so does the check page, whose session tries still end and report when no frame comes', async () => {
+  const before = errors.length;
+  const silent = () => {
+    navigator.xr.isSessionSupported = () => new Promise(() => {});
+  };
+  const o = await openVr({ query: '?vrdebug', config: { ...SMALL, manual: true }, init: silent });
+  try {
+    const p = o.page;
+    assert((await vrInfo(p)).support.step === 'asking', 'support at first: ' + JSON.stringify((await vrInfo(p)).support));
+    await p.waitForFunction(() => window.__parking.vr.support.step === 'silent', null, { polling: 100, timeout: 9000 });
+    const line = await p.evaluate(() => document.getElementById('vr-check').textContent);
+    assert(/^VR check: no Enter VR button, because the headset has not answered after 5 s/.test(line) && !(await vrButton(p)).shown, 'the simulator: ' + line);
+    // the check page: the same, and a session can still be tried; the stand-in draws no frame here
+    await p.goto(url + 'vr-check.html');
+    await p.waitForFunction(() => document.getElementById('summary').dataset.ok, null, POLL);
+    const page = await checkPage(p);
+    assert(page.ok === 'false' && /has not answered whether it can show VR/.test(page.text) && /\[FAIL\] Immersive VR: isSessionSupported\('immersive-vr'\) has not answered after 5\.0 s/.test(page.report) && page.can, 'the check page: ' + JSON.stringify(page));
+    await p.click('#try');
+    await reportHas(p, /\] +VR session: /);
+    const tried = await checkPage(p);
+    assert(/\[FAIL\] VR session: opened, but no frame came before it ended \(no frame came in 5 seconds\)/.test(tried.report) && tried.can, 'a session with no frames: ' + tried.report.split('\n').filter((l) => /\] +VR session: /.test(l)).join(' | '));
+  } finally {
+    await o.ctx.close();
+  }
+  assert(errors.length === before, 'console errors: ' + errors.slice(before).join(' | '));
+});
+
+await check('without ?vrdebug, a headset’s browser showing the page in a frame it may not use is told to open it in a tab of its own, with a link; a desktop browser sees no line', async () => {
+  const cleanups = [];
+  try {
+    for (const ua of ['Mozilla/5.0 (X11; Linux x86_64; Quest 3) AppleWebKit/537.36 (KHTML, like Gecko) OculusBrowser/41.0.0 Chrome/138.0.0.0 VR Safari/537.36', '']) {
+      const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 }, ...(ua ? { userAgent: ua } : {}) });
+      cleanups.push(() => ctx.close());
+      await ctx.addInitScript({ path: FAKE_XR });
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'frame-parent-'));
+      fs.writeFileSync(path.join(dir, 'index.html'), `<!doctype html><iframe src="${url}" style="width:1300px;height:820px;border:0"></iframe>`);
+      const other = await startServer(dir);
+      cleanups.push(async () => {
+        await other.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      });
+      const p = await ctx.newPage();
+      listen(p);
+      await p.goto(other.url.replace('127.0.0.1', 'localhost') + '/');
+      let frame = null;
+      for (let i = 0; i < 100 && !frame; i++) {
+        frame = p.frames().find((f) => f.url().startsWith(new URL(url).href));
+        if (!frame) await p.waitForTimeout(50);
+      }
+      assert(frame, 'the simulator did not load in the frame');
+      await frame.waitForFunction(() => window.__parking && window.__parking.world && window.__parking.vr.support.step === 'frame', null, { timeout: 15000 });
+      const seen = await frame.evaluate(() => {
+        const n = document.getElementById('vr-check');
+        const a = n.querySelector('a');
+        return { hidden: n.hidden, text: n.textContent, href: a ? a.href : '', target: a ? a.target : '', box: n.getBoundingClientRect().height };
+      });
+      if (ua) assert(!seen.hidden && seen.box > 0 && /^To drive in VR, open the simulator in a tab of its own: sirdarckcat\.github\.io\/parking\/$/.test(seen.text) && seen.href === 'https://sirdarckcat.github.io/parking/' && seen.target === '_blank', 'a headset’s browser: ' + JSON.stringify(seen));
+      else assert(seen.hidden, 'a desktop browser: ' + JSON.stringify(seen));
+    }
+  } finally {
+    while (cleanups.length) await cleanups.pop()();
   }
 });
 

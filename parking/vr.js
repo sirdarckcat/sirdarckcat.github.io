@@ -42,16 +42,21 @@ const listen = (target, type, fn) => {
 //   fill(f)   writes f.model, f.fade and f.hud for the frame about to be drawn
 //   actions   { takeControl(driving), undo(), restart(), solveOrWatch(), stop(), centre(), toggleSound() }
 //   onChange() something the page shows has changed: state, visibility or notice
-//   onSupport(ok)  the XRSystem said its headsets changed (one plugged in or
-//             switched on after the page loaded, or taken away), and was
-//             asked again: whether a headset can show an immersive session now
+//   onSupport(ok)  the XRSystem was asked again (its headsets changed: one
+//             plugged in or switched on after the page loaded, or taken
+//             away; or a second try at the first press): whether a headset
+//             can show an immersive session now
+//   onNote()  support (why the button is there or not) has changed; never
+//             called while createVr runs
+//   supportWait  ms to wait for the headset's answer before support says it
+//             has not answered (5000; 0 never)
 //   getDrive() what the controls need to know of the run, read once a frame:
 //             { busy, rest, steer, grab, wheel, reading, gear } as createInput's update() takes them
 //
 // Returns { supported, state, visibility, notice, input, toggle(),
 //           release(only), seat(), buzz(kind, share), info() }; each is
 //           described where it is defined below.
-export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, actions, onChange, getDrive, onSupport } = {}) {
+export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, actions, onChange, getDrive, onSupport, onNote, supportWait = 5000 } = {}) {
   let state = 'off'; // 'off', 'entering' or 'on'
   let session = null; // the session while 'on'
   let layer = null;
@@ -129,15 +134,29 @@ export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, act
     }
   }
 
-  // Why the button is there or not, for ?vrdebug: the step that decided, and
-  // in words. step: 'asking' (no answer yet), 'ok', 'webgl', 'frame',
-  // 'webxr', 'layer', 'headset' (it said no) or 'error'.
-  const support = { step: 'asking', detail: 'asking the headset' };
+  // Why the button is there or not, for ?vrdebug and the check page: the step
+  // that decided, in words, and the headset's answers so far (when, asked
+  // why, yes or no), kept so that "no at first, yes later" is not lost.
+  // step: 'asking' (no answer yet), 'silent' (no answer after supportWait),
+  // 'ok', 'webgl', 'frame', 'webxr', 'layer', 'headset' (it said no) or 'error'.
+  const support = { step: 'asking', detail: 'waiting for the headset to answer', history: [], errorName: '' };
+  const born = clock();
+  // the page hears of a new step a moment later, never while createVr runs
+  const told = () =>
+    Promise.resolve().then(() => {
+      if (typeof onNote !== 'function') return;
+      try {
+        onNote();
+      } catch (e) {
+        if (typeof globalThis.reportError === 'function') globalThis.reportError(e);
+      }
+    });
   const refuse = (step, detail) => {
     support.step = step;
     support.detail = detail;
     return null;
   };
+  const plain = (e) => message(e).replace(/[.\s]+$/, ''); // a browser's message may end in its own full stop
 
   // Whether this document is shown inside a frame. Only there can a
   // permission policy keep WebXR from it (claude.ai shows the page so); a
@@ -154,13 +173,15 @@ export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, act
   }
 
   // The XRSystem, where a headset may be asked about at all; null otherwise.
-  // Where the document's permission policy forbids WebXR (the page shown in
-  // a frame that was not given "xr-spatial-tracking"), asking would make the
-  // browser log an error the page cannot catch, so there navigator.xr is not
-  // even looked at.
+  // In a frame whose permission policy forbids WebXR (one that was not
+  // given "xr-spatial-tracking"), asking would make the browser log an error
+  // the page cannot catch, so there navigator.xr is not even looked at. At
+  // the top of a tab the policy is not consulted: a server that forbade
+  // WebXR there by a Permissions-Policy header would see the browser log
+  // that it was asked (GitHub Pages sends no such header).
   function allowed() {
     try {
-      if (!renderer || renderer.supported === false || !renderer.gl) return refuse('webgl', 'this browser gave the page no WebGL');
+      if (!renderer || renderer.supported === false || !renderer.gl) return refuse('webgl', 'the driver’s view could not start WebGL (no context, or its shaders failed)');
       if (framed()) {
         const doc = globalThis.document;
         const policy = doc && doc.featurePolicy;
@@ -175,52 +196,85 @@ export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, act
       if (typeof (Layer || globalThis.XRWebGLLayer) !== 'function') return refuse('layer', 'this browser has no XRWebGLLayer');
       return sys;
     } catch (e) {
-      return refuse('error', 'the check failed: ' + message(e));
+      return refuse('error', 'the check failed: ' + plain(e));
     }
   }
   // Whether the button may show: a headset can show an immersive session.
-  // Never rejects. Notes the answer in support.
-  function ask(sys) {
-    const answer = (ok, why) => {
+  // Never rejects. Notes the answer in support; by says why it was asked
+  // ('load', 'press', 'visible' or 'devicechange').
+  function ask(sys, by) {
+    let settled = false;
+    let timer = 0;
+    const answer = (ok, e) => {
+      settled = true;
+      if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
+      support.errorName = e ? String((e && e.name) || 'Error') : '';
       if (ok) refuse('ok', 'the headset can show an immersive VR session');
-      else refuse(why ? 'error' : 'headset', why ? 'asking the headset failed: ' + why : "the browser says it cannot show an immersive VR session (isSessionSupported('immersive-vr') is false)");
+      else if (e) refuse('error', 'asking the headset failed: ' + plain(e));
+      else refuse('headset', "the browser says it cannot show an immersive VR session (isSessionSupported('immersive-vr') is false)");
+      support.history.push({ at: Math.round(clock() - born), by, ok, step: support.step });
+      if (support.history.length > 8) support.history.shift();
+      told();
       return ok;
     };
+    // a browser that never answers leaves the button away: say so after a while
+    if (supportWait > 0 && typeof setTimeout === 'function') {
+      timer = setTimeout(() => {
+        if (settled || support.step !== 'asking') return;
+        refuse('silent', `the headset has not answered after ${Math.round(supportWait / 1000)} s (isSessionSupported('immersive-vr') has not settled)`);
+        told();
+      }, supportWait);
+    }
     try {
       return Promise.resolve(sys.isSessionSupported('immersive-vr')).then(
         (ok) => answer(ok === true),
-        (e) => answer(false, message(e)),
+        (e) => answer(false, e),
       );
     } catch (e) {
-      return Promise.resolve(answer(false, message(e)));
+      return Promise.resolve(answer(false, e));
     }
   }
   const xrSystem = allowed();
-  const supported = xrSystem ? ask(xrSystem) : Promise.resolve(false);
+  const supported = xrSystem ? ask(xrSystem, 'load') : Promise.resolve(false);
   // Asked again, as a headset plugged in or taken away, or a second try:
   // only the answer to the latest question counts.
   let asked = 0;
-  function askAgain() {
+  function askAgain(by) {
     const n = ++asked;
-    ask(xrSystem).then((ok) => {
+    if (support.step !== 'ok') refuse('asking', 'waiting for the headset to answer again');
+    ask(xrSystem, by).then((ok) => {
       if (n === asked && typeof onSupport === 'function') onSupport(ok);
     });
   }
   // On a computer the headset may be plugged in or switched on after the page
   // has loaded, or taken away: the XRSystem says so, and it is asked again.
-  listen(xrSystem, 'devicechange', askAgain);
+  listen(xrSystem, 'devicechange', () => askAgain('devicechange'));
   // A headset that said no while the page loaded is asked once more at the
-  // first press on the page: a browser may not have its headset ready that
-  // early. Once only, so a computer without one is not asked over and over.
+  // first press on the page, or when the page comes back into view: a browser
+  // may not have its headset ready that early, or the page may have been
+  // opened in the background. Once only, so a computer without one is not
+  // asked over and over; and not after the browser refused the question
+  // itself (a SecurityError: the policy forbids it, and asking again would
+  // only log that again).
   if (xrSystem && typeof globalThis.addEventListener === 'function') {
     supported.then((ok) => {
-      if (ok) return;
+      if (ok || support.errorName === 'SecurityError') return;
+      const doc = globalThis.document;
       const types = ['pointerdown', 'keydown'];
-      const once = () => {
-        for (const type of types) globalThis.removeEventListener(type, once, true);
-        if (asked === 0 && support.step !== 'ok') askAgain();
+      const off = () => {
+        for (const type of types) globalThis.removeEventListener(type, onPress, true);
+        if (doc && typeof doc.removeEventListener === 'function') doc.removeEventListener('visibilitychange', onShown);
       };
-      for (const type of types) globalThis.addEventListener(type, once, true);
+      const again = (by) => {
+        off();
+        if (asked === 0 && support.step !== 'ok') askAgain(by);
+      };
+      const onPress = () => again('press');
+      const onShown = () => {
+        if (doc.visibilityState === 'visible') again('visible');
+      };
+      for (const type of types) globalThis.addEventListener(type, onPress, true);
+      if (doc && typeof doc.addEventListener === 'function') doc.addEventListener('visibilitychange', onShown);
     });
   }
 
@@ -699,7 +753,7 @@ export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, act
       visibility,
       notice,
       lastError,
-      support: { step: support.step, detail: support.detail },
+      support: { step: support.step, detail: support.detail, history: support.history.map((h) => ({ ...h })) },
       frames, // bodies of the session's loop since it started
       drawn,
       stencil, // as the renderer reported it
@@ -730,7 +784,7 @@ export function createVr({ xr, Layer, renderer, getCar, getSeat, tick, fill, act
     supported,
     // { step, detail }: why Enter VR shows or not, as last asked
     get support() {
-      return { step: support.step, detail: support.detail };
+      return { step: support.step, detail: support.detail, history: support.history.map((h) => ({ ...h })) };
     },
     get state() {
       return state;
