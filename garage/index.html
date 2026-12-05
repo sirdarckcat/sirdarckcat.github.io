@@ -1,0 +1,2062 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Garage Exit Simulator</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,400..800&display=swap">
+<style>
+/* VOICE work: a calm, exact check of whether a car gets in and out of a garage, for the people who park in it
+   IDEA an architect's plan sheet you can redraw: bays marked in highlighter colours, a title block for the moving car
+   PICTURE the garage to scale with the car driving the manoeuvre: swept area, reversing legs dashed red, numbered gear changes; in Garage mode the same sheet with handles
+   COLOUR white paper, black ink walls, highlighter yellow, blue, green and pink bays, signal red for the moving car, reversing and the way out
+   TYPE Archivo semi-condensed for titles and plan lettering, Archivo for text
+   LAYOUT laptop: finding across the top, plan two thirds left, tabbed controls right; 720px: plan full width, controls below; phone: title, plan, controls */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#111110);--ink:light-dark(#151514,#ecebe6);--mute:light-dark(#5f5f5a,#a6a59e);--line:light-dark(#d9d8d2,#34342f);--panel:light-dark(#f3f3ef,#1b1b19);--wall:light-dark(#151514,#dad8d0);--low:light-dark(#e9e8e2,#23231f);--car:light-dark(#aeb5bb,#4a5258);--yel:light-dark(#f2cf00,#c8ab00);--blu:light-dark(#3d84d6,#5a9ae3);--grn:light-dark(#3fae5a,#4fc06b);--pnk:light-dark(#e0569b,#ef6fb0);--red:light-dark(#e4002b,#ff5262)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Archivo,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(20px,3vw,40px);padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1320px;margin:0 auto}
+h1,h2{font-stretch:87.5%;letter-spacing:-.02em;line-height:1.05;text-wrap:balance;margin:0}
+h1{font-size:clamp(30px,4.2vw,48px);font-weight:750;max-width:24ch}
+h2{font-size:clamp(22px,2.4vw,28px);font-weight:700;margin-bottom:12px}
+h3{font-size:15px;font-weight:700;margin:0 0 8px}
+p{margin:0 0 12px;max-width:70ch}
+.dek{font-size:17px;margin-top:12px}
+.used{font-size:14px;color:var(--mute);margin:6px 0 0}
+.banner{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:14px;padding:8px 12px;border:1.5px solid var(--ink);font-size:15px;max-width:70ch}
+.banner[hidden]{display:none}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(10em,1fr));margin-top:20px;border-top:2px solid var(--ink)}
+.figs div{padding:10px 14px 4px 0}
+.figs b{display:block;font-size:clamp(24px,2.6vw,32px);font-stretch:87.5%;font-weight:750;line-height:1.1;white-space:nowrap}
+.figs span{font-size:14px;color:var(--mute);display:block;line-height:1.35}
+.main{display:grid;grid-template-columns:minmax(0,2fr) minmax(300px,1fr);gap:28px;align-items:start;margin-top:22px}
+.plan{max-width:max(320px,calc(78vh * var(--ar,1.3)))}
+.fig{position:relative;aspect-ratio:var(--ar,1.3);border:1px solid var(--line);background:var(--panel)}
+.fig canvas{position:absolute;inset:0;width:100%;height:100%;cursor:pointer;touch-action:manipulation}
+.fig.edit canvas{touch-action:none;cursor:default}
+.tb{display:grid;grid-template-columns:minmax(0,1.4fr) repeat(4,minmax(0,1fr));border:1.5px solid var(--ink);border-top:0;font-size:13px;line-height:1.3}
+.tb>div{padding:6px 9px;border-left:1px solid var(--line)}
+.tb .t1{border-left:0;font-stretch:87.5%;font-weight:700;font-size:15px;line-height:1.2;align-self:center}
+.tb span{display:block;color:var(--mute);font-size:12px}
+.tb b{font-weight:600;font-variant-numeric:tabular-nums}
+.hint{border:1.5px solid var(--ink);border-top:0;padding:8px 10px;font-size:14px;color:var(--mute);max-width:none}
+.fig.edit+.tb,.hint[hidden]{display:none}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--mute);margin-top:8px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend svg{flex:none}
+.tabs{display:grid;grid-template-columns:repeat(3,1fr);margin-bottom:16px}
+.tabs button{min-height:46px;border:1.5px solid var(--ink);background:var(--bg);cursor:pointer;font-weight:600}
+.tabs button+button{border-left:0}
+.tabs button[aria-selected=true]{background:var(--ink);color:var(--bg)}
+.pane{display:grid;gap:16px}
+.pane[hidden]{display:none}
+.lbl{font-size:13px;color:var(--mute);margin:0 0 6px;font-weight:500}
+.bays{display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,1fr));gap:4px}
+button,select,input,textarea{font:inherit;color:inherit}
+.bays button,.seg button,.pb,.spd{min-height:44px;border:1.5px solid var(--ink);background:var(--bg);cursor:pointer;border-radius:0}
+.bays button{font-weight:700;font-size:17px;font-stretch:87.5%;position:relative;padding:0 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bays button::after{content:"";position:absolute;left:5px;right:5px;bottom:5px;height:4px;background:var(--c,transparent)}
+.bays button[aria-pressed=true],.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.seg{display:grid;grid-template-columns:1fr 1fr}
+.seg button+button{border-left:0}
+.own{font-size:14px;color:var(--mute);margin-top:6px}
+.status{font-size:14px;margin:0;color:var(--mute)}
+.status.err{color:var(--red)}
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible,canvas:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.play{display:grid;grid-template-columns:44px minmax(0,1fr) 52px;gap:8px;align-items:center}
+.pb svg{display:block;margin:auto}
+input[type=range]{width:100%;accent-color:var(--red);height:44px;margin:0}
+.moves{list-style:none;margin:0;padding:0;border-top:1px solid var(--ink)}
+.moves li button{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:8px;align-items:center;width:100%;min-height:40px;padding:4px 0;border:0;border-bottom:1px solid var(--line);background:none;text-align:left;cursor:pointer}
+.moves li button[aria-current=true]{background:var(--panel)}
+.moves .n{display:grid;place-items:center;width:24px;height:24px;border-radius:50%;border:1.5px solid var(--ink);font-size:13px;font-weight:700}
+.moves .r .n{border-color:var(--red);color:var(--red)}
+.moves .d{font-variant-numeric:tabular-nums;white-space:nowrap;padding-right:6px}
+.moves .tot{font-size:14px;color:var(--mute);padding:8px 0}
+.note{font-size:14px;color:var(--mute)}
+.btns{display:flex;flex-wrap:wrap;gap:6px}
+.btn{min-height:44px;padding:0 14px;border:1.5px solid var(--ink);background:var(--bg);cursor:pointer;border-radius:0;font-size:15px}
+.btn[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.btn[disabled]{opacity:.4;cursor:default}
+.btn.red{border-color:var(--red);color:var(--red)}
+.go{min-height:48px;padding:0 22px;border:0;background:var(--red);color:#fff;font-weight:700;cursor:pointer}
+.go[disabled]{opacity:.5;cursor:default}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9.5em),1fr));gap:10px 12px}
+.form label,.fl{display:grid;gap:4px;font-size:13px;color:var(--mute)}
+.form input[type=number],.form input[type=text],.form select,.code{min-height:44px;font-size:16px;border:1.5px solid var(--ink);background:var(--bg);padding:6px 8px;border-radius:0;width:100%}
+.form .chk{display:flex;align-items:center;gap:10px;color:var(--ink);min-height:44px;grid-column:1/-1;font-size:15px}
+.form .chk input{width:20px;height:20px;accent-color:var(--red);flex:none}
+.form .wide{grid-column:1/-1}
+.sw{display:flex;gap:6px}
+.sw button{width:40px;height:40px;border:1.5px solid var(--ink);cursor:pointer;background:var(--c);border-radius:0;position:relative}
+.sw button[aria-pressed=true]{outline:3px solid var(--ink);outline-offset:2px}
+.sw button.none{background:repeating-linear-gradient(135deg,var(--bg) 0 5px,var(--line) 5px 7px)}
+.insp{border-top:2px solid var(--ink);padding-top:12px;display:grid;gap:12px}
+.insp h3{font-size:17px;font-stretch:87.5%}
+.probs{margin:0;padding:0 0 0 18px;color:var(--red);font-size:14px}
+.probs:empty{display:none}
+details{border-top:1px solid var(--line);padding-top:10px}
+summary{cursor:pointer;font-weight:600;min-height:32px}
+textarea{width:100%;min-height:140px;font:13px/1.4 ui-monospace,Menlo,Consolas,monospace;border:1.5px solid var(--ink);background:var(--bg);padding:8px;border-radius:0}
+.steps{margin:0;padding-left:20px;font-size:14px}
+.steps li{margin-bottom:4px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+.mx th{font-size:13px;font-weight:600;color:var(--mute);text-align:left;padding:6px;border-bottom:2px solid var(--ink);vertical-align:bottom}
+.mx td{border-bottom:1px solid var(--line);padding:3px 4px}
+.mx td.b{font-weight:750;font-size:20px;font-stretch:87.5%;white-space:nowrap}
+.mx td.b small{display:block;font-weight:400;font-size:13px;color:var(--mute);font-stretch:100%}
+.mx td.o{font-size:14px;color:var(--mute)}
+.mx .grp th{border-bottom:1px solid var(--line);text-align:center;color:var(--ink)}
+.cell{width:100%;min-height:48px;border:1.5px solid transparent;background:none;cursor:pointer;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px;padding:4px 8px;text-align:left}
+.cell:hover{border-color:var(--line)}
+.cell[aria-pressed=true]{border-color:var(--ink);background:var(--bg)}
+.cell b{font-size:22px;font-stretch:87.5%;font-weight:750;min-width:1.4ch}
+.cell .pips{display:flex;flex-wrap:wrap;gap:2px}
+.cell .pips i{width:7px;height:12px;background:var(--ink)}
+.cell .pips i.r{background:var(--red)}
+.cell.no b{color:var(--red)}
+.cell.todo b{color:var(--mute);font-weight:400}
+.cell.busy b{animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.3}}
+.run{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:4px 0 14px}
+.bar{flex:1 1 200px;height:8px;background:var(--line);position:relative}
+.bar i{position:absolute;inset:0 auto 0 0;background:var(--red);width:0}
+.bar[hidden]{display:none}
+.msg{font-size:14px;margin:0;flex:1 1 100%}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22em),1fr));gap:28px}
+.share{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;max-width:760px}
+.code{font:14px/1.3 ui-monospace,Menlo,Consolas,monospace}
+.pal{position:absolute;width:0;height:0;overflow:hidden}
+[hidden]{display:none!important}
+@media(max-width:1000px){.main{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){.tb{grid-template-columns:repeat(2,minmax(0,1fr))}.tb .t1{grid-column:1/-1;border-bottom:1px solid var(--line)}.tb>div:nth-child(2n){border-left:0}}
+@media(max-width:600px){h1{font-size:30px}.mx th,.mx td{padding:4px 2px}.cell{padding:4px;gap:3px;grid-template-columns:minmax(0,1fr)}.cell b{font-size:19px}.cell .pips i{width:5px;height:10px}.mx td.b{font-size:17px}.mx .hide{display:none}.share{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}.cell.busy b{animation:none}}
+</style>
+</head>
+<body>
+<div class="pal" aria-hidden="true"><i data-c="bg" style="color:var(--bg)"></i><i data-c="ink" style="color:var(--ink)"></i><i data-c="mute" style="color:var(--mute)"></i><i data-c="line" style="color:var(--line)"></i><i data-c="panel" style="color:var(--panel)"></i><i data-c="wall" style="color:var(--wall)"></i><i data-c="low" style="color:var(--low)"></i><i data-c="car" style="color:var(--car)"></i><i data-c="yel" style="color:var(--yel)"></i><i data-c="blu" style="color:var(--blu)"></i><i data-c="grn" style="color:var(--grn)"></i><i data-c="pnk" style="color:var(--pnk)"></i><i data-c="red" style="color:var(--red)"></i></div>
+<header class="band" style="padding-bottom:0">
+ <div class="wrap">
+  <h1 id="h1">Does a big car get out of a full garage?</h1>
+  <p class="dek" id="dek"></p>
+  <p class="used" id="used"></p>
+  <div class="banner" id="banner" hidden></div>
+  <div class="figs" id="figs"></div>
+ </div>
+</header>
+<main class="band" style="padding-top:0">
+ <div class="wrap">
+  <div class="main">
+   <div class="plan" id="plan">
+    <div class="fig" id="fig">
+     <canvas id="cv" role="img" aria-label="Plan of the garage"></canvas>
+    </div>
+    <div class="tb" id="tb">
+     <div class="t1" id="tbT">–</div>
+     <div><span>Move</span><b id="tbM">–</b></div>
+     <div><span>Driven</span><b id="tbD">–</b></div>
+     <div><span>Closest now</span><b id="tbC">–</b></div>
+     <div><span>Closest on path</span><b id="tbP">–</b></div>
+    </div>
+    <p class="hint" id="hint" hidden>Drag corners, walls, bays and obstacles. Tap a wall's middle dot to add a corner. Arrow keys move the selection by 1 cm (with Shift, 10 cm).</p>
+    <div class="legend" id="legend">
+     <span><svg width="26" height="10"><line x1="1" y1="5" x2="25" y2="5" stroke="currentColor" stroke-width="2"/></svg>Forward</span>
+     <span><svg width="26" height="10"><line x1="1" y1="5" x2="25" y2="5" stroke="var(--red)" stroke-width="2" stroke-dasharray="5 3"/></svg>Reverse</span>
+     <span><svg width="18" height="18"><circle cx="9" cy="9" r="7.5" fill="none" stroke="currentColor" stroke-width="1.5"/><text x="9" y="13" font-size="10" text-anchor="middle" fill="currentColor">2</text></svg>Start of each move</span>
+     <span><svg width="22" height="12"><rect x="1" y="1" width="20" height="10" fill="var(--red)" opacity=".2"/></svg>Area the car sweeps</span>
+     <span><svg width="18" height="18"><circle cx="9" cy="9" r="6" fill="none" stroke="var(--red)" stroke-width="2"/></svg>Closest point of the whole manoeuvre</span>
+    </div>
+   </div>
+   <div>
+    <div class="tabs" role="tablist" aria-label="Mode">
+     <button role="tab" id="tabDrive" aria-selected="true" aria-controls="pDrive">Drive</button>
+     <button role="tab" id="tabGarage" aria-selected="false" aria-controls="pGarage">Garage</button>
+     <button role="tab" id="tabCars" aria-selected="false" aria-controls="pCars">Cars</button>
+    </div>
+    <div class="pane" id="pDrive" role="tabpanel" aria-labelledby="tabDrive">
+     <div>
+      <p class="lbl" id="lb-bay">Bay</p>
+      <div class="bays" id="bays" role="group" aria-labelledby="lb-bay"></div>
+      <p class="own" id="own"></p>
+     </div>
+     <div>
+      <p class="lbl">Car stands in the bay</p>
+      <div class="seg"><button id="bNose" aria-pressed="true">Nose in</button><button id="bTail" aria-pressed="false">Tail in (reversed in)</button></div>
+      <p class="lbl" style="margin-top:12px">Manoeuvre</p>
+      <div class="seg"><button id="bPark" aria-pressed="false">Park</button><button id="bLeave" aria-pressed="true">Leave</button></div>
+     </div>
+     <p class="status" id="status" aria-live="polite"></p>
+     <div>
+      <div class="play">
+       <button class="pb" id="pb" aria-label="Play"></button>
+       <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Position in the manoeuvre">
+       <button class="spd" id="spd" aria-label="Playback speed">2×</button>
+      </div>
+      <ol class="moves" id="moves"></ol>
+     </div>
+    </div>
+    <div class="pane" id="pGarage" role="tabpanel" aria-labelledby="tabGarage" hidden>
+     <div>
+      <p class="lbl">Start from</p>
+      <div class="btns" id="tpls"></div>
+     </div>
+     <div>
+      <p class="lbl">Add</p>
+      <div class="btns">
+       <button class="btn" id="addBay">Bay</button><button class="btn" id="addCol">Column</button><button class="btn" id="addBox">Obstacle</button>
+       <button class="btn" id="undo" aria-label="Undo">Undo</button><button class="btn" id="redo" aria-label="Redo">Redo</button>
+      </div>
+     </div>
+     <label class="form" style="grid-template-columns:1fr"><span class="chk" style="grid-column:auto"><input type="checkbox" id="snap" checked>Snap to 5 cm and line up corners</span></label>
+     <ul class="probs" id="probs"></ul>
+     <div class="insp" id="insp"></div>
+     <details id="howto">
+      <summary>How to draw your garage</summary>
+      <ol class="steps">
+       <li>Start from the template closest to your garage. Measure from your plan or with a tape; all sizes are in metres.</li>
+       <li>Drag the corners of the outline onto the walls. Tap the dot in the middle of a wall to add a corner there.</li>
+       <li>Select the wall cars drive out through and press “Make this the way out”. Beyond it the simulation assumes a straight lane as wide as that opening.</li>
+       <li>Select a bay to set its width, depth and direction, then copy it to the left or right to fill a row.</li>
+       <li>Add columns and obstacles. Mark kerbs as low: the body may pass over them, the wheels may not.</li>
+       <li>Go back to Drive. Each manoeuvre is simulated when you pick it, or all at once below.</li>
+      </ol>
+     </details>
+     <details id="asText">
+      <summary>Garage as text</summary>
+      <p class="note">Copy this to keep a backup, or paste an edited version and press Apply. Sizes in centimetres.</p>
+      <textarea id="json" spellcheck="false" aria-label="Garage as JSON"></textarea>
+      <div class="btns" style="margin-top:8px"><button class="btn" id="jsonApply">Apply</button></div>
+      <p class="status" id="jsonMsg"></p>
+     </details>
+    </div>
+    <div class="pane" id="pCars" role="tabpanel" aria-labelledby="tabCars" hidden>
+     <div>
+      <p class="lbl">Your car</p>
+      <div class="btns" id="presets"></div>
+     </div>
+     <form class="form" id="form" novalidate>
+      <label>Length (m)<input type="number" id="fL" step="0.01" min="3" max="6.5" inputmode="decimal"></label>
+      <label>Width, no mirrors (m)<input type="number" id="fW" step="0.01" min="1.5" max="2.3" inputmode="decimal"></label>
+      <label>Width with mirrors (m)<input type="number" id="fM" step="0.01" min="1.5" max="2.6" inputmode="decimal"></label>
+      <label>Wheelbase (m)<input type="number" id="fB" step="0.01" min="1.8" max="4" inputmode="decimal"></label>
+      <label>Front overhang (m)<input type="number" id="fF" step="0.01" min="0.4" max="1.4" inputmode="decimal"></label>
+      <label>Turning circle (m)<input type="number" id="fD" step="0.1" min="8" max="16" inputmode="decimal"></label>
+      <label class="wide">Cars in the other bays<select id="fO"></select></label>
+      <label>Safety margin (cm)<input type="number" id="fG" step="1" min="0" max="15"></label>
+      <label>Parked from end wall (cm)<input type="number" id="fE" step="1" min="5" max="60"></label>
+      <label class="chk"><input type="checkbox" id="fK">Mirrors folded while driving</label>
+     </form>
+     <p class="status" id="carMsg" aria-live="polite"></p>
+     <p class="note">Dimensions are on the manufacturer's data sheet. Turning circle is kerb to kerb. The other bays hold the car chosen above, parked nose in, mirrors out.</p>
+    </div>
+   </div>
+  </div>
+ </div>
+</main>
+<section class="band" style="background:var(--panel)">
+ <div class="wrap">
+  <h2 id="mxH">All manoeuvres, garage full</h2>
+  <div class="run">
+   <button class="go" id="go">Simulate all</button>
+   <button class="btn" id="stop" hidden>Stop</button>
+   <div class="bar" id="bar" hidden><i id="barI"></i></div>
+   <p class="msg" id="msg" aria-live="polite"></p>
+  </div>
+  <p class="note">Number of moves (each change between forward and reverse starts a new move): black is forward, red is reverse. Pick any cell to watch it.</p>
+  <div class="scroll"><table class="mx" id="mx"></table></div>
+ </div>
+</section>
+<section class="band">
+ <div class="wrap">
+  <h2>Share this garage</h2>
+  <p>The garage, the cars and the manoeuvre you are watching are kept in this page's address as a short code. The code also works on its own: copy it, and anyone can paste it into the box below to open the same garage.</p>
+  <p class="status" id="fits"></p>
+  <div class="share">
+   <input class="code" id="codeOut" readonly aria-label="Code for this garage">
+   <button class="btn" id="copy">Copy code</button>
+   <input class="code" id="codeIn" placeholder="Paste a code or link" aria-label="Code or link to open">
+   <button class="btn" id="open">Open</button>
+  </div>
+  <p class="status" id="shareMsg" aria-live="polite"></p>
+ </div>
+</section>
+<section class="band">
+ <div class="wrap">
+  <div>
+   <h2>How the simulation works</h2>
+   <p>Each car follows car steering: it moves along arcs no tighter than its turning circle allows, forwards or in reverse. Its body (with rounded corners) and mirrors are checked against walls, columns, obstacles and the other parked cars every few centimetres, keeping the safety margin. The body may overhang low kerbs; the wheels may not cross them.</p>
+   <p>A search (hybrid A*) tries forward and reverse arcs at seven to nine steering angles. Each change between forward and reverse costs as much as 4.5 m of driving and reversing costs 40% extra, so it prefers few moves first and short paths second; it does not guarantee the fewest possible. Each move is then smoothed. Parking is solved as leaving driven backwards. A car counts as out once all of it is 30 cm past the way out, pointing out of the garage (either way round where reversing out is allowed).</p>
+   <p>Parked cars stand the chosen distance from the end of their bay (further out where an angled wall or obstacle is in the way), up to 24 cm off-centre where that helps, nose in, mirrors out. Not modelled: slopes, doors opening, how good the driver is. A practised driver may need one move more or less.</p>
+  </div>
+ </div>
+</section>
+<script id="core">/* Garage geometry + car motion planner for any garage (Hybrid A* search, exact polygon collision checks,
+   Dubins smoothing per move). Units: cm. Axes: x to the right, y down (as drawn on a plan).
+   Heading th: radians from +x, increasing clockwise on screen. Car reference: rear-axle centre. */
+var GarageCore = (function () {
+  'use strict';
+  const DEG = Math.PI / 180, TAU = Math.PI * 2;
+  const mod2pi = a => { a %= TAU; return a < 0 ? a + TAU : a; };
+  const angDiff = (a, b) => { let d = mod2pi(a - b); if (d > Math.PI) d -= TAU; return d; };
+  const PAST = 30;                                   // a car is out once all of it is this far past the way-out line
+
+  /* ---------------- Garage model ----------------
+     garage = { floor: [[x, y], ...]   the drivable outline, a simple polygon
+                exit: i                the edge floor[i] -> floor[i + 1] is open: the way out (it continues as a straight lane)
+                bays:  [{ x, y, w, d, a, label, note, hue, empty }]  x, y: middle of the bay's far end; a: degrees, the
+                       direction from that end toward the aisle; w: width; d: depth; empty: no parked car in it
+                cols:  [{ x, y, r, name, off }]                round columns
+                boxes: [{ x, y, w, h, a, name, low, off }]     rectangles centred on x, y; w along direction a
+                polys: [{ pts, name, low, off }] }             any simple polygon
+     low: only the wheels may not cross it (a kerb); off: drawn, but left out of the simulation. */
+  function polyArea(p) { let a = 0; for (let i = 0; i < p.length; i++) { const q = p[i], r = p[(i + 1) % p.length]; a += q[0] * r[1] - r[0] * q[1]; } return a / 2; }
+  function inPoly(p, x, y) {
+    let c = false;
+    for (let i = 0, j = p.length - 1; i < p.length; j = i++) { const a = p[i], b = p[j]; if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) c = !c; }
+    return c;
+  }
+  function exitFrame(g) {
+    const f = g.floor, n = f.length, i = ((g.exit % n) + n) % n, P = f[i], Q = f[(i + 1) % n];
+    const ex = Q[0] - P[0], ey = Q[1] - P[1], len = Math.hypot(ex, ey) || 1, t = [ex / len, ey / len];
+    const s = polyArea(f) > 0 ? 1 : -1, nr = [s * t[1], -s * t[0]];
+    return { i, P, Q, t, n: nr, width: len, heading: Math.atan2(nr[1], nr[0]),
+      along: (x, y) => (x - P[0]) * nr[0] + (y - P[1]) * nr[1], across: (x, y) => (x - P[0]) * t[0] + (y - P[1]) * t[1] };
+  }
+  const rot = (pts, x, y, a) => { const c = Math.cos(a), s = Math.sin(a); return pts.map(([u, v]) => [x + u * c - v * s, y + u * s + v * c]); };
+  const boxPts = b => rot([[-b.w / 2, -b.h / 2], [b.w / 2, -b.h / 2], [b.w / 2, b.h / 2], [-b.w / 2, b.h / 2]], b.x, b.y, b.a * DEG);
+  // far-left, far-right, front-right, front-left corners of a bay (far = the end wall, front = the aisle)
+  const bayPts = b => rot([[0, -b.w / 2], [0, b.w / 2], [b.d, b.w / 2], [b.d, -b.w / 2]], b.x, b.y, b.a * DEG);
+  function isConvex(p) {
+    let sg = 0;
+    for (let i = 0; i < p.length; i++) {
+      const a = p[i], b = p[(i + 1) % p.length], c = p[(i + 2) % p.length], cr = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+      if (Math.abs(cr) < 1e-9) continue; const s = cr > 0 ? 1 : -1; if (!sg) sg = s; else if (s !== sg) return false;
+    }
+    return true;
+  }
+  function triangulate(poly) {                       // ear clipping; returns convex pieces
+    if (isConvex(poly)) return [poly];
+    const pts = polyArea(poly) < 0 ? poly.slice().reverse() : poly.slice(), idx = pts.map((_, i) => i), tris = [];
+    const cross = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    for (let guard = 0; idx.length > 3 && guard < 5000; guard++) {
+      let cut = false;
+      for (let k = 0; k < idx.length && !cut; k++) {
+        const a = pts[idx[(k + idx.length - 1) % idx.length]], b = pts[idx[k]], c = pts[idx[(k + 1) % idx.length]];
+        if (cross(a, b, c) <= 1e-9) continue;
+        if (idx.some(j => { const q = pts[j]; return q !== a && q !== b && q !== c && cross(a, b, q) >= 0 && cross(b, c, q) >= 0 && cross(c, a, q) >= 0; })) continue;
+        tris.push([a, b, c]); idx.splice(k, 1); cut = true;
+      }
+      if (!cut) break;
+    }
+    if (idx.length === 3) tris.push(idx.map(j => pts[j]));
+    return tris;
+  }
+  function segsCross(a, b, c, d) {
+    const o = (p, q, r) => Math.sign((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]));
+    return o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0;
+  }
+  // Problems a drawn garage can have that make the simulation meaningless
+  function checkGarage(g) {
+    const out = [], f = g.floor, n = f.length;
+    if (n < 3) { out.push('The outline needs at least three corners.'); return out; }
+    for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      if (segsCross(f[i], f[(i + 1) % n], f[j], f[(j + 1) % n])) { out.push('The outline crosses itself.'); i = n; break; }
+    }
+    if (!(g.exit >= 0 && g.exit < n)) out.push('No way out is marked.');
+    if (!g.bays.length) out.push('There are no bays yet.');
+    return out;
+  }
+
+  /* ---------------- Car model ---------------- */
+  // spec: {L, W, WB, FOH, D: turning circle kerb-to-kerb, mirrorW: width incl. mirrors, cut: corner rounding}
+  function makeCar(spec) {
+    const L = +spec.L, W = +spec.W, WB = +spec.WB, FOH = +spec.FOH, D = +spec.D;
+    const ROH = L - WB - FOH;
+    const track = spec.track || W * 0.85;
+    const Ro = D / 2;
+    const Rmin = Math.sqrt(Math.max(Ro * Ro - WB * WB, 1)) - track / 2;
+    const front = WB + FOH;
+    return Object.assign({}, spec, { L, W, WB, FOH, D, ROH, track, Rmin, front,
+      cut: spec.cut == null ? 10 : +spec.cut, mirrorW: +spec.mirrorW || W,
+      mirrorPos: spec.mirrorPos || Math.min(210, front - 60) });
+  }
+  function offsetConvex(pts, m) {
+    const n = pts.length, cx = pts.reduce((s, p) => s + p[0], 0) / n, cy = pts.reduce((s, p) => s + p[1], 0) / n;
+    const lines = [];
+    for (let i = 0; i < n; i++) {
+      const a = pts[i], b = pts[(i + 1) % n];
+      let nx = b[1] - a[1], ny = a[0] - b[0]; const l = Math.hypot(nx, ny); nx /= l; ny /= l;
+      let c = nx * a[0] + ny * a[1];
+      if (nx * cx + ny * cy > c) { nx = -nx; ny = -ny; c = -c; }
+      lines.push([nx, ny, c + m]);
+    }
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const A = lines[(i + n - 1) % n], Bq = lines[i], det = A[0] * Bq[1] - A[1] * Bq[0];
+      out.push([(A[2] * Bq[1] - A[1] * Bq[2]) / det, (A[0] * Bq[2] - A[2] * Bq[0]) / det]);
+    }
+    return out;
+  }
+  function bodyOutline(car) {
+    const r = -car.ROH, f = car.front, h = car.W / 2, cf = Math.max(1, car.cut), cr = Math.max(1, car.cut * 0.7);
+    return [[r + cr, -h], [f - cf, -h], [f, -h + cf], [f, h - cf], [f - cf, h], [r + cr, h], [r, h - cr], [r, -h + cr]];
+  }
+  function mirrorOutlines(car) {
+    if (!(car.mirrorW > car.W + 1)) return [];
+    const mx = car.front - car.mirrorPos, h = car.W / 2, mh = car.mirrorW / 2;
+    return [[[mx - 13, h - 3], [mx + 11, h - 3], [mx + 7, mh], [mx - 11, mh]],
+            [[mx - 13, -h + 3], [mx - 11, -mh], [mx + 7, -mh], [mx + 11, -h + 3]]];
+  }
+  function toWorld(pts, x, y, th) { const c = Math.cos(th), s = Math.sin(th); return pts.map(([u, v]) => [x + u * c - v * s, y + u * s + v * c]); }
+  function footprint(car, x, y, th) {
+    const h = car.W / 2; return toWorld([[-car.ROH, -h], [car.front, -h], [car.front, h], [-car.ROH, h]], x, y, th);
+  }
+
+  /* ---------------- Parked poses ---------------- */
+  // The car's end is gap cm from the bay's far end, shifted sideways by shift cm. Where that end would come closer
+  // than gap to a wall or fixed obstacle (a bay cut by an angled wall, a cabinet at its end), it moves toward the aisle.
+  function bayPose(world, bay, car, noseIn, gap, shift) {
+    const a = bay.a * DEG, u = [Math.cos(a), Math.sin(a)], v = [-u[1], u[0]], base = (noseIn ? car.front : car.ROH) + gap, sh = shift || 0;
+    const at = s => ({ x: bay.x + u[0] * (base + s) + v[0] * sh, y: bay.y + u[1] * (base + s) + v[1] * sh, th: noseIn ? a + Math.PI : a });
+    let slide = 0;
+    if (world && world.fixed) {
+      const lim = Math.max(0, bay.d), hit = s => endHit(world, car, at(s), gap, noseIn);
+      if (hit(0)) {
+        let s = 4; while (s <= lim && hit(s)) s += 4;
+        if (s > lim) s = 0; else { let lo = s - 4; while (s - lo > 0.6) { const m = (s + lo) / 2; if (hit(m)) lo = m; else s = m; } }
+        slide = Math.round(s * 2) / 2;
+      }
+    }
+    const p = at(slide); p.slide = slide; return p;
+  }
+  function endHit(world, car, pose, gap, noseIn) {
+    const h = car.W / 2 - 2, e = noseIn ? [car.front - 30, car.front + gap - 0.5] : [-car.ROH - gap + 0.5, -car.ROH + 30];
+    const v = flat(toWorld([[e[0], -h], [e[1], -h], [e[1], h], [e[0], h]], pose.x, pose.y, pose.th)), ax = uniqueAxes(v);
+    for (const o of world.fixed) if (o.type === 1 ? circleHit(v, ax, o.cx, o.cy, o.r) : polyHit(v, ax, o.v, o.ax)) return true;
+    return false;
+  }
+
+  /* ---------------- Convex polygon primitives (flat Float64Arrays) ---------------- */
+  const flat = pts => { const a = new Float64Array(pts.length * 2); pts.forEach((p, i) => { a[2 * i] = p[0]; a[2 * i + 1] = p[1]; }); return a; };
+  function uniqueAxes(v) {           // unit edge normals with parallel duplicates removed
+    const n = v.length >> 1, ax = [];
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n; let nx = v[2 * j + 1] - v[2 * i + 1], ny = v[2 * i] - v[2 * j]; const l = Math.hypot(nx, ny);
+      if (l < 1e-9) continue; nx /= l; ny /= l;
+      if (!ax.some(a => Math.abs(a[0] * ny - a[1] * nx) < 1e-9)) ax.push([nx, ny]);
+    }
+    return flat(ax);
+  }
+  function overlapOnAxes(axes, A, B) {
+    const na = A.length, nb = B.length;
+    for (let i = 0; i < axes.length; i += 2) {
+      const nx = axes[i], ny = axes[i + 1];
+      let amin = Infinity, amax = -Infinity, bmin = Infinity, bmax = -Infinity;
+      for (let k = 0; k < na; k += 2) { const p = A[k] * nx + A[k + 1] * ny; if (p < amin) amin = p; if (p > amax) amax = p; }
+      for (let k = 0; k < nb; k += 2) { const p = B[k] * nx + B[k + 1] * ny; if (p < bmin) bmin = p; if (p > bmax) bmax = p; }
+      if (amax < bmin || bmax < amin) return false;
+    }
+    return true;
+  }
+  const polyHit = (A, aA, B, aB) => overlapOnAxes(aA, A, B) && overlapOnAxes(aB, A, B);
+  function circleHit(A, aA, cx, cy, r) {
+    const na = A.length;
+    for (let i = 0; i < aA.length; i += 2) {
+      const nx = aA[i], ny = aA[i + 1]; let amin = Infinity, amax = -Infinity;
+      for (let k = 0; k < na; k += 2) { const p = A[k] * nx + A[k + 1] * ny; if (p < amin) amin = p; if (p > amax) amax = p; }
+      const c = cx * nx + cy * ny; if (amax < c - r || c + r < amin) return false;
+    }
+    let best = Infinity, bx = 0, by = 0;
+    for (let k = 0; k < na; k += 2) { const dx = A[k] - cx, dy = A[k + 1] - cy, d = dx * dx + dy * dy; if (d < best) { best = d; bx = dx; by = dy; } }
+    const l = Math.sqrt(best) || 1, nx = bx / l, ny = by / l; let amin = Infinity, amax = -Infinity;
+    for (let k = 0; k < na; k += 2) { const p = A[k] * nx + A[k + 1] * ny; if (p < amin) amin = p; if (p > amax) amax = p; }
+    const c = cx * nx + cy * ny; return !(amax < c - r || c + r < amin);
+  }
+  function segClosest(px, py, ax, ay, bx, by) {
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    let t = l2 ? ((px - ax) * dx + (py - ay) * dy) / l2 : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const qx = ax + t * dx, qy = ay + t * dy; return [(qx - px) * (qx - px) + (qy - py) * (qy - py), qx, qy];
+  }
+  function polyDist(A, aA, B, aB) {
+    if (polyHit(A, aA, B, aB)) return { d: 0, p: [A[0], A[1]], q: [A[0], A[1]] };
+    let best = Infinity, p = null, q = null;
+    const scan = (P, Q, swap) => {
+      for (let i = 0; i < P.length; i += 2) for (let j = 0; j < Q.length; j += 2) {
+        const k = (j + 2) % Q.length, r = segClosest(P[i], P[i + 1], Q[j], Q[j + 1], Q[k], Q[k + 1]);
+        if (r[0] < best) { best = r[0]; const a = [P[i], P[i + 1]], b = [r[1], r[2]]; if (swap) { p = b; q = a; } else { p = a; q = b; } }
+      }
+    };
+    scan(A, B, false); scan(B, A, true);
+    return { d: Math.sqrt(best), p, q };
+  }
+  function circleDist(A, aA, cx, cy, r) {
+    if (circleHit(A, aA, cx, cy, r)) return { d: 0, p: [cx, cy], q: [cx, cy] };
+    let best = Infinity, bp = null;
+    for (let j = 0; j < A.length; j += 2) { const k = (j + 2) % A.length, s = segClosest(cx, cy, A[j], A[j + 1], A[k], A[k + 1]); if (s[0] < best) { best = s[0]; bp = [s[1], s[2]]; } }
+    const d = Math.sqrt(best); return { d: d - r, p: bp, q: [cx + (bp[0] - cx) * r / d, cy + (bp[1] - cy) * r / d] };
+  }
+
+  /* ---------------- World ---------------- */
+  // cfg: { garage, car, other (null: same car), bay (index), noseIn, gap, margin, mirrors, otherMirrors }
+  function buildWorld(cfg) {
+    const g = cfg.garage, car = makeCar(cfg.car), other = makeCar(cfg.other || cfg.car), E = exitFrame(g), obs = [];
+    const addPoly = (pts, label, low) => {
+      const v = flat(pts); let cx = 0, cy = 0; pts.forEach(p => { cx += p[0] / pts.length; cy += p[1] / pts.length; });
+      const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+      obs.push({ type: 0, v, ax: uniqueAxes(v), low: !!low, label, cx, cy, br: Math.max(...pts.map(p => Math.hypot(p[0] - cx, p[1] - cy))), pts,
+        bx0: Math.min(...xs), bx1: Math.max(...xs), by0: Math.min(...ys), by1: Math.max(...ys) });
+    };
+    const wall = (a, b) => {
+      const ex = b[0] - a[0], ey = b[1] - a[1], pieces = Math.max(1, Math.ceil(Math.hypot(ex, ey) / 150));
+      for (let k = 0; k < pieces; k++) addPoly([[a[0] + ex * k / pieces, a[1] + ey * k / pieces], [a[0] + ex * (k + 1) / pieces, a[1] + ey * (k + 1) / pieces]], 'wall');
+    };
+    const f = g.floor;
+    f.forEach((a, i) => { if (i !== E.i) wall(a, f[(i + 1) % f.length]); });
+    const lenOut = car.L + PAST + 120, P2 = [E.P[0] + E.n[0] * lenOut, E.P[1] + E.n[1] * lenOut], Q2 = [E.Q[0] + E.n[0] * lenOut, E.Q[1] + E.n[1] * lenOut];
+    wall(E.P, P2); wall(E.Q, Q2); wall(P2, Q2);
+    const lane = [E.P, E.Q, Q2, P2];
+    for (const c of g.cols || []) if (!c.off) obs.push({ type: 1, cx: c.x, cy: c.y, r: c.r, br: c.r, label: c.name || 'column', low: false, bx0: c.x - c.r, bx1: c.x + c.r, by0: c.y - c.r, by1: c.y + c.r });
+    for (const b of g.boxes || []) if (!b.off) addPoly(boxPts(b), b.name || (b.low ? 'kerb' : 'obstacle'), b.low);
+    for (const p of g.polys || []) if (!p.off && p.pts.length > 2) triangulate(p.pts).forEach(t => addPoly(t, p.name || (p.low ? 'kerb' : 'obstacle'), p.low));
+    const fixed = obs.filter(o => !o.low);
+    const parked = [], half = { fixed };
+    g.bays.forEach((bay, j) => {
+      if (j === cfg.bay || bay.empty) return;
+      const name = bay.label != null && bay.label !== '' ? String(bay.label) : String(j + 1);
+      const pose = bayPose(half, bay, other, true, cfg.gap), fp = toWorld(bodyOutline(other), pose.x, pose.y, pose.th);
+      addPoly(fp, 'car in bay ' + name);
+      const mir = cfg.otherMirrors === false ? [] : mirrorOutlines(other).map(m => toWorld(m, pose.x, pose.y, pose.th));
+      mir.forEach(m => addPoly(m, 'mirror of car in bay ' + name));
+      parked.push({ bay: j, pose, fp, mir, noseIn: true });
+    });
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    f.concat(lane).forEach(p => { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); });
+    const gx0 = Math.floor(x0) - 150, gy0 = Math.floor(y0) - 150, gw = Math.ceil(x1 - x0) + 300, gh = Math.ceil(y1 - y0) + 300;
+    const G = 100, NXg = Math.ceil(gw / G), NYg = Math.ceil(gh / G), cells = [];
+    for (let i = 0; i < NXg * NYg; i++) cells.push([]);
+    obs.forEach((o, idx) => {
+      for (let gx = Math.max(0, Math.floor((o.bx0 - gx0) / G)); gx <= Math.min(NXg - 1, Math.floor((o.bx1 - gx0) / G)); gx++)
+        for (let gy = Math.max(0, Math.floor((o.by0 - gy0) / G)); gy <= Math.min(NYg - 1, Math.floor((o.by1 - gy0) / G)); gy++) cells[gy * NXg + gx].push(idx);
+    });
+    return { garage: g, exit: E, lane, obs, fixed, parked, other, gx0, gy0, gw, gh, G, NXg, NYg, cells: cells.map(c => Int32Array.from(c)), stamp: new Float64Array(obs.length), tick: 1,
+      inside: (x, y) => inPoly(f, x, y) || inPoly(lane, x, y) };
+  }
+  // obstacles whose bounding boxes meet the box x0..x1, y0..y1
+  function query(world, x0, y0, x1, y1, out) {
+    const { G, gx0, gy0, NXg, NYg, cells, stamp, obs } = world, t = ++world.tick; let n = 0;
+    const ax = Math.max(0, Math.floor((x0 - gx0) / G)), bx = Math.min(NXg - 1, Math.floor((x1 - gx0) / G));
+    const ay = Math.max(0, Math.floor((y0 - gy0) / G)), by = Math.min(NYg - 1, Math.floor((y1 - gy0) / G));
+    for (let gy = ay; gy <= by; gy++) for (let gx = ax; gx <= bx; gx++) {
+      const c = cells[gy * NXg + gx];
+      for (let i = 0; i < c.length; i++) {
+        const k = c[i]; if (stamp[k] === t) continue; stamp[k] = t;
+        const o = obs[k]; if (o.bx1 < x0 || o.bx0 > x1 || o.by1 < y0 || o.by0 > y1) continue;
+        out[n++] = k;
+      }
+    }
+    return n;
+  }
+
+  /* ---------------- Collision checker ---------------- */
+  function makeChecker(world, car, margin, mirrors) {
+    const mk = (pts, low) => { const loc = flat(pts); return { loc, w: new Float64Array(loc.length), axl: uniqueAxes(loc), ax: null, low }; };
+    const body = mk(offsetConvex(bodyOutline(car), margin), false);
+    const mirr = (mirrors ? mirrorOutlines(car) : []).map(p => mk(offsetConvex(p, margin), false));
+    const tw = car.track / 2 + 13;
+    const wheels = mk([[-35, -tw], [car.WB + 35, -tw], [car.WB + 35, tw], [-35, tw]], true);
+    const parts = [body].concat(mirr, [wheels]);
+    parts.forEach(P => { P.ax = new Float64Array(P.axl.length); });
+    const list = new Int32Array(world.obs.length + 8), OB = world.obs;
+    let bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
+    function place(x, y, th) {
+      const c = Math.cos(th), s = Math.sin(th);
+      bx0 = Infinity; by0 = Infinity; bx1 = -Infinity; by1 = -Infinity;
+      for (let p = 0; p < parts.length; p++) {
+        const P = parts[p], L = P.loc, W = P.w;
+        for (let i = 0; i < L.length; i += 2) {
+          const u = L[i], v = L[i + 1], a = x + u * c - v * s, b = y + u * s + v * c; W[i] = a; W[i + 1] = b;
+          if (p < parts.length - 1) { if (a < bx0) bx0 = a; if (a > bx1) bx1 = a; if (b < by0) by0 = b; if (b > by1) by1 = b; }
+        }
+        const A = P.axl, AX = P.ax; for (let i = 0; i < A.length; i += 2) { AX[i] = A[i] * c - A[i + 1] * s; AX[i + 1] = A[i] * s + A[i + 1] * c; }
+      }
+    }
+    const test = (o, P) => o.type === 1 ? circleHit(P.w, P.ax, o.cx, o.cy, o.r) : polyHit(P.w, P.ax, o.v, o.ax);
+    function collides(x, y, th) {
+      place(x, y, th);
+      const n = query(world, bx0, by0, bx1, by1, list);
+      for (let i = 0; i < n; i++) { const o = OB[list[i]]; if (!o.low && test(o, body)) return o; }
+      for (let m = 0; m < mirr.length; m++) for (let i = 0; i < n; i++) { const o = OB[list[i]]; if (!o.low && test(o, mirr[m])) return o; }
+      for (let i = 0; i < n; i++) { const o = OB[list[i]]; if (o.low && test(o, wheels)) return o; }
+      return null;
+    }
+    function clearance(x, y, th) {
+      place(x, y, th);
+      const n = query(world, bx0 - 250, by0 - 250, bx1 + 250, by1 + 250, list);
+      let best = { d: Infinity };
+      for (let i = 0; i < n; i++) {
+        const o = OB[list[i]]; if (o.low) continue;
+        for (let p = 0; p < parts.length - 1; p++) {
+          const P = parts[p];
+          const r = o.type === 1 ? circleDist(P.w, P.ax, o.cx, o.cy, o.r) : polyDist(P.w, P.ax, o.v, o.ax);
+          if (r.d < best.d) best = { d: r.d, p: r.p, q: r.q, label: o.label, part: p === 0 ? 'body' : 'mirror' };
+        }
+      }
+      return best;
+    }
+    return { collides, clearance };
+  }
+
+  /* ---------------- Goals ---------------- */
+  // Out means all of the car at least `past` beyond the way out, pointing out (exit) or in (entry);
+  // where the garage allows reversing out (a driveway or yard outside), pointing either way.
+  function goalTest(world, car, kind, past) {
+    const E = world.exit, want = kind === 'exit' ? E.heading : E.heading + Math.PI, tol = 20 * DEG, h = car.W / 2, both = !!world.garage.reverseOut;
+    return (x, y, th) => {
+      const off = Math.abs(angDiff(th, want));
+      if (off > tol && !(both && off > Math.PI - tol)) return false;
+      const c = Math.cos(th), s = Math.sin(th);
+      for (const u of [-car.ROH, car.front]) for (const v of [-h, h]) if (E.along(x + u * c - v * s, y + u * s + v * c) < past) return false;
+      return true;
+    };
+  }
+
+  /* ---------------- Heuristic: shortest free path for a disc, 2D Dijkstra ---------------- */
+  function MinHeap() { this.k = []; this.p = []; this.size = 0; this.lastPri = 0; }
+  MinHeap.prototype.push = function (key, pri) {
+    const K = this.k, P = this.p; let i = this.size++;
+    while (i > 0) { const j = (i - 1) >> 1; if (P[j] <= pri) break; K[i] = K[j]; P[i] = P[j]; i = j; }
+    K[i] = key; P[i] = pri;
+  };
+  MinHeap.prototype.pop = function () {
+    const K = this.k, P = this.p, key = K[0], pri = P[0], n = --this.size;
+    if (n > 0) {
+      const lk = K[n], lp = P[n]; let i = 0;
+      for (;;) { let m = 2 * i + 1; if (m >= n) break; if (m + 1 < n && P[m + 1] < P[m]) m++; if (P[m] >= lp) break; K[i] = K[m]; P[i] = P[m]; i = m; }
+      K[i] = lk; P[i] = lp;
+    }
+    this.lastPri = pri; return key;
+  };
+  function holoGrid(world, car, kind, past, cell) {
+    const { gx0, gy0, gw, gh } = world, NX = Math.ceil(gw / cell), NY = Math.ceil(gh / cell), E = world.exit;
+    const rc = Math.max(20, Math.min(car.W / 2, car.ROH) - cell * 0.75);
+    const free = new Uint8Array(NX * NY), dist = new Float64Array(NX * NY).fill(Infinity);
+    const list = new Int32Array(world.obs.length + 8), heap = new MinHeap();
+    const ref = (world.garage.reverseOut ? Math.min(car.ROH, car.front) : kind === 'exit' ? car.ROH : car.front) + past;
+    for (let iy = 0; iy < NY; iy++) for (let ix = 0; ix < NX; ix++) {
+      const x = gx0 + (ix + 0.5) * cell, y = gy0 + (iy + 0.5) * cell;
+      if (!world.inside(x, y)) continue;
+      const n = query(world, x - rc, y - rc, x + rc, y + rc, list); let ok = true;
+      for (let i = 0; i < n && ok; i++) {
+        const o = world.obs[list[i]];
+        if (o.type === 1) { if (Math.hypot(o.cx - x, o.cy - y) < o.r + rc) ok = false; }
+        else if (circleInPolyRange(o, x, y, rc)) ok = false;
+      }
+      if (!ok) continue;
+      free[iy * NX + ix] = 1;
+      if (E.along(x, y) >= ref) { const u = E.across(x, y); if (u > 0 && u < E.width) { dist[iy * NX + ix] = 0; heap.push(iy * NX + ix, 0); } }
+    }
+    const S5 = Math.sqrt(5), nb = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2],
+      [2, 1, S5], [1, 2, S5], [-2, 1, S5], [-1, 2, S5], [2, -1, S5], [1, -2, S5], [-2, -1, S5], [-1, -2, S5]];
+    while (heap.size) {
+      const id = heap.pop(), d = heap.lastPri; if (d > dist[id]) continue;
+      const ix = id % NX, iy = (id - ix) / NX;
+      for (let q = 0; q < nb.length; q++) {
+        const dx = nb[q][0], dy = nb[q][1], jx = ix + dx, jy = iy + dy;
+        if (jx < 0 || jy < 0 || jx >= NX || jy >= NY) continue;
+        const j = jy * NX + jx; if (!free[j]) continue;
+        if (q >= 8 && (!free[iy * NX + ix + Math.sign(dx)] || !free[(iy + Math.sign(dy)) * NX + ix])) continue;
+        const nd = d + nb[q][2] * cell; if (nd < dist[j]) { dist[j] = nd; heap.push(j, nd); }
+      }
+    }
+    return { NX, NY, cell, dist, free, gx0, gy0, gw, gh, at(x, y) { const ix = Math.floor((x - gx0) / cell), iy = Math.floor((y - gy0) / cell); return ix < 0 || iy < 0 || ix >= NX || iy >= NY ? Infinity : dist[iy * NX + ix]; } };
+  }
+  function circleInPolyRange(o, x, y, r) {
+    const v = o.v, n = v.length; let inside = n > 4, sign = 0, best = Infinity;
+    for (let i = 0; i < n; i += 2) {
+      const j = (i + 2) % n, ex = v[j] - v[i], ey = v[j + 1] - v[i + 1], cr = ex * (y - v[i + 1]) - ey * (x - v[i]);
+      const sg = cr > 0 ? 1 : cr < 0 ? -1 : 0; if (sg) { if (!sign) sign = sg; else if (sg !== sign) inside = false; }
+      const s = segClosest(x, y, v[i], v[i + 1], v[j], v[j + 1]); if (s[0] < best) best = s[0];
+    }
+    return inside || best < r * r;
+  }
+
+  /* ---------------- Motion ---------------- */
+  function arc(x, y, th, dir, k, s) {
+    if (Math.abs(k) < 1e-12) return [x + dir * s * Math.cos(th), y + dir * s * Math.sin(th), th];
+    const th1 = th + dir * k * s;
+    return [x + (Math.sin(th1) - Math.sin(th)) / k, y - (Math.cos(th1) - Math.cos(th)) / k, th1];
+  }
+  function segFree(chk, pose, seg, step) {
+    const n = Math.max(1, Math.ceil(seg.len / step));
+    for (let j = 1; j <= n; j++) { const q = arc(pose.x, pose.y, pose.th, seg.dir, seg.k, seg.len * j / n); if (chk.collides(q[0], q[1], q[2])) return false; }
+    return true;
+  }
+  function endPose(pose, segs) {
+    let x = pose.x, y = pose.y, th = pose.th;
+    for (const s of segs) { const q = arc(x, y, th, s.dir, s.k, s.len); x = q[0]; y = q[1]; th = q[2]; }
+    return { x, y, th };
+  }
+
+  /* ---------------- Dubins (forward-only shortest paths), used to smooth each move ---------------- */
+  function dubins(q0, q1, rho) {
+    const dx = q1[0] - q0[0], dy = q1[1] - q0[1], D = Math.hypot(dx, dy), d = D / rho;
+    const th = d > 0 ? mod2pi(Math.atan2(dy, dx)) : 0, a = mod2pi(q0[2] - th), b = mod2pi(q1[2] - th);
+    const sa = Math.sin(a), sb = Math.sin(b), ca = Math.cos(a), cb = Math.cos(b), cab = Math.cos(a - b), d2 = d * d;
+    const words = [];
+    let p2 = 2 + d2 - 2 * cab + 2 * d * (sa - sb);
+    if (p2 >= 0) { const t1 = Math.atan2(cb - ca, d + sa - sb); words.push(['LSL', mod2pi(t1 - a), Math.sqrt(p2), mod2pi(b - t1)]); }
+    p2 = 2 + d2 - 2 * cab + 2 * d * (sb - sa);
+    if (p2 >= 0) { const t1 = Math.atan2(ca - cb, d - sa + sb); words.push(['RSR', mod2pi(a - t1), Math.sqrt(p2), mod2pi(t1 - b)]); }
+    p2 = -2 + d2 + 2 * cab + 2 * d * (sa + sb);
+    if (p2 >= 0) { const p = Math.sqrt(p2), t0 = Math.atan2(-ca - cb, d + sa + sb) - Math.atan2(-2, p); words.push(['LSR', mod2pi(t0 - a), p, mod2pi(t0 - mod2pi(b))]); }
+    p2 = -2 + d2 + 2 * cab - 2 * d * (sa + sb);
+    if (p2 >= 0) { const p = Math.sqrt(p2), t0 = Math.atan2(ca + cb, d - sa - sb) - Math.atan2(2, p); words.push(['RSL', mod2pi(a - t0), p, mod2pi(b - t0)]); }
+    let t0 = (6 - d2 + 2 * cab + 2 * d * (sa - sb)) / 8;
+    if (Math.abs(t0) <= 1) { const phi = Math.atan2(ca - cb, d - sa + sb), p = mod2pi(TAU - Math.acos(t0)), t = mod2pi(a - phi + mod2pi(p / 2)); words.push(['RLR', t, p, mod2pi(a - b - t + mod2pi(p))]); }
+    t0 = (6 - d2 + 2 * cab + 2 * d * (sb - sa)) / 8;
+    if (Math.abs(t0) <= 1) { const phi = Math.atan2(ca - cb, d + sa - sb), p = mod2pi(TAU - Math.acos(t0)), t = mod2pi(-a - phi + p / 2); words.push(['LRL', t, p, mod2pi(mod2pi(b) - a - t + mod2pi(p))]); }
+    return words.map(w => ({ word: w[0], segs: [0, 1, 2].map(i => ({ type: w[0][i], len: w[i + 1] * rho })).filter(s => s.len > 1e-6), len: (w[1] + w[2] + w[3]) * rho }))
+      .sort((A, Bq) => A.len - Bq.len);
+  }
+  // Dubins candidates from pose a to pose b while driving in direction dir, as our segments
+  function dubinsSegs(a, b, dir, rho) {
+    const flip = dir < 0 ? Math.PI : 0;
+    return dubins([a.x, a.y, a.th + flip], [b.x, b.y, b.th + flip], rho).map(c => ({
+      len: c.len,
+      segs: c.segs.map(s => ({ dir, k: s.type === 'S' ? 0 : (s.type === 'L' ? 1 : -1) / rho * (dir < 0 ? -1 : 1), len: s.len }))
+    }));
+  }
+
+  /* ---------------- Hybrid A* ---------------- */
+  const PRESETS = {
+    quick: { cell: 10, nth: 144, ds: 25, nk: 7, nsub: 4, maxExp: 400000 },
+    fine: { cell: 7, nth: 180, ds: 18, nk: 9, nsub: 3, maxExp: 1500000 }
+  };
+  function search(world, kind, P, chk, car, starts, H) {
+    const goal = goalTest(world, car, kind, P.past);
+    const kmax = 1 / car.Rmin, ks = []; for (let i = 0; i < P.nk; i++) ks.push(kmax * (2 * i / (P.nk - 1) - 1));
+    const costF = kind === 'exit' ? 1 : P.rev, costR = kind === 'exit' ? P.rev : 1;
+    const dth = TAU / P.nth, NXc = Math.ceil(H.gw / P.cell) + 1, KX0 = H.gx0, KY0 = H.gy0;
+    const key = (x, y, th, dir) => {
+      const ix = Math.floor((x - KX0) / P.cell), iy = Math.floor((y - KY0) / P.cell);
+      let it = Math.round(th / dth) % P.nth; if (it < 0) it += P.nth;
+      return ((iy * NXc + ix) * P.nth + it) * 3 + dir;
+    };
+    let cap = 1 << 16;
+    let NX_ = new Float64Array(cap), NY_ = new Float64Array(cap), NT = new Float64Array(cap), NG = new Float64Array(cap);
+    let NPa = new Int32Array(cap), ND = new Int8Array(cap), NK = new Int8Array(cap), count = 0;
+    const grow = () => {
+      cap *= 2; const g = (A, T) => { const b = new T(cap); b.set(A); return b; };
+      NX_ = g(NX_, Float64Array); NY_ = g(NY_, Float64Array); NT = g(NT, Float64Array); NG = g(NG, Float64Array);
+      NPa = g(NPa, Int32Array); ND = g(ND, Int8Array); NK = g(NK, Int8Array);
+    };
+    const addNode = (x, y, th, g, par, dir, k) => { if (count >= cap) grow(); NX_[count] = x; NY_[count] = y; NT[count] = th; NG[count] = g; NPa[count] = par; ND[count] = dir; NK[count] = k; return count++; };
+    const best = new Map(), closed = new Set(), heap = new MinHeap();
+    for (const st of starts) { const s0 = addNode(st.x, st.y, st.th, st.cost || 0, -1, 0, (P.nk - 1) / 2); heap.push(s0, (st.cost || 0) + P.w * H.at(st.x, st.y)); }
+    let found = -1, exp = 0;
+    while (heap.size) {
+      const id = heap.pop();
+      const x = NX_[id], y = NY_[id], th = NT[id], g = NG[id], dir = ND[id];
+      const kk = key(x, y, th, dir === 0 ? 0 : dir > 0 ? 1 : 2);
+      if (closed.has(kk)) continue; closed.add(kk);
+      if (goal(x, y, th)) { found = id; break; }
+      if (++exp > P.maxExp) break;
+      if (P.onProgress && (exp & 16383) === 0) P.onProgress(exp);
+      for (let d = 1; d >= -1; d -= 2) for (let ki = 0; ki < P.nk; ki++) {
+        const k = ks[ki], q = arc(x, y, th, d, k, P.ds);
+        if (chk.collides(q[0], q[1], q[2])) continue;
+        let ok = true;
+        for (let j = 1; j < P.nsub; j++) { const r = arc(x, y, th, d, k, P.ds * j / P.nsub); if (chk.collides(r[0], r[1], r[2])) { ok = false; break; } }
+        if (!ok) continue;
+        const nd = d > 0 ? 1 : 2, nkey = key(q[0], q[1], q[2], nd);
+        if (closed.has(nkey)) continue;
+        const h = H.at(q[0], q[1]); if (!isFinite(h)) continue;
+        let ng = g + P.ds * (d > 0 ? costF : costR) + P.steer * P.ds * Math.abs(k) / kmax;
+        if (dir !== 0) { if (dir !== d) ng += P.gear; ng += P.steerChange * Math.abs(k - ks[NK[id]]) / kmax; }
+        const prev = best.get(nkey); if (prev !== undefined && prev <= ng) continue;
+        best.set(nkey, ng);
+        heap.push(addNode(q[0], q[1], q[2], ng, id, d, ki), ng + P.w * h);
+      }
+    }
+    if (found < 0) return { ok: false, expansions: exp, exhausted: exp <= P.maxExp };
+    const prims = []; let id = found;
+    for (; NPa[id] >= 0; id = NPa[id]) prims.push({ dir: ND[id], k: ks[NK[id]], len: P.ds });
+    prims.reverse();
+    return { ok: true, expansions: exp, prims, start: starts.find(st => st.x === NX_[id] && st.y === NY_[id] && st.th === NT[id]) };
+  }
+
+  // Replace each single-direction move by the smoothest collision-free Dubins chain through its own poses
+  function smooth(chk, car, start, prims) {
+    const moves = [];
+    for (const p of prims) { const m = moves[moves.length - 1]; if (m && m.dir === p.dir) m.prims.push(p); else moves.push({ dir: p.dir, prims: [p] }); }
+    let pose = start; const out = [];
+    for (const m of moves) {
+      const poses = [pose]; let q = pose;
+      for (const p of m.prims) { q = endPose(q, [p]); poses.push(q); }
+      let i = 0;
+      while (i < poses.length - 1) {
+        let done = false;
+        for (let j = poses.length - 1; j > i && !done; j--) {
+          let orig = 0; for (let t = i; t < j; t++) orig += m.prims[t].len;
+          for (const rho of [car.Rmin * 1.6, car.Rmin * 1.25, car.Rmin * 1.02]) {
+            for (const cand of dubinsSegs(poses[i], poses[j], m.dir, rho)) {
+              if (cand.len > orig * 1.02 + 5) break;
+              let p0 = poses[i], ok = true;
+              for (const s of cand.segs) { if (!segFree(chk, p0, s, 5)) { ok = false; break; } p0 = endPose(p0, [s]); }
+              if (ok && Math.hypot(p0.x - poses[j].x, p0.y - poses[j].y) < 0.5 && Math.abs(angDiff(p0.th, poses[j].th)) < 0.002) {
+                out.push(...cand.segs); i = j; done = true; break;
+              }
+            }
+            if (done) break;
+          }
+        }
+        if (!done) { out.push(Object.assign({}, m.prims[i])); i++; }
+      }
+      pose = poses[poses.length - 1];
+    }
+    return mergeSegs(out);
+  }
+  function mergeSegs(segs) {
+    const out = [];
+    for (const p of segs) {
+      if (p.len < 1e-6) continue;
+      const l = out[out.length - 1];
+      if (l && l.dir === p.dir && Math.abs(l.k - p.k) < 1e-12) l.len += p.len; else out.push(Object.assign({}, p));
+    }
+    return out;
+  }
+
+  // Remove needless shuffles: replace a run of up to four moves by one single-direction move (Dubins arc-line-arc)
+  // when that move is collision-free with the safety margin and not much longer.
+  function movesOf(segs) {
+    const mv = [];
+    segs.forEach(s => { const m = mv[mv.length - 1]; if (m && m.dir === s.dir) { m.segs.push(s); m.len += s.len; } else mv.push({ dir: s.dir, segs: [s], len: s.len }); });
+    return mv;
+  }
+  function simplify(chk, car, start, segs) {
+    let cur = segs;
+    for (let guard = 0; guard < 40; guard++) {
+      const mv = movesOf(cur); if (mv.length < 2) break;
+      const poses = [start]; mv.forEach(m => poses.push(endPose(poses[poses.length - 1], m.segs)));
+      let next = null;
+      for (let span = Math.min(4, mv.length - 1); span >= 1 && !next; span--) {
+        for (let i = 0; i + span < mv.length && !next; i++) {
+          const j = i + span, A = poses[i], Bq = poses[j + 1];
+          let orig = 0; for (let t = i; t <= j; t++) orig += mv[t].len;
+          if (orig > 1500) continue;
+          const dirs = mv[i].dir === mv[j].dir ? [mv[i].dir] : [mv[i].dir, mv[j].dir];
+          for (const dir of dirs) {
+            for (const rho of [car.Rmin * 1.02, car.Rmin * 1.3]) {
+              for (const cand of dubinsSegs(A, Bq, dir, rho)) {
+                if (cand.len > orig * 1.25 + 150) break;
+                let p0 = A, ok = true;
+                for (const sg of cand.segs) { if (!segFree(chk, p0, sg, 5)) { ok = false; break; } p0 = endPose(p0, [sg]); }
+                if (!ok || Math.hypot(p0.x - Bq.x, p0.y - Bq.y) > 0.5 || Math.abs(angDiff(p0.th, Bq.th)) > 0.002) continue;
+                const before = [].concat(...mv.slice(0, i).map(m => m.segs)), after = [].concat(...mv.slice(j + 1).map(m => m.segs));
+                const cand2 = mergeSegs(before.concat(cand.segs, after));
+                if (movesOf(cand2).length < mv.length) { next = cand2; break; }
+              }
+              if (next) break;
+            }
+            if (next) break;
+          }
+        }
+      }
+      if (!next) break;
+      cur = next;
+    }
+    return cur;
+  }
+
+  /* ---------------- Planner entry point ---------------- */
+  // kind 'exit': drive from the bay out through the way out. kind 'entry': come in and park
+  // (searched backwards from the parked pose, then time-reversed: a car can retrace any path it drove).
+  function plan(cfg, kind, opts) {
+    opts = opts || {};
+    const g = cfg.garage, bay = g.bays[cfg.bay];
+    const res = { kind, bay: cfg.bay, noseIn: cfg.noseIn, parked: null, shift: 0, ok: false, expansions: 0, tries: [] };
+    if (!bay) { res.reason = 'there is no such bay'; return res; }
+    const problems = checkGarage(g); if (problems.length) { res.reason = problems[0].replace(/\.$/, '').toLowerCase(); return res; }
+    const car = makeCar(cfg.car), world = buildWorld(cfg);
+    const chk = makeChecker(world, car, cfg.margin, cfg.mirrors);
+    const chk0 = makeChecker(world, car, 0, cfg.mirrors);
+    // Where in the bay a driver stands the car: anywhere up to 24 cm either side of the centre line that
+    // keeps the safety margin. All such spots are start states of one search (a slight preference for the centre).
+    const starts = []; let hit = null;
+    for (let sh = -24; sh <= 24; sh += 3) {
+      const p = bayPose(world, bay, car, cfg.noseIn, cfg.gap, sh), h = chk.collides(p.x, p.y, p.th);
+      if (h) { if (!hit) hit = h; continue; }
+      starts.push(Object.assign(p, { shift: sh, cost: Math.abs(sh) * 3 }));
+    }
+    const p0 = bayPose(world, bay, car, cfg.noseIn, cfg.gap, 0);
+    res.parked = p0;
+    if (!starts.length) {
+      const h0 = chk0.collides(p0.x, p0.y, p0.th);
+      res.reason = h0 ? 'does not fit in the bay (touches ' + h0.label + ')' : 'fits only with less than the safety margin (' + hit.label + ')';
+      return res;
+    }
+    if (world.exit.width < car.W + 2 * cfg.margin + 2) { res.reason = 'the way out is narrower than the car'; return res; }
+    const base = { rev: 1.4, gear: 450, steer: 0.06, steerChange: 30, w: 1.2, past: PAST };
+    const levels = opts.levels || ['quick', 'fine'];
+    let sr = null;
+    for (const lv of levels) {
+      const P = Object.assign({}, base, PRESETS[lv], opts.P || {}, { onProgress: opts.onProgress });
+      const H = holoGrid(world, car, kind, P.past, 10);
+      if (!starts.some(st => isFinite(H.at(st.x, st.y)))) { res.reason = 'no gap wide enough for the car body'; res.tries.push(lv + ':blocked'); break; }
+      sr = search(world, kind, P, chk, car, starts, H);
+      res.expansions += sr.expansions; res.tries.push(lv + ':' + (sr.ok ? 'ok' : sr.exhausted ? 'exhausted' : 'limit') + ':' + sr.expansions);
+      if (sr.ok) break;
+    }
+    if (!sr || !sr.ok) { if (!res.reason) res.reason = sr && sr.exhausted ? 'no collision-free manoeuvre exists' : 'no manoeuvre found within the search limit'; return res; }
+    const parked = { x: sr.start.x, y: sr.start.y, th: sr.start.th };
+    res.parked = parked; res.shift = sr.start.shift;
+    let segs = simplify(chk, car, parked, smooth(chk, car, parked, sr.prims)), startPose = parked;
+    if (kind === 'entry') {
+      startPose = endPose(parked, segs);
+      segs = segs.slice().reverse().map(s => ({ dir: -s.dir, k: s.k, len: s.len }));
+    }
+    res.ok = true; res.segs = segs; res.start = startPose;
+    Object.assign(res, analyse(chk0, segs, startPose));
+    return res;
+  }
+  // Does a car stand in bay j without touching anything (margin 0)? Used to flag bays while drawing.
+  function fits(cfg, j, noseIn) {
+    const car = makeCar(cfg.car), world = buildWorld(Object.assign({}, cfg, { bay: j })), chk0 = makeChecker(world, car, 0, cfg.mirrors !== false), bay = cfg.garage.bays[j];
+    let first = null;
+    for (let sh = 0; Math.abs(sh) <= 24; sh = sh > 0 ? -sh : -sh + 3) {
+      const p = bayPose(world, bay, car, noseIn, cfg.gap, sh), h = chk0.collides(p.x, p.y, p.th);
+      if (!h) return { ok: true, pose: p };
+      if (!first) first = { ok: false, pose: p, touches: h.label };
+    }
+    return first;
+  }
+  function pack(r) {
+    const R = x => Math.round(x * 100) / 100;
+    return { bay: r.bay, noseIn: r.noseIn, kind: r.kind, ok: r.ok, reason: r.reason || null, moves: r.moves,
+      length: r.ok ? R(r.length) : null, rev: r.ok ? R(r.reverseLength) : null, clr: r.ok ? R(r.minClear) : null,
+      clrWith: r.minClearWith || null, clrPart: r.minClearPart || null, clrP: r.minClearP ? r.minClearP.map(R) : null,
+      clrQ: r.minClearQ ? r.minClearQ.map(R) : null, shift: r.shift || 0,
+      start: r.start ? [R(r.start.x), R(r.start.y), +r.start.th.toFixed(6)] : null,
+      parked: r.parked ? [R(r.parked.x), R(r.parked.y), +r.parked.th.toFixed(6)] : null,
+      segs: r.ok ? r.segs.map(s => [s.dir, +s.k.toPrecision(8), +s.len.toFixed(3)]) : null };
+  }
+  function samplePath(startPose, segs, step) {
+    const out = [{ x: startPose.x, y: startPose.y, th: startPose.th, seg: 0, dir: segs.length ? segs[0].dir : 1, k: segs.length ? segs[0].k : 0, s: 0 }];
+    let x = startPose.x, y = startPose.y, th = startPose.th, acc = 0;
+    segs.forEach((sg, i) => {
+      const n = Math.max(1, Math.ceil(sg.len / step));
+      for (let j = 1; j <= n; j++) { const q = arc(x, y, th, sg.dir, sg.k, sg.len * j / n); out.push({ x: q[0], y: q[1], th: q[2], seg: i, dir: sg.dir, k: sg.k, s: acc + sg.len * j / n }); }
+      const q = arc(x, y, th, sg.dir, sg.k, sg.len); x = q[0]; y = q[1]; th = q[2]; acc += sg.len;
+    });
+    return out;
+  }
+  function analyse(chk0, segs, startPose) {
+    const pts = samplePath(startPose, segs, 3);
+    let min = { d: Infinity }, at = 0;
+    for (let i = 0; i < pts.length; i++) { const c = chk0.clearance(pts[i].x, pts[i].y, pts[i].th); if (c.d < min.d) { min = c; at = i; } }
+    let moves = segs.length ? 1 : 0;
+    for (let i = 1; i < segs.length; i++) if (segs[i].dir !== segs[i - 1].dir) moves++;
+    return { moves, length: segs.reduce((s, q) => s + q.len, 0), reverseLength: segs.reduce((s, q) => s + (q.dir < 0 ? q.len : 0), 0),
+      minClear: min.d, minClearS: pts[at].s, minClearP: min.p, minClearQ: min.q, minClearWith: min.label, minClearPart: min.part };
+  }
+
+  /* ---------------- A garage and its cars as a short code of letters and digits (for the page address) ---------------- */
+  // conf = { garage, car: {L, W, mirrorW, WB, FOH, D}, other: null (same car) or {...}, margin, gap, folded }
+  // garage = { floor: [[x, y]...], exit (index of the floor edge cars leave through), reverseOut, bays, cols, boxes, polys }
+  // Lengths are stored in half centimetres, angles in tenths of a degree.
+  const B32 = '0123456789abcdefghjkmnpqrstvwxyz', CARF = ['L', 'W', 'mirrorW', 'WB', 'FOH', 'D'];
+  // obstacle names stored as one number; anything else is stored as text
+  const NAMES = ['', 'column', 'door frame', 'kerb', 'fire extinguisher', 'electrical box', 'motorbike area', 'bicycles', 'bins', 'storage', 'stairs', 'pipe', 'wall', 'charging station', 'shelf', 'pillar', 'wheel stop', 'gate'];
+  const fromUtf8 = a => { try { return decodeURIComponent(escape(String.fromCharCode.apply(null, a))); } catch (e) { return ''; } };
+  /* Codes since December 2026: "G" and a bit stream in base 62. Short enough for typical garages to fit the 128 characters
+     an address fragment may hold in some viewers. Sizes are in 5 cm steps when everything lies on that grid, else 0.5 cm;
+     positions are stored as steps from the previous item; a bay that continues a row (same size, side by side) takes 2 bits. */
+  const B62 = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const CH6 = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ,';
+  const CARS = [{ L: 505, W: 199, mirrorW: 221, WB: 299, FOH: 96, D: 1240 }, { L: 495, W: 190, mirrorW: 210, WB: 295, FOH: 95, D: 1200 },
+    { L: 470, W: 185, mirrorW: 205, WB: 280, FOH: 90, D: 1150 }, { L: 430, W: 180, mirrorW: 200, WB: 265, FOH: 85, D: 1090 },
+    { L: 530, W: 200, mirrorW: 225, WB: 315, FOH: 100, D: 1300 }];
+  const half = v => Math.round(v * 2) / 2;
+  const crc8 = (bits, n) => { let c = 0; for (let i = 0; i < n; i++) { const top = ((c >> 7) & 1) ^ bits[i]; c = (c << 1) & 255; if (top) c ^= 7; } return c; };
+  // where the next bay of a row stands: beside bay p, on its left (side 1) or right (side -1) as seen from the aisle
+  const rowNext = (p, side) => { const a = p.a * DEG; return [half(p.x - Math.sin(a) * p.w * side), half(p.y + Math.cos(a) * p.w * side)]; };
+  function encode(cf) {
+    const g = cf.garage, bits = [];
+    const u = (v, n) => { for (let i = n - 1; i >= 0; i--) bits.push(Math.floor(v / 2 ** i) % 2); };
+    const eg = v => { v = Math.max(0, Math.round(v)) + 1; const n = Math.floor(Math.log2(v)); for (let i = 0; i < n; i++) bits.push(0); u(v, n + 1); };
+    const seg = v => { v = Math.round(v); eg(v > 0 ? 2 * v - 1 : -2 * v); };
+    const lens = [];
+    g.floor.forEach(q => lens.push(q[0], q[1]));
+    g.bays.forEach(b => lens.push(b.x, b.y, b.w, b.d));
+    (g.cols || []).forEach(c => lens.push(c.x, c.y, c.r * 2));
+    (g.boxes || []).forEach(b => lens.push(b.x, b.y, b.w, b.h));
+    (g.polys || []).forEach(q => q.pts.forEach(p => lens.push(p[0], p[1])));
+    const U = lens.every(v => Math.abs(v / 5 - Math.round(v / 5)) < 1e-6) ? 5 : 0.5, L = v => Math.round(half(v) / U);
+    const ang = d => { const t = ((Math.round(d * 10) % 3600) + 3600) % 3600; if (t % 900 === 0) { bits.push(1); u(t / 900, 2); } else { bits.push(0); u(t, 12); } };
+    const text = s => {
+      const a = Array.from(String(s).slice(0, 60)), six = a.every(c => CH6.indexOf(c) >= 0);
+      const bytes = six ? null : Array.from(unescape(encodeURIComponent(a.join(''))), c => c.charCodeAt(0));
+      eg(six ? a.length : bytes.length); bits.push(six ? 0 : 1);
+      if (six) a.forEach(c => u(CH6.indexOf(c), 6)); else bytes.forEach(x => u(x, 8));
+    };
+    const car = c => { const k = CARS.findIndex(p => CARF.every(f => p[f] === c[f])); bits.push(k >= 0 ? 1 : 0); if (k >= 0) u(k, 3); else CARF.forEach(f => eg(c[f])); };
+    const kind = o => {
+      const n = String(o.name || '').trim(), k = n ? NAMES.indexOf(n) : 0, plain = !n && !o.low && !o.off;
+      bits.push(plain ? 1 : 0); if (plain) return;
+      bits.push(o.low ? 1 : 0, o.off ? 1 : 0); u(k > 0 ? k : n ? 31 : 0, 5); if (n && k < 1) text(n);
+    };
+    u(0, 2); bits.push(cf.folded ? 1 : 0, g.reverseOut ? 1 : 0, U === 5 ? 0 : 1);
+    car(cf.car); bits.push(cf.other ? 0 : 1); if (cf.other) car(cf.other);
+    const mg = cf.margin === 10 && cf.gap === 20; bits.push(mg ? 1 : 0); if (!mg) { eg(cf.margin); eg(cf.gap); }
+    eg(g.floor.length - 3); let px = 0, py = 0;
+    g.floor.forEach(q => { seg(L(q[0]) - px); seg(L(q[1]) - py); px = L(q[0]); py = L(q[1]); }); eg(g.exit);
+    eg(g.bays.length); let pb = null, hue = 0;
+    g.bays.forEach((b, i) => {
+      let side = 0;
+      if (pb && b.w === pb.w && b.d === pb.d && b.a === pb.a) for (const s of [1, -1]) { const q = rowNext(pb, s); if (q[0] === b.x && q[1] === b.y) { side = s; break; } }
+      bits.push(side ? 1 : 0);
+      if (side) bits.push(side > 0 ? 1 : 0);
+      else { seg(L(b.x) - (pb ? L(pb.x) : 0)); seg(L(b.y) - (pb ? L(pb.y) : 0)); eg(L(b.w)); eg(L(b.d)); ang(b.a); }
+      const lab = b.label != null && b.label !== '' && String(b.label) !== String(i + 1), ex = b.empty || lab || !!b.note || (b.hue || 0) !== hue;
+      bits.push(ex ? 1 : 0);
+      if (ex) { bits.push(b.empty ? 1 : 0, lab ? 1 : 0, b.note ? 1 : 0); u((b.hue || 0) & 7, 3); if (lab) text(b.label); if (b.note) text(b.note); }
+      hue = b.hue || 0; pb = b;
+    });
+    const cols = g.cols || [], boxes = g.boxes || [], polys = g.polys || [];
+    eg(cols.length); px = 0; py = 0; cols.forEach(c => { seg(L(c.x) - px); seg(L(c.y) - py); px = L(c.x); py = L(c.y); eg(L(c.r * 2)); kind(c); });
+    eg(boxes.length); px = 0; py = 0; boxes.forEach(b => { seg(L(b.x) - px); seg(L(b.y) - py); px = L(b.x); py = L(b.y); eg(L(b.w)); eg(L(b.h)); ang(b.a); kind(b); });
+    eg(polys.length); polys.forEach(o => { eg(o.pts.length - 3); px = 0; py = 0; o.pts.forEach(q => { seg(L(q[0]) - px); seg(L(q[1]) - py); px = L(q[0]); py = L(q[1]); }); kind(o); });
+    u(crc8(bits, bits.length), 8);   // a damaged or cut-off code then fails as such
+    let n = 1n; for (const b of bits) n = (n << 1n) | BigInt(b);
+    let s = ''; while (n > 0n) { s = B62[Number(n % 62n)] + s; n /= 62n; }
+    return 'G' + s;
+  }
+  function decode(code) {
+    code = String(code || '').trim();
+    if (code.slice(0, 2) === 'g1') return decode1(code);
+    if (code[0] !== 'G' || code.length < 2) throw new Error('not a garage code');
+    let n = 0n;
+    for (const ch of code.slice(1)) { const v = B62.indexOf(ch); if (v < 0) throw new Error('unexpected character in the code'); n = n * 62n + BigInt(v); }
+    const all = Array.from(n.toString(2).slice(1), c => c.charCodeAt(0) - 48), end = all.length - 8;
+    if (end < 8 || crc8(all, end) !== all.slice(end).reduce((a, b) => a * 2 + b, 0)) throw new Error('the code is damaged or cut off');
+    const bits = all.slice(0, end); let i = 0;
+    const bit = () => { if (i >= bits.length) throw new Error('the code is damaged or cut off'); return bits[i++]; };
+    const u = k => { let v = 0; for (let j = 0; j < k; j++) v = v * 2 + bit(); return v; };
+    const eg = () => { let z = 0; while (!bit()) if (++z > 40) throw new Error('not a garage code'); return 2 ** z + u(z) - 1; };
+    const seg = () => { const v = eg(); return v % 2 ? (v + 1) / 2 : -v / 2; };
+    const N = max => { const v = eg(); if (v > max) throw new Error('too many items'); return v; };
+    const ang = () => (bit() ? u(2) * 90 : u(12) / 10);
+    const text = () => {
+      const len = N(240);
+      if (!bit()) { let s = ''; for (let j = 0; j < len; j++) s += CH6[u(6)]; return s; }
+      const a = []; for (let j = 0; j < len; j++) a.push(u(8));
+      return fromUtf8(a);
+    };
+    const car = () => { if (bit()) { const k = u(3); if (!CARS[k]) throw new Error('made by a newer version of this page'); return Object.assign({}, CARS[k]); } const c = {}; CARF.forEach(f => { c[f] = eg(); }); return c; };
+    const kind = o => {
+      if (bit()) { o.low = false; o.off = false; o.name = ''; return o; }
+      o.low = !!bit(); o.off = !!bit(); const k = u(5); o.name = k === 31 ? text() : NAMES[k] || ''; return o;
+    };
+    if (u(2) !== 0) throw new Error('made by a newer version of this page');
+    const folded = !!bit(), reverseOut = !!bit(), U = bit() ? 0.5 : 5, cm = v => v * U;
+    const carC = car(), other = bit() ? null : car();
+    let margin = 10, gap = 20; if (!bit()) { margin = eg(); gap = eg(); }
+    const floor = []; let px = 0, py = 0;
+    for (let k = N(397) + 3; k > 0; k--) { px += seg(); py += seg(); floor.push([cm(px), cm(py)]); }
+    const exit = eg();
+    const bays = []; let pb = null, hue = 0;
+    for (let j = 0, nb = N(400); j < nb; j++) {
+      let b;
+      if (bit()) {
+        if (!pb) throw new Error('not a garage code');
+        const q = rowNext(pb, bit() ? 1 : -1); b = { x: q[0], y: q[1], w: pb.w, d: pb.d, a: pb.a };
+      } else {
+        const x = (pb ? Math.round(pb.x / U) : 0) + seg(), y = (pb ? Math.round(pb.y / U) : 0) + seg();
+        b = { x: cm(x), y: cm(y), w: cm(eg()), d: cm(eg()), a: ang() };
+      }
+      b.label = String(j + 1); b.note = ''; b.hue = hue; b.empty = false;
+      if (bit()) { b.empty = !!bit(); const lab = bit(), note = bit(); b.hue = u(3); if (lab) b.label = text(); if (note) b.note = text(); }
+      hue = b.hue; pb = b; bays.push(b);
+    }
+    const cols = []; px = 0; py = 0;
+    for (let k = N(400); k > 0; k--) { px += seg(); py += seg(); cols.push(kind({ x: cm(px), y: cm(py), r: cm(eg()) / 2 })); }
+    const boxes = []; px = 0; py = 0;
+    for (let k = N(400); k > 0; k--) { px += seg(); py += seg(); boxes.push(kind({ x: cm(px), y: cm(py), w: cm(eg()), h: cm(eg()), a: ang() })); }
+    const polys = [];
+    for (let k = N(100); k > 0; k--) { const pts = []; px = 0; py = 0; for (let m = N(197) + 3; m > 0; m--) { px += seg(); py += seg(); pts.push([cm(px), cm(py)]); } polys.push(kind({ pts })); }
+    return { garage: { floor, exit: Math.min(exit, floor.length - 1), reverseOut, bays, cols, boxes, polys }, car: carC, other, margin, gap, folded };
+  }
+  function decode1(code) {
+    code = String(code || '').trim();
+    if (code.slice(0, 2) !== 'g1') throw new Error('not a garage code');
+    const b = []; let acc = 0, bits = 0;
+    for (const ch0 of code.slice(2).toLowerCase()) {
+      const ch = ch0 === 'o' ? '0' : ch0 === 'i' || ch0 === 'l' ? '1' : ch0, v = B32.indexOf(ch);
+      if (v < 0) throw new Error('unexpected character in the code');
+      acc = (acc << 5) | v; bits += 5; if (bits >= 8) { bits -= 8; b.push((acc >> bits) & 255); acc &= (1 << bits) - 1; }
+    }
+    let i = 0;
+    const U = () => { let v = 0, m = 1; for (;;) { if (i >= b.length) throw new Error('the code is cut off'); const x = b[i++]; v += (x & 127) * m; if (x < 128) break; m *= 128; if (m > 2 ** 35) throw new Error('bad number'); } return v; };
+    const S = () => { const v = U(); return v % 2 ? -(v + 1) / 2 : v / 2; }, H = () => S() / 2, HU = () => U() / 2, A = () => U() / 10;
+    const N = max => { const n = U(); if (n > max) throw new Error('too many items'); return n; };
+    const T = () => { const n = N(240); if (i + n > b.length) throw new Error('the code is cut off'); const s = fromUtf8(b.slice(i, i + n)); i += n; return s; };
+    const ver = U(); if (ver !== 1) throw new Error(ver > 1 && ver < 8 ? 'made by a newer version of this page' : 'not a garage code');
+    const fl = U(), car = {}; CARF.forEach(f => { car[f] = U(); });
+    let other = null; if (!(fl & 2)) { other = {}; CARF.forEach(f => { other[f] = U(); }); }
+    const margin = U(), gap = U();
+    const floor = []; for (let n = N(400); n > 0; n--) floor.push([H(), H()]);
+    const exit = U();
+    const bays = [];
+    for (let n = N(400), j = 0; j < n; j++) {
+      const y = { x: H(), y: H(), w: HU(), d: HU(), a: A() }, f = U();
+      y.label = f & 2 ? T() : String(j + 1); y.note = f & 4 ? T() : ''; y.hue = (f >> 3) & 7; y.empty = !!(f & 1); bays.push(y);
+    }
+    const K = o => { const f = U(), k = f >> 2; o.low = !!(f & 1); o.off = !!(f & 2); o.name = k === 31 ? T() : NAMES[k] || ''; return o; };
+    const cols = []; for (let n = N(400); n > 0; n--) cols.push(K({ x: H(), y: H(), r: HU() / 2 }));
+    const boxes = []; for (let n = N(400); n > 0; n--) boxes.push(K({ x: H(), y: H(), w: HU(), h: HU(), a: A() }));
+    const polys = []; for (let n = N(100); n > 0; n--) { const pts = []; for (let m = N(200); m > 0; m--) pts.push([H(), H()]); polys.push(K({ pts })); }
+    return { garage: { floor, exit: Math.min(exit, Math.max(0, floor.length - 1)), reverseOut: !!(fl & 4), bays, cols, boxes, polys }, car, other, margin, gap, folded: !!(fl & 1) };
+  }
+
+  // The settings of a conf as the planner's cfg
+  function cfgOf(cf, bay, noseIn) {
+    return { garage: cf.garage, car: cf.car, other: cf.other, gap: cf.gap, margin: cf.margin, mirrors: !cf.folded, bay, noseIn };
+  }
+
+  return { DEG, PAST, PRESETS, makeCar, bodyOutline, mirrorOutlines, toWorld, footprint, bayPose, bayPts, boxPts, exitFrame, polyArea, inPoly,
+    triangulate, checkGarage, buildWorld, makeChecker, plan, fits, pack, samplePath, arc, endPose, dubins, dubinsSegs, encode, decode, cfgOf, NAMES };
+})();
+
+</script>
+<script>window.__DATA = {"res":{"Gjb6SKYcCT5GR3QN7yKJmT52dAXOl":{"0nentry":{"bay":0,"noseIn":true,"kind":"entry","ok":true,"reason":null,"moves":15,"length":3624.62,"rev":2074.53,"clr":10.07,"clrWith":"car in bay 6","clrPart":"body","clrP":[1467.77,535.07],"clrQ":[1467.5,525],"shift":-15,"start":[1940.42,621.94,9.400948],"parked":[140,415,4.712389],"segs":[[1,0,25],[1,-0.0021379656,1.467],[1,0,86.275],[1,-0.0021379656,287.533],[1,-0.0021807249,75],[-1,0.0021807249,125],[1,-0.0021807249,75],[-1,0.00174458,31.25],[-1,0,12.494],[-1,0.00174458,31.25],[1,-0.0021807249,75],[-1,0.0021807249,100],[1,-0.0021807249,100],[-1,0.00174458,31.25],[-1,0,12.494],[-1,0.00174458,31.25],[1,-0.0021807249,150],[-1,0.0021807249,75],[-1,0.0021379656,310.493],[-1,0,260.729],[-1,0.0021379656,4.007],[-1,0.0013629531,30.639],[-1,0,364.211],[-1,0.0013629531,129.361],[-1,0.0021379656,22.475],[-1,0,95.101],[-1,0.0021379656,232.525],[1,-0.0021807249,25],[-1,0.0021807249,25],[-1,0.0021379656,64.348],[-1,0,7.003],[-1,0.0021379656,3.652],[1,-0.0021807249,50],[-1,0.0021807249,75],[1,-0.0021379656,125.796],[1,0,441.723],[1,0.0021379656,32.296]]},"1nentry":{"bay":1,"noseIn":true,"kind":"entry","ok":true,"reason":null,"moves":3,"length":2156.14,"rev":90.01,"clr":11.7,"clrWith":"car in bay 1","clrPart":"body","clrP":[236.2,125.74],"clrQ":[224.5,125.74],"shift":-15,"start":[1936.58,1004.57,3.12264],"parked":[390,415,4.712389],"segs":[[1,0.0021379656,3.152],[1,0,1127.405],[1,0.0021379656,396.178],[-1,-0.0021379656,81.319],[-1,0,5.4],[-1,0.0021379656,3.289],[1,0.0021379656,191.041],[1,0,273.177],[1,0.0021379656,75.179]]},"2nentry":{"bay":2,"noseIn":true,"kind":"entry","ok":true,"reason":null,"moves":3,"length":1904.22,"rev":90,"clr":11,"clrWith":"mirror of car in bay 4","clrPart":"mirror","clrP":[753.5,223],"clrQ":[764.5,223],"shift":-18,"start":[1943.27,914.15,3.034321],"parked":[643,415,4.712389],"segs":[[1,0.0021379656,5.208],[1,0,866.397],[1,0.0021379656,384.942],[-1,-0.0021807249,90],[1,0.0021807249,126],[1,0.0013629531,151.536],[1,0,158.075],[1,0.0013629531,122.064]]},"3nentry":{"bay":3,"noseIn":true,"kind":"entry","ok":true,"reason":null,"moves":3,"length":1601.05,"rev":72,"clr":10.46,"clrWith":"car in bay 3","clrPart":"body","clrP":[734.85,519.54],"clrQ":[724.5,518],"shift":-18,"start":[1938.14,987.33,3.083387],"parked":[893,415,4.712389],"segs":[[1,0.0021379656,5.128],[1,0,584.819],[1,0.0021379656,417.152],[-1,-0.0021379656,53.285],[-1,0,12.331],[-1,-0.0021379656,6.385],[1,0.0021807249,18],[1,0.0021379656,127.215],[1,0,46.52],[1,0.0021379656,24.255],[1,0.00174458,31.966],[1,0,170.965],[1,0.00174458,103.034]]},"4nentry":{"bay":4,"noseIn":true,"kind":"entry","ok":true,"reason":null,"moves":3,"length":1402.73,"rev":90,"clr":10.56,"clrWith":"car in bay 4","clrPart":"body","clrP":[984.88,519.94],"clrQ":[974.5,518],"shift":-15,"start":[1930.88,1025.25,3.132454],"parked":[1140,415,4.712389],"segs":[[1,0.0021379656,8.638],[1,0,373.867],[1,0.0021379656,390.692],[-1,-0.0021379656,71.638],[-1,0,16.564],[-1,-0.0021379656,1.802],[1,0.0021379656,193.141],[1,0,273.313],[1,0.0021379656,73.079]]},"5nentry":{"bay":5,"noseIn":true,"kind":"entry","ok":true,"reason":null,"moves":3,"length":1274.51,"rev":126,"clr":10.05,"clrWith":"car in bay 5","clrPart":"body","clrP":[1234.47,519.26],"clrQ":[1224.5,518],"shift":0,"start":[1942.98,1000.46,3.063761],"parked":[1375,415,4.712389],"segs":[[1,0.0021379656,26.403],[1,0,182.417],[1,0.0021379656,363.747],[-1,-0.0021807249,126],[1,0.0021807249,126],[1,0.0013629531,79.916],[1,0,89.99],[1,0.0013629531,33.714],[1,0,165.555],[1,0.0013629531,80.77]]},"0nexit":{"bay":0,"noseIn":true,"kind":"exit","ok":true,"reason":null,"moves":6,"length":2375.81,"rev":666,"clr":10.12,"clrWith":"car in bay 2","clrPart":"body","clrP":[267.95,524.74],"clrQ":[275.5,518],"shift":-6,"start":[131,415,4.712389],"parked":[131,415,4.712389],"segs":[[-1,0.0013629531,43.2],[-1,0,385.206],[-1,-0.0013629531,57.6],[-1,-0.0021807249,108],[1,0.0021379656,1.124],[1,0,12.691],[1,0.0021379656,40.186],[-1,-0.00174458,16.875],[-1,0,2.25],[-1,-0.00174458,16.875],[1,0.0021807249,72],[-1,-0.0021379656,4.004],[-1,0,8.46],[-1,-0.0021379656,23.536],[1,0.0021379656,534.122],[1,0,873.581],[1,-0.0021379656,176.102]]},"1nexit":{"bay":1,"noseIn":true,"kind":"exit","ok":true,"reason":null,"moves":2,"length":2076.8,"rev":600.01,"clr":10.8,"clrWith":"wall","clrPart":"body","clrP":[280.67,1139.2],"clrQ":[280.67,1150],"shift":6,"start":[369,415,4.712389],"parked":[369,415,4.712389],"segs":[[-1,-0.0021379656,56.638],[-1,0,328.512],[-1,-0.0021379656,189.862],[-1,0.0013629531,6.667],[-1,0,11.667],[-1,0.0013629531,6.667],[1,0.0021379656,503.728],[1,0,970.833],[1,-0.0021379656,2.228]]},"2nexit":{"bay":2,"noseIn":true,"kind":"exit","ok":true,"reason":null,"moves":2,"length":1826.47,"rev":600.01,"clr":10.8,"clrWith":"wall","clrPart":"body","clrP":[530.67,1139.2],"clrQ":[530.67,1150],"shift":6,"start":[619,415,4.712389],"parked":[619,415,4.712389],"segs":[[-1,-0.0021379656,56.638],[-1,0,328.512],[-1,-0.0021379656,189.862],[-1,0.0013629531,6.667],[-1,0,11.667],[-1,0.0013629531,6.667],[1,0.0021379656,500.982],[1,0,724.956],[1,0.0021379656,0.518]]},"3nexit":{"bay":3,"noseIn":true,"kind":"exit","ok":true,"reason":null,"moves":2,"length":1576.47,"rev":600.01,"clr":10.8,"clrWith":"wall","clrPart":"body","clrP":[780.67,1139.2],"clrQ":[780.67,1150],"shift":6,"start":[869,415,4.712389],"parked":[869,415,4.712389],"segs":[[-1,-0.0021379656,56.638],[-1,0,328.512],[-1,-0.0021379656,189.862],[-1,0.0013629531,6.667],[-1,0,11.667],[-1,0.0013629531,6.667],[1,0.0021379656,500.71],[1,0,474.956],[1,0.0021379656,0.79]]},"4nexit":{"bay":4,"noseIn":true,"kind":"exit","ok":true,"reason":null,"moves":2,"length":1326.47,"rev":600.01,"clr":10.8,"clrWith":"wall","clrPart":"body","clrP":[1030.67,1139.2],"clrQ":[1030.67,1150],"shift":6,"start":[1119,415,4.712389],"parked":[1119,415,4.712389],"segs":[[-1,-0.0021379656,56.638],[-1,0,328.512],[-1,-0.0021379656,189.862],[-1,0.0013629531,6.667],[-1,0,11.667],[-1,0.0013629531,6.667],[1,0.0021379656,499.832],[1,0,224.957],[1,0.0021379656,1.668]]},"5nexit":{"bay":5,"noseIn":true,"kind":"exit","ok":true,"reason":null,"moves":4,"length":1074.9,"rev":599.9,"clr":11,"clrWith":"mirror of car in bay 5","clrPart":"mirror","clrP":[1246.5,241],"clrQ":[1235.5,241],"shift":18,"start":[1357,415,4.712389],"parked":[1357,415,4.712389],"segs":[[-1,-0.0021379656,38.961],[-1,0,379.401],[-1,-0.0021379656,156.539],[1,0.0021807249,25],[-1,-0.00174458,10.417],[-1,0,4.166],[-1,-0.00174458,10.417],[1,0.0021807249,450]]},"0tentry":{"bay":0,"noseIn":false,"kind":"entry","ok":true,"reason":null,"moves":10,"length":3298.32,"rev":2548.32,"clr":10.73,"clrWith":"wall","clrPart":"body","clrP":[1387.16,1139.27],"clrQ":[1387.16,1150],"shift":0,"start":[1944.06,1024.69,-3.154108],"parked":[125,130,1.570796],"segs":[[1,0.0021807249,375],[-1,-0.0021807249,125],[1,0.0021807249,75],[-1,-0.00174458,31.25],[-1,0,12.494],[-1,-0.00174458,31.25],[1,0.0021807249,75],[-1,-0.0021807249,100],[1,0.0021807249,100],[-1,-0.0021807249,75],[1,0.0021807249,125],[-1,-0.0021379656,384.369],[-1,0,309.579],[-1,-0.0021379656,6.631],[-1,-0.0013629531,41.19],[-1,0,227.839],[-1,-0.0013629531,112.143],[-1,0,11.667],[-1,-0.0013629531,20],[-1,0,23.332],[-1,-0.0013629531,45.961],[-1,0,81.88],[-1,-0.0013629531,260.706],[-1,-0.0021379656,367.002],[-1,0,257.025],[-1,-0.0021379656,23.998]]},"1tentry":{"bay":1,"noseIn":false,"kind":"entry","ok":true,"reason":null,"moves":6,"length":2524.54,"rev":774.45,"clr":10.07,"clrWith":"car in bay 6","clrPart":"mirror","clrP":[1364.17,535.07],"clrQ":[1364.17,525],"shift":0,"start":[1941.04,641.98,3.133649],"parked":[375,130,1.570796],"segs":[[1,0,400],[1,0.0021379656,2.634],[1,0,915.318],[1,-0.0021379656,232.134],[-1,0.00174458,20.833],[-1,0,8.331],[-1,0.00174458,20.833],[1,-0.0021807249,125],[-1,0.0021807249,125],[1,-0.0021807249,75],[-1,0.0021379656,172.746],[-1,0,20.991],[-1,0.0021379656,31.254],[-1,-0.0013629531,48.359],[-1,0,267.795],[-1,-0.0013629531,58.308]]},"2tentry":{"bay":2,"noseIn":false,"kind":"entry","ok":true,"reason":null,"moves":2,"length":2176.21,"rev":676.04,"clr":13.72,"clrWith":"car in bay 4","clrPart":"mirror","clrP":[782.4,538.72],"clrQ":[782.5,525],"shift":0,"start":[1930.45,657.57,3.151822],"parked":[625,130,1.570796],"segs":[[1,-0.0021379656,1.385],[1,0,1177.173],[1,-0.0021379656,321.615],[-1,0.0021379656,421.642],[-1,0,249.254],[-1,-0.0021379656,5.142]]},"3tentry":{"bay":3,"noseIn":false,"kind":"entry","ok":true,"reason":null,"moves":2,"length":1926.53,"rev":676.04,"clr":13.86,"clrWith":"car in bay 5","clrPart":"mirror","clrP":[1032.33,538.86],"clrQ":[1032.5,525],"shift":0,"start":[1930.73,660.45,3.151822],"parked":[875,130,1.570796],"segs":[[1,0.0021379656,0.984],[1,0,925.523],[1,-0.0021379656,323.984],[-1,0.0021379656,421.642],[-1,0,249.254],[-1,-0.0021379656,5.142]]},"4tentry":{"bay":4,"noseIn":false,"kind":"entry","ok":true,"reason":null,"moves":2,"length":1672.14,"rev":684.9,"clr":10.37,"clrWith":"car in bay 6","clrPart":"mirror","clrP":[1441.82,535.37],"clrQ":[1441.82,525],"shift":0,"start":[1927.98,615.64,3.111479],"parked":[1125,130,1.570796],"segs":[[1,-0.0013629531,14.4],[1,0,7.2],[1,-0.0013629531,26.296],[1,0,235.398],[1,0.0013629531,4.696],[1,0.0021379656,21.611],[1,0,353.09],[1,-0.0021379656,324.551],[-1,0.0021379656,399.64],[-1,0,280.361],[-1,-0.0021379656,4.9]]},"5tentry":{"bay":5,"noseIn":false,"kind":"entry","ok":true,"reason":null,"moves":2,"length":1400.6,"rev":675.56,"clr":10.03,"clrWith":"car in bay 5","clrPart":"body","clrP":[1217.83,535.03],"clrQ":[1217.5,525],"shift":0,"start":[1939,614.28,3.097304],"parked":[1375,130,1.570796],"segs":[[1,0,25],[1,-0.0013629531,4.468],[1,0,52.728],[1,0.0013629531,30.718],[1,0,186.666],[1,0.0013629531,0.417],[1,-0.0021379656,11.804],[1,0,38.544],[1,-0.0021379656,149.696],[1,-0.0021807249,225],[-1,0.0021379656,342.405],[-1,0,330.752],[-1,-0.0021379656,2.405]]},"0texit":{"bay":0,"noseIn":false,"kind":"exit","ok":true,"reason":null,"moves":1,"length":2036.97,"rev":0,"clr":12.14,"clrWith":"wall","clrPart":"mirror","clrP":[12.14,550.87],"clrQ":[0,550.87],"shift":0,"start":[125,130,1.570796],"parked":[125,130,1.570796],"segs":[[1,0.0021379656,2.628],[1,0,226.874],[1,-0.0021379656,767.628],[1,-0.0013629531,50.737],[1,0,818.367],[1,0.0013629531,170.737]]},"1texit":{"bay":1,"noseIn":false,"kind":"exit","ok":true,"reason":null,"moves":1,"length":1784.91,"rev":0,"clr":16.38,"clrWith":"car in bay 3","clrPart":"body","clrP":[511.2,525.99],"clrQ":[525.5,518],"shift":0,"start":[375,130,1.570796],"parked":[375,130,1.570796],"segs":[[1,0.0021379656,25.336],[1,0,165.509],[1,-0.0021379656,823.996],[1,-0.0013629531,57.511],[1,0,467.849],[1,0.0013629531,244.711]]},"2texit":{"bay":2,"noseIn":false,"kind":"exit","ok":true,"reason":null,"moves":1,"length":1536.58,"rev":0,"clr":11.03,"clrWith":"wall","clrPart":"body","clrP":[1854.08,511.03],"clrQ":[1854.08,500],"shift":0,"start":[625,130,1.570796],"parked":[625,130,1.570796],"segs":[[1,0.0021379656,25.336],[1,0,165.509],[1,-0.0021379656,888.527],[1,0,312.963],[1,0.0021379656,0.271],[1,0.0013629531,57.6],[1,0,28.77],[1,0.0013629531,57.6]]},"3texit":{"bay":3,"noseIn":false,"kind":"exit","ok":true,"reason":null,"moves":1,"length":1284.82,"rev":0,"clr":16.38,"clrWith":"car in bay 5","clrPart":"body","clrP":[1011.2,525.99],"clrQ":[1025.5,518],"shift":0,"start":[875,130,1.570796],"parked":[875,130,1.570796],"segs":[[1,0.0021379656,25.336],[1,0,165.509],[1,-0.0021379656,823.996],[1,-0.0013629531,62.086],[1,0,205.18],[1,-0.0013629531,2.714]]},"4texit":{"bay":4,"noseIn":false,"kind":"exit","ok":true,"reason":null,"moves":1,"length":1021.98,"rev":0,"clr":14.66,"clrWith":"car in bay 6","clrPart":"body","clrP":[1262.31,524.4],"clrQ":[1275.5,518],"shift":0,"start":[1125,130,1.570796],"parked":[1125,130,1.570796],"segs":[[1,-0.0021379656,2.09],[1,0,234.013],[1,-0.0021379656,660.91],[1,-0.00174458,52.083],[1,0,20.805],[1,-0.00174458,52.083]]},"5texit":{"bay":5,"noseIn":false,"kind":"exit","ok":true,"reason":null,"moves":1,"length":800.11,"rev":0,"clr":10.65,"clrWith":"car in bay 5","clrPart":"mirror","clrP":[1235.15,503.22],"clrQ":[1224.5,503.22],"shift":0,"start":[1375,130,1.570796],"parked":[1375,130,1.570796],"segs":[[1,0.0021379656,38.188],[1,0,153.238],[1,-0.0021379656,233.688],[1,-0.0021807249,375]]}}}};</script>
+<script>
+{
+const G = GarageCore, DATA = window.__DATA;
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+const m2 = cm => (cm / 100).toFixed(2), m1 = cm => (cm / 100).toFixed(1), DEG = Math.PI / 180;
+const clone = o => JSON.parse(JSON.stringify(o));
+const PRE = {
+  suv: { name: 'Large SUV', L: 505, W: 199, mirrorW: 221, WB: 299, FOH: 96, D: 1240 },
+  estate: { name: 'Large estate', L: 495, W: 190, mirrorW: 210, WB: 295, FOH: 95, D: 1200 },
+  mid: { name: 'Mid-size', L: 470, W: 185, mirrorW: 205, WB: 280, FOH: 90, D: 1150 },
+  compact: { name: 'Compact', L: 430, W: 180, mirrorW: 200, WB: 265, FOH: 85, D: 1090 },
+  xl: { name: 'XL', L: 530, W: 200, mirrorW: 225, WB: 315, FOH: 100, D: 1300 }
+};
+const CARF = ['L', 'W', 'mirrorW', 'WB', 'FOH', 'D'];
+const presetOf = c => c && Object.keys(PRE).find(k => CARF.every(f => PRE[k][f] === c[f]));
+const HUES = [null, 'yel', 'blu', 'grn', 'pnk'], HUEN = ['No colour', 'Yellow', 'Blue', 'Green', 'Pink'];
+const key = (b, n, k) => b + (n ? 'n' : 't') + k;
+const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+// results that come with the page: every manoeuvre of the garage it starts with
+const BUILT = new Set(Object.keys(DATA.res)), RES = {};
+BUILT.forEach(c => { RES[c] = DATA.res[c]; });
+
+/* ---------- templates ---------- */
+const bayAt = (x, y, w, d, a) => ({ x, y, w, d, a, label: '', note: '', hue: 0, empty: false });
+const TPL = {
+  row: { name: 'One row', make: () => { const n = 6, w = 250, W = n * w; return { floor: [[0, 0], [W, 0], [W, 500], [W, 1150], [0, 1150]], exit: 2, reverseOut: false, bays: Array.from({ length: n }, (_, i) => bayAt(w / 2 + i * w, 0, w, 500, 90)), cols: [], boxes: [], polys: [] }; } },
+  rows: { name: 'Two rows', make: () => { const n = 5, w = 250, W = n * w; return { floor: [[0, 0], [W, 0], [W, 500], [W, 1150], [W, 1650], [0, 1650]], exit: 2, reverseOut: false, bays: Array.from({ length: n }, (_, i) => bayAt(w / 2 + i * w, 0, w, 500, 90)).concat(Array.from({ length: n }, (_, i) => bayAt(w / 2 + i * w, 1650, w, 500, 270))), cols: [], boxes: [], polys: [] }; } },
+  double: { name: 'Double garage', make: () => ({ floor: [[0, 0], [600, 0], [600, 600], [550, 600], [50, 600], [0, 600]], exit: 3, reverseOut: true, bays: [bayAt(150, 0, 300, 560, 90), bayAt(450, 0, 300, 560, 90)], cols: [], boxes: [], polys: [] }) },
+  empty: { name: 'Empty', make: () => ({ floor: [[0, 0], [1500, 0], [1500, 1000], [0, 1000]], exit: 1, reverseOut: false, bays: [], cols: [], boxes: [], polys: [] }) }
+};
+
+/* ---------- state ---------- */
+const S = { conf: null, code: '', sel: { bay: 0, nose: true, kind: 'exit' }, tab: 'drive', speed: 2, ed: null, undo: [], redo: [], fit: [] };
+let store = { v: 2, speed: 2, last: '', saved: [] };
+try { const s = JSON.parse(localStorage.getItem('garage-sim-2') || 'null'); if (s && s.v === 2) store = Object.assign(store, s); } catch (e) { /* storage unavailable */ }
+if ([1, 2, 4].includes(store.speed)) S.speed = store.speed;
+(store.saved || []).forEach(e => { if (e && e.code && e.res && !RES[e.code]) RES[e.code] = e.res; });
+let saveT = 0;
+function persist() {
+  clearTimeout(saveT);
+  saveT = setTimeout(() => {
+    const saved = Object.keys(RES).filter(c => !BUILT.has(c) && Object.keys(RES[c]).length).map(c => ({ code: c, res: RES[c], t: (RES[c].__t || 0) }))
+      .sort((a, b) => b.t - a.t).slice(0, 6);
+    store.saved = saved; store.speed = S.speed; store.last = BUILT.has(S.code) ? store.last : S.code;
+    try { localStorage.setItem('garage-sim-2', JSON.stringify(store)); } catch (e) { /* storage full or unavailable */ }
+  }, 600);
+}
+const resOf = code => RES[code] || (RES[code] = {});
+
+/* ---------- address ---------- */
+let lastHash = '';
+// The address holds the garage code, then the manoeuvre ("-5nx": bay 5, nose in, leaving).
+const FRAMED = (() => { try { return window.top !== window; } catch (e) { return true; } })();
+function hashNow() { return '#' + S.code + '-' + (S.sel.bay + 1) + (S.sel.nose ? 'n' : 't') + (S.sel.kind === 'exit' ? 'x' : 'p'); }
+function writeHash() {
+  const h = hashNow(); if (h === location.hash) return;
+  lastHash = h; try { location.replace(h); } catch (e) { /* address not writable here */ }
+}
+function parseName(raw) {
+  let s = String(raw || '').trim(); const hi = s.indexOf('#'); if (hi >= 0) s = s.slice(hi + 1);
+  try { s = decodeURIComponent(s); } catch (e) { /* keep as typed */ }
+  const parts = s.split('-'), out = {}, selPart = parts[1];
+  if (/^(g1|G)/.test(parts[0])) { try { const cf = G.decode(parts[0]); out.code = G.encode(cf); out.conf = cf; } catch (e) { out.error = e.message; } }
+  else return null;
+  const m = (selPart || '').match(/^(\d+)([nt])([xp])$/);
+  if (m) out.sel = { bay: +m[1] - 1, nose: m[2] === 'n', kind: m[3] === 'x' ? 'exit' : 'entry' };
+  return out;
+}
+function readHash() { return location.hash.length > 1 ? parseName(location.hash) : null; }
+
+/* ---------- colours ---------- */
+let C = {};
+function readPal() { document.querySelectorAll('.pal i').forEach(i => { C[i.dataset.c] = getComputedStyle(i).color; }); }
+const alpha = (c, a) => { const m = String(c).match(/[\d.]+/g); return m ? `rgba(${m[0]},${m[1]},${m[2]},${a})` : c; };
+
+/* ---------- loading a garage ---------- */
+function setConf(cf, opts) {
+  opts = opts || {};
+  const code = G.encode(cf);
+  if (!opts.noUndo && S.code && code !== S.code) { S.undo.push(S.code); if (S.undo.length > 80) S.undo.shift(); S.redo = []; }
+  S.conf = G.decode(code); S.code = code;
+  if (opts.sel) Object.assign(S.sel, opts.sel);
+  const nb = S.conf.garage.bays.length; if (S.sel.bay >= nb) S.sel.bay = Math.max(0, nb - 1);
+  if (S.ed && !edExists(S.ed)) S.ed = null;
+  if (opts.view !== false) fitView();
+  writeHash(); persist();
+  refreshFits(); renderAll();
+  if (S.tab === 'drive') autoSolve();
+}
+function cfgFor(bay, nose) { return G.cfgOf(S.conf, bay, nose); }
+
+/* ---------- canvas ---------- */
+const fig = $('#fig'), cv = $('#cv'), ctx = cv.getContext('2d');
+const st = document.createElement('canvas'), sx = st.getContext('2d');
+const sw = document.createElement('canvas'), wx = sw.getContext('2d');
+let VB = { x0: 0, y0: 0, x1: 100, y1: 100 }, W = 0, H = 0, k = 1, ox = 0, oy = 0, dpr = 1;
+const SBH = 30;   // strip kept free at the bottom of the plan for the scale bar
+const X = x => ox + x * k, Y = y => oy + y * k;
+function path(c, pts, close) { c.beginPath(); pts.forEach((p, i) => i ? c.lineTo(X(p[0]), Y(p[1])) : c.moveTo(X(p[0]), Y(p[1]))); if (close !== false) c.closePath(); }
+function label(c, txt, x, y, size, weight, col, align) {
+  c.font = `${weight || 600} ${size}px Archivo, Arial, sans-serif`; c.textAlign = align || 'center'; c.textBaseline = 'middle';
+  c.lineJoin = 'round'; c.lineWidth = 3.5; c.strokeStyle = C.bg; c.strokeText(txt, x, y); c.fillStyle = col || C.ink; c.fillText(txt, x, y);
+}
+function laneOf(g, len) {
+  const E = G.exitFrame(g); len = len || 520;
+  return { E, pts: [E.P, E.Q, [E.Q[0] + E.n[0] * len, E.Q[1] + E.n[1] * len], [E.P[0] + E.n[0] * len, E.P[1] + E.n[1] * len]] };
+}
+function fitView() {
+  const g = S.conf.garage, pts = g.floor.concat(laneOf(g, 400).pts);
+  g.bays.forEach(b => pts.push(...G.bayPts(b))); g.boxes.forEach(b => pts.push(...G.boxPts(b))); g.polys.forEach(p => pts.push(...p.pts));
+  g.cols.forEach(c => { pts.push([c.x - c.r, c.y - c.r], [c.x + c.r, c.y + c.r]); });
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), pad = 80;
+  VB = { x0: Math.min(...xs) - pad, y0: Math.min(...ys) - pad, x1: Math.max(...xs) + pad, y1: Math.max(...ys) + pad };
+  const ar = Math.max(0.8, Math.min(2.1, (VB.x1 - VB.x0) / (VB.y1 - VB.y0)));
+  $('#plan').style.setProperty('--ar', ar.toFixed(3));
+  resize();
+}
+function resize() {
+  const r = fig.getBoundingClientRect(); W = r.width; H = r.height; dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (!W || !H) return;
+  [cv, st, sw].forEach(c => { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); });
+  k = Math.min(W / (VB.x1 - VB.x0), (H - SBH) / (VB.y1 - VB.y0));
+  ox = (W - k * (VB.x1 - VB.x0)) / 2 - VB.x0 * k; oy = (H - SBH - k * (VB.y1 - VB.y0)) / 2 - VB.y0 * k;
+  buildStatic(); frame();
+}
+function drawCarShape(c, car, pose, fill, stroke, lw, glass) {
+  const body = G.toWorld(G.bodyOutline(car), pose.x, pose.y, pose.th);
+  const mir = G.mirrorOutlines(car).map(m => G.toWorld(m, pose.x, pose.y, pose.th));
+  c.fillStyle = fill; c.strokeStyle = stroke; c.lineWidth = lw;
+  mir.forEach(m => { path(c, m); c.fill(); c.stroke(); });
+  path(c, body); c.fill(); c.stroke();
+  const h = car.W / 2 - 14, ws = car.front - 165, we = car.front - 110, rw = -car.ROH + 45;
+  c.beginPath();
+  [[[ws, -h], [we, -h + 8], [we, h - 8], [ws, h]], [[rw, -h + 6], [rw + 22, -h + 10], [rw + 22, h - 10], [rw, h - 6]]].forEach(gl => {
+    G.toWorld(gl, pose.x, pose.y, pose.th).forEach((p, i) => i ? c.lineTo(X(p[0]), Y(p[1])) : c.moveTo(X(p[0]), Y(p[1]))); c.closePath();
+  });
+  c.fillStyle = glass || alpha(stroke, 0.28); c.fill();
+}
+const bayName = (b, i) => b.label || String(i + 1);
+// the garage itself: floor, lane out, bays, walls, columns, obstacles
+function drawGarage(c, g, opts) {
+  const lane = laneOf(g, 520), E = lane.E;
+  path(c, g.floor); c.fillStyle = C.bg; c.fill();
+  path(c, lane.pts); c.fillStyle = C.low; c.fill();
+  // lane arrow and label
+  const mid = [(E.P[0] + E.Q[0]) / 2, (E.P[1] + E.Q[1]) / 2], a0 = [mid[0] + E.n[0] * 60, mid[1] + E.n[1] * 60], a1 = [mid[0] + E.n[0] * 230, mid[1] + E.n[1] * 230];
+  c.strokeStyle = C.mute; c.lineWidth = 1.5; c.beginPath(); c.moveTo(X(a0[0]), Y(a0[1])); c.lineTo(X(a1[0]), Y(a1[1])); c.stroke();
+  const ah = E.heading, hx = X(a1[0]), hy = Y(a1[1]); c.beginPath(); c.moveTo(hx, hy); c.lineTo(hx - 9 * Math.cos(ah - 0.45), hy - 9 * Math.sin(ah - 0.45)); c.moveTo(hx, hy); c.lineTo(hx - 9 * Math.cos(ah + 0.45), hy - 9 * Math.sin(ah + 0.45)); c.stroke();
+  c.font = '600 13px Archivo, Arial, sans-serif'; const tw = c.measureText('way out').width / 2 + 5;
+  const along = 230 + (tw * Math.abs(Math.cos(E.heading)) + 9 * Math.abs(Math.sin(E.heading)) + 6) / k, lp = [mid[0] + E.n[0] * along, mid[1] + E.n[1] * along];
+  label(c, 'way out', Math.max(tw, Math.min(W - tw, X(lp[0]))), Math.max(12, Math.min(H - SBH - 6, Y(lp[1]))), 13, 600, C.mute);
+  // bays: highlighter hatch, dashed outline
+  g.bays.forEach(b => {
+    const r = G.bayPts(b), hue = HUES[b.hue] ? C[HUES[b.hue]] : C.line;
+    c.save(); path(c, r); c.clip(); path(c, g.floor); c.clip();
+    c.strokeStyle = alpha(hue, HUES[b.hue] ? 0.55 : 0.9); c.lineWidth = Math.max(2, 9 * k);
+    const xs = r.map(p => X(p[0])), ys = r.map(p => Y(p[1])), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), sp = Math.max(7, 26 * k);
+    c.beginPath(); for (let x = x0 - (y1 - y0); x < x1; x += sp) { c.moveTo(x, y1); c.lineTo(x + (y1 - y0), y0); } c.stroke(); c.restore();
+    c.save(); c.setLineDash([5, 4]); c.strokeStyle = C.mute; c.lineWidth = 1; path(c, r); c.stroke(); c.restore();
+  });
+  // walls: 25 cm drawn outside the outline, open at the way out; the lane's sides as thin walls
+  const f = g.floor, n = f.length, open = []; for (let i = 1; i <= n; i++) open.push(f[(E.i + 1 + i - 1) % n]);
+  c.save(); c.beginPath(); c.rect(0, 0, W, H);
+  f.forEach((p, i) => i ? c.lineTo(X(p[0]), Y(p[1])) : c.moveTo(X(p[0]), Y(p[1]))); c.closePath();
+  lane.pts.forEach((p, i) => i ? c.lineTo(X(p[0]), Y(p[1])) : c.moveTo(X(p[0]), Y(p[1]))); c.closePath();
+  c.clip('evenodd');
+  c.strokeStyle = C.wall; c.lineWidth = Math.max(3, 50 * k); c.lineJoin = 'miter'; c.lineCap = 'butt'; path(c, open, false); c.stroke(); c.restore();
+  c.strokeStyle = C.wall; c.lineWidth = 1.5; c.setLineDash([]);
+  [[lane.pts[0], lane.pts[3]], [lane.pts[1], lane.pts[2]]].forEach(([p, q]) => { c.beginPath(); c.moveTo(X(p[0]), Y(p[1])); c.lineTo(X(q[0]), Y(q[1])); c.stroke(); });
+  c.save(); c.setLineDash([3, 3]); c.strokeStyle = C.ink; c.lineWidth = 1.2; c.beginPath(); c.moveTo(X(E.P[0]), Y(E.P[1])); c.lineTo(X(E.Q[0]), Y(E.Q[1])); c.stroke(); c.restore();
+  // obstacles
+  const shape = (o, pts) => {
+    const fire = o.name === 'fire extinguisher';
+    path(c, pts);
+    if (o.off) { c.setLineDash([4, 3]); c.strokeStyle = C.mute; c.lineWidth = 1; c.stroke(); c.setLineDash([]); }
+    else if (o.low) { c.fillStyle = C.low; c.fill(); c.strokeStyle = C.mute; c.lineWidth = 1; c.stroke(); }
+    else { c.fillStyle = fire ? C.red : C.wall; c.fill(); }
+  };
+  g.boxes.forEach(o => shape(o, G.boxPts(o)));
+  g.polys.forEach(o => shape(o, o.pts));
+  g.cols.forEach(o => { c.beginPath(); c.arc(X(o.x), Y(o.y), Math.max(1.5, o.r * k), 0, 7); if (o.off) { c.setLineDash([3, 3]); c.strokeStyle = C.mute; c.stroke(); c.setLineDash([]); } else { c.fillStyle = C.wall; c.fill(); } });
+}
+function drawBayLabels(c, g) {
+  g.bays.forEach((b, i) => {
+    const a = b.a * DEG, d = Math.max(40, b.d - 60), x = b.x + Math.cos(a) * d, y = b.y + Math.sin(a) * d;
+    label(c, bayName(b, i), X(x), Y(y), Math.max(13, Math.min(26, 70 * k)), 750, C.ink);
+  });
+}
+function drawScale(c) {
+  const len = [100, 200, 250, 500, 1000, 2000].find(l => l * k >= 60) || 2000, bw = len * k, sbx = 14, sby = H - 11;
+  for (let i = 0; i < 2; i++) { c.fillStyle = i % 2 ? C.bg : C.ink; c.fillRect(sbx + i * bw / 2, sby, bw / 2, 5); }
+  c.strokeStyle = C.ink; c.lineWidth = 1; c.strokeRect(sbx, sby, bw, 5);
+  label(c, '0', sbx - 8, sby + 3, 12, 500, C.ink); label(c, (len / 100) + ' m', sbx + bw + 6, sby + 3, 12, 500, C.ink, 'left');
+}
+function buildStatic() {
+  if (!W || !S.conf) return;
+  const c = sx; c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
+  c.fillStyle = C.panel; c.fillRect(0, 0, W, H);
+  const g = S.conf.garage;
+  drawGarage(c, g);
+  if (S.tab === 'garage') { drawEditParked(c); drawBayLabels(c, g); drawEditOverlay(c); drawScale(c); return; }
+  if (!SC) return;
+  SC.world.parked.forEach(p => drawCarShape(c, SC.world.other, p.pose, C.car, C.ink, 1, alpha(C.ink, 0.22)));
+  if (SC.pts.length) {
+    const w = wx; w.setTransform(dpr, 0, 0, dpr, 0, 0); w.clearRect(0, 0, W, H); w.fillStyle = C.red;
+    let last = -1e9; SC.pts.forEach((p, i) => { if (p.s - last >= 6 || i === SC.pts.length - 1) { last = p.s; path(w, G.toWorld(G.bodyOutline(SC.car), p.x, p.y, p.th)); w.fill(); if (SC.cfg.mirrors) G.mirrorOutlines(SC.car).forEach(m => { path(w, G.toWorld(m, p.x, p.y, p.th)); w.fill(); }); } });
+    c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 0.12; c.drawImage(sw, 0, 0); c.restore();
+    const mid = (SC.car.front - SC.car.ROH) / 2;
+    SC.moves.forEach(mv => { const p = poseAt(mv.t0 + 1e-6); path(c, G.toWorld(G.bodyOutline(SC.car), p.x, p.y, p.th)); c.strokeStyle = alpha(mv.dir < 0 ? C.red : C.ink, 0.55); c.lineWidth = 1; c.stroke(); });
+    for (let i = 1; i < SC.pts.length; i++) {
+      const p = SC.pts[i], q = SC.pts[i - 1]; if (p.t === q.t) continue;
+      c.beginPath(); c.moveTo(X(q.x + mid * Math.cos(q.th)), Y(q.y + mid * Math.sin(q.th))); c.lineTo(X(p.x + mid * Math.cos(p.th)), Y(p.y + mid * Math.sin(p.th)));
+      c.strokeStyle = p.dir < 0 ? C.red : C.ink; c.lineWidth = 1.6; c.setLineDash(p.dir < 0 ? [5, 3] : []); c.stroke();
+    }
+    c.setLineDash([]);
+    SC.moves.forEach((mv, i) => { const p = poseAt(mv.t0 + 1e-6), cx = X(p.x + mid * Math.cos(p.th)), cy = Y(p.y + mid * Math.sin(p.th)); c.beginPath(); c.arc(cx, cy, 8.5, 0, 7); c.fillStyle = C.bg; c.fill(); c.strokeStyle = mv.dir < 0 ? C.red : C.ink; c.lineWidth = 1.5; c.stroke(); c.font = '700 11px Archivo, Arial, sans-serif'; c.fillStyle = mv.dir < 0 ? C.red : C.ink; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(String(i + 1), cx, cy + 0.5); });
+    const r = SC.r;
+    if (r.clrQ) { c.strokeStyle = C.red; c.lineWidth = 2; c.beginPath(); c.arc(X(r.clrQ[0]), Y(r.clrQ[1]), 7, 0, 7); c.stroke(); }
+  }
+  drawBayLabels(c, g); drawScale(c);
+}
+
+/* ---------- the manoeuvre being watched ---------- */
+let SC = null, T = 0, playing = false, steer = 0, lastTs = 0;
+function loadScenario() {
+  const nb = S.conf.garage.bays.length;
+  if (!nb) { SC = null; buildStatic(); frame(); renderMoves(); return; }
+  const r = resOf(S.code)[key(S.sel.bay, S.sel.nose, S.sel.kind)];
+  const cfg = cfgFor(S.sel.bay, S.sel.nose), car = G.makeCar(cfg.car), world = G.buildWorld(cfg), chk0 = G.makeChecker(world, car, 0, cfg.mirrors);
+  SC = { r, car, cfg, world, chk0, pts: [], moves: [], T: 1, parked: null };
+  if (!r) { const p = G.bayPose(world, S.conf.garage.bays[S.sel.bay], car, S.sel.nose, cfg.gap, 0); SC.parked = p; }
+  if (r && r.ok) {
+    const start = { x: r.start[0], y: r.start[1], th: r.start[2] }, segs = r.segs.map(s => ({ dir: s[0], k: s[1], len: s[2] }));
+    const raw = G.samplePath(start, segs, 4), v = 120, pause = 0.55, pts = [];
+    let t = 0;
+    raw.forEach((p, i) => {
+      if (i > 0) { const q = raw[i - 1]; if (p.dir !== q.dir) { t += pause; pts.push(Object.assign({}, q, { dir: p.dir, k: p.k, seg: p.seg, t })); } t += Math.hypot(p.x - q.x, p.y - q.y) / v; }
+      pts.push(Object.assign({}, p, { t }));
+    });
+    SC.pts = pts; SC.T = t || 1;
+    let m = null;
+    segs.forEach((s, i) => { if (!m || m.dir !== s.dir) { m = { dir: s.dir, len: 0, turn: 0, kmax: 0, i0: i }; SC.moves.push(m); } m.len += s.len; m.turn += s.k * s.len; m.kmax = Math.max(m.kmax, Math.abs(s.k)); });
+    let acc = 0; SC.moves.forEach(mv => { mv.s0 = acc; acc += mv.len; mv.s1 = acc; });
+    SC.moves.forEach(mv => { const a = pts.find(p => p.s >= mv.s0 - 0.01 && p.dir === mv.dir); mv.t0 = a ? a.t : 0; });
+  }
+  T = 0; steer = 0;
+  buildStatic(); renderMoves(); frame();
+}
+function poseAt(t) {
+  const P = SC.pts; if (!P.length) return null;
+  if (t <= 0) return P[0]; if (t >= SC.T) return P[P.length - 1];
+  let lo = 0, hi = P.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (P[m].t <= t) lo = m; else hi = m; }
+  const a = P[lo], b = P[hi], f = b.t > a.t ? (t - a.t) / (b.t - a.t) : 0;
+  let d = b.th - a.th; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+  return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, th: a.th + d * f, dir: b.dir, k: b.k, s: a.s + (b.s - a.s) * f };
+}
+function frame() {
+  if (!W) return;
+  const c = ctx; c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, cv.width, cv.height); c.drawImage(st, 0, 0); c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (S.tab === 'garage' || !SC) return;
+  const car = SC.car, r = SC.r;
+  let pose = null;
+  if (r && r.ok) pose = poseAt(T);
+  else if (r && r.parked) pose = { x: r.parked[0], y: r.parked[1], th: r.parked[2], dir: 1, k: 0, s: 0 };
+  else if (SC.parked) pose = Object.assign({ dir: 1, k: 0, s: 0 }, SC.parked);
+  if (!pose) return;
+  const target = Math.atan(car.WB * (pose.k || 0));
+  steer = playing ? steer + (target - steer) * 0.25 : target;
+  const bad = !(r && r.ok);
+  drawCarShape(c, Object.assign({}, car, { mirrorW: SC.cfg.mirrors ? car.mirrorW : car.W }), pose, alpha(C.red, bad ? 0.35 : 0.85), C.red, 1.5, alpha(C.bg, 0.6));
+  const tw = car.track / 2, wl = 34, ww = 11;
+  [[0, -tw, 0], [0, tw, 0], [car.WB, -tw, steer], [car.WB, tw, steer]].forEach(([u, v, a]) => {
+    const cth = Math.cos(pose.th), sth = Math.sin(pose.th), px = pose.x + u * cth - v * sth, py = pose.y + u * sth + v * cth;
+    c.save(); c.translate(X(px), Y(py)); c.rotate(pose.th + a); c.fillStyle = C.ink; c.fillRect(-wl * k, -ww * k, 2 * wl * k, 2 * ww * k); c.restore();
+  });
+  if (r && r.ok) {
+    const cl = SC.chk0.clearance(pose.x, pose.y, pose.th);
+    if (cl && isFinite(cl.d) && cl.p && cl.q && cl.d > 0.5) { c.strokeStyle = C.ink; c.lineWidth = 1.2; c.beginPath(); c.moveTo(X(cl.p[0]), Y(cl.p[1])); c.lineTo(X(cl.q[0]), Y(cl.q[1])); c.stroke(); }
+    $('#tbC').textContent = cl && isFinite(cl.d) ? `${Math.max(0, cl.d).toFixed(0)} cm, ${cl.label}` : 'over 2.5 m';
+    const mi = SC.moves.reduce((a, mv, i) => (T >= mv.t0 - 1e-9 ? i : a), 0), mv = SC.moves[mi];
+    $('#tbM').textContent = `${mi + 1} of ${SC.moves.length}, ${mv.dir < 0 ? 'reversing' : 'forward'}`;
+    $('#tbD').textContent = `${m1(pose.s)} of ${m1(r.length)} m`;
+    document.querySelectorAll('#moves li button').forEach((b, i) => b.setAttribute('aria-current', i === mi ? 'true' : 'false'));
+    $('#scrub').value = String(Math.round(1000 * T / SC.T));
+  } else { $('#tbC').textContent = '–'; $('#tbM').textContent = r ? 'not possible' : 'not simulated yet'; $('#tbD').textContent = '–'; }
+}
+function tick(ts) {
+  if (!playing) return;
+  const dt = Math.min(0.05, (ts - (lastTs || ts)) / 1000); lastTs = ts;
+  T += dt * S.speed;
+  if (T >= SC.T) { T = SC.T; setPlaying(false); }
+  frame();
+  if (playing) requestAnimationFrame(tick);
+}
+const ICON_PLAY = '<svg width="18" height="18" viewBox="0 0 18 18"><path d="M4 2l12 7-12 7z" fill="currentColor"/></svg>', ICON_PAUSE = '<svg width="18" height="18" viewBox="0 0 18 18"><rect x="3" y="2" width="4" height="14" fill="currentColor"/><rect x="11" y="2" width="4" height="14" fill="currentColor"/></svg>';
+function setPlaying(on) {
+  if (on && !(SC && SC.r && SC.r.ok && S.tab === 'drive')) on = false;
+  if (on && T >= SC.T) T = 0;
+  playing = on; $('#pb').innerHTML = on ? ICON_PAUSE : ICON_PLAY; $('#pb').setAttribute('aria-label', on ? 'Pause' : 'Play');
+  if (on) { lastTs = 0; requestAnimationFrame(tick); }
+}
+
+/* ---------- panels ---------- */
+function turnWord(mv) { const a = mv.turn; if (Math.abs(a) < 0.035) return 'straight'; return (a > 0 ? 'steering right' : 'steering left') + (mv.kmax * SC.car.Rmin > 0.97 ? ', full lock' : ''); }
+function bayLine(i) {
+  const b = S.conf.garage.bays[i]; if (!b) return '';
+  return `Bay ${bayName(b, i)}${b.note ? ': ' + b.note : ''}, ${m2(b.w)} × ${m2(b.d)} m${b.empty ? ', normally empty' : ''}`;
+}
+const what = r => `${r.kind === 'exit' ? 'leaving' : 'parking'} bay ${bayName(S.conf.garage.bays[r.bay] || {}, r.bay)} ${r.noseIn ? 'nose in' : 'tail in'}`;
+function renderMoves() {
+  const el = $('#moves'), nb = S.conf.garage.bays.length;
+  if (!nb) { el.innerHTML = '<li class="tot">This garage has no bays yet. Add some in the Garage tab.</li>'; $('#tbT').textContent = 'No bays'; $('#own').textContent = ''; return; }
+  $('#own').textContent = bayLine(S.sel.bay);
+  $('#tbT').textContent = `Bay ${bayName(S.conf.garage.bays[S.sel.bay], S.sel.bay)}, ${S.sel.nose ? 'nose in' : 'tail in'}: ${S.sel.kind === 'exit' ? 'leaving' : 'parking'}`;
+  const rr = SC && SC.r; cv.setAttribute('aria-label', `Plan of the garage. ${$('#tbT').textContent}: ${!rr ? 'not simulated yet' : rr.ok ? rr.moves + (rr.moves === 1 ? ' move' : ' moves') : 'not possible'}.`);
+  const r = SC && SC.r;
+  if (!r || !r.ok) {
+    el.innerHTML = r ? `<li class="tot">Not possible: ${esc(r.reason || 'no path')}.</li>` : '';
+    $('#tbP').textContent = '–'; return;
+  }
+  el.innerHTML = SC.moves.map((mv, i) => `<li class="${mv.dir < 0 ? 'r' : ''}"><button data-i="${i}"><span class="n">${i + 1}</span><span>${mv.dir < 0 ? 'Reverse' : 'Forward'}, ${turnWord(mv)}</span><span class="d">${m1(mv.len)} m</span></button></li>`).join('') +
+    `<li class="tot">${SC.moves.length} ${SC.moves.length === 1 ? 'move' : 'moves'}, ${m1(r.length)} m in total, ${m1(r.rev)} m of it in reverse.${r.shift ? ` The car stands ${Math.abs(r.shift)} cm ${r.shift > 0 ? 'left' : 'right'} of the bay centre (seen from the aisle).` : ''}</li>`;
+  el.querySelectorAll('button').forEach(bt => bt.addEventListener('click', () => { T = SC.moves[+bt.dataset.i].t0 + 1e-6; setPlaying(false); frame(); }));
+  $('#tbP').textContent = `${Math.max(0, r.clr).toFixed(0)} cm, ${r.clrWith}`;
+}
+function renderControls() {
+  const g = S.conf.garage;
+  $('#bays').innerHTML = g.bays.map((b, i) => `<button aria-pressed="${i === S.sel.bay}" style="--c:${HUES[b.hue] ? `var(--${HUES[b.hue]})` : 'transparent'}" data-b="${i}" title="${esc(bayLine(i))}">${esc(bayName(b, i))}</button>`).join('');
+  $('#bays').querySelectorAll('button').forEach(bt => bt.addEventListener('click', () => select(+bt.dataset.b, S.sel.nose, S.sel.kind)));
+  $('#bNose').setAttribute('aria-pressed', S.sel.nose); $('#bTail').setAttribute('aria-pressed', !S.sel.nose);
+  $('#bPark').setAttribute('aria-pressed', S.sel.kind === 'entry'); $('#bLeave').setAttribute('aria-pressed', S.sel.kind === 'exit');
+  $('#spd').textContent = S.speed + '×';
+  document.querySelectorAll('.cell').forEach(c => c.setAttribute('aria-pressed', c.dataset.k === key(S.sel.bay, S.sel.nose, S.sel.kind)));
+  renderStatus();
+}
+function renderStatus() {
+  const k0 = key(S.sel.bay, S.sel.nose, S.sel.kind), r = resOf(S.code)[k0], job = POOL.busy.get(S.code + '|' + k0), el = $('#status');
+  el.className = 'status';
+  if (!S.conf.garage.bays.length) el.textContent = '';
+  else if (r) el.textContent = r.ok ? '' : 'This manoeuvre is not possible with these settings.';
+  else if (job) el.textContent = `Simulating this manoeuvre… ${Math.round((Date.now() - job.t0) / 1000)} s (hard ones take up to a minute)`;
+  else if (POOL.failed) { el.className = 'status err'; el.textContent = POOL.failed; }
+  else el.textContent = 'Not simulated yet.';
+}
+function select(bay, nose, kind) {
+  S.sel = { bay, nose, kind }; writeHash(); renderControls(); loadScenario(); autoSolve();
+  if (!reduce) setPlaying(true);
+}
+const KEYS = () => { const out = []; S.conf.garage.bays.forEach((_, b) => { for (const n of [true, false]) for (const kd of ['entry', 'exit']) out.push([b, n, kd]); }); return out; };
+function renderMatrix() {
+  const g = S.conf.garage, res = resOf(S.code), n = g.bays.length;
+  $('#mxH').textContent = n ? `All ${4 * n} manoeuvres for a ${m2(S.conf.car.L)} m car, garage full` : 'All manoeuvres';
+  if (!n) { $('#mx').innerHTML = '<tbody><tr><td class="o">No bays yet.</td></tr></tbody>'; return; }
+  const head = `<thead><tr class="grp"><th></th><th class="hide"></th><th colspan="2">Parked nose in</th><th colspan="2">Parked tail in</th></tr><tr><th>Bay</th><th class="hide">Note</th><th>Park</th><th>Leave</th><th>Park</th><th>Leave</th></tr></thead>`;
+  const cell = (b, nn, kd) => {
+    const kk = key(b, nn, kd), r = res[kk], busy = POOL.busy.has(S.code + '|' + kk), queued = POOL.queue.some(j => j.id === S.code + '|' + kk);
+    const lab = `Bay ${esc(bayName(g.bays[b], b))} ${nn ? 'nose in' : 'tail in'} ${kd === 'exit' ? 'leave' : 'park'}`;
+    if (!r) return `<td><button class="cell todo${busy ? ' busy' : ''}" data-k="${kk}" aria-label="${lab}: ${busy ? 'simulating' : queued ? 'waiting' : 'not simulated'}"><b>${busy ? '…' : queued ? '·' : '–'}</b></button></td>`;
+    if (!r.ok) return `<td><button class="cell no" data-k="${kk}" aria-label="${lab}: not possible"><b>no</b><span class="note">${esc(!r.reason ? 'no way' : r.reason.indexOf('fits only') === 0 ? 'too tight' : r.reason.indexOf('does not fit') === 0 ? 'does not fit' : 'no way')}</span></button></td>`;
+    const dirs = []; let last = 0; r.segs.forEach(s => { if (s[0] !== last) { dirs.push(s[0]); last = s[0]; } });
+    return `<td><button class="cell" data-k="${kk}" aria-label="${lab}: ${r.moves} moves"><b>${r.moves}</b><span class="pips">${dirs.map(d => `<i class="${d < 0 ? 'r' : ''}"></i>`).join('')}</span></button></td>`;
+  };
+  $('#mx').innerHTML = head + '<tbody>' + g.bays.map((b, i) => {
+    const sticks = stickOut(i);
+    return `<tr><td class="b">${esc(bayName(b, i))}<small>${m2(b.w)} × ${m2(b.d)} m${sticks > 0 ? `, car sticks out ${Math.round(sticks)} cm` : ''}${b.empty ? ', empty' : ''}</small></td><td class="hide o">${esc(b.note || '')}</td>${cell(i, true, 'entry')}${cell(i, true, 'exit')}${cell(i, false, 'entry')}${cell(i, false, 'exit')}</tr>`;
+  }).join('') + '</tbody>';
+  $('#mx').querySelectorAll('.cell').forEach(c => c.addEventListener('click', () => {
+    const m = c.dataset.k.match(/^(\d+)([nt])(entry|exit)$/); if (S.tab !== 'drive') setTab('drive');
+    select(+m[1], m[2] === 'n', m[3]); fig.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
+  }));
+  document.querySelectorAll('.cell').forEach(c => c.setAttribute('aria-pressed', c.dataset.k === key(S.sel.bay, S.sel.nose, S.sel.kind)));
+  const all = KEYS(), done = all.filter(([b, nn, kd]) => res[key(b, nn, kd)]).length;
+  $('#go').textContent = done ? `Simulate the other ${all.length - done}` : `Simulate all ${all.length}`;
+  $('#go').hidden = done === all.length; $('#go').disabled = POOL.all === S.code;
+  if (done === all.length && POOL.all !== S.code && !POOL.failed) $('#msg').textContent = `All ${all.length} manoeuvres are simulated.`;
+  else if (POOL.all !== S.code && !POOL.failed) $('#msg').textContent = done ? `${done} of ${all.length} simulated. The others are simulated when you pick them, or all at once with the button.` : '';
+}
+// how far a parked car (the other car, nose in) reaches past the front of bay i
+function stickOut(i) {
+  const fit = S.fit[i]; if (!fit || !fit.pose) return 0;
+  const b = S.conf.garage.bays[i], other = G.makeCar(S.conf.other || S.conf.car);
+  return other.L + S.conf.gap + (fit.pose.slide || 0) - b.d;
+}
+function carNoun(car) { const p = presetOf(car); return { suv: 'SUV', estate: 'estate car', mid: 'mid-size car', compact: 'compact car' }[p] || 'car'; }
+function renderSummary() {
+  const g = S.conf.garage, res = resOf(S.code), all = KEYS().map(([b, n, kd]) => res[key(b, n, kd)]), got = all.filter(Boolean), ok = got.filter(r => r.ok);
+  const car = S.conf.car, L = m2(car.L), noun = carNoun(car), total = all.length;
+  const rng = arr => { const v = arr.filter(r => r && r.ok).map(r => r.moves); if (!v.length) return '–'; const a = Math.min(...v), b = Math.max(...v); return a === b ? `${a} ${a === 1 ? 'move' : 'moves'}` : `${a}–${b} moves`; };
+  const pick = (n, kd) => g.bays.map((_, b) => res[key(b, n, kd)]);
+  const exitRes = [true, false].map(n => pick(n, 'exit')), stuck = g.bays.filter((_, b) => { const rs = [res[key(b, true, 'exit')], res[key(b, false, 'exit')]]; return rs.every(r => r && !r.ok); }).length;
+  let h1;
+  if (!total) h1 = 'Draw your garage to see whether a car gets in and out';
+  else if (got.length < total) h1 = stuck ? `With the garage full, a ${L} m car is stuck in ${stuck} ${stuck === 1 ? 'bay' : 'bays'} so far` : `Will a ${L} m ${noun} get in and out of every bay with the garage full?`;
+  else if (ok.length === total) h1 = `A ${L} m ${noun} gets in and out of every bay, even with the garage full`;
+  else if (exitRes.every(a => a.every(r => r && r.ok))) h1 = `A ${L} m ${noun} can leave every bay, but ${total - ok.length} of ${total} manoeuvres fail`;
+  else h1 = stuck ? `With the garage full, a ${L} m ${noun} is stuck in ${stuck} ${stuck === 1 ? 'bay' : 'bays'}` : `With the garage full, a ${L} m ${noun} cannot get out of every bay both ways`;
+  $('#h1').textContent = h1;
+  const hx = ok.filter(r => r.kind === 'exit').reduce((a, r) => (!a || r.moves > a.moves ? r : a), null), hardest = ok.reduce((a, r) => (!a || r.moves > a.moves ? r : a), null), fails = got.filter(r => !r.ok);
+  let dek = '';
+  if (got.length < total) dek = got.length ? `${got.length} of ${total} manoeuvres simulated. ` : 'Pick a bay to watch it, or simulate all manoeuvres below. ';
+  const allExits = exitRes[0].concat(exitRes[1]), oneMove = r => r && r.ok && r.moves === 1;
+  if (got.length === total && ok.length === total && ok.every(oneMove)) dek += 'Every manoeuvre is a single move, without changing between forward and reverse. ';
+  else if (allExits.every(oneMove)) dek += 'Every way out is a single move, without changing between forward and reverse. ';
+  else if (hx) dek += `The hardest way out${got.length < total ? ' so far' : ''} is from bay ${bayName(g.bays[hx.bay], hx.bay)} ${hx.noseIn ? 'nose in' : 'tail in'}: ${hx.moves} ${hx.moves === 1 ? 'move' : 'moves'}. `;
+  if (hardest && hardest.moves > 1 && (!hx || hardest.moves > hx.moves)) dek += `The hardest manoeuvre of all${got.length < total ? ' so far' : ''} is ${what(hardest)}: ${hardest.moves} moves. `;
+  if (fails.length) dek += `Not possible: ${fails.slice(0, 6).map(what).join('; ')}${fails.length > 6 ? ` and ${fails.length - 6} more` : ''}.`;
+  $('#dek').textContent = dek.trim();
+  const other = S.conf.other ? (PRE[presetOf(S.conf.other)] || {}).name || 'custom car' : null;
+  $('#used').textContent = `Simulated for: ${(PRE[presetOf(car)] || { name: 'Custom car' }).name}, ${m2(car.L)} × ${m2(car.W)} m (${m2(car.mirrorW)} m with mirrors), turning circle ${m1(car.D)} m; other bays filled with ${other ? other.toLowerCase() + 's' : 'the same car'}; ${S.conf.margin} cm safety margin${S.conf.folded ? ', mirrors folded' : ''}; ${g.reverseOut ? 'cars may drive out forwards or in reverse' : 'cars drive out forwards'}.`;
+  const figs = [got.length ? [`${ok.length} of ${total}`, got.length < total ? `manoeuvres possible so far (${got.length} simulated)` : 'manoeuvres possible with every other bay taken'] : [String(total), 'manoeuvres to simulate: pick one, or simulate all below'],
+    [rng(exitRes[1]), 'to leave a bay when parked tail in'], [rng(exitRes[0]), 'to leave when parked nose in']];
+  const sticks = g.bays.map((b, i) => ({ i, s: b.empty ? 0 : stickOut(i) })).filter(o => o.s > 1).sort((a, b) => b.s - a.s);
+  if (sticks.length) {
+    const top = sticks.filter(o => o.s > sticks[0].s - 5).map(o => bayName(g.bays[o.i], o.i)), occ = g.bays.filter(b => !b.empty).length;
+    const who = top.length === occ && occ > 1 ? 'a parked car sticks out past the end of every bay' : top.length > 3 ? `a parked car sticks out past ${top.length} of the bays`
+      : `a parked car in ${top.length > 1 ? 'bays ' + top.slice(0, -1).join(', ') + ' and ' + top[top.length - 1] : 'bay ' + top[0]} sticks out past ${top.length > 1 ? 'the bay' : 'its bay'}`;
+    figs.push([`${Math.round(sticks[0].s)} cm`, who + ' into the aisle']);
+  }
+  $('#figs').innerHTML = figs.map(f => `<div><b>${esc(f[0])}</b><span>${esc(f[1])}</span></div>`).join('');
+}
+function renderAll() {
+  renderControls(); renderMatrix(); renderSummary(); renderShare(); renderInspector(); renderProblems(); fillCarForm();
+  $('#undo').disabled = !S.undo.length; $('#redo').disabled = !S.redo.length;
+  loadScenario();
+}
+function renderShare() {
+  const name = S.code, el = $('#fits');
+  $('#codeOut').value = name;
+  el.className = 'status';
+  el.textContent = FRAMED ? 'This page is shown inside another page, so its address may not show this garage: share the code instead.'
+    : 'This garage is in the address now: a link copied from the address bar opens it, with these cars and this manoeuvre.';
+}
+
+/* ---------- tabs ---------- */
+function setTab(t) {
+  S.tab = t;
+  [['drive', '#tabDrive', '#pDrive'], ['garage', '#tabGarage', '#pGarage'], ['cars', '#tabCars', '#pCars']].forEach(([n, b, p]) => { $(b).setAttribute('aria-selected', n === t); $(p).hidden = n !== t; });
+  fig.classList.toggle('edit', t === 'garage'); $('#hint').hidden = t !== 'garage'; $('#legend').hidden = t === 'garage';
+  cv.tabIndex = t === 'garage' ? 0 : -1;
+  setPlaying(false);
+  if (t === 'garage') { refreshFits(); renderInspector(); }
+  buildStatic(); frame();
+  if (t === 'drive') { loadScenario(); autoSolve(); if (!reduce) setPlaying(true); }
+}
+$('#tabDrive').addEventListener('click', () => setTab('drive'));
+$('#tabGarage').addEventListener('click', () => setTab('garage'));
+$('#tabCars').addEventListener('click', () => setTab('cars'));
+
+/* ---------- garage editor ---------- */
+// selection: { t: 'bay'|'col'|'box'|'poly'|'corner'|'edge', i }
+function edExists(e) { const g = S.conf.garage; return e && ({ bay: g.bays, col: g.cols, box: g.boxes, poly: g.polys, corner: g.floor, edge: g.floor }[e.t] || [])[e.i] != null; }
+let FITS_T = 0;
+function refreshFits() {
+  clearTimeout(FITS_T);
+  FITS_T = setTimeout(() => {
+    const g = S.conf.garage; S.fit = g.bays.map((b, i) => { try { return G.fits(Object.assign(G.cfgOf(S.conf, i, true), { car: S.conf.other || S.conf.car, mirrors: true }), i, true); } catch (e) { return null; } });
+    renderMatrix(); renderSummary(); if (S.tab === 'garage') { renderProblems(); buildStatic(); frame(); }
+  }, 30);
+}
+function drawEditParked(c) {
+  const g = S.conf.garage, other = G.makeCar(S.conf.other || S.conf.car);
+  g.bays.forEach((b, i) => {
+    const f = S.fit[i]; if (!f || !f.pose) return;
+    const bad = !f.ok;
+    if (b.empty && !bad) { c.save(); c.setLineDash([4, 4]); path(c, G.toWorld(G.bodyOutline(other), f.pose.x, f.pose.y, f.pose.th)); c.strokeStyle = C.mute; c.lineWidth = 1; c.stroke(); c.restore(); return; }
+    drawCarShape(c, other, f.pose, bad ? alpha(C.red, 0.25) : alpha(C.car, 0.55), bad ? C.red : alpha(C.ink, 0.5), bad ? 2 : 1, alpha(C.ink, 0.12));
+  });
+}
+const HS = () => (matchMedia('(pointer: coarse)').matches ? 15 : 9);
+function handlesOf(e) {
+  const g = S.conf.garage, out = [];
+  if (!e) return out;
+  if (e.t === 'bay') {
+    const b = g.bays[e.i], a = b.a * DEG, u = [Math.cos(a), Math.sin(a)], v = [-u[1], u[0]], P = (s, t) => [b.x + u[0] * s + v[0] * t, b.y + u[1] * s + v[1] * t];
+    out.push({ h: 'rot', p: P(b.d + 55, 0) }, { h: 'depth', p: P(b.d, 0) }, { h: 'wL', p: P(b.d / 2, b.w / 2) }, { h: 'wR', p: P(b.d / 2, -b.w / 2) });
+  } else if (e.t === 'box') {
+    const b = g.boxes[e.i], a = b.a * DEG; out.push({ h: 'rot', p: [b.x + Math.cos(a) * (b.w / 2 + 45), b.y + Math.sin(a) * (b.w / 2 + 45)] });
+  } else if (e.t === 'poly') g.polys[e.i].pts.forEach((p, j) => out.push({ h: 'pv', j, p }));
+  return out;
+}
+function drawEditOverlay(c) {
+  const g = S.conf.garage, E = G.exitFrame(g), e = S.ed, hs = HS();
+  // way out
+  c.save(); c.strokeStyle = C.red; c.lineWidth = 4; c.beginPath(); c.moveTo(X(E.P[0]), Y(E.P[1])); c.lineTo(X(E.Q[0]), Y(E.Q[1])); c.stroke(); c.restore();
+  // edges: midpoint dots to add corners
+  g.floor.forEach((p, i) => { const q = g.floor[(i + 1) % g.floor.length], mx = X((p[0] + q[0]) / 2), my = Y((p[1] + q[1]) / 2); c.beginPath(); c.arc(mx, my, hs * 0.45, 0, 7); c.fillStyle = C.bg; c.fill(); c.strokeStyle = C.mute; c.lineWidth = 1.2; c.stroke(); c.beginPath(); c.moveTo(mx - 3, my); c.lineTo(mx + 3, my); c.moveTo(mx, my - 3); c.lineTo(mx, my + 3); c.stroke(); });
+  // selection outline
+  if (e) {
+    c.save(); c.strokeStyle = C.red; c.lineWidth = 2.5;
+    if (e.t === 'bay') { path(c, G.bayPts(g.bays[e.i])); c.stroke(); }
+    else if (e.t === 'box') { path(c, G.boxPts(g.boxes[e.i])); c.stroke(); }
+    else if (e.t === 'poly') { path(c, g.polys[e.i].pts); c.stroke(); }
+    else if (e.t === 'col') { const o = g.cols[e.i]; c.beginPath(); c.arc(X(o.x), Y(o.y), o.r * k + 4, 0, 7); c.stroke(); }
+    else if (e.t === 'edge') { const p = g.floor[e.i], q = g.floor[(e.i + 1) % g.floor.length]; c.lineWidth = 6; c.globalAlpha = 0.6; c.beginPath(); c.moveTo(X(p[0]), Y(p[1])); c.lineTo(X(q[0]), Y(q[1])); c.stroke(); }
+    c.restore();
+    if (e.t === 'bay' || e.t === 'edge') {
+      let txt, at;
+      if (e.t === 'bay') { const b = g.bays[e.i]; txt = `${m2(b.w)} × ${m2(b.d)} m`; const a = b.a * DEG; at = [b.x + Math.cos(a) * b.d * 0.45, b.y + Math.sin(a) * b.d * 0.45]; }
+      else { const p = g.floor[e.i], q = g.floor[(e.i + 1) % g.floor.length]; txt = `${m2(Math.hypot(q[0] - p[0], q[1] - p[1]))} m`; at = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]; }
+      label(c, txt, X(at[0]), Y(at[1]) + 18, 13, 600, C.red);
+    }
+  }
+  // corners
+  g.floor.forEach((p, i) => { const s = e && e.t === 'corner' && e.i === i; c.fillStyle = s ? C.red : C.bg; c.strokeStyle = s ? C.red : C.ink; c.lineWidth = 1.5; c.fillRect(X(p[0]) - hs / 2, Y(p[1]) - hs / 2, hs, hs); c.strokeRect(X(p[0]) - hs / 2, Y(p[1]) - hs / 2, hs, hs); });
+  handlesOf(e).forEach(hd => {
+    const x = X(hd.p[0]), y = Y(hd.p[1]);
+    c.beginPath(); c.arc(x, y, hs * 0.6, 0, 7); c.fillStyle = hd.h === 'rot' ? C.red : C.bg; c.fill(); c.strokeStyle = C.red; c.lineWidth = 2; c.stroke();
+    if (hd.h === 'rot') { c.strokeStyle = C.bg; c.lineWidth = 1.5; c.beginPath(); c.arc(x, y, hs * 0.3, -0.3, 4.2); c.stroke(); }
+  });
+}
+function toPlan(ev) { const r = cv.getBoundingClientRect(); return [(ev.clientX - r.left - ox) / k, (ev.clientY - r.top - oy) / k]; }
+function inBay(b, p) { const a = b.a * DEG, dx = p[0] - b.x, dy = p[1] - b.y, u = dx * Math.cos(a) + dy * Math.sin(a), v = -dx * Math.sin(a) + dy * Math.cos(a); return u >= 0 && u <= b.d && Math.abs(v) <= b.w / 2; }
+function inBox(b, p) { const a = b.a * DEG, dx = p[0] - b.x, dy = p[1] - b.y, u = dx * Math.cos(a) + dy * Math.sin(a), v = -dx * Math.sin(a) + dy * Math.cos(a); return Math.abs(u) <= b.w / 2 + 4 / k && Math.abs(v) <= b.h / 2 + 4 / k; }
+function segDist(p, a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy; let t = l2 ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2 : 0; t = Math.max(0, Math.min(1, t)); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); }
+function hitTest(p) {
+  const g = S.conf.garage, tol = HS() / k, f = g.floor;
+  for (const hd of handlesOf(S.ed)) if (Math.hypot(p[0] - hd.p[0], p[1] - hd.p[1]) <= tol) return Object.assign({ t: S.ed.t, i: S.ed.i }, { h: hd.h, j: hd.j });
+  for (let i = 0; i < f.length; i++) if (Math.hypot(p[0] - f[i][0], p[1] - f[i][1]) <= tol) return { t: 'corner', i };
+  for (let i = 0; i < f.length; i++) { const q = f[(i + 1) % f.length]; if (Math.hypot(p[0] - (f[i][0] + q[0]) / 2, p[1] - (f[i][1] + q[1]) / 2) <= tol * 0.8) return { t: 'edge', i, h: 'mid' }; }
+  for (let i = g.cols.length - 1; i >= 0; i--) { const o = g.cols[i]; if (Math.hypot(p[0] - o.x, p[1] - o.y) <= o.r + tol * 0.7) return { t: 'col', i }; }
+  for (let i = g.boxes.length - 1; i >= 0; i--) if (inBox(g.boxes[i], p)) return { t: 'box', i };
+  for (let i = g.polys.length - 1; i >= 0; i--) if (G.inPoly(g.polys[i].pts, p[0], p[1])) return { t: 'poly', i };
+  for (let i = 0; i < f.length; i++) if (segDist(p, f[i], f[(i + 1) % f.length]) <= tol * 0.9) return { t: 'edge', i };
+  for (let i = g.bays.length - 1; i >= 0; i--) if (inBay(g.bays[i], p)) return { t: 'bay', i };
+  return null;
+}
+const snapOn = () => $('#snap').checked;
+const sn = v => snapOn() ? Math.round(v / 5) * 5 : Math.round(v * 2) / 2;
+let drag = null;
+cv.addEventListener('pointerdown', ev => {
+  if (S.tab !== 'garage') return;
+  const p = toPlan(ev), hit = hitTest(p);
+  if (!hit) { S.ed = null; renderInspector(); buildStatic(); frame(); return; }
+  const g = S.conf.garage;
+  if (hit.h === 'mid') {   // add a corner in the middle of this wall and drag it
+    const i = hit.i, a = g.floor[i], b = g.floor[(i + 1) % g.floor.length];
+    g.floor.splice(i + 1, 0, [sn((a[0] + b[0]) / 2), sn((a[1] + b[1]) / 2)]); if (g.exit > i) g.exit++;
+    S.ed = { t: 'corner', i: i + 1 }; drag = { hit: { t: 'corner', i: i + 1 }, p0: p, orig: clone(g), moved: true };
+  } else { S.ed = { t: hit.t, i: hit.i }; drag = { hit, p0: p, orig: clone(g), moved: false }; }
+  cv.setPointerCapture(ev.pointerId); ev.preventDefault(); cv.focus({ preventScroll: true });
+  renderInspector(); buildStatic(); frame();
+});
+cv.addEventListener('pointermove', ev => {
+  if (S.tab !== 'garage') return;
+  const p = toPlan(ev);
+  if (!drag) { const h = hitTest(p); cv.style.cursor = !h ? 'default' : h.h === 'rot' ? 'grab' : h.t === 'corner' || h.h ? 'move' : h.t === 'edge' ? 'ns-resize' : 'move'; return; }
+  const dx = p[0] - drag.p0[0], dy = p[1] - drag.p0[1];
+  if (!drag.moved && Math.hypot(dx, dy) * k < 3) return;
+  drag.moved = true;
+  applyDrag(drag, p, dx, dy, ev.shiftKey);
+  buildStatic(); frame(); renderInspector(true);
+});
+const endDrag = () => { if (!drag) return; const d = drag; drag = null; if (d.moved) commit(); };
+cv.addEventListener('pointerup', endDrag);
+cv.addEventListener('pointercancel', endDrag);
+function applyDrag(d, p, dx, dy, free) {
+  const g = S.conf.garage, o = d.orig, h = d.hit, sv = v => free ? Math.round(v * 2) / 2 : sn(v);
+  if (h.t === 'corner') {
+    const n = g.floor.length, i = h.i; let x = sv(o.floor[i][0] + dx), y = sv(o.floor[i][1] + dy);
+    if (snapOn() && !free) { const tol = 8 / k; [o.floor[(i + n - 1) % n], o.floor[(i + 1) % n]].forEach(q => { if (Math.abs(x - q[0]) < tol) x = q[0]; if (Math.abs(y - q[1]) < tol) y = q[1]; }); }
+    g.floor[i] = [x, y];
+  } else if (h.t === 'edge') {
+    const n = g.floor.length, i = h.i, j = (i + 1) % n, a = o.floor[i], b = o.floor[j], ex = b[0] - a[0], ey = b[1] - a[1], l = Math.hypot(ex, ey) || 1;
+    const nx = ey / l, ny = -ex / l, s = sv(dx * nx + dy * ny);
+    g.floor[i] = [Math.round((a[0] + nx * s) * 2) / 2, Math.round((a[1] + ny * s) * 2) / 2]; g.floor[j] = [Math.round((b[0] + nx * s) * 2) / 2, Math.round((b[1] + ny * s) * 2) / 2];
+  } else if (h.t === 'bay') {
+    const b = g.bays[h.i], b0 = o.bays[h.i], a = b0.a * DEG, u = [Math.cos(a), Math.sin(a)], v = [-u[1], u[0]];
+    if (!h.h) { b.x = sv(b0.x + dx); b.y = sv(b0.y + dy); }
+    else if (h.h === 'rot') { let ang = Math.atan2(p[1] - b0.y, p[0] - b0.x) / DEG; ang = free ? Math.round(ang * 10) / 10 : Math.round(ang / 5) * 5; b.a = ((ang % 360) + 360) % 360; }
+    else if (h.h === 'depth') { b.d = Math.max(150, sv((p[0] - b0.x) * u[0] + (p[1] - b0.y) * u[1])); }
+    else {
+      const s = h.h === 'wL' ? 1 : -1, fixed = -s * b0.w / 2, vp = (p[0] - b0.x) * v[0] + (p[1] - b0.y) * v[1];
+      const w = Math.max(150, sv(s * (vp - fixed))), cen = fixed + s * w / 2;
+      b.w = w; b.x = Math.round((b0.x + v[0] * cen) * 2) / 2; b.y = Math.round((b0.y + v[1] * cen) * 2) / 2;
+    }
+  } else if (h.t === 'col') { const c0 = o.cols[h.i]; g.cols[h.i].x = sv(c0.x + dx); g.cols[h.i].y = sv(c0.y + dy); }
+  else if (h.t === 'box') {
+    const b = g.boxes[h.i], b0 = o.boxes[h.i];
+    if (h.h === 'rot') { let ang = Math.atan2(p[1] - b0.y, p[0] - b0.x) / DEG; ang = free ? Math.round(ang * 10) / 10 : Math.round(ang / 5) * 5; b.a = ((ang % 360) + 360) % 360; }
+    else { b.x = sv(b0.x + dx); b.y = sv(b0.y + dy); }
+  } else if (h.t === 'poly') {
+    const P = g.polys[h.i], P0 = o.polys[h.i];
+    if (h.h === 'pv') P.pts[h.j] = [sv(P0.pts[h.j][0] + dx), sv(P0.pts[h.j][1] + dy)];
+    else { const ddx = sv(dx), ddy = sv(dy); P.pts = P0.pts.map(q => [q[0] + ddx, q[1] + ddy]); }
+  }
+}
+function commit(sel) {
+  const cf = S.conf; setConf(cf, { view: false });
+  if (sel) S.ed = sel;
+  renderInspector(); buildStatic(); frame();
+  clearTimeout(viewT); viewT = setTimeout(() => { if (!drag) { fitView(); } }, 900);
+}
+let viewT = 0;
+cv.addEventListener('keydown', ev => {
+  if (S.tab !== 'garage' || !S.ed) return;
+  const step = ev.shiftKey ? 10 : 1, mv = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[ev.key];
+  if (mv) { ev.preventDefault(); nudge(mv[0], mv[1]); return; }
+  if (ev.key === 'Delete' || ev.key === 'Backspace') { ev.preventDefault(); removeSel(); }
+  if (ev.key === 'Escape') { S.ed = null; renderInspector(); buildStatic(); frame(); }
+});
+document.addEventListener('keydown', ev => {
+  if (S.tab !== 'garage') return;
+  const tgt = ev.target, typing = tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT');
+  if (typing || !(ev.ctrlKey || ev.metaKey)) return;
+  if (ev.key === 'z' || ev.key === 'Z') { ev.preventDefault(); ev.shiftKey ? doRedo() : doUndo(); }
+  else if (ev.key === 'y') { ev.preventDefault(); doRedo(); }
+});
+function nudge(dx, dy) {
+  const g = S.conf.garage, e = S.ed;
+  if (e.t === 'corner') { g.floor[e.i][0] += dx; g.floor[e.i][1] += dy; }
+  else if (e.t === 'edge') { const j = (e.i + 1) % g.floor.length; [e.i, j].forEach(i => { g.floor[i][0] += dx; g.floor[i][1] += dy; }); }
+  else if (e.t === 'poly') g.polys[e.i].pts.forEach(q => { q[0] += dx; q[1] += dy; });
+  else { const o = { bay: g.bays, col: g.cols, box: g.boxes }[e.t][e.i]; o.x += dx; o.y += dy; }
+  commit();
+}
+function removeSel() {
+  const g = S.conf.garage, e = S.ed; if (!e) return;
+  if (e.t === 'corner') {
+    if (g.floor.length <= 3) return;
+    g.floor.splice(e.i, 1); const n = g.floor.length;
+    if (e.i <= g.exit) g.exit = (g.exit - 1 + n) % n;
+  } else if (e.t === 'edge') return;
+  else ({ bay: g.bays, col: g.cols, box: g.boxes, poly: g.polys }[e.t]).splice(e.i, 1);
+  S.ed = null; commit();
+}
+function viewCentre() { return [(VB.x0 + VB.x1) / 2, (VB.y0 + VB.y1) / 2]; }
+function nearFree(pt) {
+  const f = S.conf.garage.floor, n = f.length, ok = (x, y) => { if (!G.inPoly(f, x, y)) return false; for (let i = 0; i < n; i++) if (segDist([x, y], f[i], f[(i + 1) % n]) < 80) return false; return true; };
+  let best = null, bd = Infinity;
+  for (let r = 0; r <= 3000 && !best; r += 50) for (let a = 0; a < 360; a += r ? Math.max(5, 2500 / r) : 360) {
+    const x = pt[0] + r * Math.cos(a * DEG), y = pt[1] + r * Math.sin(a * DEG);
+    if (ok(x, y) && r < bd) { best = [x, y]; bd = r; }
+  }
+  best = best || pt; return [sn(best[0]), sn(best[1])];
+}
+$('#addBay').addEventListener('click', () => {
+  const g = S.conf.garage, e = S.ed;
+  if (e && e.t === 'bay') { copyBay(1); return; }
+  const c = nearFree(viewCentre()); g.bays.push(Object.assign(bayAt(c[0], c[1], 250, 500, 0), { label: String(Math.max(0, ...g.bays.map(q => +q.label || 0)) + 1) }));
+  commit({ t: 'bay', i: g.bays.length - 1 });
+});
+$('#addCol').addEventListener('click', () => { const g = S.conf.garage, c = nearFree(viewCentre()); g.cols.push({ x: c[0], y: c[1], r: 15, name: '', off: false }); commit({ t: 'col', i: g.cols.length - 1 }); });
+$('#addBox').addEventListener('click', () => { const g = S.conf.garage, c = nearFree(viewCentre()); g.boxes.push({ x: c[0], y: c[1], w: 100, h: 50, a: 0, name: '', low: false, off: false }); commit({ t: 'box', i: g.boxes.length - 1 }); });
+function copyBay(side) {
+  const g = S.conf.garage, b = g.bays[S.ed.i], a = b.a * DEG, v = [-Math.sin(a), Math.cos(a)], nb = clone(b);
+  // the next free place along the row on that side
+  for (let s = 1; s <= 60; s++) {
+    const x = Math.round((b.x + v[0] * b.w * side * s) * 2) / 2, y = Math.round((b.y + v[1] * b.w * side * s) * 2) / 2;
+    nb.x = x; nb.y = y;
+    if (!g.bays.some(q => Math.hypot(q.x - x, q.y - y) < Math.min(q.w, b.w) * 0.6)) break;
+  }
+  const num = +b.label; nb.label = isFinite(num) && b.label !== '' ? String(Math.max(...g.bays.map(q => +q.label || 0)) + 1) : '';
+  nb.note = ''; nb.empty = false;
+  g.bays.push(nb); commit({ t: 'bay', i: g.bays.length - 1 });
+}
+function doUndo() { if (!S.undo.length) return; const c = S.undo.pop(); S.redo.push(S.code); setConf(G.decode(c), { noUndo: true }); }
+function doRedo() { if (!S.redo.length) return; const c = S.redo.pop(); S.undo.push(S.code); setConf(G.decode(c), { noUndo: true }); }
+$('#undo').addEventListener('click', doUndo);
+$('#redo').addEventListener('click', doRedo);
+$('#tpls').innerHTML = Object.entries(TPL).map(([kk, t]) => `<button class="btn" data-t="${kk}">${t.name}</button>`).join('');
+$('#tpls').querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+  const cf = clone(S.conf); cf.garage = TPL[b.dataset.t].make(); S.ed = null; setConf(cf, { sel: { bay: 0 } });
+  $('#shareMsg').textContent = '';
+}));
+function renderProblems() {
+  const out = G.checkGarage(S.conf.garage), g = S.conf.garage, E = G.exitFrame(g), car = G.makeCar(S.conf.car);
+  if (g.floor.length >= 3 && E.width < car.W + 2 * S.conf.margin + 2) out.push(`The way out is ${m2(E.width)} m wide, narrower than the car.`);
+  S.fit.forEach((f, i) => { if (f && !f.ok) out.push(`Bay ${bayName(g.bays[i], i)}: a car does not fit (it touches the ${f.touches}).`); });
+  g.bays.forEach((b, i) => { const a = b.a * DEG, mid = [b.x + Math.cos(a) * b.d / 2, b.y + Math.sin(a) * b.d / 2], fr = [b.x + Math.cos(a) * b.d * 0.95, b.y + Math.sin(a) * b.d * 0.95]; if (!G.inPoly(g.floor, mid[0], mid[1]) || !G.inPoly(g.floor, fr[0], fr[1])) out.push(`Bay ${bayName(b, i)} is outside the outline.`); });
+  $('#probs').innerHTML = out.slice(0, 8).map(t => `<li>${esc(t)}</li>`).join('');
+}
+// inspector: number fields in metres (cm inside)
+const fM = (id, lbl, v, step) => `<label>${lbl}<input type="number" data-f="${id}" step="${step || 0.01}" value="${(v / 100).toFixed(step === 0.1 ? 1 : 2)}" inputmode="decimal"></label>`;
+const fA = (id, lbl, v) => `<label>${lbl}<input type="number" data-f="${id}" step="1" value="${+(+v).toFixed(1)}" inputmode="decimal"></label>`;
+const fT = (id, lbl, v, ph) => `<label class="wide">${lbl}<input type="text" data-f="${id}" maxlength="40" value="${esc(v || '')}" placeholder="${esc(ph || '')}"></label>`;
+const fC = (id, lbl, v) => `<label class="chk"><input type="checkbox" data-f="${id}"${v ? ' checked' : ''}>${lbl}</label>`;
+function renderInspector(live) {
+  const el = $('#insp'), g = S.conf.garage, e = S.ed;
+  if (live && el.contains(document.activeElement)) return;
+  if (!e || !edExists(e)) { el.innerHTML = `<h3>Nothing selected</h3><p class="note">Tap a bay, column, obstacle, wall or corner on the plan to change it. ${g.bays.length} bays, ${g.floor.length} corners.</p>`; return; }
+  let h = '';
+  if (e.t === 'bay') {
+    const b = g.bays[e.i];
+    h = `<h3>Bay ${esc(bayName(b, e.i))}</h3><div class="form">${fT('label', 'Name', b.label, String(e.i + 1))}${fT('note', 'Note (owner, flat…)', b.note)}
+      ${fM('w', 'Width (m)', b.w)}${fM('d', 'Depth (m)', b.d)}${fA('a', 'Opens toward (°)', b.a)}${fM('x', 'End x (m)', b.x)}${fM('y', 'End y (m)', b.y)}
+      ${fC('occ', 'A parked car stands here when it is not the car being simulated', !b.empty)}</div>
+      <div><p class="lbl">Highlighter</p><div class="sw">${HUES.map((hn, i) => `<button class="${hn ? '' : 'none'}" style="--c:${hn ? `var(--${hn})` : ''}" data-hue="${i}" aria-pressed="${(b.hue || 0) === i}" aria-label="${HUEN[i]}"></button>`).join('')}</div></div>
+      <div class="btns"><button class="btn" data-act="rotL">Turn ↺ 90°</button><button class="btn" data-act="rotR">Turn ↻ 90°</button><button class="btn" data-act="copyL">Copy left</button><button class="btn" data-act="copyR">Copy right</button><button class="btn red" data-act="del">Delete</button></div>
+      <p class="note">Left and right as seen from the aisle. “End” is the middle of the bay's far end; the bay opens toward the aisle in the direction given (0° = right, 90° = down).</p>`;
+  } else if (e.t === 'col') {
+    const o = g.cols[e.i];
+    h = `<h3>Column</h3><div class="form">${fM('dia', 'Diameter (m)', o.r * 2)}${fM('x', 'x (m)', o.x)}${fM('y', 'y (m)', o.y)}${fC('off', 'Leave out of the simulation', o.off)}</div><div class="btns"><button class="btn" data-act="dup">Copy</button><button class="btn red" data-act="del">Delete</button></div>`;
+  } else if (e.t === 'box' || e.t === 'poly') {
+    const o = e.t === 'box' ? g.boxes[e.i] : g.polys[e.i], custom = o.name && G.NAMES.indexOf(o.name) < 1;
+    h = `<h3>${esc(o.name ? o.name[0].toUpperCase() + o.name.slice(1) : 'Obstacle')}</h3><div class="form"><label class="wide">Kind<select data-f="kind">${G.NAMES.map((n, i) => `<option value="${i}"${(o.name || '') === n && !custom ? ' selected' : ''}>${n ? n[0].toUpperCase() + n.slice(1) : 'Obstacle'}</option>`).join('')}<option value="-1"${custom ? ' selected' : ''}>Other…</option></select></label>
+      ${custom ? fT('name', 'Name', o.name) : ''}
+      ${e.t === 'box' ? fM('w', 'Length (m)', o.w) + fM('h', 'Width (m)', o.h) + fA('a', 'Angle (°)', o.a) + fM('x', 'Centre x (m)', o.x) + fM('y', 'Centre y (m)', o.y) : ''}
+      ${fC('low', 'Low, like a kerb: the body may pass over it, the wheels may not', o.low)}${fC('off', 'Marked area: draw it, but leave it out of the simulation', o.off)}</div>
+      <div class="btns">${e.t === 'box' ? '<button class="btn" data-act="dup">Copy</button>' : ''}<button class="btn red" data-act="del">Delete</button></div>`;
+  } else if (e.t === 'corner') {
+    const p = g.floor[e.i];
+    h = `<h3>Corner ${e.i + 1} of ${g.floor.length}</h3><div class="form">${fM('cx', 'x (m)', p[0])}${fM('cy', 'y (m)', p[1])}</div><div class="btns"><button class="btn red" data-act="del"${g.floor.length <= 3 ? ' disabled' : ''}>Delete corner</button></div>`;
+  } else if (e.t === 'edge') {
+    const p = g.floor[e.i], q = g.floor[(e.i + 1) % g.floor.length], isExit = e.i === g.exit;
+    h = `<h3>${isExit ? 'The way out' : 'Wall'}, ${m2(Math.hypot(q[0] - p[0], q[1] - p[1]))} m</h3>
+      ${isExit ? `<div class="form">${fC('rev', 'Cars may also reverse out, and reverse in (a driveway, yard or street outside)', g.reverseOut)}</div>` : ''}
+      <div class="btns">${isExit ? '' : '<button class="btn" data-act="exit">Make this the way out</button>'}<button class="btn" data-act="split">Add a corner in the middle</button></div>
+      <p class="note">${isExit ? 'Cars leave through this opening. The simulation continues it as a straight lane, as wide as the opening and a car length long. Leave the box unticked for a ramp or lane that cars must drive up forwards.' : 'Drag the wall to move it sideways, or drag its corners.'}</p>`;
+  }
+  el.innerHTML = h;
+  el.querySelectorAll('[data-f]').forEach(inp => inp.addEventListener('change', () => editField(inp)));
+  el.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => editAct(b.dataset.act)));
+  el.querySelectorAll('[data-hue]').forEach(b => b.addEventListener('click', () => { g.bays[e.i].hue = +b.dataset.hue; commit(); }));
+}
+function editField(inp) {
+  const g = S.conf.garage, e = S.ed, f = inp.dataset.f, raw = inp.type === 'checkbox' ? inp.checked : inp.value, num = parseFloat(raw), cm = Math.round(num * 200) / 2;
+  const okN = isFinite(num);
+  if (e.t === 'bay') {
+    const b = g.bays[e.i];
+    if (f === 'label') b.label = String(raw).trim().slice(0, 12); else if (f === 'note') b.note = String(raw).trim().slice(0, 40);
+    else if (f === 'occ') b.empty = !raw;
+    else if (okN && f === 'a') b.a = ((Math.round(num * 10) / 10 % 360) + 360) % 360;
+    else if (okN && (f === 'w' || f === 'd')) b[f] = Math.max(100, Math.min(2000, cm));
+    else if (okN) b[f] = cm;
+  } else if (e.t === 'col') {
+    const o = g.cols[e.i];
+    if (f === 'off') o.off = !!raw; else if (okN && f === 'dia') o.r = Math.max(2, Math.min(300, cm)) / 2; else if (okN) o[f] = cm;
+  } else if (e.t === 'box' || e.t === 'poly') {
+    const o = e.t === 'box' ? g.boxes[e.i] : g.polys[e.i];
+    if (f === 'kind') { const v = +raw; o.name = v < 0 ? 'other' : G.NAMES[v]; if (o.name === 'kerb' || o.name === 'wheel stop') o.low = true; }
+    else if (f === 'name') o.name = String(raw).trim().slice(0, 40);
+    else if (f === 'low' || f === 'off') o[f] = !!raw;
+    else if (okN && f === 'a') o.a = ((Math.round(num * 10) / 10 % 360) + 360) % 360;
+    else if (okN && (f === 'w' || f === 'h')) o[f] = Math.max(2, Math.min(3000, cm));
+    else if (okN) o[f] = cm;
+  } else if (e.t === 'corner' && okN) g.floor[e.i][f === 'cx' ? 0 : 1] = cm;
+  else if (e.t === 'edge' && f === 'rev') g.reverseOut = !!raw;
+  commit();
+  if (f === 'kind') renderInspector();
+}
+function editAct(a) {
+  const g = S.conf.garage, e = S.ed;
+  if (a === 'del') { removeSel(); return; }
+  if (a === 'rotL' || a === 'rotR') { const b = g.bays[e.i]; b.a = ((b.a + (a === 'rotR' ? 90 : -90)) % 360 + 360) % 360; commit(); return; }
+  if (a === 'copyL') { copyBay(1); return; }
+  if (a === 'copyR') { copyBay(-1); return; }
+  if (a === 'dup') { const list = e.t === 'col' ? g.cols : g.boxes, o = clone(list[e.i]); o.x += 40; o.y += 40; list.splice(e.i + 1, 0, o); commit({ t: e.t, i: e.i + 1 }); return; }
+  if (a === 'exit') { g.exit = e.i; commit(); return; }
+  if (a === 'split') { const p = g.floor[e.i], q = g.floor[(e.i + 1) % g.floor.length]; g.floor.splice(e.i + 1, 0, [Math.round(p[0] + q[0]) / 2, Math.round(p[1] + q[1]) / 2]); if (g.exit > e.i) g.exit++; commit({ t: 'corner', i: e.i + 1 }); }
+}
+// garage as text
+function garageJSON() {
+  const g = S.conf.garage, r = v => Math.round(v * 2) / 2;
+  return JSON.stringify({ floor: g.floor.map(p => [r(p[0]), r(p[1])]), exit: g.exit, reverseOut: !!g.reverseOut,
+    bays: g.bays.map(b => { const o = { x: b.x, y: b.y, w: b.w, d: b.d, a: b.a }; if (b.label) o.label = b.label; if (b.note) o.note = b.note; if (b.hue) o.hue = b.hue; if (b.empty) o.empty = true; return o; }),
+    cols: g.cols.map(c => Object.assign({ x: c.x, y: c.y, r: c.r }, c.off ? { off: true } : {})),
+    boxes: g.boxes.map(b => Object.assign({ x: b.x, y: b.y, w: b.w, h: b.h, a: b.a }, b.name ? { name: b.name } : {}, b.low ? { low: true } : {}, b.off ? { off: true } : {})),
+    polys: g.polys.map(p => Object.assign({ pts: p.pts }, p.name ? { name: p.name } : {}, p.low ? { low: true } : {}, p.off ? { off: true } : {})) }, null, 1).replace(/\n\s*(-?[\d.]+,?)/g, '$1').replace(/\[\s+/g, '[').replace(/\s+\]/g, ']');
+}
+$('#asText').addEventListener('toggle', () => { if ($('#asText').open) { $('#json').value = garageJSON(); $('#jsonMsg').textContent = ''; } });
+$('#jsonApply').addEventListener('click', () => {
+  try {
+    const j = JSON.parse($('#json').value), num = v => { const n = +v; if (!isFinite(n)) throw new Error('a number is missing'); return n; };
+    if (!Array.isArray(j.floor) || j.floor.length < 3) throw new Error('“floor” needs at least three corners');
+    const g = { floor: j.floor.map(p => [num(p[0]), num(p[1])]), exit: Math.max(0, Math.min(j.floor.length - 1, Math.round(num(j.exit || 0)))), reverseOut: !!j.reverseOut,
+      bays: (j.bays || []).map(b => ({ x: num(b.x), y: num(b.y), w: num(b.w), d: num(b.d), a: num(b.a || 0), label: String(b.label || ''), note: String(b.note || ''), hue: Math.max(0, Math.min(4, Math.round(+b.hue || 0))), empty: !!b.empty })),
+      cols: (j.cols || []).map(c => ({ x: num(c.x), y: num(c.y), r: num(c.r), name: String(c.name || ''), off: !!c.off })),
+      boxes: (j.boxes || []).map(b => ({ x: num(b.x), y: num(b.y), w: num(b.w), h: num(b.h), a: num(b.a || 0), name: String(b.name || ''), low: !!b.low, off: !!b.off })),
+      polys: (j.polys || []).map(p => ({ pts: p.pts.map(q => [num(q[0]), num(q[1])]), name: String(p.name || ''), low: !!p.low, off: !!p.off })) };
+    const cf = clone(S.conf); cf.garage = g; S.ed = null; setConf(cf); $('#jsonMsg').className = 'status'; $('#jsonMsg').textContent = 'Applied.';
+  } catch (er) { $('#jsonMsg').className = 'status err'; $('#jsonMsg').textContent = 'Could not read this: ' + er.message + '.'; }
+});
+
+/* ---------- cars ---------- */
+const FF = { fL: ['L', 100], fW: ['W', 100], fM: ['mirrorW', 100], fB: ['WB', 100], fF: ['FOH', 100], fD: ['D', 100], fG: ['margin', 1], fE: ['gap', 1] };
+function fillCarForm() {
+  const cf = S.conf;
+  Object.entries(FF).forEach(([id, [f, u]]) => { const el = $('#' + id); if (document.activeElement === el) return; const v = u === 100 ? cf.car[f] : cf[f]; el.value = u === 100 ? (v / 100).toFixed(f === 'D' ? 1 : 2) : v; });
+  const po = cf.other ? presetOf(cf.other) : 'same';
+  $('#fO').innerHTML = `<option value="same">Same as this car</option>` + Object.entries(PRE).map(([kk, p]) => `<option value="${kk}">${p.name}, ${m2(p.L)} m</option>`).join('') + (po ? '' : '<option value="custom">Custom (from a link)</option>');
+  $('#fO').value = po || 'custom'; $('#fK').checked = !!cf.folded;
+  const pk = presetOf(cf.car);
+  $('#presets').innerHTML = Object.entries(PRE).map(([kk, p]) => `<button type="button" class="btn" data-p="${kk}" aria-pressed="${kk === pk}">${p.name}, ${m2(p.L)} m</button>`).join('');
+  $('#presets').querySelectorAll('button').forEach(b => b.addEventListener('click', () => { const cf2 = clone(S.conf); CARF.forEach(f => { cf2.car[f] = PRE[b.dataset.p][f]; }); setConf(cf2, { view: false }); carNote(); }));
+}
+function readCar() {
+  const cf = clone(S.conf), e = {};
+  Object.entries(FF).forEach(([id, [f, u]]) => { const v = parseFloat($('#' + id).value); e[f] = isFinite(v) ? Math.round(v * u) : NaN; });
+  const err = !(e.L >= 300 && e.L <= 650) ? 'Length should be between 3.00 and 6.50 m.' : !(e.W >= 150 && e.W <= 230) ? 'Width should be between 1.50 and 2.30 m.'
+    : !(e.mirrorW >= e.W && e.mirrorW <= 260) ? 'Width with mirrors must be at least the body width.' : !(e.WB >= 180 && e.WB + e.FOH <= e.L - 40) ? 'Wheelbase plus front overhang must leave at least 40 cm of rear overhang.'
+    : !(e.FOH >= 40 && e.FOH <= 140) ? 'Front overhang should be between 0.40 and 1.40 m.' : !(e.D >= 2 * e.WB + 100 && e.D <= 1600) ? 'Turning circle looks too small for this wheelbase.'
+    : !(e.margin >= 0 && e.margin <= 15) ? 'Safety margin should be 0 to 15 cm: a parked car has only about 18 cm to its neighbours’ mirrors.' : !(e.gap >= 5 && e.gap <= 60) ? 'Distance from the end wall should be 5 to 60 cm.'
+    : !(e.gap > e.margin) ? 'The distance from the end wall must be larger than the safety margin.' : '';
+  if (err) return { err };
+  CARF.forEach(f => { cf.car[f] = e[f]; }); cf.margin = e.margin; cf.gap = e.gap; cf.folded = $('#fK').checked;
+  const o = $('#fO').value; cf.other = o === 'same' ? null : o === 'custom' ? S.conf.other : CARF.reduce((a, f) => (a[f] = PRE[o][f], a), {});
+  return { cf };
+}
+function carNote() { const n = Object.keys(resOf(S.code)).filter(x => x.slice(0, 2) !== '__').length; $('#carMsg').className = 'status'; $('#carMsg').textContent = n ? `Results for these settings: ${n} simulated so far.` : 'New settings: pick a manoeuvre or simulate all to see the effect.'; }
+$('#form').addEventListener('change', () => { const r = readCar(); if (r.err) { $('#carMsg').className = 'status err'; $('#carMsg').textContent = r.err; return; } setConf(r.cf, { view: false }); carNote(); });
+$('#form').addEventListener('submit', e => e.preventDefault());
+
+/* ---------- simulating, in background workers ---------- */
+const POOL = { workers: [], queue: [], busy: new Map(), url: null, all: null, failed: '' };
+const WORKER = `onmessage = function (e) { var d = e.data, r; try { r = GarageCore.pack(GarageCore.plan(d.cfg, d.kind, {})); } catch (er) { r = { bay: d.cfg.bay, noseIn: d.cfg.noseIn, kind: d.kind, ok: false, reason: 'the search failed: ' + er.message }; } postMessage({ id: d.id, res: r }); };`;
+function poolSize() { return Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)); }
+function makeWorker() {
+  if (!POOL.url) POOL.url = URL.createObjectURL(new Blob([document.getElementById('core').textContent + '\n' + WORKER], { type: 'text/javascript' }));
+  let w; try { w = new Worker(POOL.url); } catch (er) { POOL.failed = 'This browser blocked background workers, so the simulation cannot run here.'; return null; }
+  w.onmessage = ev => done(w, ev.data.id, ev.data.res);
+  w.onerror = ev => { ev.preventDefault(); const j = w.job; if (j) done(w, j.id, { bay: j.bay, noseIn: j.nose, kind: j.kind, ok: false, reason: 'the search failed in this browser' }); };
+  return w;
+}
+function enqueue(code, conf, b, nose, kind, front) {
+  const id = code + '|' + key(b, nose, kind);
+  if (resOf(code)[key(b, nose, kind)] || POOL.busy.has(id)) return;
+  const qi = POOL.queue.findIndex(j => j.id === id); if (qi >= 0) { if (!front) return; POOL.queue.splice(qi, 1); }
+  const job = { id, code, k: key(b, nose, kind), bay: b, nose, kind, cfg: G.cfgOf(conf, b, nose) };
+  if (front) POOL.queue.unshift(job); else POOL.queue.push(job);
+}
+function pump() {
+  while (POOL.queue.length) {
+    let w = POOL.workers.find(x => !x.job);
+    if (!w) { if (POOL.workers.length >= poolSize()) break; w = makeWorker(); if (!w) break; POOL.workers.push(w); }
+    const j = POOL.queue.shift(); if (resOf(j.code)[j.k]) continue;
+    j.t0 = Date.now(); w.job = j; POOL.busy.set(j.id, j);
+    w.postMessage({ id: j.id, cfg: j.cfg, kind: j.kind });
+  }
+  tickStatus();
+}
+function done(w, id, res) {
+  const j = w.job; w.job = null; if (!j) return; POOL.busy.delete(j.id);
+  const r = resOf(j.code); r[j.k] = res; r.__t = Date.now(); persist();
+  if (j.code === S.code) {
+    renderMatrix(); renderSummary(); progress();
+    if (j.k === key(S.sel.bay, S.sel.nose, S.sel.kind)) { loadScenario(); renderControls(); if (!reduce && S.tab === 'drive') setPlaying(true); }
+  }
+  pump();
+}
+function stopAll() { POOL.workers.forEach(w => w.terminate()); POOL.workers = []; POOL.queue = []; POOL.busy.clear(); POOL.all = null; progress(); renderMatrix(); }
+function autoSolve() {
+  if (!S.conf.garage.bays.length || S.tab !== 'drive') return;
+  // only one search for the watched manoeuvre at a time unless everything was asked for
+  POOL.queue = POOL.queue.filter(j => j.code === S.code && POOL.all === S.code);
+  for (const [id, j] of POOL.busy) if (j.code !== S.code || (POOL.all !== S.code && j.k !== key(S.sel.bay, S.sel.nose, S.sel.kind))) { const w = POOL.workers.find(x => x.job === j); if (w) { w.terminate(); POOL.workers.splice(POOL.workers.indexOf(w), 1); } POOL.busy.delete(id); }
+  enqueue(S.code, S.conf, S.sel.bay, S.sel.nose, S.sel.kind, true); pump(); renderMatrix();
+}
+function progress() {
+  const all = KEYS(), res = resOf(S.code), done = all.filter(([b, n, kd]) => res[key(b, n, kd)]).length, running = POOL.all === S.code && done < all.length;
+  $('#bar').hidden = !running; $('#stop').hidden = !running; $('#barI').style.width = (100 * done / Math.max(1, all.length)) + '%';
+  if (running) $('#msg').textContent = `Simulating… ${done} of ${all.length} done. Hard manoeuvres take up to a minute each.`;
+  else if (POOL.all === S.code) { $('#msg').textContent = `Done: all ${all.length} manoeuvres simulated.`; POOL.all = null; }
+  if (POOL.failed) { $('#msg').textContent = POOL.failed; }
+}
+$('#go').addEventListener('click', () => {
+  POOL.all = S.code; const all = KEYS(), cur = key(S.sel.bay, S.sel.nose, S.sel.kind);
+  all.sort((a, b) => (key(...b) === cur) - (key(...a) === cur)).forEach(([b, n, kd]) => enqueue(S.code, S.conf, b, n, kd));
+  pump(); progress(); renderMatrix();
+});
+$('#stop').addEventListener('click', () => { stopAll(); $('#msg').textContent = 'Stopped. Results so far are kept.'; });
+let statusT = 0;
+function tickStatus() { clearInterval(statusT); if (POOL.busy.size) statusT = setInterval(() => { renderStatus(); if (!POOL.busy.size) clearInterval(statusT); }, 1000); renderStatus(); }
+
+/* ---------- share ---------- */
+$('#copy').addEventListener('click', () => {
+  const t = $('#codeOut').value;
+  const ok = () => { $('#shareMsg').className = 'status'; $('#shareMsg').textContent = 'Code copied.'; };
+  const manual = () => { $('#codeOut').focus(); $('#codeOut').select(); $('#shareMsg').className = 'status'; $('#shareMsg').textContent = 'Selected: copy it with your keyboard or the context menu.'; };
+  try { navigator.clipboard.writeText(t).then(ok, manual); } catch (e) { manual(); }
+});
+$('#open').addEventListener('click', () => {
+  const r = parseName($('#codeIn').value), msg = $('#shareMsg');
+  if (!r || r.error) { msg.className = 'status err'; msg.textContent = 'That does not look like a garage code' + (r ? ': ' + r.error : '') + '.'; return; }
+  S.ed = null; setConf(r.conf, { sel: r.sel || { bay: 0, nose: true, kind: 'exit' } }); msg.className = 'status'; msg.textContent = 'Opened.'; $('#codeIn').value = '';
+  fig.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
+});
+
+/* ---------- drive controls ---------- */
+$('#bNose').addEventListener('click', () => select(S.sel.bay, true, S.sel.kind));
+$('#bTail').addEventListener('click', () => select(S.sel.bay, false, S.sel.kind));
+$('#bPark').addEventListener('click', () => select(S.sel.bay, S.sel.nose, 'entry'));
+$('#bLeave').addEventListener('click', () => select(S.sel.bay, S.sel.nose, 'exit'));
+$('#pb').addEventListener('click', () => setPlaying(!playing));
+$('#spd').addEventListener('click', () => { S.speed = S.speed === 1 ? 2 : S.speed === 2 ? 4 : 1; $('#spd').textContent = S.speed + '×'; persist(); });
+$('#scrub').addEventListener('input', () => { if (!SC) return; setPlaying(false); T = SC.T * (+$('#scrub').value) / 1000; frame(); });
+cv.addEventListener('click', ev => {
+  if (S.tab !== 'drive') return;
+  const p = toPlan(ev), g = S.conf.garage, i = g.bays.findIndex(b => inBay(b, p));
+  if (i >= 0) select(i, S.sel.nose, S.sel.kind);
+});
+window.addEventListener('hashchange', () => {
+  if (location.hash === lastHash) return;
+  const h = readHash(); if (!h) return;
+  if (h.error) { $('#banner').hidden = false; $('#banner').textContent = 'The garage in this link could not be read (' + h.error + '). The garage shown has not changed.'; return; }
+  $('#banner').hidden = true;
+  if (h.code !== S.code) { S.ed = null; setConf(h.conf, { sel: h.sel }); }
+  else if (h.sel) select(Math.min(h.sel.bay, S.conf.garage.bays.length - 1), h.sel.nose, h.sel.kind);
+});
+
+/* ---------- start ---------- */
+const ro = new ResizeObserver(() => resize()); ro.observe(fig);
+const reTheme = () => { readPal(); buildStatic(); frame(); };
+new MutationObserver(reTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] });
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', reTheme);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { buildStatic(); frame(); });
+readPal();
+const h0 = readHash();
+let startConf = { garage: TPL.row.make(), car: Object.fromEntries(CARF.map(f => [f, PRE.suv[f]])), other: null, margin: 10, gap: 20, folded: false }, startSel = null;
+if (h0 && h0.conf) { startConf = h0.conf; startSel = h0.sel; }
+setConf(startConf, { noUndo: true, sel: startSel || { bay: 0, nose: true, kind: 'exit' } });
+if (h0 && h0.error) { $('#banner').hidden = false; $('#banner').textContent = 'The garage in this link could not be read (' + h0.error + '), so a sample garage is shown.'; }
+else if (!h0 && store.last && store.last !== S.code) {
+  $('#banner').hidden = false; $('#banner').innerHTML = '<span>You were working on another garage here.</span><button class="btn" id="resume">Open it again</button>';
+  $('#resume').addEventListener('click', () => { try { setConf(G.decode(store.last), { sel: { bay: 0 } }); } catch (e) { /* stale code */ } $('#banner').hidden = true; });
+}
+setPlaying(false);
+if (!reduce) setTimeout(() => setPlaying(true), 600);
+}
+</script>
+</body>
+</html>
