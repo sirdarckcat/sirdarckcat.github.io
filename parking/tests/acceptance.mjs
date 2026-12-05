@@ -7,6 +7,7 @@
 // each check prints how long it took. Exits non-zero when any check fails.
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { chromium } from './pw.mjs';
 import { startServer } from './serve.mjs';
@@ -2531,6 +2532,7 @@ await vrCheck('Enter VR stays away without a headset and without WebGL; a policy
 
 await check('in a frame of another site that was not given xr-spatial-tracking (as claude.ai shows the page), Enter VR stays away, navigator.xr is not touched and nothing is logged; given it, the button comes', async () => {
   const before = errors.length;
+  const cleanups = [];
   for (const allow of ['', 'xr-spatial-tracking']) {
     const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 } });
     try {
@@ -2540,14 +2542,24 @@ await check('in a frame of another site that was not given xr-spatial-tracking (
         const d = Object.getOwnPropertyDescriptor(Navigator.prototype, 'xr');
         Object.defineProperty(Navigator.prototype, 'xr', { configurable: true, get() { window.__xrReads++; return d.get.call(this); } });
       });
-      // the parent page comes from another origin than the simulator
-      await ctx.route('http://parent.test/**', (r) => r.fulfill({ contentType: 'text/html', body: `<!doctype html><iframe src="${url}?vrdebug" ${allow ? `allow="${allow}"` : ''} style="width:1300px;height:820px;border:0"></iframe>` }));
+      // the parent page comes from another origin than the simulator: a second
+      // server on this machine, reached as localhost against 127.0.0.1 (a page
+      // the browser counts as public may not frame a local one at all)
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'frame-parent-'));
+      fs.writeFileSync(path.join(dir, 'index.html'), `<!doctype html><iframe src="${url}?vrdebug" ${allow ? `allow="${allow}"` : ''} style="width:1300px;height:820px;border:0"></iframe>`);
+      const other = await startServer(dir);
+      cleanups.push(async () => {
+        await other.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      });
+      const parent = other.url.replace('127.0.0.1', 'localhost') + '/';
+      assert(new URL(parent).origin !== new URL(url).origin, 'the parent is not of another origin: ' + parent);
       const p = await ctx.newPage();
       listen(p);
-      await p.goto('http://parent.test/');
+      await p.goto(parent);
       let frame = null;
       for (let i = 0; i < 100 && !frame; i++) {
-        frame = p.frames().find((f) => f.url().startsWith(url));
+        frame = p.frames().find((f) => f.url().startsWith(new URL(url).href));
         if (!frame) await p.waitForTimeout(50);
       }
       assert(frame, 'the simulator did not load in the frame');
@@ -2564,6 +2576,7 @@ await check('in a frame of another site that was not given xr-spatial-tracking (
       else assert(!seen.shown && seen.reads === 0 && seen.step === 'frame' && /in a frame/.test(seen.line), 'not given xr-spatial-tracking: ' + JSON.stringify(seen));
     } finally {
       await ctx.close();
+      while (cleanups.length) await cleanups.pop()();
     }
   }
   assert(errors.length === before, 'console errors: ' + errors.slice(before).join(' | '));
