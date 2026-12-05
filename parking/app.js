@@ -6,16 +6,21 @@ import * as S from './sim.js';
 import { createPlanner } from './planner.js';
 import { createScene } from './scene.js';
 import { createFpv } from './fpv.js';
+import { createVr } from './vr.js';
+import { wheelFrame } from './vr-math.js';
 import { readSensors, sensorLayout } from './sensors.js';
 import { createBeeper } from './audio.js';
 import { createCarSounds } from './carsound.js';
 import { createPanels } from './panels.js';
 import { loadStored, saveStored, readHash, writeHash, encodeHash, currentHash } from './store.js';
-import { fmtTime, lengthParts, plural, onMedia } from './util.js';
+import { fmtTime, fmtLength, lengthParts, plural, onMedia } from './util.js';
 
 const DT = 1 / 120;
 const MAX_STEPS = 2400; // per frame; beyond this the simulation drops time instead of stalling
 const SEARCH_SLICE_MS = 8;
+const VR_SLICE_MS = 3; // in a headset, where a frame has 11 to 14 ms for everything
+const VR_HUD_MS = 250; // the page's own instruments are brought up to date this often while nobody can see them
+const VR_FADE_MS = 300; // the dip to the fog colour when the car or the seat is put somewhere
 const SEARCH_CAP = 2000000; // positions the solver may try; some preset pairs need more than its own default
 const SOLVER_CLEARANCE = 0.03; // metres the solver keeps free around the body, on top of the margin
 const GARAGE_KEYS = ['width', 'depth', 'doorWidth', 'doorOffset'];
@@ -32,6 +37,7 @@ const pick = (obj, keys) => Object.fromEntries(keys.map((k) => [k, obj[k]]));
 const opts = {
   maxSpeed: S.DEFAULTS.maxSpeed, watchSpeed: 1, autoCentre: false, guides: true, trail: true, grid: true, orient: 'bottom',
   view: 'plan', seat: 'left', mirrors: true, dip: true, map: true,
+  vrGrab: true, // in a headset, a squeeze at the rim takes the steering wheel
   // sound: all of it (the button and M), beeps: the parking sensors, carSounds: the engine, brakes and steering
   sound: true, volume: 0.6, beeps: true, carSounds: true,
 };
@@ -123,7 +129,9 @@ const held = { fwd: new Set(), rev: new Set(), left: new Set(), right: new Set()
 const glanceKeys = { left: new Set(), right: new Set() }; // Q and E, held to look over a shoulder
 let glanceNow = 0;
 let steerTarget = 0; // rad; where the steering slider sits
-let keySteer = false; // a steering key is turning the wheel
+let keySteer = false; // a steering key is turning the wheel, or a headset controller's thumbstick
+let stickSteer = false; // ... the thumbstick, in the latest step
+let wheelHeld = false; // a hand held the steering wheel in a headset, in the latest step
 let nudge = null; // the least a tap on a steering key turns the wheel
 let sliderDrag = null;
 let drag = null; // an obstacle being dragged in the plan
@@ -188,6 +196,10 @@ const el = {
   viewSeat: $('btn-view-seat'),
   viewPlan: $('btn-view-plan'),
   sound: $('btn-sound'),
+  vr: $('btn-vr'),
+  vrLabel: $('btn-vr-label'),
+  vrNote: $('vr-note'),
+  vrGrab: $('vr-grab-switch'),
 };
 
 const scene = createScene(el.canvas, () => {
@@ -206,6 +218,36 @@ let view = 'plan'; // what the scene shows: the view asked for, where it can be 
 fpv.setWorld(world, car);
 fpv.setOptions({ seat: opts.seat, mirrors: opts.mirrors, dip: opts.dip, map: opts.map, grid: opts.grid, guides: opts.guides });
 fpv.setActive(false);
+
+// VR: a headset's session (vr.js), drawn by the driver's view's renderer and
+// driven by the frame loop below. The functions it is handed are in the VR
+// section further down.
+const vr = createVr({
+  renderer: fpv,
+  getCar: () => car,
+  getSeat: () => opts.seat,
+  tick: xrTick,
+  fill: fillXr,
+  getDrive: xrDrive,
+  onChange: onVrChange,
+  // what the controllers can ask for, each as its key or button does it
+  actions: {
+    takeControl: (driving) => {
+      if (!(driving && driveLocked())) takeControl(driving);
+    },
+    undo,
+    restart: () => restart(true, true),
+    solveOrWatch: () => {
+      if (plan) play();
+      else solve();
+    },
+    stop: stopRunning,
+    centre: centreWheel,
+    toggleSound,
+  },
+});
+let vrShown = false; // the Enter VR button is there: a headset can be used
+const vrDebug = new URLSearchParams(location.search).has('vrdebug'); // frame figures on the headset's plan screen
 
 // The parking sensors, read again whenever the car or the world moves, and
 // their sound. Nothing is heard before the first press or key: browsers
@@ -267,6 +309,8 @@ function cancelSearch() {
 function restart(keepPlan, byHand = false) {
   stopPlayback();
   cancelSearch();
+  // a trigger still pulled in a headset has to be let go first, as a pedal has
+  vr.release();
   parked = null;
   if (byHand && state.dist > 0) run.before = { state: { ...state, v: 0 }, history: run.history.slice(), marks: run.marks.slice(), trail: scene.trailSave() };
   else if (!byHand) run.before = null;
@@ -306,6 +350,7 @@ function truncateRun(mark) {
 function undo() {
   stopPlayback();
   cancelSearch();
+  vr.release();
   const h = run.history.pop();
   if (!h) {
     const b = run.before;
@@ -561,6 +606,7 @@ function solve() {
   // a pedal still held has to be pressed again: driving on would throw the plan away as it arrives
   held.fwd.clear();
   held.rev.clear();
+  vr.release();
   if (state.done) restart(false);
   dropPlan();
   notice = '';
@@ -617,14 +663,16 @@ function planFigures() {
 // playback lasts at the pace chosen ("40 s", "4 min").
 function foundText() {
   const f = planFigures();
-  const t = f.time / opts.watchSpeed;
+  // in a headset the autopilot keeps to real time, and X is its button
+  const inVr = vr.state === 'on';
+  const t = f.time / (inVr ? 1 : opts.watchSpeed);
   const lasts = t < 90 ? `${Math.max(5, Math.round(t / 5) * 5)} s` : `${Math.round(t / 60)} min`;
-  const hint = t >= 120 && opts.watchSpeed < 4 ? '; Options has a faster pace' : '';
-  return `Found a way: ${plural(plan.result.moves, 'move')}, ${f.dist.toFixed(1)} m. Watch drives it in about ${lasts}${hint}.`;
+  const hint = !inVr && t >= 120 && opts.watchSpeed < 4 ? '; Options has a faster pace' : '';
+  return `Found a way: ${plural(plan.result.moves, 'move')}, ${f.dist.toFixed(1)} m. ${inVr ? 'X' : 'Watch'} drives it in about ${lasts}${hint}.`;
 }
 
-// Runs the search for a few milliseconds; called once per frame.
-function searchSlice() {
+// Runs the search for a few milliseconds (`ms`); called once per frame.
+function searchSlice(ms) {
   if (!search) return;
   if (!search.planner && state.v !== 0) return; // plan from where the car comes to rest
   let status;
@@ -634,12 +682,13 @@ function searchSlice() {
     const t0 = performance.now();
     let t = t0;
     status = planner.status;
-    // bites sized so that one of them stays within a few milliseconds
-    while (status === 'running' && t - t0 < SEARCH_SLICE_MS) {
+    // bites sized so that one of them stays well within the slice (3 ms of 8)
+    const long = (ms * 3) / 8;
+    while (status === 'running' && t - t0 < ms) {
       status = planner.step(search.budget);
       const t1 = performance.now();
-      if (t1 - t > 3) search.budget = Math.max(16, search.budget >> 1);
-      else if (t1 - t < 1) search.budget = Math.min(2000, search.budget * 2);
+      if (t1 - t > long) search.budget = Math.max(16, search.budget >> 1);
+      else if (t1 - t < long / 3) search.budget = Math.min(2000, search.budget * 2);
       t = t1;
     }
   } catch (err) {
@@ -670,6 +719,7 @@ function searchSlice() {
   plan = { result, segMove, snapshot: { ...state }, mark: runMark(), fromStart: state.moves === 0 && state.dist === 0 };
   scene.setPlan(result, state);
   sceneDirty = true;
+  vr.buzz('found');
   s.resolve({ status: 'found', moves: result.moves, length: result.length, expanded: planner.expanded });
 }
 
@@ -679,6 +729,7 @@ function play() {
   if (playback) return playback.promise;
   if (!plan) return Promise.resolve();
   cancelSearch();
+  vr.release();
   // a paused autopilot carries on where it stopped; otherwise from the plan's start
   const ap = canResume() ? parked.ap : null;
   parked = null;
@@ -709,18 +760,52 @@ let bumpFlashUntil = 0;
 
 // The pedals are dead while the car cannot leave its start, and once it is out.
 const driveLocked = () => world.startBlocked || state.done;
-const throttleInput = () => (driveLocked() ? 0 : (held.fwd.size ? 1 : 0) - (held.rev.size ? 1 : 0));
+// The keys and pedals, and in a headset the two triggers, which pull by
+// degrees (vr.input.throttle, 0 outside a session). Nothing while the
+// headset's card is up or its picture is not shown: the car is braked.
+function throttleInput() {
+  if (driveLocked() || vr.input.paused) return 0;
+  return S.clamp((held.fwd.size ? 1 : 0) - (held.rev.size ? 1 : 0) + vr.input.throttle, -1, 1);
+}
 
 function steerInput() {
   const k = (held.left.size ? 1 : 0) - (held.right.size ? 1 : 0);
   if (k !== 0) return k * car.maxSteer;
+  const hands = vr.input;
+  if (hands.grab) {
+    // a hand on the wheel in a headset: the wheel goes where it is held
+    if (stickSteer) endStick();
+    steerTarget = hands.steerTarget;
+    nudge = null;
+    wheelHeld = true;
+    return steerTarget;
+  }
+  if (wheelHeld) {
+    // let go: it stays where it was left, or springs back
+    wheelHeld = false;
+    if (opts.autoCentre && !sliderDrag) steerTarget = 0;
+  }
+  if (hands.stick !== 0) {
+    // a thumbstick turns the wheel at its share of the steering rate, as a steering key does at all of it
+    stickSteer = true;
+    keySteer = true;
+    nudge = null;
+    return S.clamp(state.steer + hands.stick * S.DEFAULTS.steerRate * DT, -car.maxSteer, car.maxSteer);
+  }
+  if (stickSteer) endStick();
   // both keys at once: the wheel waits where it is
   return keySteer ? state.steer : steerTarget;
 }
 
+// The thumbstick is back in the middle: as when the last steering key is up.
+function endStick() {
+  stickSteer = false;
+  settleSteering();
+}
+
 // The last steering key is up: the wheel stays where it is, or springs back.
 function settleSteering() {
-  if (!keySteer || held.left.size || held.right.size) return;
+  if (!keySteer || held.left.size || held.right.size || vr.input.stick !== 0) return;
   keySteer = false;
   if (opts.autoCentre && !sliderDrag) steerTarget = 0;
   else if (nudge) steerTarget = nudge.dir > 0 ? Math.max(state.steer, nudge.floor) : Math.min(state.steer, nudge.floor);
@@ -733,8 +818,9 @@ function step() {
   if (playback) {
     playback.opts.maxSpeed = opts.maxSpeed;
     input = S.autopilotInput(playback.ap, state, playback.opts);
-    // pausing: brake where the car is, on the arc and within what the segment has left
-    if (playback.pausing) input.throttle = 0;
+    // pausing: brake where the car is, on the arc and within what the segment has left;
+    // so too while a headset shows its card or is not worn, and then it drives on after
+    if (playback.pausing || vr.input.paused) input.throttle = 0;
   } else {
     manual.throttle = search ? 0 : throttleInput();
     manual.steer = steerInput();
@@ -789,7 +875,7 @@ function step() {
       stopPlayback();
     } else if (playback.pausing && state.v === 0) {
       parked = { ap: playback.ap, plan, x: state.x, y: state.y, th: state.th, move: planMove() };
-      notice = `Autopilot paused in move ${Math.max(1, parked.move + 1)} of ${plan.result.moves}. Resume carries on from here.`;
+      notice = `Autopilot paused in move ${Math.max(1, parked.move + 1)} of ${plan.result.moves}. ${vr.state === 'on' ? 'X' : 'Resume'} carries on from here.`;
       noticeLamp = 'go';
       noticeHold = 0;
       stopPlayback();
@@ -809,6 +895,7 @@ function setText(key, node, text) {
   if (changed(key, text)) node.textContent = text;
 }
 
+let statusNow = ''; // the status line as it was last worded, for the headset's display too
 let clear = null;
 const clearAt = { x: NaN, y: NaN, th: NaN };
 function updateClearance() {
@@ -877,9 +964,13 @@ function hasKeyboard() {
 }
 
 function readyText() {
-  if (touchFirst) return 'Drive in, turn around inside, leave nose-first.';
-  if (!hasKeyboard()) return 'Drive in, turn around inside, leave nose-first. Click here, then use the arrow keys or W A S D.';
-  return 'Drive in, turn around inside, leave nose-first. Arrow keys or W A S D drive and steer.';
+  const task = 'Drive in, turn around inside, leave nose-first.';
+  // in a headset this is read on the car's display, with the controllers in the hands
+  if (vr.state === 'on') return `${task} The right trigger drives, the left one reverses.`;
+  const more = vrShown ? ' Enter VR puts you in the driver’s seat.' : '';
+  if (touchFirst) return task + more;
+  if (!hasKeyboard()) return `${task} Click here, then use the arrow keys or W A S D.${more}`;
+  return `${task} Arrow keys or W A S D drive and steer.${more}`;
 }
 
 // With the nose pointing out: true when the body, carried straight on along
@@ -1051,7 +1142,8 @@ function updateHud(now) {
   }
   if (search) setText('progress', el.progress, `${(search.planner ? search.planner.expanded : 0).toLocaleString('en-US')} tried`);
 
-  setText('status', el.status, statusText());
+  statusNow = statusText();
+  setText('status', el.status, statusNow);
   if (changed('lamp', lamp)) {
     el.lamp.dataset.state = lamp;
     el.statusbar.dataset.tone = lamp === 'ok' || lamp === 'warn' || lamp === 'contact' ? lamp : 'plain';
@@ -1106,19 +1198,23 @@ function drawScene(now) {
   sceneDirty = false;
 }
 
-const gearNow = () => (playback ? Math.sign(state.v) : throttleInput() || Math.sign(state.v));
+// the sign only: a trigger pulled by degrees must not make the gear flicker
+const gearNow = () => (playback ? Math.sign(state.v) : Math.sign(throttleInput()) || Math.sign(state.v));
 const touchingNow = () => state.contact || world.startBlocked;
 
 // The driver's view draws only what has changed since its last frame, so it
 // is handed the live state every frame.
 const fpvModel = { state, gear: 0, reading: null, done: false, now: 0 };
-function drawFpv(now) {
-  // guide lines as in the plan, which has them off while the autopilot drives
+// Guide lines in the driver's view and in a headset as in the plan, which
+// has them off while the autopilot drives.
+function syncGuides() {
   const guides = opts.guides && !playback && !world.startBlocked;
-  if (guides !== fpvGuides) {
-    fpvGuides = guides;
-    fpv.setOptions({ guides });
-  }
+  if (guides === fpvGuides) return;
+  fpvGuides = guides;
+  fpv.setOptions({ guides });
+}
+function drawFpv(now) {
+  syncGuides();
   fpvModel.state = state;
   fpvModel.gear = gearNow();
   fpvModel.reading = reading;
@@ -1146,7 +1242,11 @@ const carInput = {
   active: true, done: false, duck: 0, pace: 1, jumped: false,
 };
 function updateCarSound(now, pace) {
-  if (frameBump !== null) carSound.event('bump', frameBump);
+  if (frameBump !== null) {
+    carSound.event('bump', frameBump);
+    // and felt in the hands, in a headset
+    vr.buzz('bump', frameBump / opts.maxSpeed);
+  }
   frameBump = null;
   carInput.v = state.v;
   carInput.throttle = stepInput.throttle;
@@ -1167,25 +1267,76 @@ function updateCarSound(now, pace) {
   carSound.update(carInput, now);
 }
 
-function frame(now) {
-  requestAnimationFrame(frame);
+// For the test hook: how many frames each loop has run (the window's, and a
+// headset session's), and the longest wait between two frames in the last
+// full second.
+const loop = { window: 0, xr: 0, slowest: 0, t0: 0, last: 0, max: 0 };
+let hudAt = -Infinity; // when the instruments were last brought up to date
+let hudWas = -1; // and what was running then (hudKey)
+let putAt = -Infinity; // when the car was last put somewhere
+let unstepped = false; // ... and no step has run since: stepInput is still of before
+
+// What changes the status line at once: a search, the autopilot, a plan, a
+// touch, the end of the run, a note. In a headset the instruments are only
+// brought up to date now and then, and when one of these changes.
+let noteWas = '';
+let notes = 0;
+function hudKey() {
+  if (notice !== noteWas) {
+    noteWas = notice;
+    notes++;
+  }
+  return (search ? 1 : 0) | (playback ? 2 : 0) | (plan ? 4 : 0) | (state.done ? 8 : 0) | (state.contact ? 16 : 0) | (parked ? 32 : 0) | (notes << 6);
+}
+
+// One frame of everything but the drawing: the simulation, the solver, the
+// sensors, the sound and the instruments. The window's frames call it, and
+// a headset's while a session is on (xrTick), never both.
+function tick(now) {
+  const inVr = vr.state === 'on';
+  if (loop.last) loop.max = Math.max(loop.max, now - loop.last);
+  loop.last = now;
+  if (now - loop.t0 >= 1000) {
+    loop.slowest = loop.max;
+    loop.max = 0;
+    loop.t0 = now;
+  }
   const real = Math.min(0.1, Math.max(0, (now - lastFrame) / 1000)); // capped: a stalled tab does not fast-forward
   lastFrame = now;
-  const pace = timeScale * (playback ? opts.watchSpeed : 1);
+  // In a headset the autopilot keeps to real time: a garage that swings past
+  // faster than a car turns is hard on the stomach.
+  const pace = timeScale * (playback && !inVr ? opts.watchSpeed : 1);
   acc += real * pace;
   let n = Math.floor(acc / DT);
   acc -= n * DT;
   if (n > MAX_STEPS) n = MAX_STEPS;
   for (let i = 0; i < n; i++) step();
-  searchSlice();
+  // a headset's frame is short, and one that comes late is felt
+  searchSlice(inVr ? VR_SLICE_MS : SEARCH_SLICE_MS);
 
   updateClearance();
   updateSensors();
-  beeper.update(reading, gearNow());
+  // in a headset a beep stays on the car's side when the driver looks back
+  beeper.update(reading, gearNow(), inVr ? Math.cos(vr.input.yaw) : 1);
+  if (carPut) {
+    putAt = now;
+    unstepped = true;
+  }
+  if (n > 0) unstepped = false;
   updateCarSound(now, pace);
-  updateHud(now);
-  shapeTools();
+  // nobody sees the page's instruments from inside a headset: four times a second will do
+  const key = hudKey();
+  if (!inVr || now - hudAt >= VR_HUD_MS || key !== hudWas) {
+    hudAt = now;
+    hudWas = key;
+    updateHud(now);
+  }
   while (run.flashes.length && now - run.flashes[0].t0 > 600) run.flashes.shift();
+}
+
+// What the page shows of it: the plan, or the driver's view.
+function drawFlat(now) {
+  shapeTools();
   if (view === 'driver') drawFpv(now);
   else if (
     sceneDirty || run.flashes.length || state.x !== drawn.x || state.y !== drawn.y || state.th !== drawn.th || state.steer !== drawn.steer ||
@@ -1193,6 +1344,205 @@ function frame(now) {
   ) {
     drawScene(now);
   }
+}
+
+// The window's frames. They are asked for all along; while a headset session
+// is on its own frames do the work (xrTick), and these pass.
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (vr.state === 'on') return;
+  loop.window++;
+  tick(now);
+  drawFlat(now);
+}
+
+// ---------------------------------------------------------------- VR
+
+// A frame of the headset: vr.js calls this once for each, after it has read
+// the controllers and before it asks for the picture (fillXr).
+function xrTick(now) {
+  loop.xr++;
+  tick(now);
+}
+
+// What the controllers' rules need to know of the run, read once a frame.
+const drive = { busy: false, rest: true, steer: 0, grab: true, wheel: null, reading: null, gear: 0 };
+let wheelCar = null;
+let wheelSeat = '';
+function xrDrive() {
+  if (car !== wheelCar || opts.seat !== wheelSeat) {
+    // where the steering wheel is, for a hand that reaches for it
+    wheelCar = car;
+    wheelSeat = opts.seat;
+    drive.wheel = wheelFrame(car, opts.seat);
+  }
+  drive.busy = !!(search || playback);
+  drive.rest = state.v === 0;
+  drive.steer = state.steer;
+  drive.grab = opts.vrGrab;
+  drive.reading = reading;
+  drive.gear = gearNow();
+  return drive;
+}
+
+// X in a headset, and Escape: whatever is running on its own stops.
+function stopRunning() {
+  if (search) cancelSearch();
+  else if (playback) pausePlayback();
+}
+
+const xrPose = { x: 0, y: 0, th: 0 }; // the car as the headset draws it
+let xrSteer = 0;
+let xrFade = 0;
+let xrAt = 0; // the time of the frame they were worked out for
+const xrHud = { cm: NaN, clearText: '', second: -1, timeText: '0:00', result: { moves: 0, bumps: 0, timeText: '0:00' }, debug: [], debugAt: -Infinity };
+
+// What the headset is to draw in this frame: the car, the dip of the view
+// and what the screens in the car say. f is the renderer's one object
+// (fpv.js lists its fields above xrDraw); vr.js has filled in the eyes, the
+// seat, the hands and the card.
+function fillXr(f) {
+  const now = lastFrame;
+  xrAt = now;
+  // The simulation steps 120 times a second and a headset shows 72 or 90
+  // frames, so its frames hold one step and two in turn: drawn as it stands,
+  // the car would move in a stutter. It is drawn carried on by the time the
+  // steps have not used up yet, and so is the steering. At rest that is the
+  // state itself.
+  const lead = state.v * acc;
+  if (lead !== 0) {
+    const p = S.stepPose(state, state.steer, lead, car.wheelbase);
+    xrPose.x = p.x;
+    xrPose.y = p.y;
+    xrPose.th = p.th;
+  } else {
+    xrPose.x = state.x;
+    xrPose.y = state.y;
+    xrPose.th = state.th;
+  }
+  xrSteer = state.steer;
+  if (!state.done && !unstepped) {
+    const turn = S.DEFAULTS.steerRate * acc;
+    xrSteer += S.clamp(S.clamp(stepInput.steer, -car.maxSteer, car.maxSteer) - xrSteer, -turn, turn);
+  }
+  syncGuides();
+  const m = f.model;
+  m.state = state;
+  m.pose = xrPose;
+  m.steer = xrSteer;
+  m.gear = gearNow();
+  m.reading = reading;
+  m.done = state.done;
+  m.now = now;
+
+  // The view is at the fog colour in the frame the car is put somewhere
+  // (restart, undo, a plan played from its start) or the seat is taken, and
+  // comes back over a third of a second: a jump of the whole world is not shown.
+  const since = now - Math.max(putAt, vr.input.anchoredAt);
+  xrFade = since < VR_FADE_MS ? 1 - Math.max(0, since) / VR_FADE_MS : 0;
+  f.fade = xrFade;
+
+  // the screens: the status line as the page has it, and the instruments
+  const h = f.hud;
+  h.status = statusNow;
+  h.lamp = lamp;
+  h.progress = search ? (search.planner ? search.planner.expanded : 0) : null;
+  h.gear = m.gear;
+  h.auto = !!playback;
+  h.turnedDeg = Math.abs(state.th - world.start.th) / S.DEG;
+  const dist = clear && clear.kind !== null ? clear.dist : Infinity;
+  const cm = Number.isFinite(dist) ? Math.round(dist * 100) : -1;
+  if (cm !== xrHud.cm) {
+    xrHud.cm = cm;
+    xrHud.clearText = cm < 0 ? '' : fmtLength(dist);
+  }
+  h.clearText = xrHud.clearText;
+  // as the page's own gauge: red in touch, amber within 30 cm, green from where its first bar lights
+  h.clearZone = dist < 0.05 ? 3 : dist < 0.3 ? 2 : dist < 1.5 ? 1 : 0;
+  h.moves = state.moves;
+  h.bumps = state.bumps;
+  const second = Math.floor(state.t);
+  if (second !== xrHud.second) {
+    xrHud.second = second;
+    xrHud.timeText = fmtTime(state.t);
+  }
+  h.timeText = xrHud.timeText;
+  if (state.done) {
+    const r = xrHud.result;
+    r.moves = state.moves;
+    r.bumps = state.bumps;
+    r.timeText = xrHud.timeText;
+    h.result = r;
+  } else h.result = null;
+  h.map = opts.map;
+  if (vrDebug && now - xrHud.debugAt >= VR_HUD_MS) {
+    // with ?vrdebug in the address: how the frames are coming, on the plan screen
+    xrHud.debugAt = now;
+    const i = vr.info();
+    const d = xrHud.debug;
+    d[0] = `${Math.round(i.fps)} fps`;
+    d[1] = `slowest ${Math.round(i.slowest)} ms`;
+    d[2] = `stencil ${i.stencil}`;
+    d[3] = i.lastError ? `error: ${i.lastError}` : 'no error';
+  }
+  h.debug = vrDebug ? xrHud.debug : null;
+}
+
+// The sound rests while nobody can see or hear the page: with the document
+// hidden, or, while a headset session is on, with the headset taken off. The
+// shared context rests a moment after the car's sounds, whose fade plays
+// first (a hidden page's timers may run late, which only rests it later).
+let soundRest = 0;
+function setSeen(seen) {
+  clearTimeout(soundRest);
+  if (seen) {
+    // the car first, so that it starts silent and fades in
+    carSound.resume();
+    beeper.resume();
+    return;
+  }
+  carSound.suspend();
+  soundRest = setTimeout(() => beeper.suspend(), 150);
+  releaseAll();
+  // a hidden page may never be shown again: save what is pending
+  if (persistTimer) persist(true);
+}
+// While a session is on, the sound follows the session, not the document:
+// some headsets count the page as hidden for as long as they show the session.
+const seenNow = () => (vr.state === 'on' ? vr.visibility !== 'hidden' : !document.hidden);
+
+// The Enter VR button: what it says, and the note over the scene while the
+// picture is in the headset.
+function syncVr() {
+  const s = vr.state;
+  el.vrLabel.textContent = s === 'on' ? 'Exit VR' : s === 'entering' ? 'Starting VR…' : 'Enter VR';
+  if (s === 'entering') el.vr.setAttribute('aria-disabled', 'true');
+  else el.vr.removeAttribute('aria-disabled');
+  el.vr.title = s === 'on' ? 'Leave the headset’s view' : s === 'entering' ? '' : 'Drive from the seat in a VR headset';
+  el.vrNote.hidden = s !== 'on';
+}
+
+// The session has started, ended, failed to start, or its headset was put on
+// or taken off (vr.js calls this).
+function onVrChange() {
+  const now = performance.now();
+  // the loops change hands here: neither counts the other's time
+  lastFrame = now;
+  loop.last = 0;
+  syncVr();
+  setSeen(seenNow());
+  if (vr.state !== 'off') return;
+  // back on the page: everything it shows is brought up to date and drawn again
+  if (vr.notice) {
+    notice = vr.notice;
+    noticeLamp = /^Left VR/.test(notice) ? 'idle' : 'warn';
+    noticeHold = now + 2500;
+  }
+  sceneDirty = true;
+  stampAt = '';
+  hudAt = now;
+  updateHud(now);
+  placeStamp();
 }
 
 // ------------------------------------------------------------- input
@@ -1287,6 +1637,9 @@ function keyAction(e, id) {
 
 function centreWheel() {
   takeControl(false);
+  // a hand on the wheel in a headset lets go of it; a trigger that is driving drives on
+  vr.release('wheel');
+  wheelHeld = false;
   steerTarget = 0;
   nudge = null;
 }
@@ -1313,6 +1666,12 @@ window.addEventListener('keydown', (e) => {
       // done with this number: leaving the field applies it, and the keys drive again
       t.blur();
     }
+    return;
+  }
+  // with a headset on and its card up, Space and Enter take the seat, as a trigger does
+  if (vr.state === 'on' && vr.input.card && (e.code === 'Space' || e.code === 'Enter')) {
+    e.preventDefault();
+    if (!e.repeat) vr.seat();
     return;
   }
   const onButton = t instanceof Element && t.closest('button, summary');
@@ -1370,8 +1729,7 @@ window.addEventListener('keydown', (e) => {
   else if (action === 'remove') panels.removeSelected();
   else if (action === 'stop') {
     // whatever is running on its own, else the obstacle selection
-    if (search) cancelSearch();
-    else if (playback) pausePlayback();
+    if (search || playback) stopRunning();
     else if (selected >= 0) app.select(-1);
   }
 });
@@ -1397,25 +1755,9 @@ function releaseAll() {
   glanceKeys.right.clear();
   syncGlance();
 }
+// the keys only: what a headset's controllers hold is not kept in `held`
 window.addEventListener('blur', releaseAll);
-// the shared context rests a moment after the page is hidden: the car's fade
-// plays first (a hidden page's timers may run late, which only rests it later)
-let soundRest = 0;
-document.addEventListener('visibilitychange', () => {
-  // the sound rests while nobody can see the page
-  clearTimeout(soundRest);
-  if (!document.hidden) {
-    // the car first, so that it starts silent and fades in
-    carSound.resume();
-    beeper.resume();
-    return;
-  }
-  carSound.suspend();
-  soundRest = setTimeout(() => beeper.suspend(), 150);
-  releaseAll();
-  // a hidden page may never be shown again: save what is pending
-  if (persistTimer) persist(true);
-});
+document.addEventListener('visibilitychange', () => setSeen(seenNow()));
 
 // pedals: held with fingers or the mouse, as long as any pointer is down on them
 function bindPedal(node, set) {
@@ -1517,6 +1859,14 @@ onClick(el.play, () => {
 });
 onClick(el.view, toggleView);
 onClick(el.sound, toggleSound);
+el.vr.addEventListener('click', () => {
+  // the request for the session comes first: a browser grants it only to the press itself
+  vr.toggle();
+  // sound may start here whatever its switch says: it can be turned on from inside the headset
+  beeper.unlock();
+  // the keyboard goes back to driving: Space and Enter take the seat
+  el.vr.blur();
+});
 
 // obstacles: pick and drag them in the plan
 el.canvas.addEventListener('pointerdown', (e) => {
@@ -1659,6 +2009,18 @@ window.__parking = {
     return { ...opts };
   },
   setView,
+  // the headset: the session, the seat and the controllers (vr.js's info),
+  // whether the button shows, the car as it was last drawn for the eyes (and
+  // the time of that frame), and what the renderer drew (fpv.js's xrInfo)
+  get vr() {
+    const x = fpv.xrInfo();
+    return { ...vr.info(), shown: vrShown, debug: vrDebug, pose: { ...xrPose }, steer: xrSteer, fade: xrFade, at: xrAt, mirrors: x.mirrors, screens: x.screens, lamps: x.lamps, portals: x.portals, xr: x };
+  },
+  // frames run by the window's loop and by a headset session's, and the
+  // longest wait between two of them in the last full second (ms)
+  get loop() {
+    return { window: loop.window, xr: loop.xr, slowest: loop.slowest };
+  },
 };
 
 if (!fpv.supported) {
@@ -1669,6 +2031,15 @@ if (!fpv.supported) {
   // the keys of the note are of no use here
   $('fpv-note').textContent = 'The button at the top right of the plan switches to the view from the seat. Drag the view to look around, and tap it twice to look ahead again.';
 }
+// Enter VR shows only where a headset can be used: with WebGL, WebXR allowed
+// in this document, and a headset that says it can show an immersive session.
+vr.supported.then((ok) => {
+  if (!ok) return;
+  vrShown = true;
+  el.vr.hidden = false;
+  el.vrGrab.hidden = false;
+  syncVr();
+});
 new ResizeObserver(measureTools).observe(el.tools);
 new ResizeObserver(measureTools).observe(el.scene);
 measureTools();

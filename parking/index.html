@@ -57,7 +57,9 @@
       <p class="stamp-title">Turned around</p>
       <p class="stamp-run" id="result-run"><span id="result-moves"></span><span id="result-dist"></span><span id="result-bumps"></span><span id="result-time"></span></p>
     </div>
+    <p class="vr-note" id="vr-note" role="status" hidden><span>In VR. To leave: bring up the card with Y and press B, or use the headset’s menu button.</span></p>
     <div class="scene-tools" id="scene-tools">
+      <button type="button" class="tool tool-vr" id="btn-vr" title="Drive from the seat in a VR headset" hidden><span id="btn-vr-label">Enter VR</span></button>
       <button type="button" class="tool" id="btn-view" aria-label="Driver’s view" aria-keyshortcuts="V" title="Driver’s view (V)">
         <svg id="btn-view-seat" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><circle cx="10" cy="10" r="1.8"/><path d="M3.3 8.6h4.9M11.8 8.6h4.9M10 11.8v5"/></svg>
         <svg id="btn-view-plan" viewBox="0 0 20 20" aria-hidden="true" hidden><path d="M7.5 16.5h-4v-13h13v13h-4"/><rect x="8.3" y="6.5" width="3.4" height="6" rx="1"/></svg>
@@ -321,6 +323,7 @@
       <label class="switch" for="fpv-mirrors"><input type="checkbox" id="fpv-mirrors" checked><span class="switch-ui" aria-hidden="true"></span>Mirrors</label>
       <label class="switch" for="fpv-dip"><input type="checkbox" id="fpv-dip" checked><span class="switch-ui" aria-hidden="true"></span>Door mirrors dip in reverse</label>
       <label class="switch" for="fpv-map"><input type="checkbox" id="fpv-map" checked><span class="switch-ui" aria-hidden="true"></span>Plan inset</label>
+      <label class="switch" for="vr-grab" id="vr-grab-switch" hidden><input type="checkbox" id="vr-grab" checked><span class="switch-ui" aria-hidden="true"></span>VR: grab the wheel</label>
       <p class="note" id="fpv-note">V switches between the plan and the view from the seat. Drag the view to look around, and click or tap it twice to look ahead again; Q and E glance over a shoulder.</p>
 
       <h2 id="h-sound">Sound</h2>

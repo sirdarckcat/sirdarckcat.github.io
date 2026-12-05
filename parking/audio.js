@@ -294,7 +294,10 @@ export function createBeeper({ AudioContextClass } = {}) {
     }
   }
 
-  function update(reading, gear) {
+  // turn: what the pan is multiplied by, for a listener who is not facing the
+  // way the car does (the cosine of a headset's yaw in the car: looking back,
+  // the car's left is on the right). 1 when left out.
+  function update(reading, gear, turn = 1) {
     try {
       group = activeGroup(gear);
       const best = group && reading && typeof reading === 'object' ? pickSensor(reading, group) : null;
@@ -303,7 +306,7 @@ export function createBeeper({ AudioContextClass } = {}) {
       interval = want === 'off' ? Infinity : best.pattern.interval;
       sensor = want === 'off' ? null : best.id;
       dist = want === 'off' ? Infinity : best.dist;
-      if (want !== 'off') pan = Math.max(-1, Math.min(1, Number(best.pan) || 0)) * PAN_SCALE;
+      if (want !== 'off') pan = Math.max(-1, Math.min(1, Number(best.pan) || 0)) * PAN_SCALE * (Number.isFinite(turn) ? Math.max(-1, Math.min(1, turn)) : 1);
 
       if (!ctx) return;
       if (ctx.state === 'closed') {

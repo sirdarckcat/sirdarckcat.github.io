@@ -502,6 +502,7 @@ export function createPanels(app) {
     ['fpv-mirrors', 'mirrors'],
     ['fpv-dip', 'dip'],
     ['fpv-map', 'map'],
+    ['vr-grab', 'vrGrab'],
     ['sound-on', 'sound'],
     ['sound-beeps', 'beeps'],
     ['sound-car', 'carSounds'],
