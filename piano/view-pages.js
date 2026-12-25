@@ -911,7 +911,7 @@ export function chordsHtml(names) {
   return names
     .split(/ +(?![ \u2026])/)
     .filter(Boolean)
-    .map((chord) => `<span class="ch">${chord.split(/(?<=\+)/).map(textHtml).join('<wbr>')}</span>`)
+    .map((chord) => `<span class="ch">${chord.match(/[^+]*\+|[^+]+/g).map(textHtml).join('<wbr>')}</span>`)
     .join(' ');
 }
 

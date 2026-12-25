@@ -13,7 +13,7 @@
 // Run with: node --test piano/tests/view-pages.test.mjs
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -789,6 +789,14 @@ test('index.html: every module main.js needs is on the list that is fetched at o
     assert.match(address, /^[\w-]+\.(?:js|css)$/);
     assert.ok(existsSync(path.join(pianoDir, address)), `${address} does not exist`);
   }
+});
+
+// A module with syntax the browser does not know is not run at all, and with it the whole page. A tablet on a music stand
+// is often an old one.
+test('no module looks behind in a regular expression: Safari before 16.4 cannot read that', () => {
+  const modules = readdirSync(pianoDir).filter((name) => name.endsWith('.js'));
+  assert.ok(modules.length > 25, `only ${modules.length} modules were found`);
+  assert.deepEqual(modules.filter((name) => /\(\?<[=!]/.test(read(name))), []);
 });
 
 // ============================================================================================ in the browser

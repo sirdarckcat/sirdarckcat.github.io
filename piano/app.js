@@ -257,6 +257,7 @@ export function startApp({ root, createView, env = {} }) {
 
   let session = null;
   let epoch = 0; // goes up with every new session or chart: step ids only mean something within one
+  let moves = 0; // goes up whenever play leaves a step: in a loop of one step the next go at it is news to the source
   let playState = 'ready';
   let pausedBy = ''; // 'player', 'menu', 'hidden' or 'sound': who or what stopped play
   let place = 0; // the step to take practice up at when there is no session to ask
@@ -958,7 +959,7 @@ export function startApp({ root, createView, env = {} }) {
   function pushTarget() {
     if (!source) return;
     const target = screen === 'soundcheck' && check ? check.target() : screen === 'practice' && session ? session.target() : null;
-    const key = target ? `${epoch}:${target.id}:${target.notes.join()}:${target.then.map((next) => next.id).join()}` : '';
+    const key = target ? `${epoch}:${moves}:${target.id}:${target.notes.join()}:${target.then.map((next) => next.id).join()}` : '';
     if (key === pushed) return;
     pushed = key;
     source.setTarget(target);
@@ -1148,6 +1149,7 @@ export function startApp({ root, createView, env = {} }) {
     for (const event of events) {
       if (event.type === 'advance' || event.type === 'miss') {
         const status = event.type === 'miss' ? 'miss' : event.status;
+        moves += 1;
         Object.assign(pass.results[event.step], { status, offset: event.type === 'miss' ? null : event.offset });
         if (status === 'miss' && settings.input === 'mic') pass.unheard = true;
         if (status === 'unconfirmed') jumped += 1;
@@ -1542,6 +1544,7 @@ export function startApp({ root, createView, env = {} }) {
   // Starts an input. Always the direct result of a tap: the audio context is made and the microphone asked for
   // before anything here waits. `run` is for the practice it leads to (setup).
   function begin(kind, { run = false } = {}) {
+    const shown = visible();
     // Another microphone picked during the sound check: the check stays on show while that one starts.
     const checking = kind === 'mic' && checkNext && screen === 'soundcheck' && check !== null;
     if (screen === 'summary') place = range.from; // the stretch it is the summary of, with the new input
@@ -1589,6 +1592,7 @@ export function startApp({ root, createView, env = {} }) {
           if (state.status === 'error') failSource(state.error || describeError('unknown'), kind);
           else if (listening()) quietMic(true); // the person went to listen while the browser asked: leaving it takes the input up
           else enterPractice({ run });
+          if (shown && !visible()) putAway(); // the page was left while the browser asked: nothing plays or counts behind its back
         });
       }),
     );
@@ -1797,9 +1801,10 @@ export function startApp({ root, createView, env = {} }) {
     if (!action || typeof action !== 'object' || typeof action.type !== 'string') return;
     enter(() => {
       const hasChart = Boolean(chart);
-      lockRefused = false;
+      if (action.type !== 'key') lockRefused = false;
       switch (action.type) {
         case 'start':
+          if (starting && starting.kind === action.input && wall() < askingAt) break; // it is being asked for already
           if (hasChart && ['mic', 'midi', 'keys'].includes(action.input)) choose(action.input);
           break;
         case 'listen':

@@ -4249,6 +4249,28 @@ describe('the summary: again, next, a hard spot looped', () => {
     world.end();
   });
 
+  // The source works through what it was told of the steps to come; when the next one is the same again, it has to be told.
+  test('a loop of one step counts every strike, for as long as it goes round', async () => {
+    for (const hands of ['both', 'left']) {
+      const world = await started('keys', {}, { hands });
+      await world.act({ type: 'loop-spot', from: 1, to: 1 });
+      for (let round = 1; round <= 24; round++) {
+        world.strike(world.keys());
+        assert.equal(world.model.notice && world.model.notice.text, `Round ${round}: 1 of 1 confirmed.`, `${hands}, strike ${round}`);
+      }
+      world.end();
+    }
+  });
+
+  test('a press on Start while its input is being asked for asks once', async () => {
+    const world = await createWorld().boot();
+    world.view.send({ type: 'start', input: 'mic' });
+    world.view.send({ type: 'start', input: 'mic' });
+    await world.turn();
+    assert.equal(world.mics.length, 1);
+    world.end();
+  });
+
   test('a bar is looped from the practice screen and from the menu, in every mode, and from before practice', async () => {
     for (const mode of ['follow', 'along', 'listen']) {
       for (const fromMenu of [false, true]) {

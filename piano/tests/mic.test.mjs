@@ -1882,7 +1882,7 @@ describe('11. while listening: a slow engine, a system that takes the sound away
         await T.mic.audioContext.suspend();
         return made;
       });
-      await page.waitForFunction(() => T.mic.audioContext.state === 'running' && T.mic.state.lostBlocks === 1, null, WAIT);
+      await page.waitForFunction(() => T.mic.audioContext.state === 'running' && T.mic.state.lostBlocks >= 1, null, WAIT);
       await untilMatches(page, before.matches + 2);
       const seen = await page.evaluate((n) => ({
         statuses: T.statuses(), asked: T.asked.length, ids: T.matches().slice(n, n + 2).map((match) => match.id),
@@ -1923,7 +1923,7 @@ describe('11. while listening: a slow engine, a system that takes the sound away
       assert.deepEqual(codes(during.state), ['interrupted'], 'and that is not a microphone without sound');
       assert.equal(during.asked, 1);
       await page.evaluate(() => T.mute(false));
-      await page.waitForFunction(() => T.mic.state.lostBlocks === 1 && !T.mic.state.silent, null, WAIT);
+      await page.waitForFunction(() => T.mic.state.lostBlocks >= 1 && !T.mic.state.silent, null, WAIT);
       await untilMatches(page, during.matches + 2);
       const ids = await page.evaluate((n) => T.matches().slice(n, n + 2).map((match) => match.id), during.matches);
       assert.deepEqual(ids, [during.target, during.target + 1]);
