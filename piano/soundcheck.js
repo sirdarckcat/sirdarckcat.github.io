@@ -244,9 +244,9 @@ export function createSoundCheck({ keys, firstId = SOUND_CHECK_FIRST_ID }) {
  * @param {boolean} [facts.flats=true]  how black keys are named
  * @returns {{ keys: object[], level: string, findings: Array<{ label: string, text: string }>, devices: object[],
  *   finished: boolean }}  a new object that shares nothing with `state`. The findings, in order: the level when it is
- *   not good, the tuning once it is measured or the check is over, the low key once it was played or given up,
- *   and one for every warning that has a message. Where the keys sound away from where they are, that is said in
- *   place of the tuning and of the low key.
+ *   not good, the tuning once it is measured, the low key once it was played or given up, and one for every warning
+ *   that has a message. Where the keys sound away from where they are, that is said in place of the tuning and of the
+ *   low key.
  */
 export function soundCheckView(state, { tuningCents = null, warnings = [], devices = [], flats = true } = {}) {
   const findings = [];
@@ -254,7 +254,7 @@ export function soundCheckView(state, { tuningCents = null, warnings = [], devic
   if (state.shift) {
     findings.push({ label: 'Tuning', text: transposedFinding(state.shift) });
   } else {
-    if (Number.isFinite(tuningCents) || state.finished) findings.push({ label: 'Tuning', text: tuningFinding(tuningCents) });
+    if (Number.isFinite(tuningCents)) findings.push({ label: 'Tuning', text: tuningFinding(tuningCents) });
     const low = state.keys[0];
     const lowText = low ? lowNotesFinding({ midi: low.midi, state: low.state, tries: low.tries, flats }) : '';
     if (lowText) findings.push({ label: 'Low notes', text: lowText });

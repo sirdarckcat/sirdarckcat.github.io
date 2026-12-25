@@ -100,7 +100,9 @@ test('transposeKey moves a key and picks the usual spelling', () => {
   assert.deepEqual(transposeKey(bbMinor, -24), bbMinor);
   assert.deepEqual(transposeKey({ tonic: 'C', mode: 'major' }, 6), { tonic: 'Gb', mode: 'major', accidentals: -6 }, 'flats win the tie');
   assert.deepEqual(transposeKey({ tonic: 'C', mode: 'major' }, 7), { tonic: 'G', mode: 'major', accidentals: 1 });
-  assert.deepEqual(transposeKey({ tonic: 'C#', mode: 'major' }, 0), { tonic: 'Db', mode: 'major', accidentals: -5 }, 'seven sharps are respelled');
+  assert.deepEqual(
+    transposeKey({ tonic: 'C#', mode: 'major' }, 0), { tonic: 'Db', mode: 'major', accidentals: -5 }, 'seven sharps are respelled',
+  );
   assert.equal(transposeKey(null, 3), null);
   assert.equal(transposeKey({ tonic: 'H', mode: 'major' }, 3), null);
 });
@@ -123,18 +125,24 @@ test('keyPrefersFlats follows the key signature', () => {
 // ------------------------------------------------------------- chords
 
 test('the chord vocabulary is the one the app promises', () => {
-  const promised = ['', 'm', '7', 'maj7', 'm7', 'm7b5', 'dim', 'dim7', 'aug', 'sus2', 'sus4', '7sus4', '6', 'm6', '9', 'm9', 'maj9', 'add9', '5'];
+  const promised = [
+    '', 'm', '7', 'maj7', 'm7', 'm7b5', 'dim', 'dim7', 'aug', 'sus2', 'sus4', '7sus4', '6', 'm6', '9', 'm9', 'maj9', 'add9', '5',
+  ];
   assert.deepEqual([...CHORD_QUALITIES].sort(), [...promised].sort());
   assert.ok(Object.isFrozen(CHORD_QUALITIES));
   assert.deepEqual(CHORD_QUALITIES.slice(0, 2), ['', 'm'], 'plain triads come first');
 });
 
 test('parseChord reads root, quality and slash bass', () => {
-  assert.deepEqual(parseChord('Bbm'), { symbol: 'Bbm', root: 10, quality: 'm', intervals: [0, 3, 7], bass: null, pitchClasses: [10, 1, 5] });
+  assert.deepEqual(parseChord('Bbm'), {
+    symbol: 'Bbm', root: 10, quality: 'm', intervals: [0, 3, 7], bass: null, pitchClasses: [10, 1, 5],
+  });
   assert.deepEqual(parseChord('C'), { symbol: 'C', root: 0, quality: '', intervals: [0, 4, 7], bass: null, pitchClasses: [0, 4, 7] });
   assert.deepEqual(parseChord('F/A'), { symbol: 'F/A', root: 5, quality: '', intervals: [0, 4, 7], bass: 9, pitchClasses: [5, 9, 0] });
   assert.deepEqual(parseChord('C/D').pitchClasses, [0, 4, 7, 2], 'a bass note outside the chord sounds too');
-  assert.deepEqual(parseChord('F#m7b5'), { symbol: 'F#m7b5', root: 6, quality: 'm7b5', intervals: [0, 3, 6, 10], bass: null, pitchClasses: [6, 9, 0, 4] });
+  assert.deepEqual(parseChord('F#m7b5'), {
+    symbol: 'F#m7b5', root: 6, quality: 'm7b5', intervals: [0, 3, 6, 10], bass: null, pitchClasses: [6, 9, 0, 4],
+  });
   assert.deepEqual(parseChord('Cmaj9').intervals, [0, 4, 7, 11, 14]);
   assert.deepEqual(parseChord('Cmaj9').pitchClasses, [0, 4, 7, 11, 2]);
   assert.deepEqual(parseChord('Bb5'), { symbol: 'Bb5', root: 10, quality: '5', intervals: [0, 7], bass: null, pitchClasses: [10, 5] });
@@ -161,7 +169,9 @@ test('parseChord reads every quality on every root in both spellings', () => {
 
 test('parseChord knows "no chord" and refuses what is not a chord symbol', () => {
   assert.deepEqual(parseChord('N.C.'), { symbol: 'N.C.', root: null, quality: null, intervals: [], bass: null, pitchClasses: [] });
-  for (const text of ['', 'H', 'c', 'Cfoo', 'C/', 'C/H', 'C//E', 'Cm/E/G', 'NC', 'N.C', ' C', 'C ', 'Cmin', 'C13', null, undefined, 7, {}]) {
+  for (const text of [
+    '', 'H', 'c', 'Cfoo', 'C/', 'C/H', 'C//E', 'Cm/E/G', 'NC', 'N.C', ' C', 'C ', 'Cmin', 'C13', null, undefined, 7, {},
+  ]) {
     assert.equal(parseChord(text), null, `parseChord(${JSON.stringify(text)})`);
   }
 });
@@ -241,7 +251,10 @@ test('chordFitter gives the fit of every chord at once', () => {
         fit(weights, bass, fits);
         qualities.forEach((quality, q) => {
           for (let root = 0; root < 12; root++) {
-            close(fits[12 * q + root], plainly(weights, root, quality, bass), 1e-12, `weights of kind ${m}, round ${round}, ${root} "${quality}"`);
+            close(
+              fits[12 * q + root], plainly(weights, root, quality, bass), 1e-12,
+              `weights of kind ${m}, round ${round}, ${root} "${quality}"`,
+            );
             compared++;
           }
         });

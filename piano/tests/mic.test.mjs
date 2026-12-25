@@ -2165,7 +2165,7 @@ describe('warnings', () => {
 });
 
 describe('4. (summary)', () => {
-  test('every error code of mic.md was produced by a test above, each with words of its own', (t) => {
+  test('every error code was produced by a test above, each with words of its own', (t) => {
     if (errorTestsRun < errorTestsPlanned) {
       t.skip('not all of the tests that produce errors ran');
       return;

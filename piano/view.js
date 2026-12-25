@@ -28,7 +28,7 @@ import { measureLettering, textHtml } from './view-glyphs.js';
 import { createKeys } from './view-keys.js';
 import { layoutFor, layoutProperties, MIN_SIDE } from './view-layout.js';
 import { createMenu } from './view-menu.js';
-import { createPages } from './view-pages.js';
+import { createPages, menuRoom } from './view-pages.js';
 import { createSign, mainButton } from './view-sign.js';
 import { createStrip } from './view-strip.js';
 
@@ -114,6 +114,7 @@ export function createView(root, { onAction }) {
   const practiceEl = make(stage, 'div', 'view-screen view-practice');
   practiceEl.setAttribute('role', 'region');
   practiceEl.setAttribute('aria-label', 'Practice');
+  practiceEl.tabIndex = -1;
   // First in the document, though they stand last: Tab comes to them before the ten sections of the place line.
   const controlsEl = make(practiceEl, 'div', 'part part-sign part-sign-controls');
   const placeEl = make(practiceEl, 'div', 'part part-sign part-sign-place');
@@ -225,11 +226,9 @@ export function createView(root, { onAction }) {
     el.style.setProperty('--h', `${rect.h}px`);
   };
 
-  // Over the place line on the practice screen; on a page, over the foot of what scrolls (style.css), clear of
-  // the heading, the counts and the buttons.
+  // Over the place line on the practice screen; on a page over the heading, and the Menu button beside it stays free.
   function placeNotice() {
-    noticeEl.classList.toggle('on-page', practiceEl.hidden);
-    put(noticeEl, layout.notice);
+    put(noticeEl, practiceEl.hidden ? { x: 0, y: 0, w: layout.width - menuRoom(layout), h: layout.page.band } : layout.notice);
   }
 
   function applyLayout() {
@@ -287,10 +286,7 @@ export function createView(root, { onAction }) {
   // Someone who works by keyboard goes on at the top of what has come up: the heading of a page, or practice as a whole.
   function focusScreen() {
     const target = practiceEl.hidden ? pagesEl.querySelector('h1') : practiceEl;
-    if (!target) return;
-    target.tabIndex = -1;
-    target.style.outline = 'none'; // it is no control: there is nothing to press
-    target.focus({ preventScroll: true });
+    if (target) target.focus({ preventScroll: true });
   }
 
   // Called after the menu part has drawn, so that what is to get the focus exists.
@@ -376,8 +372,7 @@ export function createView(root, { onAction }) {
       facts = chartFacts(chart);
     }
     const screenKeys = model.input.source === 'keys';
-    const counts = [facts.whiteRight, facts.whiteLeft, facts.whiteBoth, facts.chordRight, facts.chordLeft];
-    const key = `${size.w}x${size.h}@${size.k}|${facts.hands}|${counts.join('|')}|${screenKeys}`;
+    const key = `${size.w}x${size.h}@${size.k}|${Object.values(facts).join('|')}|${screenKeys}`;
     if (key !== layoutKey) {
       layoutKey = key;
       layout = layoutFor(size.w, size.h, { ...facts, screenKeys });

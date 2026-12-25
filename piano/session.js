@@ -52,7 +52,8 @@
 // and a key both hands strike there goes to the step played next, as the chart has such keys go
 // to the step after (alsoRound).
 
-// Targets queued behind the current one: so far a source can follow a player who has moved on.
+// Targets queued behind the current one, unless another number is asked for: so far a source can follow a player who
+// has moved on.
 const LOOKAHEAD = 8;
 
 const WINDOW_SHARE = 0.45; // of the gap to the nearer neighbouring step
@@ -221,7 +222,7 @@ export function countsAsTry(event, since) {
  * @property {boolean} [timed]  true in play-along mode, where the clock moves play on, and left out otherwise: the note
  *   matcher then wants the keys of a chord struck together, and follows nobody who has moved on
  * @property {{ id: number, notes: number[], held: number[], also: number[] }[]} then  the next targets in order, at
- *   most eight
+ *   most as many as `lookahead` says
  */
 
 /**
@@ -276,6 +277,8 @@ export function countsAsTry(event, since) {
  * @param {number} [options.autoAdvance=0]  after how many unclear strikes at a step wait mode moves on without the
  *   step confirmed; 0 is never. See `setAutoAdvance`; here, anything that is no such number is 0. Only wait mode
  *   uses it.
+ * @param {number} [options.lookahead=8]  how many steps `target()` queues behind the current one, a whole number from
+ *   0: as far as that the source can follow a player who has moved on
  * @param {number} [options.latency]  the delay to compensate in play-along mode, in seconds (0 to 0.35), when the
  *   caller knows it: 0 for a source that reports a strike as it is made (a MIDI keyboard, the on-screen keys), or
  *   the `state.latency` an earlier session on the same setup ended with, if its `state.latencyKnown` was true. It
@@ -296,7 +299,7 @@ export function countsAsTry(event, since) {
  *   setAutoAdvance: (tries: number) => void,
  *   state: object }}
  *
- * `target()` is what the input source should be waiting for now: the current step, with the next eight in
+ * `target()` is what the input source should be waiting for now: the current step, with the next `lookahead` in
  * `then`, which carries on at the start of the loop after its last step and ends with the chart otherwise. Each of
  * them has the keys of its step in `notes`, and the step's `held` and `also` lists as the chart gives them, put in
  * order (`also` is the keys of the hand that is not being practised; a step the chart gives no such list has none);
@@ -345,26 +348,28 @@ export function countsAsTry(event, since) {
  * of the call, not of the strike; the event's own times are on the source's clock and only their difference is
  * used. Events before `start`, while paused and after the end are ignored, as are events of other types than
  * these:
- * - 'match' for the current step finishes it and moves on. A match for a step up to eight ahead, which the source
- *   can only have reached through its queue, finishes the steps before it too. It is taken to have matched those
+ * - 'match' for the current step finishes it and moves on. A match for a step up to `lookahead` ahead, which the
+ *   source can only have reached through its queue, finishes the steps before it too. It is taken to have matched those
  *   on the way, and they are hits, but for the ones the match lists in `skipped`: these the source says it jumped
  *   over, following a player who had moved on, so nothing confirmed them and they are finished as 'unconfirmed'.
  *   Each step finished has its own 'advance' event, in playing order, the step matched last. Only the steps from
  *   the current one up to the one before the step matched can be skipped: whatever else the list names is
  *   ignored, the step matched included, and so is a `skipped` that is not a list. Any other match is stale and
  *   ignored, whatever it lists. After a `seek`, or a `setLoop` that moved play, the source may still be reporting
- *   from where play was: until a match has come for the very step play was moved to, or one for a step up to eight
- *   ahead whose `skipped` shows that the source was listening for that step and jumped over it, every other match
+ *   from where play was: until a match has come for the very step play was moved to, or one for a step further on in
+ *   `then` whose `skipped` shows that the source was listening for that step and jumped over it, every other match
  *   is ignored as well. Such a list names the step play was moved to and nothing but steps that can be skipped
  *   (in a loop, in the order they are played). A source that jumped from where play was lists the step it was
  *   listening for, which is none of those, so its match is not believed even when its list names the step play
  *   was moved to; nor is one whose list holds anything else that is no such step.
  * - 'wrong' counts against the current step and ends the streak, unless it names another step. One that says
  *   `counted: false` (the note matcher's word for a key that may be the player going on with the song) is passed
- *   on with that mark, and costs nothing. In play-along mode a strike is let off when it is a step coming late:
- *   keys of one of the steps given up in a row just before the current one, each key once, while a delay of up to
- *   0.35 s could still explain the time. That step stays a miss, nothing is counted and no event is returned; its
- *   first key adds to the measure of the delay.
+ *   on with that mark, and costs nothing yet. If the step is then struck after all, it was a slip: however many
+ *   such strikes the step has had, they count as one, by a 'wrong' event without the mark just before the
+ *   'advance'. If the step is finished in any other way they are forgotten. In play-along mode a strike is let off
+ *   when it is a step coming late: keys of one of the steps given up in a row just before the current one, each key
+ *   once, while a delay of up to 0.35 s could still explain the time. That step stays a miss, nothing is counted and
+ *   no event is returned; its first key adds to the measure of the delay.
  * - 'unclear' (a strike was heard that neither completed the step nor is clearly wrong) is a try at the current
  *   step, unless it names another step. It costs nothing: the streak goes on and the accuracy stands. It is counted
  *   when its `confidence`, the chance the source gives the strike of having been the step, is at least 0.1 or is not
@@ -408,7 +413,10 @@ export function countsAsTry(event, since) {
  * was due (at most the window), the slack being the gap to the next step less the reporting time. `handle`
  * gives nothing up: a match for the current step counts however early or late it comes, but for what is struck
  * during a count-in (see there; the delay is taken off for that as far as it is known, and not at all while it is
- * a guess).
+ * a guess), and but for a strike of the step before. In a run of equal chords every strike fits every step. One that is
+ * nearer to the time of the step before is that step's own when it was given up without one, or when the one it got
+ * fitted it less well (that was the strike of the step before it, come late): it counts for nothing here, adds to the
+ * measure of the delay, and is told by an 'again' event.
  *
  * Loops in play-along mode. The loop comes round when its last step is finished. With a count-in, play then
  * starts afresh: the count-in to its first step begins 0.15 s later. With `countInBeats` 0 the song keeps time
@@ -493,10 +501,12 @@ export function countsAsTry(event, since) {
  *   unclear strike that made as many as `setAutoAdvance` says, or by a match that lists it as skipped).
  * - `{ type: 'miss', step }`: the step's time went by unmatched (play-along), and play moved on.
  * - `{ type: 'wrong', step, notes }`: a wrong strike against the step; `notes` is the source's guess at the keys.
- *   With `counted: false` it was not the step, but it was not counted against it either (see `handle`).
+ *   With `counted: false` it was not the step, but whether it was a slip is not known yet (see `handle`).
  * - `{ type: 'unclear', step, notes, tries }`: an unclear strike at the step; `notes` is the source's guess at
  *   the keys, which may be none, and `tries` how many the step has had on this go (`results[step].unclear`), this
  *   one included. With `counted: false` this one is not: it was no try, for all the source can tell.
+ * - `{ type: 'again', step }`: a match for `step` was the strike of the step before, which has all its keys (play-along):
+ *   play stays, and the source, which has gone on to the next step, is to be given `target()` once more.
  * - `{ type: 'target', step }`: `target()` is another one although play has not moved: the count-in to `step` has
  *   come so far that the source is to listen for it, or the source has to be called back (see `handle`).
  * - `{ type: 'loop', step, pass, summary }`: the loop came round to its first step `step` for the `pass`-th
@@ -510,8 +520,9 @@ export function countsAsTry(event, since) {
  *   is still announced, with the time it fell at.
  */
 export function createSession(chart, options) {
-  const { mode = 'wait', loop = null, tempoScale = 1, countInBeats = 4, startStep = 0, autoAdvance = 0, latency } =
-    options && typeof options === 'object' ? options : {};
+  const {
+    mode = 'wait', loop = null, tempoScale = 1, countInBeats = 4, startStep = 0, autoAdvance = 0, lookahead = LOOKAHEAD, latency,
+  } = options && typeof options === 'object' ? options : {};
   const steps = chart && Array.isArray(chart.steps) ? chart.steps.map((step) => step || {}) : [];
   const sections = chart && Array.isArray(chart.sections) ? chart.sections : [];
   const count = steps.length;
@@ -528,6 +539,7 @@ export function createSession(chart, options) {
   // How far ahead of a step a chord struck with it may begin, as the chart has it: a 64th note.
   const spread = Number.isFinite(ppq) && ppq > 0 ? ppq / 16 : 0;
   const timed = mode === 'tempo';
+  const queued = Number.isInteger(lookahead) && lookahead >= 0 ? lookahead : LOOKAHEAD;
   const countIn = Number.isFinite(countInBeats) ? clamp(Math.floor(countInBeats), 0, COUNT_IN_MAX) : 4;
 
   const delayGiven = Number.isFinite(latency);
@@ -583,7 +595,11 @@ export function createSession(chart, options) {
   // their strikes may still come late (see comesLate): { step, due (when it fell due, on the clock
   // of `now`), keys (those not heard since), timed (one of them has measured the delay) }.
   let gone = [];
+  // The step play has come from without a break: { step, away (how far from its time it was struck, in
+  // real seconds; Infinity when it was given up without a strike) }.
+  let came = null;
   let lastTry = -Infinity; // when the strike was made that counted last as a try at the current step
+  let doubtful = null; // the keys of the last strike at the current step that may have been the player going on
   const owed = []; // events from calls that return nothing, for the next call that does
 
   // The time of a call: never backwards, never NaN and never beyond CLOCK_MAX, whatever is passed in.
@@ -713,7 +729,7 @@ export function createSession(chart, options) {
   // How far down the source's queue the step `id` is: 0 for the current step, -1 when it is not in it.
   function stepsAhead(id) {
     let index = state.position;
-    for (let ahead = 0; ahead <= LOOKAHEAD && index >= 0; ahead++) {
+    for (let ahead = 0; ahead <= queued && index >= 0; ahead++) {
       if (index === id) return ahead;
       index = following(index);
     }
@@ -832,6 +848,7 @@ export function createSession(chart, options) {
   function place(index) {
     state.position = index;
     lastTry = -Infinity;
+    doubtful = null;
     for (let i = index; i < count; i++) clear(i);
     rate();
   }
@@ -840,6 +857,7 @@ export function createSession(chart, options) {
   function enter(index, t) {
     place(index);
     gone = [];
+    came = null;
     if (timed) cue(index, t);
     else state.songTime = times[index];
   }
@@ -879,6 +897,7 @@ export function createSession(chart, options) {
     if (state.position < last) {
       state.position += 1;
       lastTry = -Infinity;
+      doubtful = null;
       if (!timed) state.songTime = times[state.position];
     } else if (looping) {
       passes += 1;
@@ -896,11 +915,13 @@ export function createSession(chart, options) {
 
   function complete(status, offset, out, t) {
     const step = state.position;
+    if (doubtful && !NOT_GOT.includes(status)) charge(doubtful, out);
     // A step given up joins the row of those that may still come late, less the ones out of reach
     // even of a strike reported as slowly as can be. A step finished any other way ends the row.
     gone = status === 'miss' ? gone.filter((entry) => inReach(entry, t - REPORT_LIMIT)) : [];
     if (status === 'miss') gone.push({ step, due: clockOf(times[step]), keys: targetOf(step).notes, timed: false });
     settle(step, status, offset);
+    came = { step, away: status === 'miss' ? Infinity : Math.abs(offset ?? 0) };
     out.push(status === 'miss' ? { type: 'miss', step } : { type: 'advance', step, status, offset });
     moveOn(out, t);
   }
@@ -993,6 +1014,18 @@ export function createSession(chart, options) {
     // is timed with the delay, of all there can be, that puts it nearest its step.
     const delay = state.latencyKnown ? state.latency : clamp(raw, 0, LATENCY_MAX);
     const offset = raw - delay;
+    // In a run of equal chords a strike of the step before would be called an early one of this step, and so would every
+    // right strike after it to the end of the run.
+    if (ahead === 0 && came && came.step === step - 1 && targetOf(step).notes.every((key) => targetOf(step - 1).notes.includes(key))) {
+      const back = clockOf(times[step]) - clockOf(times[step - 1]);
+      if (Math.abs(offset + back) < Math.min(Math.abs(offset), came.away)) {
+        const late = gone.find((entry) => entry.step === step - 1);
+        if (late) Object.assign(late, { timed: true, keys: [] });
+        measure(raw + back);
+        out.push({ type: 'again', step });
+        return;
+      }
+    }
     const window = windowOf(step);
     complete(offset < -window ? 'early' : offset > window ? 'late' : 'hit', offset, out, t);
     // A strike is judged by the delay measured before it, then adds to the measure.
@@ -1018,22 +1051,29 @@ export function createSession(chart, options) {
     return true;
   }
 
-  function onWrong(event, t, out) {
-    // A strike judged against a target play has left says nothing about the step play is on.
-    if (event.id != null && event.id !== state.position) return;
-    if (comesLate(event, t)) return;
+  // Counts a wrong strike against the current step.
+  function charge(notes, out) {
     const step = state.position;
-    const wrong = { type: 'wrong', step, notes: keyList(event.notes) };
-    if (event.counted === false) {
-      out.push({ ...wrong, counted: false });
-      return;
-    }
     state.results[step].wrong += 1;
     trouble[step].wrong += 1;
     stats.wrong += 1;
     stats.streak = 0;
     rate();
-    out.push(wrong);
+    out.push({ type: 'wrong', step, notes });
+  }
+
+  // A key that may be the player going on with the song cannot be judged before play leaves the step. Struck after all,
+  // the step tells that it was a slip. All such keys together count as one: the more there are, the likelier it is that
+  // the player did go on, and that the step was only completed by keys of later ones.
+  function onWrong(event, t, out) {
+    // A strike judged against a target play has left says nothing about the step play is on.
+    if (event.id != null && event.id !== state.position) return;
+    if (comesLate(event, t)) return;
+    const notes = keyList(event.notes);
+    if (event.counted === false) {
+      doubtful = notes;
+      out.push({ type: 'wrong', step: state.position, notes, counted: false });
+    } else charge(notes, out);
   }
 
   // A strike the source could make nothing of: heard while the step was current, not the step for
@@ -1126,7 +1166,7 @@ export function createSession(chart, options) {
     target() {
       if (!playing() || deaf) return null;
       const then = [];
-      for (let index = following(state.position); index >= 0 && then.length < LOOKAHEAD; index = following(index)) {
+      for (let index = following(state.position); index >= 0 && then.length < queued; index = following(index)) {
         then.push(targetOf(index));
       }
       const target = { ...targetOf(state.position), then };
@@ -1191,6 +1231,7 @@ export function createSession(chart, options) {
       // what was counted at it before the pause stands. Only a strike that could have come late
       // for a step given up before the pause cannot come any more.
       gone = [];
+      came = null;
       if (timed) cue(state.position, t);
     },
 

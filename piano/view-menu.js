@@ -295,11 +295,13 @@ function mapBlock({ model }) {
   const cards = sections
     .map((section) => {
       const share = Math.round(Math.min(1, Math.max(0, Number(section.done) || 0)) * 100);
+      // A part of a song without names of its own is called by its bars ('Bars 1\u20138').
+      const bars = /^Bars \d/.test(section.name) ? '' : `<span class="mn-bars">bars ${esc(section.bars)}</span>`;
       return (
         `<li><button type="button" class="btn mn-card" data-id="section-${Number(section.index)}" data-act="section" ` +
         `data-index="${Number(section.index)}" data-done="${share}"${section.current ? ' aria-current="true"' : ''}>` +
         `<span class="mn-letter boxed">${lab(section.letter)}</span><b>${textHtml(section.name)}</b>` +
-        `<span class="mn-bars">bars ${esc(section.bars)}</span><span class="mn-done"><span class="mn-meter" aria-hidden="true">` +
+        `${bars}<span class="mn-done"><span class="mn-meter" aria-hidden="true">` +
         `<i style="width:${share}%"></i></span><span class="mn-share">${share}%<span class="vh"> confirmed</span></span>` +
         '</span></button></li>'
       );

@@ -16,6 +16,7 @@ export const MIN_KEY_WIDTH = 14;
 
 /** One keyboard takes the place of two (one per hand) only where its white keys can be this wide. */
 export const ONE_KEYBOARD_KEY_WIDTH = 20;
+const UPRIGHT = 1.2; // height to width of a window from which there is a keyboard for each hand, however wide it is
 
 /** No control that is used in a passage is smaller than this many px, either way. */
 export const MIN_CONTROL = 64;
@@ -59,6 +60,7 @@ const BOTH_CHORD = { em: HAND_CHORD.em + 0.698 + 0.698 + 0.331 + 3 * 2 * FLAG.pa
 const chordFit = (width, chord) => Math.floor(((width - chord.px) / chord.em) * 10) / 10;
 
 const MAX_KEY_WIDTH = 48; // wider keys than this say nothing more: more of them are shown instead
+const LONG_KEYS = 7; // a piano's white keys are 6.4 times as long as wide: what a picture adds to this many says nothing
 const TWO_OCTAVES = 15; // white keys from a C to the C two octaves up: the least a keyboard shows
 const PIANO_WHITE = 52;
 const KEY_MARGIN = 2; // white keys shown beyond what the music needs, one at each end, where there is room
@@ -79,7 +81,7 @@ const TWO_ROWS_UNDER = 600; // under this width the place line needs two rows to
 const SLOT_PER_NAME = 0.96; // a sixteenth note is this many name sizes wide, plus 2 px: two names side by side just clear
 const EMPTY_LANE = 12; // height of a lane of the strip that has no room for names: a band for its marks
 const CUSHION = 36; // an extra row is only added where this much height is still left for the rest
-const COUNT_FOOT = 4; // px from that block down to what is under it
+const COUNT_GAP = 4; // px from that block to what is over it and to what is under it
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
@@ -165,7 +167,7 @@ const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
  * @property {'row' | 'beside'} signAt  the sign has a row of its own, or stands beside the controls in the
  *   bottom row
  * @property {{ hands: 'both' | 'right' | 'left', whiteRight: number, whiteLeft: number, whiteBoth: number,
- *   chordRight: number, chordLeft: number, screenKeys: boolean }} facts  the facts it was made for, with every
+ *   chordRight: number, chordLeft: number, alone: boolean, screenKeys: boolean }} facts  the facts it was made for, with every
  *   one filled in
  * @property {{ label: number, text: number, small: number }} type  font sizes: `label` for the condensed
  *   capitals (section, bar, state word, buttons), `text` for the message line and other running text read
@@ -191,9 +193,10 @@ const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
  * @property {Rect} notice  where a passing notice is shown on the practice screen: over the place line, and as
  *   tall as that or as one line of text needs
  * @property {Rect} count  the block a count-in is shown in, in the sign's place and between the margins: high
- *   enough for a numeral as tall as the name on a flag, or nearly. Where the sign is one low line (a phone on its
- *   side) it reaches up over the lamps; it never covers the strip, a flag or a key
- * @property {{ dead: number }} slack  `dead`: the tallest stretch of the view, in px, that nothing is drawn in
+ *   enough for a numeral as tall as the name on a flag, or as near to that as the place allows. It covers nothing but
+ *   the sign and the air over it
+ * @property {{ dead: number }} slack  `dead`: the tallest stretch of the view, in px, that says nothing: it is empty, or
+ *   it is what keys are longer by than seven times their width
  */
 
 /**
@@ -291,9 +294,10 @@ function share(items, total) {
 
 // How many names each lane of the strip stacks at most, and in which order the rows are handed out (ROW_ORDER).
 function laneWants(facts) {
+  const other = facts.alone ? 0 : 1;
   const want = {
-    R: facts.hands === 'left' ? 1 : clamp(facts.chordRight, 2, 6),
-    L: facts.hands === 'right' ? 1 : clamp(facts.chordLeft, 2, 6),
+    R: facts.hands === 'left' ? other : clamp(facts.chordRight, 2, 6),
+    L: facts.hands === 'right' ? other : clamp(facts.chordLeft, 2, 6),
   };
   const left = { ...want };
   return { want, order: [...ROW_ORDER[facts.hands]].filter((lane) => left[lane]-- > 0) };
@@ -373,7 +377,9 @@ function stripFor(stripW, stripH, facts, scale) {
 // The column of rows for one way of arranging the screen: which rows there are and what each can take.
 function columnFor(W, H, facts, scale, controlsAt, boards) {
   const { label, text, rail, control, lamp, u } = scale;
-  const side = controlsAt === 'side' ? clamp(Math.round(W * 0.17), 112, 144) : 0;
+  // From 118 px the main button has room for 'I played' on one line, in the widest lettering there is; a px more, and
+  // the smallest phone on its side has a white key less.
+  const side = controlsAt === 'side' ? clamp(Math.round(W * 0.17), 118, 144) : 0;
   const contentW = W - side;
   const margin = contentW < 600 ? 8 : 16;
   const stack = boards === 2;
@@ -467,21 +473,22 @@ function columnFor(W, H, facts, scale, controlsAt, boards) {
 
 // Every way a window can be arranged, in the order they are tried. One keyboard where its keys can be 20 px
 // wide; else a keyboard for each hand; and where the height cannot hold two with their flags, one keyboard
-// with narrower keys. The controls stay in a row along the bottom wherever that fits, and go to the side
-// where it does not.
+// with narrower keys. A hand that has the song to itself has one keyboard always. The controls stay in a row
+// along the bottom wherever that fits, and go to the side where it does not.
 function candidates(W, H, facts, scale) {
   const options = {};
   for (const controlsAt of ['row', 'side']) {
-    for (const boards of [1, 2]) {
+    for (const boards of facts.alone ? [1] : [1, 2]) {
       const column = columnFor(W, H, facts, scale, controlsAt, boards);
       if (controlsAt === 'side' && column.contentW < SIDE_MIN_CONTENT) continue;
       options[`${controlsAt}${boards}`] = column;
     }
   }
   // One keyboard is preferred where its keys are wide enough and its one row of flags can hold the names of
-  // both hands at their floor.
+  // both hands at their floor, but not in a window held upright: its keys would be drawn out to fill the height.
   const wide = (column) =>
-    column && column.keysW / column.whiteFor('B') >= ONE_KEYBOARD_KEY_WIDTH && chordFit(column.keysW, BOTH_CHORD) >= CHORD_FLOOR;
+    column && H < UPRIGHT * W && column.keysW / column.whiteFor('B') >= ONE_KEYBOARD_KEY_WIDTH
+    && chordFit(column.keysW, BOTH_CHORD) >= CHORD_FLOOR;
   const order = [];
   if (wide(options.row1)) order.push(options.row1);
   if (wide(options.side1)) order.push(options.side1);
@@ -489,7 +496,7 @@ function candidates(W, H, facts, scale) {
   return order.filter(Boolean);
 }
 
-const FACT_DEFAULTS = { hands: 'both', whiteRight: 18, whiteLeft: 20, whiteBoth: 36, chordRight: 4, chordLeft: 3, screenKeys: false };
+const FACT_DEFAULTS = { hands: 'both', whiteRight: 18, whiteLeft: 20, whiteBoth: 36, chordRight: 4, chordLeft: 3 };
 
 function knownFacts(facts) {
   // A count that is not a positive number is not known: the default stands in for it.
@@ -501,6 +508,7 @@ function knownFacts(facts) {
     whiteBoth: count(facts?.whiteBoth, FACT_DEFAULTS.whiteBoth, 1, PIANO_WHITE),
     chordRight: count(facts?.chordRight, FACT_DEFAULTS.chordRight, 1, 10),
     chordLeft: count(facts?.chordLeft, FACT_DEFAULTS.chordLeft, 1, 10),
+    alone: Boolean(facts?.alone),
     screenKeys: Boolean(facts?.screenKeys),
   };
 }
@@ -515,18 +523,20 @@ const sizeOf = (value) => Math.max(MIN_SIDE, Math.round(Number(value)) || 0);
  * 10 px to 1920 x 1200): no two rectangles overlap and none leaves the view; the flags of a practised
  * hand are at least as large as flagFloorFor(width, height) says, and never under 25 px; no white key is
  * narrower than 14 px, and one keyboard stands in for two only where its keys are 20 px wide or where two
- * do not fit in the height; every control is 64 px or more each way; the place line is always there; and no
- * stretch taller than a tenth of the height is left empty.
+ * do not fit in the height; every control is 64 px or more each way; the place line is always there; no
+ * stretch taller than a tenth of the height is left empty (for a hand alone: in a window up to 1000 px high), and
+ * no keys are drawn out by more than that to fill it.
  *
  * @param {number} width  of the view, CSS px
  * @param {number} height
  * @param {{ hands?: 'both' | 'right' | 'left', whiteRight?: number, whiteLeft?: number, whiteBoth?: number,
- *   chordRight?: number, chordLeft?: number, screenKeys?: boolean }} [facts]  what the layout must know about
- *   the music and the settings, all of it optional (view-data's chartFacts gives the first six). `hands`: which
+ *   chordRight?: number, chordLeft?: number, alone?: boolean, screenKeys?: boolean }} [facts]  what the layout must know
+ *   about the music and the settings, all of it optional (view-data's chartFacts gives all but the last). `hands`: which
  *   hands are practised ('both'). `whiteRight`, `whiteLeft`, `whiteBoth`: how many white keys a keyboard needs
  *   to show the right hand, the left hand, or both, in the section that needs most (18, 20, 36). `chordRight`,
  *   `chordLeft`: the most keys each hand strikes at once (4 and 3), which is how many names the lanes of the
- *   strip stack. `screenKeys`: the keyboards are played on (input 'keys'), so the keys are made taller.
+ *   strip stack. `alone`: the other hand has not one note in the song, so it gets no keyboard and no names.
+ *   `screenKeys`: the keyboards are played on (input 'keys'), so the keys are made taller.
  * @returns {Layout}
  */
 export function layoutFor(width, height, facts = {}) {
@@ -604,7 +614,7 @@ function arranged(W, H, known, scale, column) {
   const practised = panels.filter((panel) => !panel.context);
   const row = Math.min(...practised.map((panel) => panel.flags.h));
   const single = Math.max(MIN_TEXT, flagSizeIn(row));
-  const chord = clamp(chordFit(column.keysW, column.boards === 2 ? HAND_CHORD : BOTH_CHORD), MIN_TEXT, single);
+  const chord = clamp(chordFit(column.keysW, column.boards === 2 || known.alone ? HAND_CHORD : BOTH_CHORD), MIN_TEXT, single);
   const flag = {
     single,
     chord,
@@ -691,19 +701,21 @@ function arranged(W, H, known, scale, column) {
   // For the few seconds a notice stays, the place can be spared; what comes next in the strip cannot. (A line of
   // text and the notice's keylines; where the place is lower still, they reach a little into the rail.)
   const notice = rect(place.x, place.y, place.w, Math.max(place.h, Math.round(scale.text * 1.16) + 6));
-  // The count-in, for as long as it runs, instead of the sign. What it may cover above the sign is the air under the
-  // last keyboard, and the lamps too where the sign has only one line to give.
-  const countEnd = sign.y + sign.h - COUNT_FOOT;
-  const under = sign.lines === 1 ? lastPanel.lamps : lastPanel.locator || lastPanel.lamps;
-  const countLimit = sign.lines === 1 ? under.y : under.y + under.h;
-  const countTop = Math.max(countLimit, countEnd - Math.ceil(single * CAP_HEIGHT) - 2 * COUNT_AIR);
+  // The count-in, for as long as it runs, instead of the sign, and up to the last thing drawn over the sign. Where the
+  // sign has only one line to give it is a dark band, and the keyline of the block is all the gap it needs.
+  const over = lastPanel.band || lastPanel.locator || lastPanel.lamps;
+  const gap = sign.lines === 1 ? 0 : COUNT_GAP;
+  const countEnd = sign.y + sign.h - gap;
+  const countTop = Math.max(over.y + over.h + gap, countEnd - Math.ceil(single * CAP_HEIGHT) - 2 * COUNT_AIR);
   const count = rect(sign.x + margin, countTop, sign.w - 2 * margin, countEnd - countTop);
 
   // Where nothing is drawn: the part of a flags row above its tallest flag, and the room in the lanes of the
   // strip that no stack of names reaches (names stand in the middle of a lane, so half of it lies between them).
+  // Keys drawn out to fill a tall window are no better.
   const flagSlack = Math.max(0, ...practised.map((panel) => panel.flags.h - flagRow(single)));
   const laneSlack = Math.ceil(Math.max(0, slackR) / 2 + Math.max(0, slackL) / 2);
-  const slack = { dead: Math.max(flagSlack, laneSlack, H - y) };
+  const keySlack = Math.max(0, ...panels.map((panel) => panel.keys.h - LONG_KEYS * panel.keyW));
+  const slack = { dead: Math.max(flagSlack, laneSlack, keySlack, H - y) };
 
   return {
     width: W,

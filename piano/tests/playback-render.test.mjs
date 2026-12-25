@@ -322,7 +322,9 @@ test('the pedal\'s events work the synth\'s pedal: notes let go under it ring on
   const due = playback.between(from, from + seconds);
   sameEvents(pedalled.sent, due, 'what the synth was given');
   sameEvents(unpedalled.sent, due.filter((event) => event.type !== 'pedal'), 'what the synth was given without the pedal');
-  assert.deepEqual(pedalled.sent.filter((event) => event.type === 'pedal').map((event) => [event.time, event.down]), [[down, true], [up, false]]);
+  assert.deepEqual(
+    pedalled.sent.filter((event) => event.type === 'pedal').map((event) => [event.time, event.down]), [[down, true], [up, false]],
+  );
 
   const [a, b] = [pedalled.samples, unpedalled.samples];
   const before = difference(a, b, 0, clock(down, from));
@@ -345,7 +347,7 @@ test('the pedal\'s events work the synth\'s pedal: notes let go under it ring on
 
 // ------------------------------------------------------------- a key struck again
 
-test('each release finds its own strike even when the synth already knows of the next one: keys struck again sound their full length', async () => {
+test('each release finds its own strike even when the synth knows of the next one already: keys struck again sound in full', async () => {
   const { playback } = committed();
   // 20 s to 24.5 s: sixteenths repeated on one key, and the F4 that the left hand holds until the right hand strikes it
   const [from, seconds] = [20, 4.5];

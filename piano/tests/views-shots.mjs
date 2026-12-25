@@ -68,7 +68,9 @@ try {
   for (const size of options.sizes) {
     const [width, height] = size.split('x').map(Number);
     for (const theme of options.themes) {
-      const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: options.scale, colorScheme: theme, reducedMotion: 'reduce' });
+      const context = await browser.newContext({
+        viewport: { width, height }, deviceScaleFactor: options.scale, colorScheme: theme, reducedMotion: 'reduce',
+      });
       const page = await context.newPage();
       let where = '';
       page.on('pageerror', (error) => problems.push(`${where}: script error: ${error.message}`));
@@ -77,7 +79,9 @@ try {
       });
       page.on('request', (request) => {
         const url = request.url();
-        if (!url.startsWith(server.url) && !url.startsWith('data:') && !url.startsWith('blob:')) problems.push(`${where}: request left the page: ${url}`);
+        if (!url.startsWith(server.url) && !url.startsWith('data:') && !url.startsWith('blob:')) {
+          problems.push(`${where}: request left the page: ${url}`);
+        }
       });
       page.on('requestfailed', (request) => problems.push(`${where}: request failed: ${request.url()}`));
       page.on('response', (response) => {

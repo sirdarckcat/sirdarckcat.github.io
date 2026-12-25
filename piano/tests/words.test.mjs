@@ -9,7 +9,7 @@ import { describe, test } from 'node:test';
 import { buildChart } from '../chart.js';
 import { decodeSong } from '../song.js';
 import {
-  askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, darkLine, deafLine, emptyHandNotice,
+  askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, darkLine, deafLine, emptyBarsNotice, emptyHandNotice,
   failedWords, flatsFor, importErrorLine, INPUT_ABOUT, keyLabel, keyTitle, levelFinding, listOf, lowNotesFinding, midiTrouble,
   movedOnLine, noKeyboardWarning, placeTitle, roundNotice, silentNotice, spotText, stateLine, storageLine, titleFromFileName,
   transposedFinding, tuningFinding, tuningLine, unsureLine, waitingLine, wrongLine,
@@ -291,6 +291,8 @@ describe('the summary, the song map and the notices', () => {
     assert.equal(silentNotice(), 'This browser gives no sound. The rest works.');
     assert.equal(emptyHandNotice('left'), 'This song has no left hand. Showing both.');
     assert.equal(emptyHandNotice('right'), 'This song has no right hand. Showing both.');
+    assert.equal(emptyBarsNotice('left', 11, 11), 'Bar 11: no left hand. Looping the section.');
+    assert.equal(emptyBarsNotice('right', 0, 2), 'Pickup to bar 2: no right hand. Looping the section.');
   });
 
   test('storage, said once and only when there is something to say', () => {
@@ -312,8 +314,6 @@ describe('the sound check and the tuning', () => {
     assert.equal(tuningFinding(-18), '18 cents flat. I have tuned my ear to it.');
     assert.equal(tuningFinding(31), '31 cents sharp. I have tuned my ear to it.');
     assert.equal(tuningFinding(-2), 'In tune.');
-    assert.equal(tuningFinding(null), 'Not measured yet.');
-    assert.equal(tuningFinding(undefined), 'Not measured yet.');
     assert.equal(transposedFinding(1), 'I hear the keys a semitone too high. If your piano can transpose, set that to 0.');
     assert.equal(transposedFinding(-1), 'I hear the keys a semitone too low. If your piano can transpose, set that to 0.');
     assert.equal(transposedFinding(-5), 'I hear the keys 5 semitones too low. If your piano can transpose, set that to 0.');

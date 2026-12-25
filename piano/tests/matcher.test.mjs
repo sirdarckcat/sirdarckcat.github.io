@@ -521,6 +521,75 @@ test('a strike that completes the current target matches that, whatever else it 
   assert.deepEqual(tap(matcher, 62, 2.5), [match(1, 2.5)]);
 });
 
+// Four steps, one more, and the four again, as so often in a song; the first four have been played.
+const AGAIN = [60, 62, 64, 65, 67, 60, 62, 64, 65];
+const atTheFifth = () => {
+  const matcher = waitingFor(inARow(AGAIN));
+  assert.deepEqual(types(strike(matcher, AGAIN.slice(0, 4), 1, 0.5)), Array(4).fill('match'));
+  return matcher;
+};
+
+test('a passage played again carries nobody ahead, and its keys are no mistakes', () => {
+  const matcher = atTheFifth();
+  assert.deepEqual(tap(matcher, 60, 5), [goesOn(4, 5, 60)], 'one key says nothing yet');
+  for (const [i, key] of [62, 64, 65].entries()) assert.deepEqual(tap(matcher, key, 5.5 + i / 2), [], 'the next ones do');
+  assert.deepEqual(tap(matcher, 67, 7), [match(4, 7)], 'and lead to the step waited for');
+  // Keys that do not go on from there are what they always were.
+  const astray = atTheFifth();
+  assert.deepEqual([60, 64, 62].flatMap((key, i) => tap(astray, key, 5 + i)), [goesOn(4, 5, 60), wrong(4, 6, 64), wrong(4, 7, 62)]);
+  // Chords, key by key and in any order.
+  const chords = waitingFor(inARow([[60, 64], [62, 65, 69], 71]));
+  strike(chords, [60, 64], 1);
+  strike(chords, [62, 65, 69], 2);
+  assert.deepEqual(strike(chords, [64, 60], 5), [wrong(2, 5, 64), wrong(2, 5 + 0.01, 60)]);
+  assert.deepEqual(strike(chords, [69, 62, 65], 6), []);
+});
+
+test('a passage played again is one that led to the step waited for', () => {
+  const steps = inARow(AGAIN);
+  const fifth = { ...steps.then[3], then: steps.then.slice(4) };
+  const change = {
+    'told once more what it is waiting for': (matcher) => matcher.setTarget(fifth),
+    'another place': (matcher) => {
+      matcher.setTarget(target(20, [59]));
+      matcher.setTarget(fifth);
+    },
+    'a pause': (matcher) => {
+      matcher.setTarget(null);
+      matcher.setTarget(fifth);
+    },
+    'a reset': (matcher) => matcher.reset(),
+  };
+  const carriedOff = Object.entries(change).filter(([, act]) => {
+    const matcher = atTheFifth();
+    act(matcher);
+    return types(strike(matcher, [60, 62], 5, 0.5)).includes('match');
+  });
+  assert.deepEqual(carriedOff.map(([what]) => what), ['another place', 'a pause', 'a reset']);
+  // A step that the player says was played is one of them, though nothing confirmed it.
+  const passed = waitingFor(steps);
+  strike(passed, AGAIN.slice(0, 3), 1, 0.5);
+  passed.setTarget(fifth);
+  assert.deepEqual(types(strike(passed, [60, 62, 64, 65], 5, 0.5)), ['wrong']);
+  // Round a loop the steps gone by are coming again: who begins it anew is followed to its start.
+  const round = AGAIN.slice(0, 5).map((key, id) => target(id, [key]));
+  const loop = waitingFor({ ...round[0], then: [...round.slice(1), ...round, ...round] });
+  strike(loop, AGAIN.slice(0, 4), 1, 0.5);
+  assert.deepEqual(tap(loop, 60, 5), [goesOn(4, 5, 60)]);
+  assert.deepEqual(tap(loop, 62, 5.5), [movedOnTo(1, 5.5, [4])]);
+});
+
+test('a passage further back than sixteen steps is not remembered', () => {
+  // The last two of the steps gone by are remembered in any case, the first two only while they are among the last sixteen.
+  const between = (count) => Array.from({ length: count }, (_, i) => 80 + i);
+  for (const [count, said] of [[14, ['wrong']], [15, ['wrong', 'wrong']]]) {
+    const played = [60, 62, ...between(count)];
+    const matcher = waitingFor(inARow([...played, 71]));
+    strike(matcher, played, 1, 0.5);
+    assert.deepEqual(types(strike(matcher, [60, 62], 30, 0.5)), said, `${count + 2} steps on`);
+  }
+});
+
 test('timed: the clock moves play on, and nobody who has moved on is followed', () => {
   const matcher = waitingFor(inARow(SCALE, { timed: true }));
   for (const [i, key] of SCALE.slice(1).entries()) assert.deepEqual(tap(matcher, key, 1 + i / 2), [wrong(0, 1 + i / 2, key)]);
@@ -528,11 +597,12 @@ test('timed: the clock moves play on, and nobody who has moved on is followed', 
 });
 
 test('with octave tolerance a run goes by note name', () => {
-  const matcher = waitingFor(inARow([[48, 60], [50, 62], [52, 64], 65]), { octaveTolerant: true });
+  const matcher = waitingFor(inARow([[48, 60], [50, 62], [52, 64], 64, 65]), { octaveTolerant: true });
   assert.deepEqual(tap(matcher, 74, 1), [goesOn(0, 1, 74)], 'one D stands for both');
   assert.deepEqual(matcher.noteOn(76, 1.5), [movedOnTo(2, 1.5, [0])]);
-  assert.deepEqual(matcher.noteOn(64, 1.52), [], 'the octave of the note just matched is the same strike');
-  assert.deepEqual(matcher.noteOn(77, 2), [match(3, 2)]);
+  assert.deepEqual(matcher.noteOn(64, 1.52), [], 'the octave of the note just matched is the same strike, and none of the next step');
+  assert.deepEqual(matcher.noteOn(76, 2), [match(3, 2)]);
+  assert.deepEqual(matcher.noteOn(77, 2.5), [match(4, 2.5)]);
 });
 
 test('what was struck before the target was set, changed or forgotten says nothing of a player who has moved on', () => {
@@ -1145,8 +1215,9 @@ test('an octave tolerance that is not true or false counts by its truth', () => 
 // ------------------------------------------------------------- against a slow reading of the rules
 
 // What the keys struck since the last match, `played`, say of a player who may have moved on from the
-// target `now` to its `queue`, worked out by trying every way to share them out among its steps.
-function slowRun(played, now, queue) {
+// target `now` to its `queue`, or gone back to the steps `behind`, worked out by trying every way to share
+// them out among the steps.
+function slowRun(played, now, queue, behind) {
   const allowed = (step) => [...step.notes, ...step.held, ...(step.also ?? [])];
   // Whether strikes are (part of) a step: keys it allows, each of its own once at most.
   const isPart = (strikes, step) => strikes.every((key) => allowed(step).includes(key))
@@ -1168,10 +1239,11 @@ function slowRun(played, now, queue) {
     if (telling.length >= (from === 0 ? 2 : 3)) place = { from, to };
   }
   // The key struck last may be the player going on: one of the next step, or one that follows on a whole step.
-  const key = played[played.length - 1];
-  const goingOn = queue.some((step, at) => (at === 0 ? allowed(step).includes(key)
-    : played.some((_, cut) => isPart(played.slice(cut), step) && endsWith(played.slice(0, cut), [queue[at - 1]]))));
-  return { place, goingOn };
+  // Where it follows on a whole step of those behind, the player has gone back.
+  const follows = (steps) => steps.some((step, at) => at > 0
+    && played.some((_, cut) => isPart(played.slice(cut), step) && endsWith(played.slice(0, cut), [steps[at - 1]])));
+  const goingOn = (queue.length > 0 && allowed(queue[0]).includes(played[played.length - 1])) || follows(queue);
+  return { place, goingOn, goingBack: follows(behind) };
 }
 
 // The rules read off a full history of the events, with no state carried along: slow and
@@ -1186,7 +1258,7 @@ function slowReading(targets, events, window) {
   let reported = '';
   let last = null; // the latest match: its time, the keys of its target, the keys struck for it and the event that completed it
   const rest = new Set(); // the strikes taken for the rest of a matched strike
-  const seen = { restOfStrikes: 0, ownStrikes: 0, again: 0, movedOn: 0, goingOn: 0 };
+  const seen = { restOfStrikes: 0, ownStrikes: 0, again: 0, movedOn: 0, goingOn: 0, goingBack: 0, keptBack: 0 };
   const moveOnTo = (step, i) => {
     current = step;
     since = i + 1;
@@ -1230,8 +1302,10 @@ function slowReading(targets, events, window) {
     if (event.on) {
       const played = events.slice(since, i + 1).filter((e, j) => e.on && !rest.has(since + j)).map((e) => e.midi);
       const queue = targets.slice(current + 1);
-      const { place, goingOn } = window === Infinity ? slowRun(played, now, queue) : { place: null, goingOn: false };
-      if (place) {
+      const behind = targets.slice(Math.max(0, current - 16), current);
+      const { place, goingOn, goingBack } = window === Infinity ? slowRun(played, now, queue, behind) : {};
+      if (place && goingBack) seen.keptBack++;
+      if (place && !goingBack) {
         const { id, notes } = queue[place.to];
         last = { time: event.time, notes, index: i };
         emitted.push(movedOnTo(id, event.time, [now, ...queue.slice(0, place.from)].map((step) => step.id)));
@@ -1242,8 +1316,9 @@ function slowReading(targets, events, window) {
       const again = last && last.notes.includes(event.midi) && Math.abs(event.time - last.time) < 1;
       if (!inTarget && !(now.also ?? []).includes(event.midi)) {
         if (again) seen.again++;
+        else if (goingBack) seen.goingBack++;
         else emitted.push((goingOn ? goesOn : wrong)(now.id, event.time, event.midi));
-        if (goingOn && !again) seen.goingOn++;
+        if (goingOn && !goingBack && !again) seen.goingOn++;
       }
     }
     if (have.join(',') !== reported) {
@@ -1255,7 +1330,7 @@ function slowReading(targets, events, window) {
 }
 
 // A stream of key events such as untidy playing gives: keys going down and up at random, taps,
-// and chords of the song fumbled and tried again at once.
+// chords of the song fumbled and tried again at once, and a few of its steps played as they are.
 function untidyPlaying(random, targets, pool, length) {
   const pick = (list) => list[Math.floor(random() * list.length)];
   const shuffled = (list) => list.map((item) => [random(), item]).sort((a, b) => a[0] - b[0]).map(([, item]) => item);
@@ -1280,6 +1355,13 @@ function untidyPlaying(random, targets, pool, length) {
       }
       time += pick([0.1, 0.2, 0.5]);
       for (const note of shuffled(notes)) move(note, true, pick(together));
+    } else if (random() < 0.2) {
+      const from = Math.floor(random() * targets.length);
+      for (const { notes } of targets.slice(from, from + 5)) {
+        const free = shuffled(notes.filter((note) => !down.has(note)));
+        for (const note of free) move(note, true, pick(together));
+        for (const note of free) move(note, false, pick([0.02, 0.2]));
+      }
     } else {
       // often one of the keys touched last
       const n = events.length;
@@ -1298,7 +1380,7 @@ test('random playing gives exactly what a slow reading of the rules gives', () =
   const pool = [60, 61, 62, 63, 64, 65];
   let matches = 0;
   let wrongs = 0;
-  const seen = { restOfStrikes: 0, ownStrikes: 0, again: 0, movedOn: 0, goingOn: 0 };
+  const seen = { restOfStrikes: 0, ownStrikes: 0, again: 0, movedOn: 0, goingOn: 0, goingBack: 0, keptBack: 0 };
   for (let round = 0; round < 500; round++) {
     const window = pick([0.4, 0.1, 0, Infinity, Infinity]);
     const targets = Array.from({ length: 12 }, (_, id) => {
@@ -1325,6 +1407,7 @@ test('random playing gives exactly what a slow reading of the rules gives', () =
   assert.ok(seen.restOfStrikes > 20, `only ${seen.restOfStrikes} keys that were the rest of a strike`);
   assert.ok(seen.ownStrikes > 15, `only ${seen.ownStrikes} keys struck again right after a match they were down for`);
   assert.ok(seen.again > 500 && seen.movedOn > 30 && seen.goingOn > 1000, JSON.stringify(seen));
+  assert.ok(seen.goingBack > 300 && seen.keptBack > 5, JSON.stringify(seen));
 });
 
 test('random playing with keys of the other hand named gives what a slow reading gives', () => {
@@ -1378,8 +1461,8 @@ test('random playing with keys of the other hand named gives what a slow reading
 
 // A second slow reading, for what the first leaves out: octave tolerance with the keys of the other hand, releases that were
 // lost, and targets, options and resets that come in the middle. It keeps every strike there has been and what each said
-// of who is playing, and works everything else out from that again at every event. It follows nobody who has moved on: with
-// a `window` of Infinity, for targets that are not timed, the queue is to be one step at most.
+// of who is playing, and works everything else out from that again at every event. It follows nobody who has moved on, and
+// knows no passage played again: with a `window` of Infinity, for targets that are not timed, the queue is to be one step at most.
 function slowMatcher(tolerant, window) {
   let strikes = []; // { key, time, up, counts, step }, oldest first
   let said = []; // what told the hands apart, oldest first: 'other hand', 'the step', 'new step', or a key that was passed over

@@ -647,6 +647,7 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
       assert.equal(plan.tiles.length, steps.length, where);
 
       const nextOf = { R: Infinity, L: Infinity };
+      const later = { R: null, L: null };
       for (let i = steps.length - 1; i >= 0; i--) {
         const tile = plan.tiles[i];
         assert.equal(tile.px, at(steps[i].x), `${where}: step ${i} stands at its place on the axis`);
@@ -721,8 +722,17 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
             if (drawn.runNear) seen.near += 1;
             if (drawn.runBack) seen.back += 1;
           } else {
-            assert.deepEqual([drawn.runY, drawn.runNear, drawn.runBack], [0, false, false], what);
+            assert.deepEqual([drawn.runY, drawn.runNear, drawn.runBack], [0, false, 0], what);
           }
+          // The count of the next strike keeps out of the block of this one, which is drawn while it is due.
+          const after = later[side];
+          if (after && after.runAt) {
+            const middle = after.top + after.runY;
+            const level = middle + capitals / 2 > drawn.top - RING && middle - capitals / 2 < drawn.top + drawn.h + RING;
+            const between = tile.px + room - after.runBack - (tile.px + drawn.block + drawn.over + 2);
+            assert.ok(!level || between >= 0, `${what}: the count after it lies ${-between} px in its block`);
+          }
+          later[side] = drawn;
         }
         assert.equal(tile.w, widest, `${where}: step ${i}: the width of its widest tile`);
       }
@@ -1159,9 +1169,9 @@ test('the fixtures of models-strip.js show the states they are named for', () =>
   assert.equal(plan.tiles[play('long-run').step + 1].R.run, 11);
 
   // A run that starts on the last sixteenth of its bar, three steps on: the count is wider than the name, and begins
-  // further left to end before the bar line.
+  // a little further left to end before the bar line.
   const starts = play('count-at-line').step + 3;
-  assert.deepEqual([plan.tiles[starts].R.run, plan.tiles[starts].R.runAt, plan.tiles[starts].R.runBack], [3, 'below', true]);
+  assert.deepEqual([plan.tiles[starts].R.run, plan.tiles[starts].R.runAt, plan.tiles[starts].R.runBack > 0], [3, 'below', true]);
   const barLine = plan.lines[plan.barOf[starts] + 1];
   assert.equal(display.steps[starts + 1].bar, display.steps[starts].bar + 1, 'the last step of its bar');
   assert.ok(barLine.px - plan.tiles[starts].px < 25, 'with the bar line right after the name');
@@ -1242,8 +1252,8 @@ async function inspectFixtures({ themes }) {
   const fx = window.fixture;
   const problems = [];
   const seen = {
-    states: 0, columns: 0, mostColumns: 0, mostNodes: 0, names: 0, slashes: 0, told: 0, dots: 0, pips: 0, counts: 0, back: 0, marks: 0,
-    unheard: 0,
+    states: 0, columns: 0, mostColumns: 0, mostNodes: 0, names: 0, slashes: 0, told: 0, dots: 0, pips: 0, corner: 0,
+    counts: 0, back: 0, marks: 0, unheard: 0,
     crosses: 0, pins: 0, noRoom: 0, due: 0, outlines: 0, again: 0, before: 0, ended: 0, bars: 0, signs: 0, beats: 0, labels: 0,
     cutLabels: 0,
     pushedLabels: 0, holds: 0, spent: 0, context: 0, trimmed: 0, overLines: 0, texts: 0, leastText: Infinity, colours: 0, least: {},
@@ -1487,9 +1497,20 @@ async function inspectFixtures({ themes }) {
           ) {
             bad(`${what}: the names drawn are not ${drawn.join(' ')}`);
           }
-          const pips = el2.querySelectorAll('.st-p > i').length;
-          if (pips !== want.pips || (one.rows >= 1 && drawn.length + pips !== Math.min(view.keys.length, drawn.length + 4))) {
-            bad(`${what}: ${pips} pips and ${drawn.length} names for ${view.keys.length} keys`);
+          const pips = [...el2.querySelectorAll('.st-p > i')];
+          if (pips.length !== want.pips || (one.rows >= 1 && drawn.length + pips.length !== Math.min(view.keys.length, drawn.length + 4))) {
+            bad(`${what}: ${pips.length} pips and ${drawn.length} names for ${view.keys.length} keys`);
+          }
+          // So it stays while its step is due: in the block, or on its corner, clear of the names and of the next tile.
+          if (el.classList.contains('due') && pips.length) {
+            const { l, r, b } = box(el2);
+            const after = plan.tiles.find((later, j) => j > i && later[side]);
+            for (const dot of pips.map(box)) {
+              if (dot.w < 3) bad(`${what}: due, and a key that is not named has no pip`);
+              if ((after && dot.r > l + after.px - tile.px - 1) || dot.b > b + 4) bad(`${what}: a pip in the next tile, or under the lane`);
+              if (want.tight && (dot.w < 6 || dot.l < r - 3)) bad(`${what}: a pip on the names of its block`);
+            }
+            if (want.tight) seen.corner += 1;
           }
           // The same keys again are a slash, but not where they are what the hand strikes next.
           const slash = want.kind === 'slash';
@@ -1637,12 +1658,9 @@ async function inspectFixtures({ themes }) {
               }
               if (middle - half < one.y + 0.4 || middle + half > one.y + one.h - 0.4) bad(`${what}: the count leaves its lane`);
               if (due && want.runNear) bad(`${what}: a count close to its names shows while its step is due`);
-              // Before a bar line it begins further left than its names, and ends with them.
-              if (want.runBack ? !near(ink.r, at.r, 1) : !near(ink.l, at.l, 1)) {
-                bad(
-                  `${what}: the count stands from ${ink.l.toFixed(1)} to ${ink.r.toFixed(1)}, its names from ${at.l.toFixed(1)} to `
-                    + `${at.r.toFixed(1)}`,
-                );
+              // It begins with its names, or a little further left when it would run into the bar line after it.
+              if (!near(ink.l, at.l - want.runBack, 1)) {
+                bad(`${what}: the count begins at ${ink.l.toFixed(1)}, planned ${(at.l - want.runBack).toFixed(1)}`);
               }
               if (want.runBack) seen.back += 1;
               pair('count of a run', colour(style.color), sheet, 4.5);
@@ -1651,6 +1669,7 @@ async function inspectFixtures({ themes }) {
               const patch = styleOf(count.parentElement, '::before');
               const over = [...lineSpots, ...beatSpots].filter((x) => x + 3 > ink.l && x < ink.r);
               seen.overLines += over.length;
+              if (want.runBack && over.some((x) => lineSpots.includes(x))) bad(`${what}: the count runs into the bar line after it`);
               const under = colour(patch.backgroundColor);
               if (gone ? under.a > 0 : patch.content === 'none' || ratio(under, sheet) > 1.001) {
                 bad(`${what}: the count and the sheet behind it`);
@@ -2020,6 +2039,7 @@ for (const size of [...SIZES, '375x553', '568x320', '320x320']) {
       );
       assert.ok(seen.outlines >= 6 && seen.told >= 6 && seen.again >= 10 && seen.before >= 4 && seen.unheard >= 4 && seen.ended >= 4, told);
       if (strip.w < 400) assert.ok(seen.noRoom >= 1, told);
+      if (['360x640', '390x664', '375x553', '844x390'].includes(size)) assert.ok(seen.corner >= 2, told);
       if (SIZES.includes(size)) {
         assert.ok(seen.names >= 1000 && seen.counts >= 40 && seen.holds >= 250 && seen.spent >= 50 && seen.dots === 0, told);
       }

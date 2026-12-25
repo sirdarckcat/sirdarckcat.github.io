@@ -486,14 +486,22 @@ button {
   box-shadow: -4px 0 0 var(--keyline);
 }
 
+/* What takes the focus from the keyboard when a screen comes up, practice as a whole or the heading of a page, is no
+   control: there is nothing to press. */
+.view-practice:focus-visible,
+.part-pages .pg-title:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
 /* The sheet itself takes the focus when it opens after a tap; it is the whole dialog and needs no ring. */
 .view-menu-sheet:focus-visible {
   outline: none;
   box-shadow: -4px 0 0 var(--keyline);
 }
 
-/* A passing notice: a block of the band over the place line, there for a few seconds. One that needs a second
-   line grows down from there; on a page it stands above the footer and grows up. */
+/* A passing notice: a block of the band over the place line or the heading of a page, there for a few seconds. One that
+   needs more lines grows down from there. */
 .view-notice {
   z-index: 10;
   display: flex;
@@ -510,19 +518,6 @@ button {
   transform: translateY(-8px);
   transition: opacity 0.18s, transform 0.18s;
   contain: layout paint;
-}
-
-.view-notice.on-page {
-  top: auto;
-  bottom: calc(var(--page-footer) + 10px);
-  left: var(--page-pad);
-  right: var(--page-pad);
-  width: auto;
-  max-width: 560px;
-  min-height: 0;
-  margin: 0 auto;
-  padding: 10px 14px;
-  transform: translateY(8px);
 }
 
 .view-notice.on {
@@ -550,7 +545,8 @@ button {
 
 /* Where the system forces its own few colours (Windows high contrast), text, rules and buttons take them. The strip
    and the keyboards are pictures that say by their fills which hand strikes which key: they keep the page's inks, on
-   the page's own ground. */
+   the page's own ground. In the sign, the place line and the count-in a fill says what is lit, played or present: it
+   takes the system's own colour for that. */
 @media (forced-colors: active) {
   .part-strip,
   .part-keys {
@@ -561,5 +557,12 @@ button {
 
   .part-strip {
     background: var(--sheet);
+  }
+
+  .part-sign :is(.sg-core, .sg-meter i.on, .sg-cell b, .sg-track b, .sg-track i, .sg-sec.cur i, .sg-beats i.on) {
+    border-color: Highlight !important;
+    background: Highlight !important;
+    color: HighlightText !important;
+    forced-color-adjust: none;
   }
 }

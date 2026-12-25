@@ -139,8 +139,8 @@
  * @property {'none' | 'waiting' | 'building' | 'wrong' | 'unsure'} kind  'none' unless play is going on. 'building': some
  *   keys of a chord are there and the others have not come within half a second. A chord struck at once or nearly so
  *   goes from 'waiting' to the next step without it. 'wrong' and 'unsure' last a few seconds, or until the next strike
- *   is judged; not everything they say is counted in `results`: a key that may be the player going on with the song, a
- *   sound that was hardly a try
+ *   is judged; not everything they say is counted in `results`: a key that may be the player going on with the song is
+ *   once the step has been struck after all, a sound that was hardly a try never
  * @property {number[]} have  keys of the step that count so far
  * @property {number[]} missing  keys of the step not heard yet; empty when that is not known
  * @property {number[]} wrong  the keys heard instead; may be empty: wrong, but not known which
@@ -199,7 +199,8 @@
  * @property {string} hint  what to do about it
  * @property {string} detail  for a bug report; may be empty
  * @property {boolean} canRetry  asking again can help
- * @property {Array<'mic' | 'midi' | 'keys' | 'listen'>} ways  how to go on without it
+ * @property {Array<'mic' | 'midi' | 'keys' | 'listen'>} ways  how to go on without it. 'mic' where the trouble is with
+ *   MIDI, and where it is with the microphone that was picked and not with all of them: there it means another one
  */
 
 /**
@@ -224,7 +225,9 @@
  * nothing. 'start', 'listen' and 'retry' must come straight from a tap: the browser gives sound and the microphone only
  * then.
  *
- * @typedef {{ type: 'start', input: 'mic' | 'midi' | 'keys' }} StartAction  chooses an input and starts it
+ * @typedef {{ type: 'start', input: 'mic' | 'midi' | 'keys' }} StartAction  chooses an input and starts it. 'mic' on the
+ *   trouble page of a picked microphone forgets the pick and starts the one the browser gives; the sound check, where the
+ *   list is, follows. ('retry' asks for the picked one again)
  * @typedef {{ type: 'listen' }} ListenAction  "Just listen": plays the song without any input
  * @typedef {{ type: 'retry' }} RetryAction  tries the input of the trouble page, or the song of the failed page, again
  * @typedef {{ type: 'soundcheck-skip' } | { type: 'soundcheck-done' } | { type: 'soundcheck-again' }} CheckAction

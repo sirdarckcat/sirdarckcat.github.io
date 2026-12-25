@@ -344,11 +344,10 @@ export function tuningLine(cents) {
 
 /**
  * The same for the sound check's list of findings.
- * @param {number | null | undefined} cents
- * @returns {string} '18 cents flat. I have tuned my ear to it.', 'In tune.' or 'Not measured yet.'
+ * @param {number} cents
+ * @returns {string} '18 cents flat. I have tuned my ear to it.' or 'In tune.'
  */
 export function tuningFinding(cents) {
-  if (!Number.isFinite(cents)) return 'Not measured yet.';
   const off = centsOff(cents);
   return off ? `${capital(off)}. I have tuned my ear to it.` : 'In tune.';
 }
@@ -483,4 +482,15 @@ export function silentNotice() {
  */
 export function emptyHandNotice(hands) {
   return `This song has no ${hands} hand. Showing both.`;
+}
+
+/**
+ * The notice when the hand asked for has nothing to play in the bars that were looped.
+ * @param {'right' | 'left'} hands
+ * @param {number} first  first of the bars
+ * @param {number} last
+ * @returns {string} 'Bar 11: no left hand. Looping the section.'
+ */
+export function emptyBarsNotice(hands, first, last) {
+  return `${barsTitle(first, last)}: no ${hands} hand. Looping the section.`;
 }

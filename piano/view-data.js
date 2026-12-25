@@ -100,15 +100,16 @@ function sectionAtTick(chart, tick) {
  * `whiteRight`, `whiteLeft` and `whiteBoth` are the white keys a keyboard picture needs to show everything
  * the right hand, the left hand, or both play within one section, for the section that needs most; the hand
  * that is not practised counts too, since its keys are shown as context. `chordRight` and `chordLeft` are
- * the most keys each hand strikes at once.
+ * the most keys each hand strikes at once. `alone`: one of the hands has not one note in the song; `hands` is
+ * then the other one, whatever was asked for.
  *
  * @param {import('./chart.js').Chart | null} chart
  * @returns {{ hands: 'both' | 'right' | 'left', whiteRight: number, whiteLeft: number, whiteBoth: number,
- *   chordRight: number, chordLeft: number }} for no chart, what layoutFor assumes by default
+ *   chordRight: number, chordLeft: number, alone: boolean }} for no chart, what layoutFor assumes by default
  */
 export function chartFacts(chart) {
   if (!chart || !chart.steps.length) {
-    return { hands: chart?.hands ?? 'both', whiteRight: 18, whiteLeft: 20, whiteBoth: 36, chordRight: 4, chordLeft: 3 };
+    return { hands: chart?.hands ?? 'both', whiteRight: 18, whiteLeft: 20, whiteBoth: 36, chordRight: 4, chordLeft: 3, alone: false };
   }
   const count = chart.sections.length;
   const range = () => Array.from({ length: count }, () => ({ low: Infinity, high: -Infinity }));
@@ -139,14 +140,17 @@ export function chartFacts(chart) {
     if (run === 1) runTick = note.tick;
     chord[note.hand] = Math.max(chord[note.hand], run);
   }
-  const most = (list) => Math.max(1, ...list.filter((span) => span.low <= span.high).map((span) => whiteSpan(span.low, span.high)));
+  const silent = (span) => span.low > span.high;
+  const most = (list) => Math.max(1, ...list.filter((span) => !silent(span)).map((span) => whiteSpan(span.low, span.high)));
+  const only = spans.L.every(silent) ? 'right' : spans.R.every(silent) ? 'left' : null;
   return {
-    hands: chart.hands,
+    hands: only || chart.hands,
     whiteRight: most(spans.R),
     whiteLeft: most(spans.L),
     whiteBoth: most(spans.B),
     chordRight: chord.R,
     chordLeft: chord.L,
+    alone: only !== null,
   };
 }
 

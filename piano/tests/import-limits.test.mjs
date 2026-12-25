@@ -80,7 +80,9 @@ function parsedFile({ tracks, ppq = BEAT, tempo: tempoChanges, timeSignatures, k
     const list = notes.map(([tick, dur, midi, vel = 80, channel = 0]) => ({ tick, dur, midi, vel, channel }));
     list.sort((a, b) => a.tick - b.tick || a.midi - b.midi);
     const channels = [...new Set(list.map((entry) => entry.channel))].sort((a, b) => a - b);
-    return { index, name, channels, isPercussion: channels.length > 0 && channels.every((channel) => channel === 9), notes: list, pedal: spans };
+    return {
+      index, name, channels, isPercussion: channels.length > 0 && channels.every((channel) => channel === 9), notes: list, pedal: spans,
+    };
   });
   const lastEnd = built.reduce((end, { notes }) => notes.reduce((latest, entry) => Math.max(latest, entry.tick + entry.dur), end), 0);
   return {
@@ -158,7 +160,8 @@ const tooManyTempoChanges = (count) =>
 const tooManyPedalPresses = (count) =>
   `This MIDI file presses the pedal ${count} times, and the most this app handles is 50000. Try another file of the piece.`;
 const tooLong = (beats) =>
-  `This MIDI file is ${beats} beats long, and the longest this app handles is 50000 beats. Try a shorter piece, or another file of the piece.`;
+  `This MIDI file is ${beats} beats long, and the longest this app handles is 50000 beats. `
+  + 'Try a shorter piece, or another file of the piece.';
 
 // ------------------------------------------------------------- the ceilings
 
@@ -204,7 +207,9 @@ test('a file may have as many notes as a song may, and one more is refused', { t
     assert.ok(song.notes.every((note) => note.midi !== 72 || note.hand === 'R'));
   }
   // Without names to tell the piano by, every track is the piano's, and all their notes count.
-  assert.equal(refusal(() => songFromMidi(withOrchestra(49300, ['', ''])), 'three tracks with nothing to tell them apart'), tooManyNotes(50100));
+  assert.equal(
+    refusal(() => songFromMidi(withOrchestra(49300, ['', ''])), 'three tracks with nothing to tell them apart'), tooManyNotes(50100),
+  );
   // And it is the piano's notes that count, when it is the piano that has too many.
   const longPiano = manyNotes(50002);
   longPiano.tracks.forEach((track, i) => { track.name = ['Piano RH', 'Piano LH'][i]; });
@@ -227,7 +232,9 @@ test('more notes at one moment than a step may have are refused, however the han
   const full = songFromMidi(hands(32, 32));
   assert.equal(buildChart(full).steps[0].notes.length, 64);
   assert.equal(refusal(() => songFromMidi(hands(33, 32)), 'two tracks'), TOO_MANY_TOGETHER);
-  assert.equal(refusal(() => songFromMidi(hands(33, 32), { hands: { 0: 'R', 1: 'L' } }), 'two tracks with their hands named'), TOO_MANY_TOGETHER);
+  assert.equal(
+    refusal(() => songFromMidi(hands(33, 32), { hands: { 0: 'R', 1: 'L' } }), 'two tracks with their hands named'), TOO_MANY_TOGETHER,
+  );
   // "Together" is within a 64th note, as for the steps of a chart: 30 ticks here.
   const rolled = (spread) => parsedFile({ tracks: [{ notes: together(65, (i) => Math.floor((i * spread) / 64)) }] });
   assert.equal(refusal(() => songFromMidi(rolled(30)), 'a roll of 65 notes within a 64th note'), TOO_MANY_TOGETHER);
@@ -272,7 +279,10 @@ test('markers that would make more than a thousand sections are not taken for se
   assert.equal(songFromMidi(parsedFile({ tracks, markers: markers(999, 4 * BEAT) })).sections.length, 1000);
   assert.deepEqual(songFromMidi(parsedFile({ tracks, markers: markers(1000, 4 * BEAT) })).sections, whole);
   // Markers after the end of the song were never sections, and markers at one tick are one section.
-  assert.equal(songFromMidi(parsedFile({ tracks, markers: [...markers(1000), ...markers(5000, 2001 * BEAT)], endTick: 2000 * BEAT })).sections.length, 1000);
+  assert.equal(
+    songFromMidi(parsedFile({ tracks, markers: [...markers(1000), ...markers(5000, 2001 * BEAT)], endTick: 2000 * BEAT })).sections.length,
+    1000,
+  );
   const repeated = markers(1000).flatMap(({ tick, text }) => [{ tick, text: 'draft' }, { tick, text }]);
   assert.deepEqual(songFromMidi(parsedFile({ tracks, markers: repeated })).sections, most.sections);
 });
@@ -340,14 +350,21 @@ test('decodeSong and encodeSong refuse a song beyond a ceiling, and say which', 
   // A song file is refused for its notes before a single one of them is read.
   const file = encodeSong(mostNotes);
   file.notes.L = new Array(1e6).fill('not a note');
-  assert.equal(refusal(() => decodeSong(file), 'a million rows'), 'Invalid song: it has 1050000 notes, and the most this app handles is 50000.');
+  assert.equal(
+    refusal(() => decodeSong(file), 'a million rows'), 'Invalid song: it has 1050000 notes, and the most this app handles is 50000.',
+  );
 
   const together = (count) => makeSong(row(count, (i) => [0, BEAT, 30 + (i % 70), i < 70 ? 'L' : 'R']));
   assert.equal(encodeSong(together(64)).notes.L.length, 64);
-  invalid(together(65), 'Invalid song: more than 64 of its notes are struck together (at tick 0), and 64 is the most this app handles.', 'together');
+  invalid(
+    together(65), 'Invalid song: more than 64 of its notes are struck together (at tick 0), and 64 is the most this app handles.',
+    'together',
+  );
   // Not at one tick, but within a 64th note of the first of them, from tick 960 on.
   const smear = makeSong([[0, BEAT, 60, 'R'], ...row(65, (i) => [960 + (i % 30), BEAT, 30 + i, 'L'])]);
-  invalid(smear, 'Invalid song: more than 64 of its notes are struck together (at tick 960), and 64 is the most this app handles.', 'smear');
+  invalid(
+    smear, 'Invalid song: more than 64 of its notes are struck together (at tick 960), and 64 is the most this app handles.', 'smear',
+  );
 
   const sections = (count) => makeSong(long, { sections: row(count, (i) => ({ label: `Part ${i}`, tick: i })) });
   assert.equal(encodeSong(sections(1000)).sections.length, 1000);
@@ -395,13 +412,19 @@ const HOSTILE = {
     refused: /^This MIDI file has 5\d{5} notes, and the most this app handles is 50000\./,
   },
   'every key on every channel at one moment': {
-    bytes: () => flood(480, [], [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15].flatMap((ch) => KEYS.flatMap((midi) => [0, 0x90 | ch, midi, 80]))),
+    bytes: () =>
+      flood(
+        480, [], [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15].flatMap((ch) => KEYS.flatMap((midi) => [0, 0x90 | ch, midi, 80])),
+      ),
     refused: /^This MIDI file has more than 64 notes struck at the same moment/,
   },
   // Not two megabytes, but as many notes as a song may have, all within one 64th note at the finest
   // resolution a file can have: they may not be divided between the hands by trying every way.
   'a song\'s worth of notes within one 64th note': {
-    bytes: () => midiFile(32767, [Array.from({ length: 1900 }, () => KEYS.slice(0, 26).flatMap((midi, i) => [i === 0 ? 1 : 0, 0x90, midi, 80])).flat()]),
+    bytes: () =>
+      midiFile(32767, [
+        Array.from({ length: 1900 }, () => KEYS.slice(0, 26).flatMap((midi, i) => [i === 0 ? 1 : 0, 0x90, midi, 80])).flat(),
+      ]),
     refused: /^This MIDI file has more than 64 notes struck at the same moment/,
     small: true,
   },
@@ -414,7 +437,8 @@ const HOSTILE = {
     converted: { notes: 1, sections: ['Song'] },
   },
   'markers by the hundred thousand on one tick': {
-    bytes: () => flood(480, STRIKE, Array.from({ length: 676 }, (_, i) => [0, 0xff, 0x06, 2, 0x61 + Math.floor(i / 26), 0x61 + (i % 26)]).flat()),
+    bytes: () =>
+      flood(480, STRIKE, Array.from({ length: 676 }, (_, i) => [0, 0xff, 0x06, 2, 0x61 + Math.floor(i / 26), 0x61 + (i % 26)]).flat()),
     converted: { notes: 1, sections: ['Zz'] },
   },
   'one marker as long as the file': {
@@ -565,7 +589,9 @@ function convertedInAProcessOfItsOwn(bytes, megabytes) {
       timeout: 120000,
       killSignal: 'SIGKILL',
     });
-    assert.equal(run.status, 0, `the process ended with status ${run.status} and signal ${run.signal}: ${String(run.stderr).slice(0, 300)}`);
+    assert.equal(
+      run.status, 0, `the process ended with status ${run.status} and signal ${run.signal}: ${String(run.stderr).slice(0, 300)}`,
+    );
     return JSON.parse(run.stdout);
   } finally {
     rmSync(folder, { recursive: true, force: true });
@@ -620,8 +646,9 @@ test('files of events thrown together at random are refused or converted, and no
         if (kind < 0.5) body.push(...delta, 0x90 | channel, key, 1 + whole(127));
         else if (kind < 0.75) body.push(...delta, 0x80 | channel, key, 0);
         else if (kind < 0.85) body.push(...delta, 0xb0 | channel, 64, pick([0, 127, 63, 64]));
-        else if (kind < 0.9) body.push(...delta, 0xff, 0x51, 3, ...u32(round % 9 === 0 ? whole(1 << 24) : pick([250000, 500000, 600000, 1500000])).slice(1));
-        else if (kind < 0.94) body.push(...delta, 0xff, 0x58, 4, pick([0, 1, 3, 4, 7, 255]), pick([0, 1, 2, 3, 6, 7]), 24, 8);
+        else if (kind < 0.9) {
+          body.push(...delta, 0xff, 0x51, 3, ...u32(round % 9 === 0 ? whole(1 << 24) : pick([250000, 500000, 600000, 1500000])).slice(1));
+        } else if (kind < 0.94) body.push(...delta, 0xff, 0x58, 4, pick([0, 1, 3, 4, 7, 255]), pick([0, 1, 2, 3, 6, 7]), 24, 8);
         else if (kind < 0.96) body.push(...delta, 0xff, 0x59, 2, pick([0, 1, 5, 0xfb, 9]), pick([0, 1]));
         else body.push(...delta, 0xff, 0x06, 2, 0x41 + whole(3), pick([0x20, 0x31, 0x61]));
       }
@@ -632,7 +659,9 @@ test('files of events thrown together at random are refused or converted, and no
     try {
       result = convert(bytes);
     } catch (error) {
-      assert.equal(error.constructor, Error, `round ${round}: a plain Error, not ${error.constructor.name}: ${String(error.message).slice(0, 200)}`);
+      assert.equal(
+        error.constructor, Error, `round ${round}: a plain Error, not ${error.constructor.name}: ${String(error.message).slice(0, 200)}`,
+      );
       assert.ok(error.message.length <= 200, `round ${round}: a message of ${error.message.length} characters`);
       // Whatever is wrong is wrong with the file, and is said of the file: the page keeps what is
       // said of a song ('Invalid song') to itself, and its visitor would not learn what to do.
@@ -642,7 +671,9 @@ test('files of events thrown together at random are refused or converted, and no
     convertedFiles++;
     const { song, chart } = result;
     assert.ok(song.notes.length >= 1 && song.notes.length <= SONG_LIMITS.notes, `round ${round}: ${song.notes.length} notes`);
-    assert.ok(chart.steps.every((entry) => entry.notes.length >= 1 && entry.notes.length <= SONG_LIMITS.struckTogether), `round ${round}: steps`);
+    assert.ok(
+      chart.steps.every((entry) => entry.notes.length >= 1 && entry.notes.length <= SONG_LIMITS.struckTogether), `round ${round}: steps`,
+    );
     assert.equal(chart.steps.reduce((sum, entry) => sum + entry.notes.length, 0) <= song.notes.length, true, `round ${round}: keys`);
     // What was made is a song by the app's own rules: it can be stored and read back.
     assert.deepEqual(decodeSong(JSON.parse(JSON.stringify(encodeSong(song)))), song, `round ${round}: round trip`);
@@ -678,13 +709,17 @@ function anHourOfPiano() {
     const start = bar * BAR;
     const { root, third } = HARMONY[bar % HARMONY.length];
     if (bar % 100 === 0) conductor.push(marker(start, (bar / 100) % 2 === 0 ? 'VERSE' : 'CHORUS'));
-    [0, 7, third, 7, 0, 7, third, 7].forEach((interval, i) => left.push(...note(start + i * EIGHTH, EIGHTH, root + interval, i % 4 ? 62 : 68)));
+    [0, 7, third, 7, 0, 7, third, 7].forEach((interval, i) =>
+      left.push(...note(start + i * EIGHTH, EIGHTH, root + interval, i % 4 ? 62 : 68)),
+    );
     if (bar < 400) left.push(...note(start, 2 * BEAT, root - 12, 70));
     left.push(pedal(start + 20, true), pedal(start + BAR - 20, false));
     for (const beat of [0, 2]) {
       for (const interval of [0, third, 7]) right.push(...note(start + beat * BEAT, 2 * BEAT, root + 24 + interval, 66));
     }
-    [third, 7, 12, 7, third, 7, 12, 7].forEach((interval, i) => right.push(...note(start + i * EIGHTH, EIGHTH, root + 36 + interval, 76 + 4 * (i % 2))));
+    [third, 7, 12, 7, third, 7, 12, 7].forEach((interval, i) =>
+      right.push(...note(start + i * EIGHTH, EIGHTH, root + 36 + interval, 76 + 4 * (i % 2))),
+    );
   }
   return midiFile(BEAT, [track(conductor), track(right), track(left)]);
 }
@@ -713,13 +748,18 @@ test('an hour of piano music loads and charts as it is written, and quickly', { 
 
   // Both hands strike on every eighth note, so there are eight steps to the bar.
   assert.equal(chart.steps.length, 8 * 1800);
-  assert.ok(chart.steps.every((step, i) => step.tick === i * (BEAT / 2) && step.bar === 1 + Math.floor(i / 8) && step.beat === 1 + (i % 8) / 2));
+  assert.ok(
+    chart.steps.every((step, i) => step.tick === i * (BEAT / 2) && step.bar === 1 + Math.floor(i / 8) && step.beat === 1 + (i % 8) / 2),
+  );
   assert.equal(chart.steps.reduce((sum, step) => sum + step.notes.length, 0), 40000);
   assert.equal(chart.bars.length, 1800);
   assert.ok(Math.abs(chart.duration - 3600) < 1e-6, `${chart.duration} seconds`);
   assert.ok(Math.abs(chart.steps[14399].time - (3600 - 0.25)) < 1e-6);
   assert.deepEqual(chart.sections.map((section) => section.name).slice(0, 4), ['Verse 1', 'Chorus 1', 'Verse 2', 'Chorus 2']);
-  assert.deepEqual(chart.sections.map((section) => [section.firstStep, section.lastStep, section.firstBar, section.lastBar])[17], [13600, 14399, 1701, 1800]);
+  assert.deepEqual(
+    chart.sections.map((section) => [section.firstStep, section.lastStep, section.firstBar, section.lastBar])[17],
+    [13600, 14399, 1701, 1800],
+  );
   assert.ok(chart.steps.every((step) => step.chord === HARMONY[(step.bar - 1) % 4].symbol));
   // The first step of a bar is struck as the pedal has just come up: nothing rings on. By the last
   // eighth note the pedal holds everything the bar has had: in bar 1, the chord of C in both hands.

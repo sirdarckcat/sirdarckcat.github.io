@@ -77,7 +77,9 @@ function checkParsed(parsed, label) {
       assert.ok(Number.isInteger(note.channel) && note.channel >= 0 && note.channel <= 15, `${label}: note channel`);
       assert.ok(trackResult.channels.includes(note.channel), `${label}: channel listed`);
       assert.ok(note.tick + note.dur <= parsed.endTick, `${label}: note ends by the end`);
-      if (previous) assert.ok(previous.tick < note.tick || (previous.tick === note.tick && previous.midi <= note.midi), `${label}: notes sorted`);
+      if (previous) {
+        assert.ok(previous.tick < note.tick || (previous.tick === note.tick && previous.midi <= note.midi), `${label}: notes sorted`);
+      }
       previous = note;
     }
     let lastUp = -1;
@@ -96,19 +98,26 @@ function checkParsed(parsed, label) {
     assert.ok(Number.isInteger(num) && num >= 1 && [1, 2, 4, 8, 16, 32, 64].includes(den), `${label}: time signature`);
   }
   for (const { accidentals, minor } of parsed.keySignatures) {
-    assert.ok(Number.isInteger(accidentals) && accidentals >= -7 && accidentals <= 7 && typeof minor === 'boolean', `${label}: key signature`);
+    assert.ok(
+      Number.isInteger(accidentals) && accidentals >= -7 && accidentals <= 7 && typeof minor === 'boolean', `${label}: key signature`,
+    );
   }
-  for (const marker of parsed.markers) assert.ok(Number.isInteger(marker.tick) && typeof marker.text === 'string' && marker.text, `${label}: marker`);
+  for (const marker of parsed.markers) {
+    assert.ok(Number.isInteger(marker.tick) && typeof marker.text === 'string' && marker.text, `${label}: marker`);
+  }
 }
 
 // ---------------------------------------------------------- the basics
 
 test('reads a small two-track file in full', () => {
   const bytes = file(
-    1,
-    480,
-    track([0, ...text(0x03, 'Conductor')], [0, ...tempo(517241)], [0, ...timeSignature(4, 2)], [0, ...keySignature(-5, false)], [1920, ...END]),
-    track([0, ...text(0x03, 'Piano')], [0, ...on(0, 60, 96)], [0, ...on(0, 64, 80)], [480, ...off(0, 60)], [0, ...off(0, 64)], [1440, ...END]),
+    1, 480,
+    track(
+      [0, ...text(0x03, 'Conductor')], [0, ...tempo(517241)], [0, ...timeSignature(4, 2)], [0, ...keySignature(-5, false)], [1920, ...END],
+    ),
+    track(
+      [0, ...text(0x03, 'Piano')], [0, ...on(0, 60, 96)], [0, ...on(0, 64, 80)], [480, ...off(0, 60)], [0, ...off(0, 64)], [1440, ...END],
+    ),
   );
   assert.deepEqual(parseMidi(bytes), {
     format: 1,
@@ -252,8 +261,10 @@ test('a note still sounding at the end of its track ends there', () => {
 });
 
 test('notes come out sorted by tick, then pitch, whatever the order in the file', () => {
-  const piano = oneTrack([0, ...on(0, 67)], [0, ...on(0, 60)], [0, ...on(0, 64)], [10, ...on(0, 48)], [90, ...off(0, 64)], [0, ...off(0, 67)],
-    [0, ...off(0, 60)], [0, ...off(0, 48)], [0, ...END]);
+  const piano = oneTrack(
+    [0, ...on(0, 67)], [0, ...on(0, 60)], [0, ...on(0, 64)], [10, ...on(0, 48)], [90, ...off(0, 64)], [0, ...off(0, 67)],
+    [0, ...off(0, 60)], [0, ...off(0, 48)], [0, ...END],
+  );
   assert.deepEqual(brief(piano.notes), [[0, 100, 60], [0, 100, 64], [0, 100, 67], [10, 90, 48]]);
 });
 
@@ -338,7 +349,9 @@ test('without tempo or time signature the MIDI defaults apply from tick 0', () =
 });
 
 test('of two tempo events at one tick the later one counts', () => {
-  const parsed = parseMidi(file(1, 480, track([0, ...tempo(600000)], [0, ...tempo(400000)], [480, ...tempo(300000)], [0, ...tempo(400000)], [0, ...END])));
+  const parsed = parseMidi(
+    file(1, 480, track([0, ...tempo(600000)], [0, ...tempo(400000)], [480, ...tempo(300000)], [0, ...tempo(400000)], [0, ...END])),
+  );
   assert.deepEqual(parsed.tempo, [{ tick: 0, bpm: 150 }]);
 });
 
@@ -360,11 +373,15 @@ test('the tempo reads back as the number its author typed', () => {
 });
 
 test('key signatures are read with their sign and mode', () => {
-  const parsed = parseMidi(file(
-    1,
-    480,
-    track([0, ...keySignature(-5, false)], [960, ...keySignature(3, true)], [960, ...keySignature(3, true)], [960, ...keySignature(0, false)], [0, ...END]),
-  ));
+  const parsed = parseMidi(
+    file(
+      1, 480,
+      track(
+        [0, ...keySignature(-5, false)], [960, ...keySignature(3, true)], [960, ...keySignature(3, true)], [960, ...keySignature(0, false)],
+        [0, ...END],
+      ),
+    ),
+  );
   assert.deepEqual(parsed.keySignatures, [
     { tick: 0, accidentals: -5, minor: false },
     { tick: 960, accidentals: 3, minor: true },
@@ -480,7 +497,9 @@ test('text that is not well-formed UTF-8 is Latin-1, whatever it resembles', () 
   };
   for (const [what, body] of Object.entries(refused)) assert.equal(marker(body), latin1(body), what);
   // The edges of what is well-formed, on the good side.
-  const edges = [[0xc2, 0x80], [0xe0, 0xa0, 0x80], [0xed, 0x9f, 0xbf], [0xee, 0x80, 0x80], [0xf0, 0x90, 0x80, 0x80], [0xf4, 0x8f, 0xbf, 0xbf]];
+  const edges = [
+    [0xc2, 0x80], [0xe0, 0xa0, 0x80], [0xed, 0x9f, 0xbf], [0xee, 0x80, 0x80], [0xf0, 0x90, 0x80, 0x80], [0xf4, 0x8f, 0xbf, 0xbf],
+  ];
   for (const body of edges) {
     const character = new TextDecoder().decode(Uint8Array.from(body));
     assert.equal(marker([0x41, ...body]), `A${character}`, body.map((byte) => byte.toString(16)).join(' '));
@@ -627,7 +646,9 @@ test('two megabytes of text that is not UTF-8 take no longer to read than two me
     const notUtf8 = cost(textFlood(type, type === 0x03 ? [0xa0, 0xa0, 0xa0] : [0xe9, 0x74, 0xe9], 300000, delta));
     // It was five to eleven times as long, 2 to 3.9 seconds; four times and a tenth of a second
     // leave room for a machine that is doing other things.
-    assert.ok(notUtf8 <= 4 * plain + 100, `${what}: ${notUtf8.toFixed(0)} ms for text that is not UTF-8, ${plain.toFixed(0)} ms for plain text`);
+    assert.ok(
+      notUtf8 <= 4 * plain + 100, `${what}: ${notUtf8.toFixed(0)} ms for text that is not UTF-8, ${plain.toFixed(0)} ms for plain text`,
+    );
   }
 });
 
@@ -674,7 +695,9 @@ test('chunks of other kinds, a longer header and bytes after the last track are 
 });
 
 test('the end of the file is the latest end of track, and never before the end of a note', () => {
-  const parsed = parseMidi(file(1, 480, track([100, ...END]), track([0, ...on(0, 60)], [5000, ...off(0, 60)], [0, ...END]), track([7000, ...END])));
+  const parsed = parseMidi(
+    file(1, 480, track([100, ...END]), track([0, ...on(0, 60)], [5000, ...off(0, 60)], [0, ...END]), track([7000, ...END])),
+  );
   assert.equal(parsed.endTick, 7000);
   // Events after the end-of-track event are not read.
   const cut = parseMidi(file(1, 480, track([0, ...on(0, 60)], [480, ...END], [0, ...on(0, 64)], [480, ...off(0, 64)])));
@@ -715,10 +738,15 @@ test('a file that stops early is refused as truncated', () => {
   throwsError(whole.subarray(0, whole.length - 3), /^Truncated MIDI file: track 2 is cut short/, 'cut inside the second track');
   const oneOfTwo = /^Truncated MIDI file: the header promises 2 track\(s\) but only 1 could be read/;
   throwsError(whole.subarray(0, 14 + first.length), oneOfTwo, 'second track missing');
-  throwsError(whole.subarray(0, 14 + first.length + 5), /promises 2 track\(s\) but only 1 could be read/, 'second track cut in its chunk header');
+  throwsError(
+    whole.subarray(0, 14 + first.length + 5), /promises 2 track\(s\) but only 1 could be read/, 'second track cut in its chunk header',
+  );
   const noneOfThree = /promises 3 track\(s\) but only 0 could be read.*try exporting or downloading it again/;
   throwsError(Uint8Array.from(header(1, 3, 480)), noneOfThree, 'no tracks at all');
-  throwsError(Uint8Array.from([...header(1, 1, 480), ...ascii('MTrk'), ...u32(0xffffffff), 0, 0x90]), /track 1 is cut short/, 'a length beyond the file');
+  throwsError(
+    Uint8Array.from([...header(1, 1, 480), ...ascii('MTrk'), ...u32(0xffffffff), 0, 0x90]), /track 1 is cut short/,
+    'a length beyond the file',
+  );
   // The chunk is whole but its last event is not.
   throwsError(file(1, 480, track([0, 0x90, 60])), /^Truncated MIDI file: track 1 stops in the middle of an event/, 'event cut');
   throwsError(file(1, 480, track([0, 0xff, 0x06, 10, 65, 66])), /track 1 stops in the middle of an event/, 'meta event cut');
@@ -727,8 +755,14 @@ test('a file that stops early is refused as truncated', () => {
 
 test('impossible bytes inside a track are refused as corrupt', () => {
   throwsError(file(1, 480, track([0, 60, 100])), /^Corrupt MIDI file: track 1 has a data byte before any status byte/, 'no status');
-  throwsError(file(1, 480, track([0, 0x90, 60, 0x90])), /^Corrupt MIDI file: track 1 has the status byte 0x90 where a data byte belongs/, 'status as data');
-  throwsError(file(1, 480, track([0, 0xf1, 0])), /^Corrupt MIDI file: track 1 has the status byte 0xf1, which cannot appear in a file/, 'system common');
+  throwsError(
+    file(1, 480, track([0, 0x90, 60, 0x90])), /^Corrupt MIDI file: track 1 has the status byte 0x90 where a data byte belongs/,
+    'status as data',
+  );
+  throwsError(
+    file(1, 480, track([0, 0xf1, 0])), /^Corrupt MIDI file: track 1 has the status byte 0xf1, which cannot appear in a file/,
+    'system common',
+  );
   const longNumber = file(1, 480, [...ascii('MTrk'), ...u32(6), 0x80, 0x80, 0x80, 0x80, 0x00, 0x90]);
   throwsError(longNumber, /a variable-length number in track 1 is longer than four bytes/, 'long number');
   throwsError(file(1, 480, track([0, ...END]), track([0, 0xfe, 0, 0])), /track 2 has the status byte 0xfe/, 'the track is named');

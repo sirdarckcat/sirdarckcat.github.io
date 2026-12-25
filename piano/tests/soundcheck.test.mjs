@@ -265,6 +265,13 @@ describe('the sound check as a state machine', () => {
     // Begun again, nothing of it is remembered: the room is quiet, then there is a strike.
     check.restart();
     assert.deepEqual(play(check, [[7, -80], [7.1, -50], { type: 'unclear', time: 7.15, onsetTime: 7.05, notes: [] }]), [7.15]);
+    // A strike that is judged before it is at its loudest goes on growing for a moment: that is no other strike.
+    const early = createSoundCheck({ keys: [34] });
+    const swelling = [
+      [0.97, -60], [1.04, -50], { type: 'wrong', time: 1.05, onsetTime: 1, notes: [35] }, [1.11, -38], [1.18, -30], [1.25, -29],
+      [1.32, -31], [1.39, -32], { type: 'unclear', time: 1.6, onsetTime: 1.5, notes: [] },
+    ];
+    assert.deepEqual(play(early, swelling), [1.05]);
     // A source that reports no level is judged by the time alone.
     const bare = createSoundCheck({ keys: [34] });
     const tries = [1, 1.25, 1.5, 1.75, 2].map((onsetTime) => ({ type: 'wrong', time: onsetTime, onsetTime, notes: [35] }));
@@ -440,7 +447,7 @@ describe('the sound check as the Model shows it', () => {
     ]);
   });
 
-  test('a good level is not a finding; the tuning is said once measured, or at the end either way', () => {
+  test('a good level is not a finding, and neither is a tuning that has not been measured, at the end either', () => {
     const check = createSoundCheck({ keys: [34, 58] });
     check.handle(hear(-25));
     check.handle({ type: 'match', id: check.target().id, time: 1, onsetTime: 1, confidence: 1 });
@@ -450,10 +457,7 @@ describe('the sound check as the Model shows it', () => {
     check.handle({ type: 'match', id: check.target().id, time: 1, onsetTime: 1, confidence: 1 });
     const done = soundCheckView(check.state, { tuningCents: null });
     assert.equal(done.finished, true);
-    assert.deepEqual(
-      done.findings,
-      [{ label: 'Tuning', text: 'Not measured yet.' }, { label: 'Low notes', text: 'Low notes come through.' }],
-    );
+    assert.deepEqual(done.findings, [{ label: 'Low notes', text: 'Low notes come through.' }]);
     // Loud, and the low key given up, in a sharp key.
     const hard = createSoundCheck({ keys: [34, 58] });
     for (let i = 1; i <= 3; i++) {

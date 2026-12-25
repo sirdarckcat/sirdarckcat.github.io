@@ -459,7 +459,12 @@ export function fixtures(tools) {
   };
 
   const troubled = (error, kind = 'mic', midiAvailable = true) => ({
-    model: model({ screen: 'trouble', input: input('none', 'off', { midiAvailable }), trouble: trouble(error, kind, midiAvailable) }),
+    model: model({
+      screen: 'trouble',
+      settings: { input: kind },
+      input: input('none', 'off', { midiAvailable }),
+      trouble: trouble(error, kind, midiAvailable),
+    }),
   });
   for (const code of MIC_ERROR_CODES) {
     const causes = { 'permission-denied': 'NotAllowedError: Permission denied', unknown: 'AbortError: Starting videoinput failed' };

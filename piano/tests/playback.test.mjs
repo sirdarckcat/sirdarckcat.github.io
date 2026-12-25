@@ -46,7 +46,8 @@ function makeSong(notes, extra = {}) {
 const round = (seconds) => Math.round(seconds * 1e9) / 1e9;
 const tidy = (events) => events.map((event) => ({ ...event, time: round(event.time) }));
 // The events of a song written as for makeSong, with their times tidied.
-const played = (notes, { hands, sound, ...extra } = {}) => tidy(createPlayback(buildChart(makeSong(notes, extra), { hands }), { sound }).events);
+const played = (notes, { hands, sound, ...extra } = {}) =>
+  tidy(createPlayback(buildChart(makeSong(notes, extra), { hands }), { sound }).events);
 // Events as the tests write them: times in seconds, velocities as the song has them (1 to 127).
 const on = (time, midi, vel = 80) => ({ time, type: 'on', midi, velocity: vel / FULL_VELOCITY });
 const off = (time, midi) => ({ time, type: 'off', midi });
@@ -172,7 +173,9 @@ function assertWellFormed(events, what) {
       assert.ok(before.time <= event.time, `${where} comes after a later one`);
       if (before.time === event.time) {
         assert.ok(TURN[before.type] <= TURN[event.type], `${where} comes after a ${before.type} of the same moment`);
-        if (before.type === event.type && event.type !== 'pedal') assert.ok(before.midi < event.midi, `${where}: keys from the bass up, each once`);
+        if (before.type === event.type && event.type !== 'pedal') {
+          assert.ok(before.midi < event.midi, `${where}: keys from the bass up, each once`);
+        }
         if (before.type === event.type && event.type === 'pedal') assert.ok(!before.down && event.down, `${where}: up before down`);
       }
     }
@@ -250,7 +253,9 @@ test('an event has the fields of its kind and no others', () => {
 });
 
 test('velocity is the MIDI velocity of the song note over 127: 127 is full, 1 is still a strike', () => {
-  const notes = [[0, 100, 60, 'R', 127], [200, 100, 60, 'R', 1], [400, 100, 60, 'R', 64], [600, 100, 60, 'R', 96], [800, 100, 60, 'L', 115]];
+  const notes = [
+    [0, 100, 60, 'R', 127], [200, 100, 60, 'R', 1], [400, 100, 60, 'R', 64], [600, 100, 60, 'R', 96], [800, 100, 60, 'L', 115],
+  ];
   const velocities = ofType(createPlayback(buildChart(makeSong(notes))).events, 'on').map((event) => event.velocity);
   assert.deepEqual(velocities, [1, 1 / 127, 64 / 127, 96 / 127, 115 / 127]);
   // 0 and below the synth takes for a release
@@ -288,7 +293,9 @@ test('which notes sound: those of the steps, those of the other hand, or both', 
     left: { all: everything, practised: left, context: right },
   };
   for (const hands of HANDS) {
-    for (const sound of SOUNDS) assert.deepEqual(played(notes, { hands, sound }), expected[hands][sound], `${hands} hands, sound "${sound}"`);
+    for (const sound of SOUNDS) {
+      assert.deepEqual(played(notes, { hands, sound }), expected[hands][sound], `${hands} hands, sound "${sound}"`);
+    }
     assert.deepEqual(played(notes, { hands }), everything, `${hands} hands: everything sounds when no sound is named`);
   }
   const chart = buildChart(makeSong(notes));
@@ -322,9 +329,13 @@ test('times follow the chart through a change of tempo', () => {
   });
   const chart = buildChart(song);
   const { events } = createPlayback(chart);
-  assert.deepEqual(tidy(events), [on(0, 60), pedal(0.5, true), off(0.5, 60), on(1, 62), pedal(1.5, false), off(2, 62), on(2, 64), off(2.5, 64)]);
+  assert.deepEqual(tidy(events), [
+    on(0, 60), pedal(0.5, true), off(0.5, 60), on(1, 62), pedal(1.5, false), off(2, 62), on(2, 64), off(2.5, 64),
+  ]);
   const ticks = [0, 480, 480, 960, 1200, 1440, 1440, 1680];
-  assert.deepEqual(events.map((event) => event.time), ticks.map(chart.tickToTime), 'each time is exactly what chart.tickToTime gives for its tick');
+  assert.deepEqual(
+    events.map((event) => event.time), ticks.map(chart.tickToTime), 'each time is exactly what chart.tickToTime gives for its tick',
+  );
 });
 
 // ------------------------------------------------------------- short notes
@@ -399,7 +410,10 @@ test('strikes of one key less than 2 ms apart: the earlier is let go half-way be
     assert.deepEqual(played(notes, { hands }), [on(0, 60, 50), off(0.0005, 60), on(0.001, 60, 100), off(0.501, 60)], `${hands} hands`);
   }
   // exactly 2 ms apart: the full millisecond
-  assert.deepEqual(played([[0, 500, 60, 'L'], [2, 500, 60, 'R']], { hands: 'right' }), [on(0, 60), off(0.001, 60), on(0.002, 60), off(0.502, 60)]);
+  assert.deepEqual(
+    played([[0, 500, 60, 'L'], [2, 500, 60, 'R']], { hands: 'right' }),
+    [on(0, 60), off(0.001, 60), on(0.002, 60), off(0.502, 60)],
+  );
 });
 
 test('the two hands on one key at the same moment are one strike: the louder velocity, the later release', () => {
@@ -515,7 +529,9 @@ test('the pedal goes down and comes up where the song has it, whatever sounds', 
       assert.deepEqual(ofType(played(notes, { hands, sound, ...spans }), 'pedal'), moves, `${hands} hands, sound "${sound}"`);
     }
   }
-  assert.deepEqual(played(notes, { hands: 'both', sound: 'context', ...spans }), moves, 'with no notes to sound, the pedal is all there is');
+  assert.deepEqual(
+    played(notes, { hands: 'both', sound: 'context', ...spans }), moves, 'with no notes to sound, the pedal is all there is',
+  );
   assert.deepEqual(played(notes, { hands: 'right', sound: 'context', ...spans }), [
     on(0, 48),
     pedal(0.1, true),
@@ -574,7 +590,9 @@ test('an empty chart gives no events', () => {
 
 test('a song written by hand without a pedal plays', () => {
   const song = { ppq: 480, notes: [{ tick: 0, dur: 480, midi: 60, hand: 'R' }] };
-  assert.deepEqual(tidy(createPlayback(buildChart(song)).events), [{ time: 0, type: 'on', midi: 60, velocity: DEFAULT_VELOCITY }, off(0.5, 60)]);
+  assert.deepEqual(tidy(createPlayback(buildChart(song)).events), [
+    { time: 0, type: 'on', midi: 60, velocity: DEFAULT_VELOCITY }, off(0.5, 60),
+  ]);
 });
 
 // ------------------------------------------------------------- the list and its windows
@@ -658,7 +676,9 @@ test('the song: every note of the kind asked for is struck exactly once, at its 
     const strikes = ofType(playback.events, 'on').map((event) => [event.time, event.midi, event.velocity]);
     assert.equal(strikes.length, counts[hands][sound], `${name}: how many strikes`);
     sameList(strikes, expected, `${name}: the strikes [time, key, velocity]`);
-    assert.equal(new Set(strikes.map(([time, midi]) => `${time} ${midi}`)).size, strikes.length, `${name}: no key is struck twice at one moment`);
+    assert.equal(
+      new Set(strikes.map(([time, midi]) => `${time} ${midi}`)).size, strikes.length, `${name}: no key is struck twice at one moment`,
+    );
   }
 });
 
@@ -673,7 +693,7 @@ test('the song: every strike has its release, after it and before the key is str
   for (const { playback, name } of committed().cases) assertWellFormed(playback.events, name);
 });
 
-test('the song: each key is let go where its note ends, 60 ms after the strike at the earliest, 1 ms before its next strike at the latest', () => {
+test('the song: a key is let go where its note ends, 60 ms after its strike at the earliest, 1 ms before the next at the latest', () => {
   for (const { hands, sound, chart, playback, name } of committed().cases) {
     const sounded = handsSounded(hands, sound);
     const notes = chart.song.notes.filter((note) => sounded.includes(note.hand));
@@ -684,7 +704,9 @@ test('the song: each key is let go where its note ends, 60 ms after the strike a
       const note = notes[i];
       const struck = chart.tickToTime(note.tick);
       const again = nextStrike.get(note.midi) ?? Infinity;
-      const release = Math.min(Math.max(chart.tickToTime(note.tick + note.dur), struck + MIN_LENGTH), again - Math.min(GAP, (again - struck) / 2));
+      const release = Math.min(
+        Math.max(chart.tickToTime(note.tick + note.dur), struck + MIN_LENGTH), again - Math.min(GAP, (again - struck) / 2),
+      );
       expected.push([struck, note.midi, release]);
       nextStrike.set(note.midi, struck);
     }
@@ -715,7 +737,9 @@ test('the song is played as written: of its 1719 releases two are moved, where t
   }
   // the shortest notes of the song, its two 32nd notes, are 59 ticks: 63.6 ms
   const lengths = strikesOf(of('both', 'all').playback.events).map((strike) => strike.off - strike.on).sort((a, b) => a - b);
-  assert.ok(Math.abs(lengths[0] - (59 * 60) / (116 * 480)) < 1e-9 && lengths[1] - lengths[0] < 1e-9 && lengths[2] > 0.1, 'the shortest notes');
+  assert.ok(
+    Math.abs(lengths[0] - (59 * 60) / (116 * 480)) < 1e-9 && lengths[1] - lengths[0] < 1e-9 && lengths[2] > 0.1, 'the shortest notes',
+  );
 });
 
 test('the song: the pedal moves where song.pedal has it, through chart.tickToTime, whatever sounds', () => {
@@ -794,7 +818,9 @@ test('the song: a transposed chart plays transposed', () => {
       .map((note) => [chart.tickToTime(note.tick), note.midi + semitones, note.vel / 127])
       .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     assert.equal(expected.length, left, `${semitones} semitones: the notes left`);
-    sameList(ofType(events, 'on').map((event) => [event.time, event.midi, event.velocity]), expected, `${semitones} semitones: the strikes`);
+    sameList(
+      ofType(events, 'on').map((event) => [event.time, event.midi, event.velocity]), expected, `${semitones} semitones: the strikes`,
+    );
     assertWellFormed(events, `${semitones} semitones`);
     sameList(events, slowly(chart, 'all'), `${semitones} semitones: all events`);
   }

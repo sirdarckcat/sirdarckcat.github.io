@@ -190,6 +190,9 @@ test('wrongHand: a wrong key is shown with the hand whose key lies nearest', () 
   assert.equal(wrongHand(72, step, ['L', 'R']), 'R');
   assert.equal(wrongHand(50, step, ['L', 'R']), 'L');
   assert.equal(wrongHand(30, step, ['L', 'R']), 'L', 'a held key counts');
+  const resting = stepOf({ R: handView([70]), holds: { L: [66] } });
+  assert.equal(wrongHand(67, resting, ['L', 'R']), 'R', 'a hand that only holds has struck nothing');
+  assert.equal(wrongHand(67, resting, ['L', 'R'], (hand) => hand === 'L'), 'L', 'where it can be seen');
   assert.equal(wrongHand(59, stepOf({ R: handView([62]), L: handView([56]) }), ['L', 'R']), 'L', 'as near to both: the left hand');
   assert.equal(wrongHand(50, step, ['R']), 'R', 'only a hand that is practised');
   assert.equal(wrongHand(50, stepOf(), ['L', 'R']), 'L', 'nothing asked: the first practised hand');
@@ -549,8 +552,7 @@ test('planFlags: wrong keys come in beside the chord, and do not push it off its
     assert.ok(signs.length >= 1, `${what}: one of them is named whatever happens`);
     assert.ok(signs.every((flag) => flag.size === signs[0].size && flag.size >= 32), `${what}: in one size`);
     const more = signs.reduce((sum, flag) => sum + flag.count, 0);
-    assert.ok(more === 0 || more === wrong.length - signs.length, `${what}: ${signs.length} named, and ${more} more`);
-    if (wrong.length === 1) assert.equal(more, 0);
+    assert.equal(more, wrong.length - signs.length, `${what}: ${signs.length} named, and ${more} more`);
     const strikes = flags.filter((flag) => flag.kind === 'strike');
     assert.equal(strikes.length, 3);
     assert.ok(strikes.every((flag) => flag.size >= 0.75 * names - 0.1), `${what}: the names of the chord shrink to ${strikes[0].size} px`);
@@ -561,19 +563,24 @@ test('planFlags: wrong keys come in beside the chord, and do not push it off its
   assert.equal(small.size, 33);
   assert.ok(layout.flag.wrong > 33);
 
-  // The number of those without a flag stands with the one nearest to a key that is wanted, on the side that looks away
-  // from that key: between the two it would only push the red flag off its own.
-  const wide = rowAt('1440x900');
-  const mark = (kind, at) => at.map((i) => [wide.white[i], { kind, hand: 'R' }]);
-  for (const [side, nearest, ...others] of [[-1, 19, 13, 14, 15, 16, 17], [1, 25, 27, 28, 29, 30, 31]]) {
-    const crowd = wide.plan([...mark('strike', [20, 22, 24]), ...mark('wrong', [nearest, ...others])]);
-    const many = crowd.filter((flag) => flag.kind === 'wrong');
-    assert.ok(many.length < 6, `${many.length} of six are named`);
-    assert.ok(many.every((flag) => flag.way === 0), 'there is no room for arrows');
-    assert.deepEqual(
-      many.filter((flag) => flag.count).map((flag) => [flag.midi, flag.count, flag.countAt]),
-      [[wide.white[nearest], 6 - many.length, side]],
-    );
+  // On every screen the wrong keys without a flag are counted, over the flag of the one nearest to a key that is wanted.
+  for (const size of SIZES) {
+    const row = rowAt(size);
+    const last = row.white.length - 1;
+    const mark = (kind, at) => at.map((i) => [row.white[i], { kind, hand: 'R' }]);
+    for (const [nearest, ...others] of [[2, 0, 1], [last - 2, last - 1, last]]) {
+      const from = nearest < 3 ? 3 : last - 7;
+      const crowd = row.plan([...mark('strike', [from, from + 2, from + 4]), ...mark('wrong', [nearest, ...others])]);
+      const many = crowd.filter((flag) => flag.kind === 'wrong');
+      assert.ok(many.length >= 1, `${size}: none of three is named`);
+      assert.deepEqual(
+        many.filter((flag) => flag.count).map((flag) => [flag.midi, flag.count, flag.countAt]),
+        many.length < 3 ? [[row.white[nearest], 3 - many.length, 0]] : [], size,
+      );
+      const { height, countSize } = many.find((flag) => flag.midi === row.white[nearest]);
+      const room = row.panel.flags.h - row.layout.flag.tail - height;
+      assert.ok(CAP_HEIGHT * countSize + 6 <= room, `${size}: figures of ${CAP_HEIGHT * countSize} px in ${room} px over the flag`);
+    }
   }
 });
 
@@ -1508,13 +1515,14 @@ async function inspectFixtures({ themes }) {
               if (counter.textContent !== `${flag.kind === 'wrong' ? '+' : '\u00d7'}${flag.count}`) {
                 say(`${who}: the count of ${flag.slot} reads "${counter.textContent}" for ${flag.count}`);
               }
-              const counterBox = box(counter.querySelector('.lbl'));
-              mineBoxes.push({ what: `the count of ${flag.slot}`, box: counterBox });
-              const apart = flag.countAt < 0 ? blockBox.l - counterBox.r : counterBox.l - blockBox.r;
-              // Its line is empty below the figures, for a seventh of their size.
-              const foot = counterBox.b - parseFloat(getComputedStyle(counter.querySelector('.lbl')).fontSize) / 7;
-              if (apart < 3 || foot > blockBox.b || counterBox.t < blockBox.t - 0.6) {
-                say(`${who}: the count of ${flag.slot} is not beside its block`);
+              // The figures: their box is as tall as their size and empty over and under them.
+              const air = (0.5 - CAP_HEIGHT / 2) * flag.countSize;
+              const { l, r, t, b } = box(counter);
+              const figures = { l, r, t: t + air, b: b - air };
+              mineBoxes.push({ what: `the count of ${flag.slot}`, box: figures });
+              const apart = [figures.l - blockBox.r, blockBox.t - figures.b, blockBox.l - figures.r][1 - flag.countAt];
+              if (apart < 5.4 || !within(figures, flag.countAt ? { ...row, t: blockBox.t, b: blockBox.b } : { ...blockBox, t: row.t })) {
+                say(`${who}: the count of ${flag.slot} is at ${short(figures)}, its block at ${short(blockBox)}`);
               }
             }
             const arrow = node.querySelector('.fw');
@@ -2238,14 +2246,18 @@ test('the screen keys on a phone: a finger strikes the key that is asked for whe
     await page.mouse.up();
     assert.deepEqual(await said(), [`${other} down`, `${other} up`]);
 
-    // Only where Follow waits for the key: not once it is in, nor paused, nor in the other two ways to practise.
+    // In Play along the same, from the count-in on. Not once the key is in, nor while play is paused, nor in Listen.
     const building = { kind: 'building', have: [asked], missing: [] };
-    const elsewhere = [[{}, { verdict: building }], [{}, { state: 'paused' }], [{ mode: 'along' }, {}], [{ mode: 'listen' }, {}]];
-    for (const [settings, practice] of elsewhere) {
+    const elsewhere = [
+      [{ mode: 'along' }, {}, asked], [{ mode: 'along' }, { state: 'countin' }, asked],
+      [{}, { verdict: building }, other], [{ mode: 'along' }, { verdict: building }, other],
+      [{}, { state: 'paused' }, other], [{ mode: 'along' }, { state: 'paused' }, other], [{ mode: 'listen' }, {}, other],
+    ];
+    for (const [settings, practice, struck] of elsewhere) {
       await show(settings, practice);
       await touch('touchStart', beside);
       await touch('touchEnd');
-      assert.deepEqual(await said(), [`${other} down`, `${other} up`], JSON.stringify([settings, practice]));
+      assert.deepEqual(await said(), [`${struck} down`, `${struck} up`], JSON.stringify([settings, practice]));
     }
 
     // The view has moved in the window since the last finger: where it lies is read again.

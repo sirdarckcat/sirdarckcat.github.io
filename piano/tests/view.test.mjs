@@ -355,6 +355,31 @@ test('a second finger taps a button while the first holds a key', async () => {
   });
 });
 
+test('a passing notice covers the place line, or the heading of a page, and nothing one is reading or pressing', async () => {
+  for (const [fixture, over] of [['notice', '.part-sign-place'], ['pages:summary-notice', '.pg-band']]) {
+    for (const size of [[360, 640], [390, 844], [844, 390], [768, 1024], [1440, 900]]) {
+      await on(fixture, { size }, async (page) => {
+        const seen = await page.evaluate((selector) => {
+          const box = (el) => el.getBoundingClientRect().toJSON();
+          const notice = document.querySelector('.view-notice');
+          return {
+            opacity: getComputedStyle(notice).opacity,
+            notice: box(notice),
+            over: box(document.querySelector(selector)),
+            // The button on the page itself; on the practice screen the controls lie elsewhere.
+            menu: [...document.querySelectorAll('.pg-menu')].map(box)[0] || { left: Infinity },
+          };
+        }, over);
+        const { notice, over: under, menu } = seen;
+        const where = `${fixture} ${size.join('x')}: from ${notice.top} to ${notice.bottom} px, over what ends at ${under.bottom}`;
+        assert.equal(seen.opacity, '1', where);
+        assert.ok(notice.top === 0 && notice.bottom <= under.bottom + 6 && notice.height >= 30, where);
+        assert.ok(notice.right <= menu.left + 1, `${where}: the Menu button stays free`);
+      });
+    }
+  }
+});
+
 // ------------------------------------------------------------------------------------- keyboard and pedal
 
 test('on the summary the pedal goes on, or back to the start of the stretch', async () => {
@@ -594,4 +619,30 @@ test('the letters are those printed on this keyboard: the browser is asked, and 
     assert.ok(await page.evaluate(() => window.cap === document.querySelector('.part-keys .let')), 'the caps are left as they are');
     assert.equal((await caps(page))[rows.Quote], '1');
   });
+});
+
+// ------------------------------------------------------------------------------------------ forced colours
+
+test('where the system forces its colours, what is lit, played or present still shows by its fill', async () => {
+  for (const [fixture, filled] of [
+    ['follow-chord', ['.sg-core', '.sg-meter i.on', '.sg-cell b', '.sg-sec.cur i']], ['count-in', ['.sg-beats i.on']],
+  ]) {
+    for (const size of [[390, 844], [1440, 900]]) {
+      await on(fixture, { size }, async (page) => {
+        await page.evaluate(() => { if (window.fixture.heard) window.fixture.view.heard(window.fixture.heard); });
+        await page.emulateMedia({ forcedColors: 'active' });
+        // Of a fill that is forced only the opacity is left, so the colours are compared without it.
+        const [ground, ...fills] = await page.evaluate((selectors) => {
+          document.body.insertAdjacentHTML('beforeend', '<p id="ground" style="background: Canvas"></p>');
+          return ['#ground', ...selectors].map((selector) => [...new Set([...document.querySelectorAll(selector)].map(
+            (el) => getComputedStyle(el).backgroundColor.match(/[\d.]+/g).slice(0, 3).join(' '),
+          ))]);
+        }, filled);
+        fills.forEach((fill, at) => {
+          const what = `${fixture} ${size.join('x')}: ${filled[at]} is filled with ${fill}, the ground is ${ground}`;
+          assert.ok(fill.length === 1 && fill[0] !== ground[0], what);
+        });
+      });
+    }
+  }
 });

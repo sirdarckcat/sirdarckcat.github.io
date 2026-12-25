@@ -572,12 +572,14 @@
   display: block;
 }
 
-/* How many more times the same keys come, or how many more keys were wrong: beside the block, on the line the name
-   stands on, and beyond the arrow where one stands on that side. */
+/* How many more times the same keys come: beside the block, on the line the name stands on. The box is as tall as the
+   figures' em, of which they leave 0.14 empty over and under them. */
 .part-keys .fx {
   position: absolute;
   bottom: calc(3px + 0.1em - var(--fs, 25px) * 0.14);
   display: none;
+  align-items: center;
+  height: var(--fs, 25px);
   color: var(--ink);
 }
 
@@ -589,6 +591,14 @@
 .part-keys .fg.count-l .fx {
   right: calc(100% + 6px);
   display: flex;
+}
+
+/* How many more keys were wrong: over the block of a wrong key, which is lower than those of the keys to strike. */
+.part-keys .fg.count-o .fx {
+  bottom: calc(100% + 6px - var(--fs, 25px) * 0.14);
+  left: 50%;
+  display: flex;
+  transform: translateX(-50%);
 }
 
 /* From the wrong key towards the key that was wanted. */

@@ -324,19 +324,31 @@
   margin-left: 3px;
 }
 
-/* Pips without room for the block of a step that is due, their own or the next one: by then the flags over the keys name
-   every key. */
-.part-strip .st-col.due .st-p.tight,
-.part-strip .st-col.gone .st-p.tight {
-  display: none;
-}
-
 .part-strip .st-p i {
   display: block;
   width: var(--st-pip);
   height: var(--st-pip);
   border-radius: var(--hand-mark);
   background: currentColor;
+}
+
+/* Pips that would lie in the next tile if the block of the step that is due went round them: they stand on its corner, in
+   a notch of the sheet. Behind the now-line, with the block of the next step close to them, they go. */
+.part-strip .st-col.due .st-p.tight {
+  position: absolute;
+  right: calc(-1 * var(--st-or, 3px) - 4px);
+  bottom: -3px;
+}
+
+.part-strip .st-col.due .st-p.tight i {
+  width: 6px;
+  height: 6px;
+  background: var(--ink);
+  box-shadow: 0 0 0 2px var(--sheet);
+}
+
+.part-strip .st-col.gone .st-p.tight {
+  display: none;
 }
 
 /* The same again: a slash in place of the names, until the strike is the next one of its hand. */
@@ -382,17 +394,10 @@
 .part-strip .st-x {
   --fs: var(--st-count);
   position: absolute;
-  left: 0;
   display: flex;
   align-items: center;
   height: 0;
   color: var(--ink);
-}
-
-/* It is wider than a name: before a bar line it begins further left, to end with the name. */
-.part-strip .st-x.back {
-  left: auto;
-  right: 0;
 }
 
 /* A beat line stops for it. The patch is as high as its capitals and no higher: the rule between the lanes may be a px

@@ -94,12 +94,23 @@ test('rehearsal letters run A to Z and on', () => {
 test('the facts of the chart are those of the song, whichever hands are practised', (t) => {
   for (const hands of HANDS) {
     const facts = chartFacts(charts[hands]);
-    assert.deepEqual(facts, { hands, whiteRight: 18, whiteLeft: 23, whiteBoth: 38, chordRight: 4, chordLeft: 3 });
+    assert.deepEqual(facts, { hands, whiteRight: 18, whiteLeft: 23, whiteBoth: 38, chordRight: 4, chordLeft: 3, alone: false });
   }
   t.diagnostic(
     'white keys a section needs at most: right hand 18, left hand 23, both on one keyboard 38; largest chord: right 4 keys, left 3',
   );
-  assert.deepEqual(chartFacts(null), { hands: 'both', whiteRight: 18, whiteLeft: 20, whiteBoth: 36, chordRight: 4, chordLeft: 3 });
+  const unknown = { hands: 'both', whiteRight: 18, whiteLeft: 20, whiteBoth: 36, chordRight: 4, chordLeft: 3, alone: false };
+  assert.deepEqual(chartFacts(null), unknown);
+
+  // A song for one hand: the other one has no share of the page, whether its part is asked for or not.
+  const line = (hand) => ({ ppq: 480, notes: [60, 62, 64, 72].map((midi, i) => ({ tick: 480 * i, dur: 400, midi, hand, vel: 80 })) });
+  for (const [hand, own, other] of [['R', 'right', 'whiteLeft'], ['L', 'left', 'whiteRight']]) {
+    for (const hands of ['both', own]) {
+      const facts = chartFacts(buildChart(line(hand), { hands }));
+      assert.deepEqual([facts.hands, facts.alone, facts.whiteBoth, facts[other]], [own, true, 8, 1], `${hand}, ${hands}`);
+      assert.deepEqual(layoutFor(390, 844, facts).panels.map((panel) => panel.hand), ['B'], 'one keyboard, and not an empty one beside it');
+    }
+  }
 });
 
 test('names follow the key: flats in this song, sharps in a sharp key', () => {
@@ -452,14 +463,15 @@ test('key windows hold for a whole section wherever it fits, and move only while
 
 test('a window that must move inside a section does so where the hand has rested longest', () => {
   // One hand and one section, from places three octaves apart: eight strikes low down, eight in the middle, which one
-  // window shows with either, and eight high up. The window moves once, in the one rest of any length.
+  // window shows with either, and eight high up. The window moves once, in the one rest of any length. (The left hand has
+  // a single note, so that each hand has a keyboard.)
   const strike = (tick, midi) => ({ tick, dur: 200, midi, hand: 'R', vel: 80 });
   for (const rest of [8, 11, 13, 16]) {
     const notes = [48, 66, 84].flatMap((low, place) => Array.from({ length: 8 }, (_, i) => {
       const index = 8 * place + i;
       return strike(240 * index + (index >= rest ? 1920 : 0), low + (i % 5));
     }));
-    const chart = buildChart({ ppq: 480, notes }, { hands: 'right' });
+    const chart = buildChart({ ppq: 480, notes: [{ ...strike(0, 40), hand: 'L' }, ...notes] }, { hands: 'right' });
     const layout = layoutFor(360, 640, chartFacts(chart));
     const plan = buildDisplay(chart, layout).windows[0];
     const { white } = layout.panels[0];

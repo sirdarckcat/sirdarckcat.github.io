@@ -83,12 +83,14 @@ function keyEvents(presses) {
   return events.sort((a, b) => a.time - b.time || Number(a.on) - Number(b.on) || a.rank - b.rank);
 }
 
+const AHEAD = 16; // steps the page queues for a matcher
+
 // A matcher as the page has it, waiting for step `start`: what it says goes to a practice session, and
 // after a match it is told what the session waits for next (here after every `answerEvery`-th match, as a
 // page that is slow to answer would). `strike` and `release` return what the matcher said.
 function atThePage(chart, { octaveTolerant = false, answerEvery = 1, start = 0 } = {}) {
   const matcher = createNoteMatcher({ octaveTolerant });
-  const session = createSession(chart, { mode: 'wait' });
+  const session = createSession(chart, { mode: 'wait', lookahead: AHEAD });
   session.seek(start, 0);
   session.start(0);
   matcher.setTarget(session.target());
@@ -165,7 +167,7 @@ test('tapped, at half the tempo, far too fast or with a page slow to answer, it 
     { speed: 0.5, tap: 0.08 },
     { speed: 3 }, // faster than hands can play, but a machine may be playing: a key is struck again within 35 ms
     { speed: 3, tap: 0.005 },
-    { answerEvery: 9 }, // the target and the eight after it are all the matcher is ever told
+    { answerEvery: AHEAD + 1 }, // the target and its queue are all the matcher is ever told
     { speed: 2, answerEvery: 3 },
   ];
   for (const { answerEvery, ...playing } of ways) {
@@ -315,7 +317,7 @@ test('a player who slips and plays on is mostly found again, and is charged with
     }
     const share = (most) => behind.filter((steps) => steps <= most).length / behind.length;
     assert.ok(share(4) > 0.35, `${hands}: only ${share(4)} within four steps`);
-    assert.ok(share(13) > 0.75, `${hands}: only ${share(13)} within thirteen steps`);
+    assert.ok(share(13) > 0.8, `${hands}: only ${share(13)} within thirteen steps`);
     assert.ok(charged < behind.length, `${hands}: ${charged} keys after ${behind.length} slips were counted wrong`);
   }
 });
@@ -351,6 +353,32 @@ test('nobody is carried off by looking for a key, or by trying the next step', (
   }
 });
 
+test('whoever plays the last steps again before going on is not carried off, and is charged with next to nothing', () => {
+  for (const hands of ['both', 'right', 'left']) {
+    const chart = chartOf(hands);
+    const random = mulberry32(9);
+    for (const back of [4, 8, 12]) {
+      let players = 0;
+      let carriedOff = 0;
+      let charged = 0;
+      for (let from = 0; from + back < chart.steps.length; from += hands === 'left' ? 1 : 3) {
+        const player = playerAt(chart, from);
+        const passage = chart.steps.slice(from, from + back);
+        const play = () => passage.flatMap((step) => shuffled(random, keysOf(step)).map(player.tap));
+        play();
+        assert.equal(player.position(), from + back);
+        players++;
+        if (play().includes('moved on')) carriedOff++;
+        else for (const key of keysOf(chart.steps[from + back])) player.tap(key);
+        charged += player.counted();
+      }
+      const who = `${hands}, the last ${back} steps`;
+      assert.ok(carriedOff <= players * 0.01, `${who}: ${carriedOff} of ${players} were carried off`);
+      assert.ok(charged <= players * 2.5, `${who}: ${charged} keys of ${players} players were counted wrong`);
+    }
+  }
+});
+
 // ------------------------------------------------------------- one hand practised, both hands played
 
 for (const hands of ['right', 'left']) {
@@ -359,7 +387,7 @@ for (const hands of ['right', 'left']) {
     assert.ok(chart.context.length > 100, 'the other hand is there');
     const ways = [];
     for (const first of [true, false]) {
-      ways.push({ first }, { first, answerEvery: 9 }, { first, speed: 0.5 }, { first, speed: 3 }, { first, tap: 0.04 });
+      ways.push({ first }, { first, answerEvery: AHEAD + 1 }, { first, speed: 0.5 }, { first, speed: 3 }, { first, tap: 0.04 });
       ways.push({ first, speed: 0.5, tap: 0.08, answerEvery: 3 });
     }
     for (const { answerEvery, first, ...playing } of ways) {
@@ -447,7 +475,7 @@ test('with both hands practised no step names keys of another hand, and none is 
   const chart = chartOf('both');
   assert.ok(chart.steps.every((step) => Array.isArray(step.also) && step.also.length === 0), 'a step names keys of another hand');
   const target = atThePage(chart).session.target();
-  assert.deepEqual([target, ...target.then].map((step) => step.also), Array(9).fill([]));
+  assert.deepEqual([target, ...target.then].map((step) => step.also), Array(AHEAD + 1).fill([]));
 });
 
 // The steps that were matched more than 30 ms before they are written, as steps are that

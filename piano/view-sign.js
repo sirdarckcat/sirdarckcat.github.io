@@ -23,7 +23,7 @@
  * - Every verdict has a word and a shape of its own; colour only says it again. Nothing is set under 25 px.
  * - Play-along says early, late and missed for about a second, where the state word stands, and nothing of a step in
  *   time. What the microphone gave no sign of was not heard, which is not to say that it was not played.
- * - The mark of the step before is gone as soon as a key of the present one has been heard.
+ * - The mark of the step before is gone within half a second of a key of the present one being heard.
  * - Where a clock runs, or will, the sign says how fast: always before the start, after it when that is not the tempo of
  *   the song.
  * - 'I played it' is an outline, the way out, for as long as nothing is wrong or in doubt, and a block of ink, the way
@@ -79,7 +79,7 @@ const BUTTON_ICON = 28;
 const BUTTON_GAP = 10;
 const BUTTON_ICON_SMALL = 22; // where the mark and the label do not fit a button side by side
 const BUTTON_GAP_SMALL = 8;
-const SQUEEZE_MOST = 0.86; // a label is never drawn narrower than this share of its width
+const SQUEEZE_MOST = 0.85; // a label is never drawn narrower than this share of its width
 const BEAT_LEAST = 16; // the square of a beat in the count-in
 const BEAT_MOST = 32;
 // The characters sentences are written in. Each is measured once in the face of this device, so that the width a
@@ -214,11 +214,12 @@ export function signWord({ practice, settings, input }, said = '') {
  *   the hand that plays it at this step ('' when neither does). `pending`: one entry for every key of the step
  *   not heard yet: the hand that plays it.
  *   `pips`: the unsure tries at this step, when the app moves on by itself after `of` of them (at most 8 are
- *   drawn). `beat`: the beat of a count-in once it has begun. `last`: in follow mode, how the step before ended, until
- *   a key of the present one has been heard. `tempo`: where a clock runs or will, how fast ('60%'): always before the
- *   start, after that when it is not the tempo of the song; '' otherwise. `message`: `practice.message`. `warning`:
- *   the warning of the input to show, one that means nothing can be heard before any other, in the words of
- *   WARNING_LINES; null when there is none.
+ *   drawn). `beat`: the beat of a count-in once it has begun. `last`: in follow mode, how the step before ended, for as
+ *   long as the state is 'listening' (the controller lets a key of the present step ring for up to half a second before
+ *   it calls that a chord being built). `tempo`: where a clock runs or will, how fast ('60%'): always before the start,
+ *   after that when it is not the tempo of the song; '' otherwise. `message`: `practice.message`. `warning`: the
+ *   warning of the input to show, one that means nothing can be heard before any other, in the words of WARNING_LINES;
+ *   null when there is none.
  */
 export function signFacts({ practice, settings, input }, display, said = '') {
   const word = signWord({ practice, settings, input }, said);
@@ -622,7 +623,7 @@ export function wordRowPlan({
 
 /**
  * How the block of a count-in is set out: its numeral with capitals as high as the block allows, and beside it the
- * words 'Count in' over a square for every beat, or in a low block both on one line.
+ * words 'Count in' over a square for every beat, or in a low block both on one line, the squares as tall as the words.
  * @param {{ h: number }} count  `layout.count`
  * @param {number} label  size of the words, px
  * @returns {{ numeral: number, lines: 1 | 2, beat: number, gap: number }}  `numeral`: its type size. `beat`: the side
@@ -633,13 +634,13 @@ export function countPlan({ h }, label) {
   const gap = clamp(Math.round(inner * 0.12), 5, 12);
   const under = inner - Math.ceil(label * CAP_HEIGHT) - gap; // what the words leave for the squares under them
   const lines = under >= BEAT_LEAST ? 2 : 1;
-  const beat = clamp(lines === 2 ? under : Math.round(inner * 0.5), BEAT_LEAST, BEAT_MOST);
+  const beat = clamp(lines === 2 ? under : Math.ceil(label * CAP_HEIGHT), BEAT_LEAST, BEAT_MOST);
   return { numeral: Math.floor(inner / CAP_HEIGHT), lines, beat, gap };
 }
 
 /**
  * Fits a label into a width: at its size if it fits; else smaller, down to 25 px; else at 25 px and drawn
- * narrower, down to 0.86 of its width; else not at all.
+ * narrower, down to 0.85 of its width; else not at all.
  * @param {number} width  of the label at `size`, px
  * @param {number} room  px
  * @param {number} size  the size the label is wanted at, px
@@ -659,7 +660,7 @@ export function fitButtonLabel(width, room, size) {
  * How a button shows its mark and its label in the rectangle it has.
  *
  * Along a row: the mark (28 px) beside the label; else a smaller mark (22 px) beside the label, the label made
- * smaller and then narrower if that is what it takes (fitButtonLabel: down to 25 px and to 0.86 of its width); else
+ * smaller and then narrower if that is what it takes (fitButtonLabel: down to 25 px and to 0.85 of its width); else
  * the label alone (fitButtonLabel again); else the mark alone.
  * In a column (`stacked`: a tall button at the side): the mark above the label, which is broken before it is made
  * smaller, into the fewest lines that fit; the mark is left out when the height is short, the label when no way of

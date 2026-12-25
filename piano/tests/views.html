@@ -12,12 +12,15 @@
 <link rel="stylesheet" href="../view-pages.css">
 <style>
 /* Only this page's own: the list of fixtures and a word when something fails. The view is styled by the app. */
-.fixture-index { position: absolute; inset: 0; overflow: auto; padding: 16px 20px; font: 17px/1.5 var(--font-body); user-select: text; }
-.fixture-index h1 { font: 700 22px/1.2 var(--font-body); margin: 0 0 4px; }
+.fixture-index { position: absolute; inset: 0; overflow: auto; padding: 16px 20px; font: 17px/1.5 var(--font-plain); user-select: text; }
+.fixture-index h1 { font: 700 22px/1.2 var(--font-plain); margin: 0 0 4px; }
 .fixture-index p { margin: 0 0 12px; color: var(--ink-2); max-width: 70ch; }
 .fixture-index ul { margin: 0; padding: 0; list-style: none; columns: 260px; }
 .fixture-index a { color: var(--lh-text); }
-.fixture-fail { position: absolute; inset: 0; padding: 20px; font: 700 19px/1.4 var(--font-body); color: var(--bad-text); background: var(--sheet); white-space: pre-wrap; }
+.fixture-fail {
+  position: absolute; inset: 0; padding: 20px; font: 700 19px/1.4 var(--font-plain); color: var(--bad); background: var(--sheet);
+  white-space: pre-wrap;
+}
 </style>
 </head>
 <body>
@@ -56,7 +59,9 @@ const theme = ['light', 'dark'].includes(params.get('theme')) ? params.get('them
 const width = Number(params.get('w')) || 0;
 const height = Number(params.get('h')) || 0;
 const root = document.getElementById('view');
-const state = { name, ready: false, error: null, errors: [], actions: [], model: null, layout: null, display: null, view: null, tools: null, show: null };
+const state = {
+  name, ready: false, error: null, errors: [], actions: [], model: null, layout: null, display: null, view: null, tools: null, show: null,
+};
 window.fixture = state;
 window.addEventListener('error', (event) => state.errors.push(String(event.message || event.error)));
 window.addEventListener('unhandledrejection', (event) => state.errors.push(String(event.reason)));
@@ -75,7 +80,8 @@ if (theme !== 'auto') document.documentElement.dataset.theme = theme;
 function index() {
   const link = (fixture, mode) => `<a href="?fixture=${encodeURIComponent(fixture)}&theme=${mode}">${mode}</a>`;
   root.innerHTML = `<div class="fixture-index"><h1>Fixtures of the view</h1>
-    <p>?fixture=&lt;name&gt;&amp;theme=light|dark&amp;w=&lt;px&gt;&amp;h=&lt;px&gt;. A part's own fixtures: ?fixture=&lt;owner&gt;:&lt;name&gt;, from tests/fixtures/models-&lt;owner&gt;.js.</p>
+    <p>?fixture=&lt;name&gt;&amp;theme=light|dark&amp;w=&lt;px&gt;&amp;h=&lt;px&gt;. A part's own fixtures:
+    ?fixture=&lt;owner&gt;:&lt;name&gt;, from tests/fixtures/models-&lt;owner&gt;.js.</p>
     <ul>${FIXTURE_NAMES.map((fixture) => `<li>${fixture} ${link(fixture, 'light')} ${link(fixture, 'dark')}</li>`).join('')}</ul></div>`;
 }
 

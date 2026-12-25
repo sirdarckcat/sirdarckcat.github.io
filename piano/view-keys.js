@@ -28,9 +28,10 @@
  * Only while `model.input.source` is 'keys': `{ type: 'key', midi, down: true, velocity }` when a pointer goes down on a
  * key (0.4 to 1, from how near the front edge of the key it was touched), and `{ type: 'key', midi, down: false,
  * velocity: 0 }` when that pointer lifts, is cancelled, or strays more than 10 px beyond its key. Several fingers each
- * have their own key; two on one key are one key down. Where Follow waits, a finger or a pen that lands within 12 px of
- * a key still asked for strikes that one, not the key under it; a mouse strikes what it points at. A key that is down
- * comes up whatever happens to it: when the part is destroyed or built again (after the update, never from inside it).
+ * have their own key; two on one key are one key down. While Follow or Play along asks for keys, from the count-in on, a
+ * finger or a pen that lands within 12 px of one still asked for strikes that one, not the key under it; a mouse strikes
+ * what it points at. A key that is down comes up whatever happens to it: when the part is destroyed or built again (after
+ * the update, never from inside it).
  * With another input nothing is sent, and a key that is down when the input changes is let go without a word.
  *
  * WHAT IT DRAWS
@@ -46,8 +47,8 @@
  * - A wrong key: red with a cross, and named on a red eight-sided flag that stands on the key that was heard, with an
  *   arrow towards the key that was wanted. It is marked once, on the keyboard of the hand that is nearer. All the wrong
  *   flags in sight have one size, and the names of held keys make way for them.
- * - The number beside a flag: how many times a run still strikes the chord, and beside a wrong key how many more of them
- *   there was no room for.
+ * - The number beside a flag: how many times a run still strikes the chord. The one over the flag of a wrong key: how many
+ *   more of them there was no room for.
  * - Keys a finger is still on: hatched, with a small bare name over a bar. The keys of the next step: the outline of the
  *   key and of the hand's shape. The hand that is not practised: a pale wash and a thin outline of its shape, its names
  *   small and bare over its own keyboard, none on a shared one.
@@ -87,8 +88,8 @@ const BARE = Object.freeze({ padX: 2, bar: 12, pad: 4 });
 const WRONG = Object.freeze({
   mark: 0.5, gap: 0.1, padX: 0.2, cut: 0.24, way: 0.42, wayMin: 22, share: 0.45, least: 32, leaves: 0.75,
 });
-// The count of a run beside a flag: its font size is `scale` of the name's (25 to `max` px), it starts `gap` px
-// after the block, and a box of `char` em a character plus `pad` em is kept for it.
+// The number at a flag: its font size is `scale` of the name's (25 to `max` px), and it keeps `gap` px from the block.
+// Beside a block a box of `char` em a character plus `pad` em is kept for it.
 const COUNT = Object.freeze({ scale: 0.36, max: 40, gap: 6, char: 0.56, pad: 0.3 });
 // The least the capitals of a chord may shrink to so that its flags stand over their keys, px.
 const CHORD_CAP = 44;
@@ -197,7 +198,8 @@ function beyondWindow(midi, low, count) {
 
 /**
  * The hand a wrong key is shown with: of the practised hands whose keyboard shows the key (of all of them, when none
- * does), the one whose key of this step (to strike, or still held) lies nearest it. Between two as near, the left.
+ * does), and of these first the ones that have something to strike, the one whose key of this step (to strike, or still
+ * held) lies nearest it. A hand that only holds has struck nothing. Between two as near, the left.
  * @param {number} midi  the key that was heard
  * @param {import('./view-data.js').StepView} step
  * @param {Array<'R' | 'L'>} practised  the hands that are practised
@@ -206,7 +208,9 @@ function beyondWindow(midi, low, count) {
  */
 export function wrongHand(midi, step, practised, shows = () => true) {
   const able = practised.filter((hand) => shows(hand, midi));
-  const hands = able.length ? able : practised;
+  const near = able.length ? able : practised;
+  const striking = near.filter((hand) => step[hand]);
+  const hands = striking.length ? striking : near;
   let best = hands[0] || 'R';
   let least = Infinity;
   for (const hand of ['L', 'R']) {
@@ -329,9 +333,9 @@ export function edgeSide(next, hands, low, count) {
  * @property {[number, number]} foot  the stretch of the row's bottom edge its pointer ends on: the top of its key
  *   (keyTop), or the end of the row (beside the tab, where one stands there) when `beyond` is not 0
  * @property {-1 | 0 | 1} beyond  the key lies beyond the left (-1) or the right (1) end of the window
- * @property {number} count  the number beside the block: how many times a run still strikes the chord ('\u00d73'), and
- *   beside a wrong key how many more of them have no flag ('+2'); 0: none
- * @property {-1 | 1} countAt  the side of the block that number stands on
+ * @property {number} count  the number at the block: how many times a run still strikes the chord ('\u00d73'), and for a
+ *   wrong key how many more of them have no flag ('+2'); 0: none
+ * @property {-1 | 0 | 1} countAt  the side of the block that number stands on (0: over it)
  * @property {number} countSize  its font size, px (0: none)
  * @property {-1 | 0 | 1} way  a wrong key: the side the arrow to the wanted key stands on (0: no arrow)
  */
@@ -353,10 +357,10 @@ export function edgeSide(next, hands, low, count) {
  * that is too full for its names loses the counts, then the held names, and only then do the names shrink.
  *
  * The flags of wrong keys come into the row that is left, and must not push what is asked for off its keys: they lose
- * their arrows, they shrink, and only those nearest to a wanted key are named, with the number of the others beside
- * them where there is room for it. For the last of them the names of the keys to strike shrink too, by a quarter at the
- * most, and in a row that is too full as far as the Layout's promise (flagFloorFor); where that is not enough the wrong
- * key goes without a flag (it is still red, crossed and lit).
+ * their arrows, they shrink, and only those nearest to a wanted key are named, with the number of the others over them
+ * (left out only in a row lower than any on a phone). For the last of them the names of the keys to strike shrink too, by
+ * a quarter at the most, and in a row that is too full as far as the Layout's promise (flagFloorFor); where that is not
+ * enough the wrong key goes without a flag (it is still red, crossed and lit).
  *
  * @param {object} input
  * @param {import('./view-layout.js').Layout} input.layout
@@ -411,9 +415,9 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
     item.rank = rank;
   });
 
-  // `sides`: on which side of its chord the count of a hand stands; `wrongs`: how many wrong keys are named, and
-  // `others`: whether the number of the rest is said.
-  const options = { counts: true, sides: { L: 1, R: 1 }, holds: !wrongs.length, arrows: true, wrongs: 0, others: true };
+  // `sides`: on which side of its chord the count of a hand stands; `wrongs`: how many wrong keys are named.
+  const options = { counts: true, sides: { L: 1, R: 1 }, holds: !wrongs.length, arrows: true, wrongs: 0 };
+  const countSize = (size) => clamp(Math.round(size * COUNT.scale), MIN_TEXT, COUNT.max);
   const build = () => {
     const blocks = [];
     for (const item of items) {
@@ -437,7 +441,11 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
           if (item.way < 0) block.before = room;
           else block.after = room;
         }
-        if (wrong && item.rank === 0 && options.others) block.count = wrongs.length - options.wrongs;
+        const unnamed = wrong && item.rank === 0 ? wrongs.length - options.wrongs : 0;
+        const top = block.height + COUNT.gap + CAP_HEIGHT * countSize(block.size);
+        if (unnamed && top <= panel.flags.h - layout.flag.tail) {
+          Object.assign(block, { count: unnamed, countAt: 0, countSize: countSize(block.size) });
+        }
       }
       blocks.push(block);
     }
@@ -447,15 +455,8 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
       const own = blocks.filter(({ item }) => item.hand === hand && STRIKE_KINDS.has(item.kind));
       if (!own.length) continue;
       const block = options.sides[hand] > 0 ? own[own.length - 1] : own[0];
-      block.count = Math.round(counts[hand]);
-      block.countAt = options.sides[hand];
-    }
-    for (const block of blocks) {
-      if (!block.count) continue;
-      block.countSize = clamp(Math.round(block.size * COUNT.scale), MIN_TEXT, COUNT.max);
+      Object.assign(block, { count: Math.round(counts[hand]), countAt: options.sides[hand], countSize: countSize(block.size) });
       const room = COUNT.gap + Math.ceil((COUNT.char * (String(block.count).length + 1) + COUNT.pad) * block.countSize);
-      // The number of the wrong keys without a flag stands on the side that looks away from the wanted key.
-      if (block.item.kind === 'wrong') block.countAt = -block.item.way || 1;
       if (block.countAt < 0) block.before += room;
       else block.after += room;
     }
@@ -523,10 +524,6 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
     };
     let named = wrongs.length;
     while (!fits(named) && named > 1) named -= 1;
-    if (crowded() && named < wrongs.length) {
-      options.others = false;
-      fits(named);
-    }
     if (crowded()) options.counts = false;
     shrink('strike', Math.max(CHORD_CAP / CAP_HEIGHT, WRONG.leaves * asked), crowded);
     shrink('wrong', layout.flag.min);
@@ -699,7 +696,7 @@ export function createKeys(root, { onAction }) {
   let screenKeys = false;
   let lastHeard = [];
   let practisedAll = []; // the hands that are practised, whichever keyboard shows them
-  let waiting = false; // Follow waits at a step: a finger goes to the keys it asks for
+  let asking = false; // the step in sight is to be struck, in Follow or Play along: a finger goes to the keys it asks for
   let origin = null; // where root lies in the window, and its scale; read when the first finger of a chord goes down
   let downNow = new Set(); // keys shown as down
   let alive = true;
@@ -984,7 +981,7 @@ export function createKeys(root, { onAction }) {
   }
 
   function drawFlag(node, flag, stand) {
-    const counted = flag.count ? (flag.countAt < 0 ? ' count-l' : ' count-r') : '';
+    const counted = flag.count ? ` count-${flag.countAt < 0 ? 'l' : flag.countAt > 0 ? 'r' : 'o'}` : '';
     const cls = `fg ${flag.kind} hand-${flag.hand}${counted}${flag.way ? (flag.way < 0 ? ' way-l' : ' way-r') : ''}`;
     if (node.cls !== cls || node.off) {
       node.cls = cls;
@@ -1238,12 +1235,12 @@ export function createKeys(root, { onAction }) {
   }
 
   // What a pointer that goes down strikes: the keyboard, the key, and the place of the point in the keyboard's picture
-  // (null while that is not known); null for nothing. That is the key under it; but where Follow waits, a finger that
-  // lands near a key still asked for, and not down yet, strikes that one (askedNear).
+  // (null while that is not known); null for nothing. That is the key under it; but a finger that lands near a key still
+  // asked for, and not down yet, strikes that one (askedNear).
   function struck(event) {
     const el = event.target && event.target.closest ? event.target.closest('.k') : null;
     const under = el ? Number(el.dataset.midi) : NaN;
-    const drawn = waiting && (event.pointerType === 'touch' || event.pointerType === 'pen');
+    const drawn = asking && (event.pointerType === 'touch' || event.pointerType === 'pen');
     const p = panels.find((one) => {
       if (el) return one.keys.has(under) && one.keys.get(under).el === el;
       return drawn && Math.abs(pointIn(one, event).y - one.keyH / 2) <= one.keyH / 2 + REACH;
@@ -1340,7 +1337,7 @@ export function createKeys(root, { onAction }) {
         root.classList.toggle('play', playing);
       }
       const { state: play } = model.practice;
-      waiting = play === 'playing' && Boolean(model.settings) && model.settings.mode === 'follow';
+      asking = (play === 'playing' || play === 'countin') && Boolean(model.settings) && model.settings.mode !== 'listen';
       root.classList.toggle('paused', play === 'paused');
       const wantsLetters = Boolean(state.letters);
       if (state.layout !== layout || state.display !== display || wantsLetters !== lettered) {

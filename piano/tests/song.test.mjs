@@ -514,7 +514,11 @@ test('tempo, time signatures and pedal are carried over', () => {
   const song = songFromMidi(parsed);
   assert.deepEqual(song.tempo, [{ tick: 0, bpm: 116 }, { tick: 960, bpm: 98.5 }]);
   assert.deepEqual(song.timeSignatures, [{ tick: 0, num: 1, den: 4 }, { tick: 480, num: 6, den: 8 }]);
-  assert.deepEqual(song.pedal, [{ down: 0, up: 500 }, { down: 500, up: 700 }, { down: 900, up: 1000 }], 'overlapping spans joined, touching ones kept apart');
+  assert.deepEqual(
+    song.pedal,
+    [{ down: 0, up: 500 }, { down: 500, up: 700 }, { down: 900, up: 1000 }],
+    'overlapping spans joined, touching ones kept apart',
+  );
   assert.equal(song.endTick, 4000);
   assert.notEqual(song.tempo[0], parsed.tempo[0], 'the song shares nothing with the parsed file');
 });
@@ -558,7 +562,8 @@ test('what is wrong with the file is said of the file, in words for whoever chos
   assert.equal(songFromMidi(parsedFile({ tracks, tempo: [{ tick: 0, bpm: 1000 }] })).tempo[0].bpm, 1000);
   assert.equal(
     said(() => songFromMidi(parsedFile({ tracks, endTick: 480 * 50001 }))),
-    'This MIDI file is 50001 beats long, and the longest this app handles is 50000 beats. Try a shorter piece, or another file of the piece.',
+    'This MIDI file is 50001 beats long, and the longest this app handles is 50000 beats. '
+      + 'Try a shorter piece, or another file of the piece.',
   );
   // The song itself is still refused in the words for a song.
   const song = songFromMidi(parsedFile({ tracks }));
@@ -635,7 +640,9 @@ test('a key struck again and again is measured against the beat it began in, als
   const sixteenths = (tick, count) => Array.from({ length: count }, (_, i) => [tick + 120 * i, 120, 76, 'R']);
   // A bar of 6/8, whose beat is an eighth note, and then 2/2, whose beat is a half note.
   const quickening = { timeSignatures: [{ tick: 0, num: 6, den: 8 }, { tick: 1440, num: 2, den: 2 }] };
-  assert.equal(labels(makeSong([...fifth(1200), ...sixteenths(1320, 1)], quickening)), '1200:C', 'one 16th note in a beat of an eighth note');
+  assert.equal(
+    labels(makeSong([...fifth(1200), ...sixteenths(1320, 1)], quickening)), '1200:C', 'one 16th note in a beat of an eighth note',
+  );
   assert.equal(labels(makeSong([...fifth(1200), ...sixteenths(1440, 1)], quickening)), '', 'one 16th note in a beat of a half note');
   assert.equal(labels(makeSong([...fifth(1200), ...sixteenths(1440, 2)], quickening)), '', 'two of them');
   assert.equal(labels(makeSong([...fifth(1200), ...sixteenths(1440, 4)], quickening)), '1200:C', 'four of them: half the beat');
@@ -844,13 +851,16 @@ test('a pedal that comes up just after the bar line does not carry the old bass 
 });
 
 test('a chord on the pickup beat is labelled, and labels follow the bars after it', () => {
-  const song = makeSong([
-    [0, 240, 53, 'L'],
-    ...chord(0, 240, [65, 69, 72, 77], 'R'),
-    ...chord(BEAT, BAR, [46, 49, 53]),
-    ...chord(BEAT + BAR, 3 * BEAT, [51, 55, 58]),
-    ...chord(BEAT + BAR + 3 * BEAT, BEAT, [53, 57, 60]),
-  ], { timeSignatures: [{ tick: 0, num: 1, den: 4 }, { tick: BEAT, num: 4, den: 4 }], key: { tonic: 'Bb', mode: 'minor', accidentals: -5 } });
+  const song = makeSong(
+    [
+      [0, 240, 53, 'L'], ...chord(0, 240, [65, 69, 72, 77], 'R'), ...chord(BEAT, BAR, [46, 49, 53]),
+      ...chord(BEAT + BAR, 3 * BEAT, [51, 55, 58]), ...chord(BEAT + BAR + 3 * BEAT, BEAT, [53, 57, 60]),
+    ],
+    {
+      timeSignatures: [{ tick: 0, num: 1, den: 4 }, { tick: BEAT, num: 4, den: 4 }],
+      key: { tonic: 'Bb', mode: 'minor', accidentals: -5 },
+    },
+  );
   assert.equal(labels(song), `0:F ${BEAT}:Bbm ${BEAT + BAR}:Eb ${BEAT + BAR + 3 * BEAT}:F`);
 });
 
@@ -862,8 +872,14 @@ test('chords are spelled to suit the key', () => {
     ...chord(3 * BAR, BAR, [47, 51, 54]),
     ...chord(4 * BAR, BAR, [54, 58, 61]),
   ];
-  assert.equal(labels(makeSong(notes, { key: { tonic: 'E', mode: 'major', accidentals: 4 } })), `0:E ${BAR}:C#m ${2 * BAR}:A ${3 * BAR}:B ${4 * BAR}:F#`);
-  assert.equal(labels(makeSong(notes, { key: { tonic: 'Db', mode: 'major', accidentals: -5 } })), `0:E ${BAR}:Dbm ${2 * BAR}:A ${3 * BAR}:B ${4 * BAR}:Gb`);
+  assert.equal(
+    labels(makeSong(notes, { key: { tonic: 'E', mode: 'major', accidentals: 4 } })),
+    `0:E ${BAR}:C#m ${2 * BAR}:A ${3 * BAR}:B ${4 * BAR}:F#`,
+  );
+  assert.equal(
+    labels(makeSong(notes, { key: { tonic: 'Db', mode: 'major', accidentals: -5 } })),
+    `0:E ${BAR}:Dbm ${2 * BAR}:A ${3 * BAR}:B ${4 * BAR}:Gb`,
+  );
   assert.equal(labels(makeSong(notes)), `0:E ${BAR}:Dbm ${2 * BAR}:A ${3 * BAR}:B ${4 * BAR}:Gb`, 'flats when the key is not known');
   // A note of the key is named as the key signature names it: with six flats, B is C flat.
   const inGFlat = makeSong(notes, { key: { tonic: 'Gb', mode: 'major', accidentals: -6 } });
@@ -903,7 +919,9 @@ test('there is at most one label per beat, and every label is on a beat', () => 
     if (i > 0) assert.ok(tick > found[i - 1].tick && symbol !== found[i - 1].symbol, 'each label is a change');
   });
   // In 6/8 the beat is the eighth note.
-  const compound = makeSong([...chord(0, 720, [48, 52, 55]), ...chord(720, 720, [53, 57, 60])], { timeSignatures: [{ tick: 0, num: 6, den: 8 }] });
+  const compound = makeSong([...chord(0, 720, [48, 52, 55]), ...chord(720, 720, [53, 57, 60])], {
+    timeSignatures: [{ tick: 0, num: 6, den: 8 }],
+  });
   assert.equal(labels(compound), '0:C 720:F');
 });
 
@@ -948,7 +966,8 @@ function randomFile(random) {
   const sixteenth = ppq / 4;
   const length = sixteenth * (32 + whole(160));
   const shapes = [
-    [0], [0, 12], [0, 7], [0, 4, 7], [0, 3, 7], [0, 3, 6, 9], [0, 4, 8], [0, 4, 7, 9], [0, 4, 7, 10], [0, 5, 7], [0, 2, 7], [0, 3, 6, 10], [0, 4, 7, 11],
+    [0], [0, 12], [0, 7], [0, 4, 7], [0, 3, 7], [0, 3, 6, 9], [0, 4, 8], [0, 4, 7, 9], [0, 4, 7, 10], [0, 5, 7], [0, 2, 7], [0, 3, 6, 10],
+    [0, 4, 7, 11],
   ];
   const nudge = () => pick([0, 0, 0, 0, 1, -1, ppq / 16, ppq / 16 + 1]);
   const lengths = [sixteenth - 1, sixteenth, 2 * sixteenth, 0.9 * ppq, ppq - 1, ppq, 1.1 * ppq, 2 * ppq, 4 * ppq, 9 * ppq].map(Math.round);
@@ -961,11 +980,14 @@ function randomFile(random) {
       const dur = pick(lengths);
       const kind = random();
       if (kind < 0.55) for (const interval of pick(shapes)) notes.push([at, dur, root + interval, 20 + whole(100)]);
-      else if (kind < 0.8) pick(shapes).forEach((interval, i) => notes.push([at + i * pick([1, ppq / 32, sixteenth]), dur, root + interval, 64]));
-      else if (kind < 0.9) notes.push([at, pick(lengths), root + pick([0, 12, 24]), 90, pick([0, 0, 1])]);
+      else if (kind < 0.8) {
+        pick(shapes).forEach((interval, i) => notes.push([at + i * pick([1, ppq / 32, sixteenth]), dur, root + interval, 64]));
+      } else if (kind < 0.9) notes.push([at, pick(lengths), root + pick([0, 12, 24]), 90, pick([0, 0, 1])]);
       else {
         const gap = sixteenth * pick([1, 1, 2, 4]);
-        for (let i = 0, count = 2 + whole(5); i < count; i++) notes.push([at + i * gap, pick([sixteenth - 1, sixteenth / 2, gap]), root + 24, 70]);
+        for (let i = 0, count = 2 + whole(5); i < count; i++) {
+          notes.push([at + i * gap, pick([sixteenth - 1, sixteenth / 2, gap]), root + 24, 70]);
+        }
       }
     }
     const pedal = [];
@@ -1022,7 +1044,9 @@ test('what a file is made into has not changed: notes, hands, sections, key and 
     hash.update(JSON.stringify(summary));
   }
   assert.ok(chords > 4000 && split > 100, `${chords} chords, ${split} files split between the hands`);
-  assert.equal(hash.digest('hex'), 'fbdf7565c89fefad8bbefaa6472cbbd4ffe61111544cf7c71750e434d7f0896e', 'the songs made of 400 random files');
+  assert.equal(
+    hash.digest('hex'), 'fbdf7565c89fefad8bbefaa6472cbbd4ffe61111544cf7c71750e434d7f0896e', 'the songs made of 400 random files',
+  );
 });
 
 test('a song without notes has no chords, and labelling leaves the song alone', () => {
@@ -1088,7 +1112,8 @@ test('encodeSong gives the documented compact form, fields in a fixed order', ()
     endTick: 2400,
   });
   assert.deepEqual(Object.keys(encoded), [
-    'format', 'version', 'id', 'title', 'artist', 'credit', 'ppq', 'tempo', 'timeSignatures', 'key', 'sections', 'pedal', 'chords', 'notes', 'endTick',
+    'format', 'version', 'id', 'title', 'artist', 'credit', 'ppq', 'tempo', 'timeSignatures', 'key', 'sections', 'pedal', 'chords', 'notes',
+    'endTick',
   ]);
   assert.deepEqual(Object.keys(encoded.key), ['tonic', 'mode', 'accidentals']);
   assert.deepEqual(Object.keys(encoded.notes), ['R', 'L']);
@@ -1125,7 +1150,9 @@ test('encodeSong refuses a song that is not valid', () => {
 });
 
 test('decodeSong refuses what is not a song file', () => {
-  for (const value of [null, undefined, 42, 'song', [], [1, 2], true]) throwsInvalid(() => decodeSong(value), /must be an object/, JSON.stringify(value));
+  for (const value of [null, undefined, 42, 'song', [], [1, 2], true]) {
+    throwsInvalid(() => decodeSong(value), /must be an object/, JSON.stringify(value));
+  }
   const base = encodeSong(sampleSong());
   throwsInvalid(() => decodeSong({ ...base, format: 'something-else' }), /"format" must be "piano-follow-song"/, 'format');
   throwsInvalid(() => decodeSong({ ...base, version: 2 }), /version 1 of the format, not 2/, 'version');
@@ -1275,7 +1302,12 @@ test('decodeSong says what is wrong', () => {
   assert.equal(message((o) => { o.tempo = [[0, 5000]]; }), 'Invalid song: a tempo of 5000 BPM is outside 1 to 1000.');
   assert.equal(message((o) => { o.pedal = [[0, 600], [500, 700]]; }), 'Invalid song: pedal span 2 overlaps the one before it.');
   assert.equal(message((o) => { o.chords = [[0, 'Hm']]; }), 'Invalid song: "Hm" is not a chord symbol.');
-  assert.equal(message((o) => { o.endTick = 480 * 50001; }), 'Invalid song: it is 50001 beats long, and the longest song this app handles is 50000 beats.');
+  assert.equal(
+    message((o) => {
+      o.endTick = 480 * 50001;
+    }),
+    'Invalid song: it is 50001 beats long, and the longest song this app handles is 50000 beats.',
+  );
   assert.equal(message((o) => { o.notes.R[1] = [720, 239]; }), 'Invalid song: entry 2 of "notes.R" must be a list of 4 numbers.');
   assert.equal(message((o) => { o.tempo = [[0, '116']]; }), 'Invalid song: entry 1 of "tempo" must be a list of 2 numbers.');
   assert.equal(message((o) => { o.sections = [[0, 7]]; }), 'Invalid song: entry 1 of "sections" must be a tick and a text.');
@@ -1304,26 +1336,49 @@ test('an error message shows only the start of a text it objects to, and never f
     return encoded;
   };
   const words = 'la '.repeat(2000);
-  assert.equal(refusal(() => decodeSong(file((o) => { o.chords = [[0, words]]; }))), 'Invalid song: "la la la la la la la..." is not a chord symbol.');
+  assert.equal(
+    refusal(() => decodeSong(file((o) => {
+      o.chords = [[0, words]];
+    }))),
+    'Invalid song: "la la la la la la la..." is not a chord symbol.',
+  );
   assert.equal(
     refusal(() => decodeSong(file((o) => { o.version = words; }))),
     'Invalid song: this app reads version 1 of the format, not "la la la la la la la...".',
   );
-  assert.equal(refusal(() => decodeSong(file((o) => { o[words] = 1; }))), 'Invalid song: the song has an unknown field "la la la la la la la...".');
+  assert.equal(
+    refusal(() => decodeSong(file((o) => {
+      o[words] = 1;
+    }))),
+    'Invalid song: the song has an unknown field "la la la la la la la...".',
+  );
   assert.equal(
     refusal(() => decodeSong(file((o) => { o.version = { toString: 5 }; }))),
     'Invalid song: this app reads version 1 of the format, not an object.',
   );
-  assert.equal(refusal(() => decodeSong(file((o) => { o.version = [1]; }))), 'Invalid song: this app reads version 1 of the format, not a list.');
+  assert.equal(
+    refusal(() => decodeSong(file((o) => {
+      o.version = [1];
+    }))),
+    'Invalid song: this app reads version 1 of the format, not a list.',
+  );
   // A song put together in code can hold anything at all.
   const odd = { toString: 5, valueOf: 5 };
-  assert.equal(refusal(() => encodeSong({ ...sampleSong(), tempo: [{ tick: 0, bpm: odd }] })), 'Invalid song: a tempo of an object BPM is outside 1 to 1000.');
-  assert.equal(refusal(() => encodeSong({ ...sampleSong(), tempo: [{ tick: 0, bpm: 10n }] })), 'Invalid song: a tempo of a bigint BPM is outside 1 to 1000.');
+  assert.equal(
+    refusal(() => encodeSong({ ...sampleSong(), tempo: [{ tick: 0, bpm: odd }] })),
+    'Invalid song: a tempo of an object BPM is outside 1 to 1000.',
+  );
+  assert.equal(
+    refusal(() => encodeSong({ ...sampleSong(), tempo: [{ tick: 0, bpm: 10n }] })),
+    'Invalid song: a tempo of a bigint BPM is outside 1 to 1000.',
+  );
   assert.equal(
     refusal(() => encodeSong({ ...sampleSong(), notes: [{ tick: 0, dur: 1, midi: words, hand: 'R', vel: 80 }] })),
     'Invalid song: note 1 is not a piano key (21 to 108): "la la la la la la la...".',
   );
-  assert.equal(refusal(() => encodeSong({ ...sampleSong(), chords: [{ tick: 0, symbol: odd }] })), 'Invalid song: an object is not a chord symbol.');
+  assert.equal(
+    refusal(() => encodeSong({ ...sampleSong(), chords: [{ tick: 0, symbol: odd }] })), 'Invalid song: an object is not a chord symbol.',
+  );
   assert.equal(
     refusal(() => encodeSong({ ...sampleSong(), timeSignatures: [{ tick: 0, num: undefined, den: 4 }] })),
     'Invalid song: a time signature cannot have undefined beats in a bar.',
@@ -1334,15 +1389,21 @@ test('an error message shows only the start of a text it objects to, and never f
   assert.equal(refusal(() => encodeSong({ ...sampleSong(), pedal: holed })), 'Invalid song: pedal span 2 must go down before it comes up.');
   const rows = [[0, 120]];
   rows[2] = [480, 100];
-  assert.equal(refusal(() => decodeSong(file((o) => { o.tempo = rows; }))), 'Invalid song: entry 2 of "tempo" must be a list of 2 numbers.');
+  assert.equal(
+    refusal(() => decodeSong(file((o) => {
+      o.tempo = rows;
+    }))),
+    'Invalid song: entry 2 of "tempo" must be a list of 2 numbers.',
+  );
 });
 
 // Values a damaged file or a careless caller could put anywhere. Made afresh for every use,
 // because the damage that follows may change them.
 const junk = () => [
   null, undefined, true, false, 0, -1, 1, 1.5, 480, 1e300, -1e300, NaN, Infinity, 2 ** 53, '', 'x', 'C', 'N.C.', 'R', '__proto__',
-  'x'.repeat(5000), [], [[]], [0], [0, 0], [0, 0, 0, 0], [null], new Array(3), {}, { tick: 0 }, { toString: 5 }, { valueOf: 5, toString: 5 },
-  { length: 2 }, { tonic: 'C', mode: 'major', accidentals: 0 }, 10n, Symbol('x'), () => 0, new Map(), new Date(0),
+  'x'.repeat(5000), [], [[]], [0], [0, 0], [0, 0, 0, 0], [null], new Array(3), {}, { tick: 0 }, { toString: 5 },
+  { valueOf: 5, toString: 5 }, { length: 2 }, { tonic: 'C', mode: 'major', accidentals: 0 }, 10n, Symbol('x'), () => 0, new Map(),
+  new Date(0),
 ];
 
 // Damages one place somewhere inside a nested value, in place.
@@ -1418,7 +1479,8 @@ test('encodeSong survives random damage to a song: an encoded song or a plain re
 // The tests below compare text out of the committed file and out of the MIDI file without
 // quoting it when it differs: if words of the song ever got into either place, a failing test
 // must not carry them into the test output as well. Numbers and chord symbols are shown.
-const sameText = (actual, expected, what) => assert.ok(isDeepStrictEqual(actual, expected), `${what}: not as expected (what was found is not shown)`);
+const sameText = (actual, expected, what) =>
+  assert.ok(isDeepStrictEqual(actual, expected), `${what}: not as expected (what was found is not shown)`);
 
 // The committed song, decoded. Why a broken file does not decode is not passed on either, since
 // the reason may quote the file; decodeSong gives it to whoever runs it by hand.
@@ -1483,7 +1545,9 @@ test('the committed chord labels are what labelChords makes of the notes, and re
     { tick: bar(4) + 3 * 480, symbol: 'F' },
   ]);
   // The rising bass line of the pre-chorus, a chord to a bar.
-  assert.deepEqual([18, 19, 20, 21, 22, 23, 24, 25].map((number) => at(bar(number))), ['Bbm', 'Cdim', 'Db', 'Eb', 'Ebm', 'Fm', 'Gb', 'F/A']);
+  assert.deepEqual(
+    [18, 19, 20, 21, 22, 23, 24, 25].map((number) => at(bar(number))), ['Bbm', 'Cdim', 'Db', 'Eb', 'Ebm', 'Fm', 'Gb', 'F/A'],
+  );
   // The bars in which the right hand plays alone.
   for (const number of [34, 59, 83]) assert.equal(at(bar(number)), 'N.C.', `bar ${number}`);
   // Bar 78: under E flat the bass walks down to the root, G, F, E flat. The F is a passing note.
@@ -1527,8 +1591,8 @@ test('the committed song holds no text but its names, labels and chord symbols (
   };
   walk(raw);
   const knownFields = [
-    'L', 'R', 'accidentals', 'artist', 'chords', 'credit', 'endTick', 'format', 'id', 'key', 'mode', 'notes', 'pedal', 'ppq', 'sections', 'tempo',
-    'timeSignatures', 'title', 'tonic', 'version',
+    'L', 'R', 'accidentals', 'artist', 'chords', 'credit', 'endTick', 'format', 'id', 'key', 'mode', 'notes', 'pedal', 'ppq', 'sections',
+    'tempo', 'timeSignatures', 'title', 'tonic', 'version',
   ];
   sameText([...fields].sort(), knownFields, 'the names of the fields');
 
@@ -1552,7 +1616,9 @@ test('the committed song holds no text but its names, labels and chord symbols (
 
 test('the committed song file is laid out the way the tool writes it', () => {
   const song = committedSong();
-  assert.ok(formatSongFile(song) === songText, 'formatSongFile(decoded file) differs from the file: it was edited by hand or the tool has changed');
+  assert.ok(
+    formatSongFile(song) === songText, 'formatSongFile(decoded file) differs from the file: it was edited by hand or the tool has changed',
+  );
   const lines = songText.split('\n');
   assert.ok(songText.endsWith('}\n'));
   assert.ok(lines.length > 200 && lines.length < 600, `${lines.length} lines: a bar to a line`);
@@ -1635,8 +1701,8 @@ test('the original MIDI file reads as measured', { skip: withoutMidi }, () => {
   const strings = JSON.stringify(parsed).match(/"(?:[^"\\]|\\.)*"/g);
   const expected = new Set(['"Piano"', '"CHORUS"', '"VERSE 1"', '"VERSE 2"', '"PRE-CHORUS"', '"BRIDGE"']);
   const fieldNames = [
-    'format', 'ppq', 'tracks', 'index', 'name', 'channels', 'isPercussion', 'notes', 'tick', 'dur', 'midi', 'vel', 'channel', 'pedal', 'down',
-    'up', 'tempo', 'bpm', 'timeSignatures', 'num', 'den', 'keySignatures', 'accidentals', 'minor', 'markers', 'text', 'endTick',
+    'format', 'ppq', 'tracks', 'index', 'name', 'channels', 'isPercussion', 'notes', 'tick', 'dur', 'midi', 'vel', 'channel', 'pedal',
+    'down', 'up', 'tempo', 'bpm', 'timeSignatures', 'num', 'den', 'keySignatures', 'accidentals', 'minor', 'markers', 'text', 'endTick',
   ];
   for (const field of fieldNames) expected.add(JSON.stringify(field));
   assert.equal(strings.filter((string) => !expected.has(string)).length, 0, 'strings other than names and markers');

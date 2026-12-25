@@ -24,7 +24,7 @@
  * - Sizes come from `layout` alone, never from the window, a media query or the document. Where it matters how wide a
  *   text is, that is reckoned from a table (labelEm, captionEm).
  * - A page is built once for its screen and Layout; after that only the blocks whose content has changed are written
- *   again, and a control in them that had the focus gets it back. `heard` changes classes only.
+ *   again, and the control or the heading in them that had the focus gets it back. `heard` changes classes only.
  * - Nothing is announced (the sign's message line is the page's only live region), and there are no timers.
  *
  * Its style sheet is view-pages.css, every selector under `.part-pages`.
@@ -215,6 +215,18 @@ export function footerPlan(buttons, width, size, least = LABEL_LEAST) {
   };
 }
 
+// The Menu button has room for its word from this width.
+const MENU_WORD = 600;
+
+/**
+ * The width kept for the Menu button at the end of the band of a page: its mark, and its word where there is room.
+ * @param {import('./view-layout.js').Layout} layout
+ * @returns {number} px, a little more than the button takes
+ */
+export function menuRoom({ width, page }) {
+  return Math.max(64, page.band) + (width >= MENU_WORD ? Math.ceil(labelEm('Menu') * page.head * SUB_SHARE) + 10 : 0);
+}
+
 /**
  * How the band at the top of a page is set: the size of its heading, and whether the second label fits beside
  * it. The heading is set at `layout.page.head` when it fits there, and a sixth smaller at most to make room for the
@@ -226,13 +238,11 @@ export function footerPlan(buttons, width, size, least = LABEL_LEAST) {
  *   label is shown; `caption` whether the Menu button has room for its word
  */
 export function bandPlan({ title, sub = '', icon = false, menu = false }, layout) {
-  const { pad, head, band } = layout.page;
-  const caption = menu && layout.width >= 600;
-  const menuWidth = menu ? Math.max(64, band) + (caption ? Math.ceil(labelEm('Menu') * head * SUB_SHARE) + 10 : 0) + 12 : 0;
-  const room = layout.width - 2 * pad - (icon ? Math.round(head * 0.9) + 12 : 0) - menuWidth;
+  const { pad, head } = layout.page;
+  const room = layout.width - 2 * pad - (icon ? Math.round(head * 0.9) + 12 : 0) - (menu ? menuRoom(layout) + 12 : 0);
   const both = Math.min(head, Math.floor((room - 16) / (labelEm(title) + labelEm(sub) * SUB_SHARE)));
   const withSub = Boolean(sub) && both >= (head * 5) / 6;
-  return { size: withSub ? both : labelSize(title, room, head), sub: withSub, caption };
+  return { size: withSub ? both : labelSize(title, room, head), sub: withSub, caption: menu && layout.width >= MENU_WORD };
 }
 
 // ---------------------------------------------------------------- pure: start and trouble
@@ -288,6 +298,13 @@ const WAYS = {
   keys: { icon: 'keys', title: 'Use the screen keys', name: 'Screen keys' },
   listen: { icon: 'listen', title: 'Just listen', name: 'Just listen' },
 };
+// The way on from a microphone that was picked and does not start: the one the browser chooses.
+const ANOTHER_MIC = {
+  icon: 'mic',
+  title: 'Use another microphone',
+  name: 'Another microphone',
+  about: 'The one this device normally uses. You can pick from a list next.',
+};
 const MAIN_FORMS = {
   mic: ['Turn on the microphone', 'Use the microphone', 'Microphone'],
   midi: ['Use the MIDI keyboard', 'MIDI keyboard'],
@@ -306,7 +323,7 @@ const MAIN_FORMS = {
  * @returns {{ beside: boolean, gap: number, lead: number, ways: number, room: number, brief: boolean }} px, whole
  *   numbers: `gap` the space between the two side by side, `lead` and `ways` the width of each (the whole width between
  *   the margins when they are not), `room` the height between the band and the footer; `brief`: there is so little of it
- *   that the ways are three marks with their names in one line
+ *   that a way is a mark with its name and no sentence
  */
 export function waysPlan(layout) {
   const { pad, low, columns, band, footer } = layout.page;
@@ -735,7 +752,9 @@ function bandHtml(band, layout) {
       `${iconSvg('menu')}${plan.caption ? label('Menu') : ''}</button>`
     : '';
   return (
-    `${band.icon ? iconSvg(band.icon, 'pg-mark') : ''}<h1 class="pg-title">${label(band.title, '', plan.size)}</h1>` +
+    `${band.icon ? iconSvg(band.icon, 'pg-mark') : ''}` +
+    // The view gives the heading the focus when the page comes up, and put() again when it is written anew.
+    `<h1 class="pg-title" data-id="title" tabindex="-1">${label(band.title, '', plan.size)}</h1>` +
     `${plan.sub ? label(band.sub, 'pg-sub', Math.round(plan.size * SUB_SHARE)) : ''}${menu}`
   );
 }
@@ -758,13 +777,18 @@ const footHtml = (buttons, layout) => (buttons.length ? buttonsHtml(buttons, lay
 // Every wording with its mark first, then without it.
 const forms = (texts, icon) => texts.flatMap((text) => [{ text, icon }, { text }]);
 
-// The other ways: a card each, with what it is in a sentence, or small ones with a mark and a name in one line.
-function waysHtml(heading, ways, plan, layout) {
-  const cols = plan.brief || (!plan.beside && layout.width >= 720) ? ways.length : 1;
+const THREE_WAYS = 290; // px: in less than this a name (Microphone) is wider than a third
+
+// The other ways: a card each, with what it is in a sentence, or small ones side by side with a mark and a name; four of
+// them two by two. `chosen` is the input there is already (settings.input): the microphone as a way on from the microphone
+// is another one.
+function waysHtml(heading, ways, chosen, plan, layout) {
+  const across = plan.brief || (!plan.beside && layout.width >= 720);
+  const cols = !across ? 1 : ways.length > 3 || plan.ways < THREE_WAYS ? 2 : ways.length;
   const card = (way) => {
-    const { icon, title, name } = WAYS[way];
+    const { icon, title, name, about = INPUT_ABOUT[way] } = way === 'mic' && way === chosen ? ANOTHER_MIC : WAYS[way];
     const data = way === 'listen' ? 'data-act="listen"' : `data-act="start" data-input="${way}"`;
-    const words = `<b>${esc(cols > 1 ? name : title)}</b>${plan.brief ? '' : `<span>${esc(INPUT_ABOUT[way])}</span>`}`;
+    const words = `<b>${esc(cols > 1 ? name : title)}</b>${plan.brief ? '' : `<span>${esc(about)}</span>`}`;
     return `<button type="button" class="btn alt" ${data} data-id="way-${way}">${words}${iconSvg(icon)}</button>`;
   };
   // The heading is of the size view-pages.css gives an h2, and smaller where its column is narrow.
@@ -1004,7 +1028,7 @@ export function createPages(root, { onAction }) {
   let ladder = null; // the steps of the level, how many are lit, and the last strike (followStrike)
   let over = false; // whether the sound check on show is finished
 
-  // Writes a block again only when its markup changed. A control inside it that had the focus gets it back.
+  // Writes a block again only when its markup changed. What had the focus in it, a control or the heading, gets it back.
   function put(el, html) {
     if (written.get(el) === html) return;
     const active = doc.activeElement;
@@ -1097,7 +1121,7 @@ export function createPages(root, { onAction }) {
     put(slots.wait, waitingHtml(start.waiting));
     put(slots.lead, startLead(model, start, plan, layout));
     put(slots.go, wide ? buttonsHtml([main], plan.lead, layout) : '');
-    put(slots.ways, waysHtml(start.main === 'mic' ? 'Or start another way' : 'Other ways in', start.others, plan, layout));
+    put(slots.ways, waysHtml(start.main === 'mic' ? 'Or start another way' : 'Other ways in', start.others, start.main, plan, layout));
     put(slots.foot, wide ? '' : footHtml([main], layout));
 
     const height = firstRoom(layout, titlePlan(model.song.title, layout).lines.length);
@@ -1181,7 +1205,7 @@ export function createPages(root, { onAction }) {
     const heading = troubleHeading(trouble.code);
     put(slots.band, bandHtml({ title: heading.title, icon: heading.icon }, layout));
     put(slots.lead, troubleLead(trouble, heading));
-    put(slots.ways, waysHtml('Or carry on without it', trouble.ways, waysPlan(layout), layout));
+    put(slots.ways, waysHtml('Or carry on without it', trouble.ways, model.settings.input, waysPlan(layout), layout));
     put(slots.detail, trouble.detail ? `<span>For a bug report:</span> ${esc(trouble.detail)}` : '');
     const retry = { act: 'retry', id: 'main', cls: 'main', forms: forms(['Try again'], heading.kind), main: true };
     put(slots.foot, footHtml(trouble.canRetry ? [retry] : [], layout));

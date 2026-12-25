@@ -324,7 +324,7 @@ export function fixtures(tools) {
     heard: heard(-34, 61),
   });
 
-  // A file without markers: one section, 'Song', of every bar there is.
+  // One section, 'Song', of every bar there is: what a chart makes of a song that names none.
   all['one-section'] = place(withSections([]), 40);
   // Section names as long as a file may carry (60 characters), and one of a single letter.
   const wordy = [

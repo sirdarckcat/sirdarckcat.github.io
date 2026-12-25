@@ -148,7 +148,9 @@ test('a chart lists the steps to play, with everything about each', () => {
       chord: 'F',
     },
   ]);
-  assert.deepEqual(chart.sections, [{ label: 'Intro', name: 'Intro', tick: 0, time: 0, firstStep: 0, lastStep: 3, firstBar: 1, lastBar: 2 }]);
+  assert.deepEqual(chart.sections, [
+    { label: 'Intro', name: 'Intro', tick: 0, time: 0, firstStep: 0, lastStep: 3, firstBar: 1, lastBar: 2 },
+  ]);
   assert.deepEqual(chart.bars, [{ number: 1, tick: 0, time: 0, num: 4, den: 4 }, { number: 2, tick: BAR, time: 2, num: 4, den: 4 }]);
   assert.deepEqual(chart.context, []);
   assert.deepEqual(chart.range, { low: 48, high: 79 });
@@ -172,7 +174,9 @@ test('the chord of a step is the label in force, null before the first one', () 
   );
   assert.deepEqual(buildChart(song).steps.map((step) => step.chord), [null, 'C', 'C', 'N.C.', 'F/A']);
   // A rolled chord is placed where its first note is.
-  const rolled = makeSong([[BAR - 10, 100, 60, 'R'], [BAR + 10, 100, 64, 'R']], { chords: [{ tick: 0, symbol: 'G' }, { tick: BAR, symbol: 'C' }] });
+  const rolled = makeSong([[BAR - 10, 100, 60, 'R'], [BAR + 10, 100, 64, 'R']], {
+    chords: [{ tick: 0, symbol: 'G' }, { tick: BAR, symbol: 'C' }],
+  });
   assert.deepEqual(buildChart(rolled).steps.map((step) => [step.chord, step.bar]), [['G', 1]]);
   assert.deepEqual(buildChart(makeSong([[0, 100, 60, 'R']])).steps.map((step) => step.chord), [null]);
 });
@@ -185,26 +189,43 @@ test('a pickup bar is bar 0 and the bars after it count from 1', () => {
     { timeSignatures: [{ tick: 0, num: 1, den: 4 }, { tick: BEAT, num: 4, den: 4 }] },
   );
   const chart = buildChart(song);
-  assert.deepEqual(chart.bars.map((bar) => [bar.number, bar.tick, bar.num, bar.den]), [[0, 0, 1, 4], [1, BEAT, 4, 4], [2, BEAT + BAR, 4, 4]]);
+  assert.deepEqual(
+    chart.bars.map((bar) => [bar.number, bar.tick, bar.num, bar.den]),
+    [[0, 0, 1, 4], [1, BEAT, 4, 4], [2, BEAT + BAR, 4, 4]],
+  );
   assert.deepEqual(chart.bars.map((bar) => round(bar.time)), [0, 0.5, 2.5]);
   assert.deepEqual(chart.steps.map((step) => [step.bar, step.beat]), [[0, 1], [0, 1.5], [1, 1], [1, 4.5], [2, 1]]);
   assert.deepEqual([chart.sections[0].firstBar, chart.sections[0].lastBar], [0, 2]);
 });
 
 test('a pickup can be any bar shorter than the ones that follow', () => {
-  const pickupOf = (timeSignatures) => buildChart(makeSong([[0, 100, 60, 'R'], [3 * BAR, 100, 62, 'R']], { timeSignatures })).bars[0].number === 0;
+  const pickupOf = (timeSignatures) =>
+    buildChart(makeSong([[0, 100, 60, 'R'], [3 * BAR, 100, 62, 'R']], { timeSignatures })).bars[0].number === 0;
   assert.equal(pickupOf([{ tick: 0, num: 3, den: 8 }, { tick: 720, num: 6, den: 8 }]), true, 'three eighths before 6/8');
   assert.equal(pickupOf([{ tick: 0, num: 2, den: 4 }, { tick: 2 * BEAT, num: 3, den: 4 }]), true, 'two beats before 3/4');
   assert.equal(pickupOf([{ tick: 0, num: 1, den: 8 }, { tick: 240, num: 4, den: 4 }]), true, 'an eighth before 4/4');
 });
 
 test('a first bar is not a pickup when it is not shorter, or when its time signature lasts longer than a bar', () => {
-  const numbers = (timeSignatures) => buildChart(makeSong([[0, 100, 60, 'R'], [3 * BAR, 100, 62, 'R']], { timeSignatures })).bars.map((bar) => bar.number);
+  const numbers = (timeSignatures) =>
+    buildChart(makeSong([[0, 100, 60, 'R'], [3 * BAR, 100, 62, 'R']], { timeSignatures })).bars.map((bar) => bar.number);
   assert.deepEqual(numbers([{ tick: 0, num: 4, den: 4 }]), [1, 2, 3, 4], 'one time signature');
   assert.deepEqual(numbers([{ tick: 0, num: 4, den: 4 }, { tick: BAR, num: 3, den: 4 }]).slice(0, 3), [1, 2, 3], 'a longer bar first');
-  assert.deepEqual(numbers([{ tick: 0, num: 4, den: 4 }, { tick: BAR, num: 2, den: 2 }]).slice(0, 3), [1, 2, 3], 'a bar of the same length first');
-  assert.deepEqual(numbers([{ tick: 0, num: 2, den: 4 }, { tick: 2 * BAR / 2 * 2, num: 4, den: 4 }]).slice(0, 3), [1, 2, 3], 'two bars of 2/4 first');
-  assert.deepEqual(numbers([{ tick: 0, num: 2, den: 4 }, { tick: BEAT, num: 4, den: 4 }]).slice(0, 3), [1, 2, 3], 'half a bar of 2/4 first');
+  assert.deepEqual(
+    numbers([{ tick: 0, num: 4, den: 4 }, { tick: BAR, num: 2, den: 2 }]).slice(0, 3),
+    [1, 2, 3],
+    'a bar of the same length first',
+  );
+  assert.deepEqual(
+    numbers([{ tick: 0, num: 2, den: 4 }, { tick: 2 * BAR / 2 * 2, num: 4, den: 4 }]).slice(0, 3),
+    [1, 2, 3],
+    'two bars of 2/4 first',
+  );
+  assert.deepEqual(
+    numbers([{ tick: 0, num: 2, den: 4 }, { tick: BEAT, num: 4, den: 4 }]).slice(0, 3),
+    [1, 2, 3],
+    'half a bar of 2/4 first',
+  );
 });
 
 test('a change of time signature starts a new bar', () => {
@@ -212,7 +233,10 @@ test('a change of time signature starts a new bar', () => {
     timeSignatures: [{ tick: 0, num: 4, den: 4 }, { tick: BAR, num: 3, den: 4 }, { tick: BAR + 3 * BEAT, num: 6, den: 8 }],
   });
   const chart = buildChart(song);
-  assert.deepEqual(chart.bars.map((bar) => [bar.number, bar.tick, bar.num, bar.den]), [[1, 0, 4, 4], [2, BAR, 3, 4], [3, BAR + 3 * BEAT, 6, 8]]);
+  assert.deepEqual(
+    chart.bars.map((bar) => [bar.number, bar.tick, bar.num, bar.den]),
+    [[1, 0, 4, 4], [2, BAR, 3, 4], [3, BAR + 3 * BEAT, 6, 8]],
+  );
   assert.deepEqual(chart.steps.map((step) => [step.bar, step.beat]), [[1, 1], [3, 1], [3, 4]]);
 });
 
@@ -246,14 +270,18 @@ test('notes within a 64th note of the first onset are merged, later ones are not
   assert.deepEqual(onsets([0, 20, 40, 60, 80]), [[0, 20], [40, 60], [80]]);
   assert.deepEqual(onsets([100, 100, 100]), [[100, 100, 100]]);
   assert.deepEqual(onsets([0, 6, 7], 96), [[0, 6], [7]], 'the window follows the resolution of the file');
-  const chart = buildChart(makeSong([[0, 100, 60, 'R'], [100, 100, 62, 'R'], [130, 100, 64, 'L'], [300, 100, 65, 'R'], [300, 100, 67, 'R']]));
+  const chart = buildChart(
+    makeSong([[0, 100, 60, 'R'], [100, 100, 62, 'R'], [130, 100, 64, 'L'], [300, 100, 65, 'R'], [300, 100, 67, 'R']]),
+  );
   assert.deepEqual(chart.steps.map((step) => step.rolled), [false, true, false], 'only staggered onsets make a step rolled');
   assert.deepEqual(chart.steps.map((step) => step.tick), [0, 100, 300], 'the step is where its first note is');
 });
 
 test('a key that occurs twice in a step is one note of it', () => {
   // The same key in both hands at once, and one hand catching a key twice inside a smear.
-  const song = makeSong([[0, 200, 60, 'L'], [0, 400, 60, 'R'], [0, 300, 64, 'R'], [BEAT, 10, 72, 'R'], [BEAT + 20, 300, 72, 'R'], [BEAT + 20, 300, 76, 'R']]);
+  const song = makeSong([
+    [0, 200, 60, 'L'], [0, 400, 60, 'R'], [0, 300, 64, 'R'], [BEAT, 10, 72, 'R'], [BEAT + 20, 300, 72, 'R'], [BEAT + 20, 300, 76, 'R'],
+  ]);
   const chart = buildChart(song);
   assert.deepEqual(chart.steps.map((step) => step.notes.map(({ midi, hand, tick, dur }) => [midi, hand, tick, dur])), [
     [[60, 'L', 0, 400], [64, 'R', 0, 300]],
@@ -294,7 +322,10 @@ test('held follows the pedal: notes ring until it comes up', () => {
     [3 * BEAT, 240, 77, 'R'],
   ];
   const withPedal = buildChart(makeSong(notes, { pedal: [{ down: 10, up: 1000 }] }));
-  assert.deepEqual(withPedal.steps.map((step) => [step.tick, step.held]), [[0, []], [480, [36]], [960, [36, 72]], [1000, [74]], [1440, []]]);
+  assert.deepEqual(
+    withPedal.steps.map((step) => [step.tick, step.held]),
+    [[0, []], [480, [36]], [960, [36, 72]], [1000, [74]], [1440, []]],
+  );
   const without = buildChart(makeSong(notes));
   assert.deepEqual(without.steps.map((step) => [step.tick, step.held]), [[0, []], [480, []], [960, []], [1000, [74]], [1440, []]]);
 });
@@ -338,7 +369,11 @@ test('a key struck again is not held, and its earlier note does not linger', () 
 test('a key struck by both hands at once is held for as long as either holds it', () => {
   for (const [left, right] of [[4 * BEAT, BEAT], [BEAT, 4 * BEAT]]) {
     const song = makeSong([[0, left, 60, 'L'], [0, right, 60, 'R'], [2 * BEAT, BEAT, 67, 'R'], [4 * BEAT, BEAT, 69, 'R']]);
-    assert.deepEqual(buildChart(song).steps.map((step) => step.held), [[], [60], []], `held for ${left} ticks by the left hand and ${right} by the right`);
+    assert.deepEqual(
+      buildChart(song).steps.map((step) => step.held),
+      [[], [60], []],
+      `held for ${left} ticks by the left hand and ${right} by the right`,
+    );
   }
   // Each hand on its own holds the key for as long as it does itself.
   const song = makeSong([[0, 4 * BEAT, 60, 'L'], [0, BEAT, 60, 'R'], [2 * BEAT, BEAT, 67, 'R'], [2 * BEAT, BEAT, 43, 'L']]);
@@ -455,7 +490,9 @@ test('the first also list starts with the song and the last one goes on to its e
   const chart = buildChart(song, { hands: 'right' });
   assert.deepEqual(chart.steps.map((step) => step.also), [[36, 38], [], [40, 41]]);
   // With one step there is no step before or after: the list is the whole of the other hand.
-  const one = buildChart(makeSong([[0, BEAT, 36, 'L'], [BEAT, BEAT, 72, 'R'], [2 * BEAT, BEAT, 38, 'L'], [3 * BEAT, BEAT, 36, 'L']]), { hands: 'right' });
+  const one = buildChart(
+    makeSong([[0, BEAT, 36, 'L'], [BEAT, BEAT, 72, 'R'], [2 * BEAT, BEAT, 38, 'L'], [3 * BEAT, BEAT, 36, 'L']]), { hands: 'right' },
+  );
   assert.deepEqual(one.steps.map((step) => step.also), [[36, 38]]);
   // And a hand with nothing to play has no steps to put a list on.
   assert.deepEqual(buildChart(makeSong([[0, BEAT, 36, 'L']]), { hands: 'right' }).steps, []);
@@ -547,7 +584,10 @@ test('also follows a rolled chord and a transposition', () => {
     [3 * BEAT, BEAT, 76, 'R'],
   ]);
   const right = buildChart(song, { hands: 'right' });
-  assert.deepEqual(right.steps.map((step) => [step.tick, step.also]), [[0, [48, 52]], [BEAT + 30, [48, 52, 107]], [3 * BEAT, [48, 52, 107]]]);
+  assert.deepEqual(
+    right.steps.map((step) => [step.tick, step.also]),
+    [[0, [48, 52]], [BEAT + 30, [48, 52, 107]], [3 * BEAT, [48, 52, 107]]],
+  );
   const up = buildChart(song, { hands: 'right', transpose: 2 });
   // B7 moved up two semitones is off the piano and is left out, as it is left out of the notes.
   assert.deepEqual(up.steps.map((step) => step.also), [[50, 54], [50, 54], [50, 54]]);
@@ -556,8 +596,12 @@ test('also follows a rolled chord and a transposition', () => {
 
 test('options that make no sense are refused', () => {
   const song = makeSong([[0, 100, 60, 'R']]);
-  for (const hands of ['R', 'Both', '', null, 1, ['right']]) assert.throws(() => buildChart(song, { hands }), RangeError, `hands ${JSON.stringify(hands)}`);
-  for (const transpose of [0.5, NaN, Infinity, '2', null]) assert.throws(() => buildChart(song, { transpose }), RangeError, `transpose ${transpose}`);
+  for (const hands of ['R', 'Both', '', null, 1, ['right']]) {
+    assert.throws(() => buildChart(song, { hands }), RangeError, `hands ${JSON.stringify(hands)}`);
+  }
+  for (const transpose of [0.5, NaN, Infinity, '2', null]) {
+    assert.throws(() => buildChart(song, { transpose }), RangeError, `transpose ${transpose}`);
+  }
   assert.doesNotThrow(() => buildChart(song, {}));
   assert.doesNotThrow(() => buildChart(song, { hands: undefined, transpose: undefined }));
 });
@@ -647,7 +691,9 @@ test('sections get unique names, and know their steps and bars', () => {
   const names = ['Chorus 1', 'Verse 1', 'Pre-Chorus 1', 'Chorus 2', 'Verse 2', 'Pre-Chorus 2', 'Chorus 3', 'Bridge'];
   assert.deepEqual(chart.sections.map((section) => section.name), names);
   assert.deepEqual(chart.sections.map((section) => section.label), labels);
-  assert.deepEqual(chart.sections[3], { label: 'Chorus', name: 'Chorus 2', tick: 6 * BAR, time: 12, firstStep: 6, lastStep: 7, firstBar: 7, lastBar: 8 });
+  assert.deepEqual(chart.sections[3], {
+    label: 'Chorus', name: 'Chorus 2', tick: 6 * BAR, time: 12, firstStep: 6, lastStep: 7, firstBar: 7, lastBar: 8,
+  });
   assert.deepEqual(chart.sections.map((section) => [section.firstStep, section.lastStep]), labels.map((_, i) => [2 * i, 2 * i + 1]));
   assert.deepEqual(chart.sections.map((section) => [section.firstBar, section.lastBar]), labels.map((_, i) => [2 * i + 1, 2 * i + 2]));
   assert.deepEqual(chart.steps.map((step) => step.section), labels.flatMap((_, i) => [i, i]));
@@ -655,7 +701,9 @@ test('sections get unique names, and know their steps and bars', () => {
 
 test('section names stay unique when labels already end in numbers', () => {
   const names = (labels) => {
-    const song = makeSong(labels.map((_, i) => [i * BAR, BEAT, 60, 'R']), { sections: labels.map((label, i) => ({ label, tick: i * BAR })) });
+    const song = makeSong(labels.map((_, i) => [i * BAR, BEAT, 60, 'R']), {
+      sections: labels.map((label, i) => ({ label, tick: i * BAR })),
+    });
     return buildChart(song).sections.map((section) => section.name);
   };
   assert.deepEqual(names(['Intro', 'Verse', 'Outro']), ['Intro', 'Verse', 'Outro']);
@@ -684,7 +732,9 @@ test('section names follow the rule whatever the labels, also a thousand that ar
     });
   };
   const names = (labels) => {
-    const song = makeSong(labels.map((_, i) => [i * BEAT, BEAT, 60, 'R']), { sections: labels.map((label, i) => ({ label, tick: i * BEAT })) });
+    const song = makeSong(labels.map((_, i) => [i * BEAT, BEAT, 60, 'R']), {
+      sections: labels.map((label, i) => ({ label, tick: i * BEAT })),
+    });
     return buildChart(song).sections.map((section) => section.name);
   };
   const random = rng(7);
@@ -693,9 +743,14 @@ test('section names follow the rule whatever the labels, also a thousand that ar
     ['A', 'A 2', 'A', 'A (2)', 'A', 'A 2', 'A (2)', 'A 2 (2)', 'A'],
     ['B 1', 'B', 'B', 'B 1', 'B (2)', 'B', 'B 1 (2)', 'B 1'],
     // Every '(n)' taken before the label that will ask for one comes round, again and again.
-    [...Array.from({ length: 300 }, (_, i) => `A (${i + 2})`), ...Array.from({ length: 300 }, () => 'A 2'), ...Array.from({ length: 400 }, () => 'A')],
+    [
+      ...Array.from({ length: 300 }, (_, i) => `A (${i + 2})`), ...Array.from({ length: 300 }, () => 'A 2'),
+      ...Array.from({ length: 400 }, () => 'A'),
+    ],
     [...Array.from({ length: 500 }, (_, i) => `Verse 1 (${2 * i})`), ...Array.from({ length: 500 }, () => 'Verse 1')],
-    ...Array.from({ length: 30 }, () => Array.from({ length: 40 }, () => pick(['A', 'A 1', 'A 2', 'A (2)', 'A 2 (2)', 'B', 'B 2', 'A (3)']))),
+    ...Array.from({ length: 30 }, () =>
+      Array.from({ length: 40 }, () => pick(['A', 'A 1', 'A 2', 'A (2)', 'A 2 (2)', 'B', 'B 2', 'A (3)'])),
+    ),
   ];
   for (const labels of lists) {
     const found = names(labels);
@@ -706,15 +761,17 @@ test('section names follow the rule whatever the labels, also a thousand that ar
 
 test('sections without steps are left out, and names do not change with the hands', () => {
   const song = makeSong([[0, BEAT, 72, 'R'], [BAR, BEAT, 48, 'L'], [2 * BAR, BEAT, 74, 'R'], [3 * BAR, BEAT, 50, 'L']], {
-    sections: [{ label: 'Chorus', tick: 0 }, { label: 'Chorus', tick: BAR }, { label: 'Chorus', tick: 2 * BAR }, { label: 'Outro', tick: 3 * BAR }],
+    sections: [
+      { label: 'Chorus', tick: 0 }, { label: 'Chorus', tick: BAR }, { label: 'Chorus', tick: 2 * BAR }, { label: 'Outro', tick: 3 * BAR },
+    ],
   });
   const both = buildChart(song);
   assert.deepEqual(both.sections.map((section) => section.name), ['Chorus 1', 'Chorus 2', 'Chorus 3', 'Outro']);
   const right = buildChart(song, { hands: 'right' });
-  assert.deepEqual(right.sections.map((section) => [section.name, section.firstStep, section.lastStep, section.firstBar, section.lastBar]), [
-    ['Chorus 1', 0, 0, 1, 1],
-    ['Chorus 3', 1, 1, 3, 3],
-  ]);
+  assert.deepEqual(
+    right.sections.map((section) => [section.name, section.firstStep, section.lastStep, section.firstBar, section.lastBar]),
+    [['Chorus 1', 0, 0, 1, 1], ['Chorus 3', 1, 1, 3, 3]],
+  );
   assert.deepEqual(right.steps.map((step) => step.section), [0, 1]);
   const left = buildChart(song, { hands: 'left' });
   assert.deepEqual(left.sections.map((section) => section.name), ['Chorus 2', 'Outro']);
@@ -741,7 +798,8 @@ test('ticks and seconds convert both ways through tempo changes', () => {
   const song = makeSong([[BEAT, 2 * BEAT, 60, 'R'], [3 * BEAT, BEAT, 62, 'R']], { tempo });
   const chart = buildChart(song);
   const pairs = [
-    [0, 0], [BEAT, 0.5], [2 * BEAT, 1], [3 * BEAT, 2], [4 * BEAT, 3], [5 * BEAT, 3.25], [100 * BEAT, 27], [-BEAT, -0.5], [720, 0.75], [1200, 1.5],
+    [0, 0], [BEAT, 0.5], [2 * BEAT, 1], [3 * BEAT, 2], [4 * BEAT, 3], [5 * BEAT, 3.25], [100 * BEAT, 27], [-BEAT, -0.5], [720, 0.75],
+    [1200, 1.5],
   ];
   for (const [tick, seconds] of pairs) {
     near(chart.tickToTime(tick), seconds, `tickToTime(${tick})`);
@@ -756,7 +814,9 @@ test('ticks and seconds convert both ways through tempo changes', () => {
 test('ticks and seconds convert both ways through thousands of tempo changes', () => {
   const random = rng(11);
   const tempo = [{ tick: 0, bpm: 120 }];
-  for (let i = 1; i < 5000; i++) tempo.push({ tick: tempo[i - 1].tick + 1 + Math.floor(random() * 300), bpm: 30 + Math.floor(random() * 2400) / 10 });
+  for (let i = 1; i < 5000; i++) {
+    tempo.push({ tick: tempo[i - 1].tick + 1 + Math.floor(random() * 300), bpm: 30 + Math.floor(random() * 2400) / 10 });
+  }
   const end = tempo[tempo.length - 1].tick;
   const song = makeSong([[0, end + BAR, 60, 'R'], [end, BEAT, 62, 'R']], { tempo });
   const chart = buildChart(song);
@@ -774,7 +834,9 @@ test('ticks and seconds convert both ways through thousands of tempo changes', (
   const close = (actual, expected, label) => {
     assert.ok(Math.abs(actual - expected) <= 1e-9 * Math.max(1, Math.abs(expected)), `${label}: ${actual} is not ${expected}`);
   };
-  const ticks = [-BEAT, 0, 1, end - 1, end, end + 1, end + 10 * BAR, ...tempo.slice(1, 200).flatMap(({ tick }) => [tick - 1, tick, tick + 0.5])];
+  const ticks = [
+    -BEAT, 0, 1, end - 1, end, end + 1, end + 10 * BAR, ...tempo.slice(1, 200).flatMap(({ tick }) => [tick - 1, tick, tick + 0.5]),
+  ];
   for (let i = 0; i < 2000; i++) ticks.push(random() * (end + BAR));
   for (const tick of ticks) {
     const seconds = chart.tickToTime(tick);
@@ -806,7 +868,9 @@ test('stepAt finds the first step at or after a time', () => {
 // ------------------------------------------------------------ targets
 
 test('targetFor gives the keys to strike, the keys ringing and the targets that follow', () => {
-  const song = makeSong([[0, BAR, 48, 'L'], [0, BEAT, 76, 'R'], [0, BEAT, 72, 'R'], ...[1, 2, 3, 4, 5, 6].map((i) => [i * BEAT, 240, 72 + i, 'R'])]);
+  const song = makeSong([
+    [0, BAR, 48, 'L'], [0, BEAT, 76, 'R'], [0, BEAT, 72, 'R'], ...[1, 2, 3, 4, 5, 6].map((i) => [i * BEAT, 240, 72 + i, 'R']),
+  ]);
   const chart = buildChart(song);
   assert.equal(chart.steps.length, 7);
   assert.deepEqual(targetFor(chart, 0, 4), {
@@ -832,7 +896,9 @@ test('targetFor gives the keys to strike, the keys ringing and the targets that 
   assert.deepEqual(targetFor(chart, 6, 4), { id: 6, notes: [78], held: [], also: [], then: [] });
   assert.deepEqual(targetFor(chart, 0, 0).then, []);
   assert.deepEqual(targetFor(chart, 0, 100).then.length, 6);
-  for (const index of [-1, 7, 1.5, NaN, Infinity, undefined, null, '0', '0x']) assert.equal(targetFor(chart, index, 4), null, `step ${index}`);
+  for (const index of [-1, 7, 1.5, NaN, Infinity, undefined, null, '0', '0x']) {
+    assert.equal(targetFor(chart, index, 4), null, `step ${index}`);
+  }
 });
 
 test('a target can be changed without changing the chart', () => {
@@ -843,19 +909,26 @@ test('a target can be changed without changing the chart', () => {
   target.also.push(2);
   target.then[0].held.push(1);
   target.then[0].also.push(3);
-  assert.deepEqual(targetFor(chart, 1, 4), { id: 1, notes: [72], held: [48], also: [], then: [{ id: 2, notes: [74], held: [48], also: [] }] });
+  assert.deepEqual(targetFor(chart, 1, 4), {
+    id: 1, notes: [72], held: [48], also: [], then: [{ id: 2, notes: [74], held: [48], also: [] }],
+  });
   // The same for the keys of the other hand, which a chart of one hand has.
-  const right = buildChart(makeSong([[0, BAR, 48, 'L'], [0, BEAT, 72, 'R'], [BEAT, BEAT, 50, 'L'], [BEAT, BEAT, 74, 'R']]), { hands: 'right' });
+  const right = buildChart(
+    makeSong([[0, BAR, 48, 'L'], [0, BEAT, 72, 'R'], [BEAT, BEAT, 50, 'L'], [BEAT, BEAT, 74, 'R']]), { hands: 'right' },
+  );
   const first = targetFor(right, 0, 4);
   first.also.length = 0;
   first.then[0].also.push(1);
-  assert.deepEqual(targetFor(right, 0, 4), { id: 0, notes: [72], held: [], also: [48], then: [{ id: 1, notes: [74], held: [], also: [48, 50] }] });
+  assert.deepEqual(targetFor(right, 0, 4), {
+    id: 0, notes: [72], held: [], also: [48], then: [{ id: 1, notes: [74], held: [], also: [48, 50] }],
+  });
   assert.deepEqual(right.steps.map((step) => step.also), [[48], [48, 50]]);
 });
 
 test('targets carry the keys of the other hand, and none where the chart names none', () => {
   const song = makeSong([
-    [0, BEAT, 41, 'L'], [0, BEAT, 72, 'R'], [BEAT, BEAT, 74, 'R'], [BEAT + 240, 240, 43, 'L'], [2 * BEAT, BEAT, 76, 'R'], [3 * BEAT, BEAT, 77, 'R'],
+    [0, BEAT, 41, 'L'], [0, BEAT, 72, 'R'], [BEAT, BEAT, 74, 'R'], [BEAT + 240, 240, 43, 'L'], [2 * BEAT, BEAT, 76, 'R'],
+    [3 * BEAT, BEAT, 77, 'R'],
   ]);
   const chart = buildChart(song, { hands: 'right' });
   assert.deepEqual(targetFor(chart, 1, 2), {
@@ -867,13 +940,18 @@ test('targets carry the keys of the other hand, and none where the chart names n
   });
   // A chart put together by hand, as tests of other modules do, may have steps without the list.
   const byHand = { steps: [{ index: 0, notes: [{ midi: 60 }], held: [] }, { index: 1, notes: [{ midi: 62 }], held: [60], also: [48] }] };
-  assert.deepEqual(targetFor(byHand, 0, 4), { id: 0, notes: [60], held: [], also: [], then: [{ id: 1, notes: [62], held: [60], also: [48] }] });
+  assert.deepEqual(targetFor(byHand, 0, 4), {
+    id: 0, notes: [60], held: [], also: [], then: [{ id: 1, notes: [62], held: [60], also: [48] }],
+  });
 });
 
 // ------------------------------------------------- songs made by hand
 
 test('a song written by hand may leave out what it has no use for', () => {
-  const chart = buildChart({ ppq: 96, notes: [{ tick: 96, dur: 96, midi: 64, hand: 'R', vel: 90 }, { tick: 0, dur: 96, midi: 60, hand: 'R', vel: 90 }] });
+  const chart = buildChart({
+    ppq: 96,
+    notes: [{ tick: 96, dur: 96, midi: 64, hand: 'R', vel: 90 }, { tick: 0, dur: 96, midi: 60, hand: 'R', vel: 90 }],
+  });
   assert.deepEqual(chart.steps.map(tidyStep), [
     {
       index: 0,
@@ -905,7 +983,9 @@ test('a song written by hand may leave out what it has no use for', () => {
   assert.deepEqual(chart.sections, [{ label: 'Song', name: 'Song', tick: 0, time: 0, firstStep: 0, lastStep: 1, firstBar: 1, lastBar: 1 }]);
   assert.deepEqual(chart.bars, [{ number: 1, tick: 0, time: 0, num: 4, den: 4 }]);
   near(chart.duration, 1, 'duration');
-  assert.equal(buildChart({ ppq: 96, notes: [{ tick: 0, dur: 96, midi: 60, hand: 'R', vel: 90 }] }, { transpose: 12 }).steps[0].notes[0].midi, 72);
+  assert.equal(
+    buildChart({ ppq: 96, notes: [{ tick: 0, dur: 96, midi: 60, hand: 'R', vel: 90 }] }, { transpose: 12 }).steps[0].notes[0].midi, 72,
+  );
 });
 
 test('every step of a random song is what a slow reading of the song makes it', () => {
@@ -1065,8 +1145,14 @@ test('the steps of the committed song are in order and consistent', () => {
       assert.ok(step.notes.length >= 1);
       assert.ok(step.notes.every((note, n) => n === 0 || note.midi > step.notes[n - 1].midi), 'keys ascending, each once');
       assert.ok(step.notes.every((note) => note.tick - step.tick >= 0 && note.tick - step.tick <= 30), 'notes within a 64th of the step');
-      assert.ok(step.held.every((midi, n) => (n === 0 || midi > step.held[n - 1]) && !keys(step).includes(midi)), 'held ascending, without own keys');
-      assert.ok(step.also.every((midi, n) => (n === 0 || midi > step.also[n - 1]) && !keys(step).includes(midi)), 'also ascending, without own keys');
+      assert.ok(
+        step.held.every((midi, n) => (n === 0 || midi > step.held[n - 1]) && !keys(step).includes(midi)),
+        'held ascending, without own keys',
+      );
+      assert.ok(
+        step.also.every((midi, n) => (n === 0 || midi > step.also[n - 1]) && !keys(step).includes(midi)),
+        'also ascending, without own keys',
+      );
       assert.ok(step.bar >= 0 && step.bar <= 92 && step.beat >= 1 && step.beat < 5);
       assert.ok(chart.sections[step.section].firstStep <= i && i <= chart.sections[step.section].lastStep);
       assert.equal(chart.stepAt(step.time), i);
@@ -1120,7 +1206,9 @@ test('the committed song names the keys of the other hand around every step', ()
       `${hands} hand`,
     );
     // Every key the other hand ever strikes is in the list of some step.
-    assert.deepEqual([...new Set(lists.flat())].sort((a, b) => a - b), [...new Set(chart.context.map((note) => note.midi))].sort((a, b) => a - b));
+    assert.deepEqual(
+      [...new Set(lists.flat())].sort((a, b) => a - b), [...new Set(chart.context.map((note) => note.midi))].sort((a, b) => a - b),
+    );
     assert.deepEqual(targetFor(chart, 0, 0).also, numbers.first);
     assert.deepEqual(targetFor(chart, 0, 4).then.map((target) => target.also), lists.slice(1, 5));
   }
@@ -1145,7 +1233,9 @@ test('the committed song charts one hand at a time', () => {
 
 test('the sections of the committed song are named and placed', () => {
   const chart = buildChart(committedSong());
-  const names = ['Chorus 1', 'Verse 1', 'Pre-Chorus 1', 'Chorus 2', 'Verse 2', 'Pre-Chorus 2', 'Chorus 3', 'Bridge', 'Pre-Chorus 3', 'Chorus 4'];
+  const names = [
+    'Chorus 1', 'Verse 1', 'Pre-Chorus 1', 'Chorus 2', 'Verse 2', 'Pre-Chorus 2', 'Chorus 3', 'Bridge', 'Pre-Chorus 3', 'Chorus 4',
+  ];
   // Names come from text in the song file, so a difference is reported without showing them.
   assert.ok(isDeepStrictEqual(chart.sections.map((section) => section.name), names), 'the section names are not as expected');
   assert.deepEqual(chart.sections.map((section) => [section.firstBar, section.lastBar, section.firstStep, section.lastStep]), [

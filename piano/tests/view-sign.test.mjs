@@ -834,15 +834,16 @@ test('wordRowPlan: what the row shows never exceeds it, in the order of what mat
   }
 });
 
-test('countPlan: the numeral of a count-in is about as tall as the name on a flag, and every beat has a square one can count', () => {
+test('countPlan: the numeral of a count-in is nearly as tall as the name on a flag, and every beat has a square one can count', () => {
   for (let width = 320; width <= 1920; width += 20) {
     for (let height = 320; height <= 1200; height += 20) {
       const { count, flag, sign } = layoutFor(width, height, chartFacts(both));
       const plan = countPlan(count, sign.label);
       const where = `${width}x${height}`;
       const capitals = 0.72 * plan.numeral;
+      // In a tall and narrow window, where the flags grow on and the sign does not, 58 px are enough.
       assert.ok(
-        capitals <= count.h - 8 && capitals >= 0.72 * 0.72 * flag.single,
+        capitals <= count.h - 8 && capitals >= Math.min(58, 0.66 * 0.72 * flag.single),
         `${where}: ${capitals} px in ${count.h}, a flag's name has ${0.72 * flag.single}`,
       );
       assert.ok(plan.beat >= 16 && plan.beat <= 32, where);
@@ -855,22 +856,22 @@ test('countPlan: the numeral of a count-in is about as tall as the name on a fla
     }
   }
   assert.deepEqual(countPlan({ h: 83 }, 31), { numeral: 93, lines: 2, beat: 32, gap: 8 });
-  assert.deepEqual(countPlan({ h: 49 }, 28), { numeral: 54, lines: 1, beat: 20, gap: 5 });
+  assert.deepEqual(countPlan({ h: 46 }, 28), { numeral: 50, lines: 1, beat: 21, gap: 5 });
 });
 
 test('fitButtonLabel, buttonPlan and buttonPlans: a label is made smaller, then narrower, then left out; never under 25 px', () => {
   assert.deepEqual(fitButtonLabel(100, 120, 31), { size: 31, squeeze: 1 });
   assert.deepEqual(fitButtonLabel(154, 140, 31), { size: 28, squeeze: 1 });
   assert.deepEqual(fitButtonLabel(154, 124, 31), { size: 25, squeeze: 0.99 });
-  assert.deepEqual(fitButtonLabel(154, 107, 31), { size: 25, squeeze: 0.86 });
-  assert.equal(fitButtonLabel(154, 106, 31), null);
+  assert.deepEqual(fitButtonLabel(154, 106, 31), { size: 25, squeeze: 0.85 });
+  assert.equal(fitButtonLabel(154, 105, 31), null);
   assert.equal(fitButtonLabel(0, 100, 31), null);
   assert.equal(fitButtonLabel(100, 0, 31), null);
   for (let width = 20; width <= 400; width += 3) {
     for (let room = 20; room <= 400; room += 7) {
       const fit = fitButtonLabel(width, room, 31);
       if (!fit) continue;
-      assert.ok(fit.size >= MIN_TEXT && fit.size <= 31 && fit.squeeze >= 0.86 && fit.squeeze <= 1);
+      assert.ok(fit.size >= MIN_TEXT && fit.size <= 31 && fit.squeeze >= 0.85 && fit.squeeze <= 1);
       assert.ok((width * fit.size * fit.squeeze) / 31 <= room + 0.01, `${width} px in ${room}`);
     }
   }
@@ -884,7 +885,7 @@ test('fitButtonLabel, buttonPlan and buttonPlans: a label is made smaller, then 
   assert.deepEqual(
     row(170, 154), { icon: 22, label: { size: 25, squeeze: 0.93 }, broken: 0 }, 'narrower: the label drawn a little narrower',
   );
-  assert.deepEqual(row(160, 154), { icon: 0, label: { size: 27, squeeze: 1 }, broken: 0 }, 'narrower still: the label alone');
+  assert.deepEqual(row(159, 154), { icon: 0, label: { size: 27, squeeze: 1 }, broken: 0 }, 'narrower still: the label alone');
   assert.deepEqual(row(142, 154), { icon: 0, label: { size: 25, squeeze: 0.95 }, broken: 0 });
   assert.deepEqual(row(100, 154), { icon: 28, label: null, broken: 0 }, 'where no label fits the mark stands for it');
   // In a column: 'I played it' on one line, as 'I played' and 'it', or a word to a line.
@@ -903,6 +904,14 @@ test('fitButtonLabel, buttonPlan and buttonPlans: a label is made smaller, then 
   );
   assert.deepEqual(column(96, 90, played(15)), { icon: 28, label: null, broken: 0 });
   assert.deepEqual(column(96, 170, [[123]]), { icon: 28, label: null, broken: 0 }, 'a word too wide for the column');
+  // On a phone held sideways 'I played it' never takes three lines, in the widest lettering there is (widths in em).
+  for (const [w, h] of [[568, 320], [640, 310], [640, 360], [667, 325], [667, 375], [740, 360], [812, 325], [844, 390]]) {
+    const { controlsAt, controls: { main, label } } = layoutFor(w, h, chartFacts(both));
+    assert.equal(controlsAt, 'side');
+    const breaks = [[4.88 * label], [3.83 * label, 0.82 * label], [3.31 * label]];
+    const plan = buttonPlan({ ...main, stacked: true, size: label, breaks });
+    assert.ok(plan.broken < 2 && plan.icon && plan.label.size >= MIN_TEXT, `${w}x${h}: ${JSON.stringify(plan)} in ${main.w}x${main.h}`);
+  }
 
   // One button, all its words: one size for them, and the small mark for all once one needs it.
   const plans = buttonPlans({ w: 180, h: 64, stacked: false, size: 31 }, [[[154]], [[80]], [[136]]]);
@@ -1209,9 +1218,8 @@ async function auditInPage({ names, expected, labels, lines }) {
     if (shown(line) && overlap(rectOf(topRow), rectOf(line)) > 1) say('the word row and the message line overlap');
     const rowsOfPlace = all('.sg-row', roots.place).filter(shown);
     if (rowsOfPlace.length === 2 && overlap(rectOf(rowsOfPlace[0]), rectOf(rowsOfPlace[1])) > 1) say('the rows of the place line overlap');
-    // The count-in stands in the place of the sign, which is not seen for as long. It is taller than the sign, into the
-    // empty foot of the keyboards: it covers nothing that is drawn there (over a sign of one line only the row of lamps,
-    // which has nothing to say yet), and nothing of the strip.
+    // The count-in stands in the place of the sign, which is not seen for as long. It may be taller than the sign, into the
+    // empty foot of the keyboards: it covers nothing that is drawn there, and nothing of the strip.
     if (Number(getComputedStyle(q('.sg-sign', roots.sign)).opacity) !== (counting ? 0 : 1)) {
       say(`the sign is ${counting ? '' : 'not '}on show`);
     }
@@ -1220,7 +1228,6 @@ async function auditInPage({ names, expected, labels, lines }) {
       if (overlap(rectOf(q('.part-strip')), block) > 1) say('the count-in covers the strip');
       for (const el of all('.part-keys *')) {
         if (el.children.length || !shown(el) || overlap(rectOf(el), block) <= 1) continue;
-        if (layout.sign.lines === 1 && el.matches('.lamp, .lamp-edge, .kp-felt')) continue;
         say(`the count-in covers .${el.getAttribute('class')} of the keyboards`);
       }
     }

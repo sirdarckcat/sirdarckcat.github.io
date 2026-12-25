@@ -213,7 +213,7 @@ export function pitchHeight(keys, span) {
  * @returns {{ kind: 'names' | 'slash' | 'dot', rows: string[][], more: number, pips: number, pip: number, tight: boolean,
  *   run: number, big: boolean, w: number, h: number, block: number }} `w` and `h` in px: the box the tile takes in its
  *   lane (pips included, the count not); `block` the width of what the block of the due step goes round: all of it but
- *   pips that are `tight`
+ *   pips that are `tight`, which stand on its corner
  */
 export function tilePlan(view, lane, strip, room = Infinity) {
   const { name, row } = strip;
@@ -459,7 +459,8 @@ function placeLabels(labels, bars, lines, barOf, slot, strip) {
  *     chords are rolled, and for each hand that strikes there the tile of tilePlan() (given the room to the hand's
  *     next tile) placed by tilePlace(), with `cy`, its middle from the top of the strip; `over`, how far the colour
  *     of its block reaches beyond it on the right when it is due (3 px, less where the next tile is near); and
- *     `runBack`, true where its count would run into the bar line after it and has to begin further left.
+ *     `runBack`, how many px further left than its names its count begins, to end before the bar line after it (as
+ *     few as will do: the block of the step before is close).
  *   - `barOf[i]`: the index into `lines` (and `display.bars`) of the bar step i is in.
  *   - `lines[k]`: the bar line that opens bar k of `display.bars`, and after the last bar one more, `final`, where
  *     the song ends. `px` its left edge: a little before the downbeat, moved right where the name before it
@@ -501,7 +502,7 @@ export function planStrip(display, strip) {
       const plan = tilePlan(view, lane, strip, room);
       const place = tilePlace(plan, lane, strip, pitchHeight(view.keys, spans[step.section] && spans[step.section][hand]));
       const over = Math.max(0, Math.min(RING_FILL, room - plan.block - NEXT_CLEAR));
-      tile[hand] = { ...plan, ...place, cy: place.top + plan.h / 2, over, runBack: false };
+      tile[hand] = { ...plan, ...place, cy: place.top + plan.h / 2, over, runBack: 0 };
       if (plan.w > tile.w) tile.w = plan.w;
       next[hand] = tile.px;
     }
@@ -529,9 +530,9 @@ export function planStrip(display, strip) {
   tiles.forEach((tile, i) => {
     for (const hand of HANDS) {
       if (!tile[hand] || !tile[hand].runAt) continue;
-      const wide = labelEm(`\u00d7${tile[hand].run}`) * sizes.count;
-      const back = tile.px + tile[hand].w - wide;
-      tile[hand].runBack = tile.px + wide > lines[barOf[i] + 1].px && back > lines[barOf[i]].px + BAR_LINE;
+      const wide = Math.ceil(labelEm(`\u00d7${tile[hand].run}`) * sizes.count) + 1;
+      const room = tile.px - lines[barOf[i]].px - BAR_LINE;
+      tile[hand].runBack = Math.max(0, Math.min(room, tile.px + wide - lines[barOf[i] + 1].px));
     }
   });
 
@@ -814,8 +815,8 @@ function tileHtml(tile, hand, rolled) {
   });
   if (rolled && !slash && tile.rows.flat().length + tile.more > 1) inner += waveSvg(tile.h);
   if (tile.runAt) {
-    const cls = `st-x${tile.runNear ? ' near' : ''}${tile.runBack ? ' back' : ''}`;
-    inner += `<span class="${cls}" style="top:${tile.runY}px"><span class="lbl">\u00d7${tile.run}</span></span>`;
+    const place = `top:${tile.runY}px;left:${-tile.runBack}px`;
+    inner += `<span class="st-x${tile.runNear ? ' near' : ''}" style="${place}"><span class="lbl">\u00d7${tile.run}</span></span>`;
   }
   // The block of the step that is due keeps out of the next tile.
   const over = tile.over < RING_FILL ? `;--st-or:${tile.over}px` : '';

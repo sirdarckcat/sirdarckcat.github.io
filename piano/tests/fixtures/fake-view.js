@@ -162,6 +162,9 @@ export function checkModel(model) {
       const inside = practice.step >= range.from && practice.step <= range.to;
       need(inside, `step ${String(practice.step)} must be inside the stretch ${range.from} to ${range.to}`);
     }
+    if (inOrder && isObject(settings) && settings.mode === 'listen' && !settings.loop) {
+      need(range.from === 0 && range.to === count - 1, 'listen mode has the whole song as its stretch unless the loop is on');
+    }
     need(isCount(practice.section) && practice.section < sections.length, 'practice.section must be a section');
     const stepNow = finished ? null : stepAt(practice.step);
     if (stepNow) need(stepNow.section === practice.section, 'practice.section must be the section of the step');
