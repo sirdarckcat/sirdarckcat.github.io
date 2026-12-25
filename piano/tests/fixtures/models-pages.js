@@ -1,0 +1,303 @@
+// Models for the pages and the menu (view-pages.js, view-menu.js) that tests/fixtures/models.js does not have:
+// the states of the start page, the sound check, the trouble page, the summary and the menu that are rare, long
+// or at a limit. Opened as tests/views.html?fixture=pages:<name>; tests/view-pages.test.mjs goes through them all.
+//
+// Built with the tools of models.js (see its head), on the real chart of the song. The sentences are written
+// here in the manner of the controller's (words.js, mic.js, soundcheck.js); none is a lyric of any song.
+
+const FLAT = '\u266d';
+
+/** Every fixture of this file, in the order they are listed here. */
+export const PAGES_FIXTURE_NAMES = Object.freeze([
+  'start-no-midi', 'start-asking', 'start-keys', 'start-changed', 'start-along', 'start-long-title',
+  'soundcheck-first', 'soundcheck-loud', 'soundcheck-restarting', 'soundcheck-two-keys', 'soundcheck-transposed',
+  'trouble-unknown-code', 'trouble-two-ways',
+  'summary-clean', 'summary-last-section', 'summary-mixed', 'summary-long-names', 'summary-one-wrong', 'summary-keys', 'summary-notice',
+  'menu-start', 'menu-summary', 'menu-keys', 'menu-busy', 'menu-along', 'menu-no-midi', 'menu-limits',
+]);
+
+/**
+ * The fixtures of this file (PAGES_FIXTURE_NAMES).
+ * @param {object} tools  from models.js fixtureTools()
+ * @returns {Record<string, { model: object, heard?: { level: number, notes: Array<{ midi: number, strength: number }> } }>}
+ */
+export function fixtures(tools) {
+  const { model, practice, input, menu, summary } = tools;
+  const both = tools.chart('both', 0);
+  const rangeOf = (chart, index) => ({ from: chart.sections[index].firstStep, to: chart.sections[index].lastStep });
+  const heard = (level, ...keys) => ({ level, notes: keys.map((midi) => ({ midi, strength: 0.8 })) });
+  const noInput = input('none', 'off');
+  const all = {};
+
+  // ---- start
+
+  // A browser without Web MIDI: the screen keys and just listening are the only other ways in.
+  all['start-no-midi'] = { model: model({ screen: 'start', input: input('none', 'off', { midiAvailable: false }) }) };
+  // The big button was tapped and the browser is asking for the microphone.
+  all['start-asking'] = { model: model({ screen: 'start', input: input('mic', 'starting') }) };
+  // Someone who plays on the screen keys, transposed, looping, through the song: the short page with many words.
+  all['start-keys'] = {
+    model: model({
+      screen: 'start',
+      settings: { input: 'keys', hands: 'left', mode: 'along', tempo: 0.55, transpose: -3, through: true, loop: true },
+      start: { returning: true, place: 'Pre-Chorus 1 \u00b7 Bar 21' },
+      input: noInput,
+    }),
+  };
+  // A first visit on which something was changed in the menu: what practice starts with, and the explanation.
+  all['start-changed'] = {
+    model: model({
+      screen: 'start',
+      settings: { hands: 'right' },
+      start: { returning: false, place: 'Bridge \u00b7 Bar 60' },
+      input: noInput,
+    }),
+  };
+  // A first visit on which Play along was chosen in the menu: the explanation is of that one.
+  all['start-along'] = { model: model({ screen: 'start', settings: { mode: 'along', tempo: 0.6 }, input: noInput }) };
+  // A song opened from a file: a title as long as the controller lets one be, and nothing known about it.
+  const longSong = {
+    id: 'imported-long',
+    title: 'Nocturne in E flat major opus 9 number 2 arranged for two hands by the teacher v3',
+    artist: '',
+    keyName: '',
+    bpm: 96,
+    builtIn: false,
+  };
+  all['start-long-title'] = { model: model({ screen: 'start', song: longSong, input: noInput }) };
+
+  // ---- sound check
+
+  const check = (more) => ({
+    keys: [{ midi: 34, state: 'now', tries: 0 }, { midi: 58, state: 'todo', tries: 0 }, { midi: 73, state: 'todo', tries: 0 }, { midi: 80, state: 'todo', tries: 0 }],
+    level: 'none',
+    findings: [],
+    devices: [],
+    finished: false,
+    ...more,
+  });
+  // The first moment: nothing heard yet.
+  all['soundcheck-first'] = { model: model({ screen: 'soundcheck', soundcheck: check() }), heard: heard(-80) };
+  // Too loud, three microphones to choose from (one with a long name), a key heard that is not on the picture.
+  all['soundcheck-loud'] = {
+    model: model({
+      screen: 'soundcheck',
+      input: input('mic', 'listening', { device: 'USB audio interface with a very long product name (2 in, 2 out)' }),
+      soundcheck: check({
+        keys: [{ midi: 34, state: 'done', tries: 0 }, { midi: 58, state: 'done', tries: 2 }, { midi: 73, state: 'now', tries: 2 }, { midi: 80, state: 'todo', tries: 0 }],
+        level: 'loud',
+        findings: [{ label: 'Level', text: 'The piano arrives very loud. Move the device a little away if wrong keys are heard.' }],
+        devices: [
+          { id: 'default', label: 'Built-in microphone', selected: false },
+          { id: 'usb-1', label: 'USB audio interface with a very long product name (2 in, 2 out)', selected: true },
+          { id: 'bt-1', label: '', selected: false },
+        ],
+      }),
+    }),
+    heard: heard(-4, 73, 101, 22),
+  };
+  // Another microphone was picked: the stream starts again and the check stays on show.
+  all['soundcheck-restarting'] = {
+    model: model({
+      screen: 'soundcheck',
+      input: input('mic', 'starting'),
+      soundcheck: check({
+        keys: [{ midi: 34, state: 'done', tries: 0 }, { midi: 58, state: 'now', tries: 0 }, { midi: 73, state: 'todo', tries: 0 }, { midi: 80, state: 'todo', tries: 0 }],
+        level: 'none',
+        devices: [{ id: 'default', label: 'Built-in microphone', selected: false }, { id: 'usb-1', label: 'USB audio interface', selected: true }],
+      }),
+    }),
+  };
+  // A song of a narrow range asks for two keys only; finished, and nothing to report.
+  all['soundcheck-two-keys'] = {
+    model: model({
+      screen: 'soundcheck',
+      soundcheck: check({ keys: [{ midi: 60, state: 'done', tries: 0 }, { midi: 72, state: 'done', tries: 1 }], level: 'good', finished: true }),
+    }),
+    heard: heard(-22),
+  };
+
+  // A digital piano that was left transposed: every key was struck three times, and none was the one asked for.
+  all['soundcheck-transposed'] = {
+    model: model({
+      screen: 'soundcheck',
+      soundcheck: check({
+        keys: [34, 58, 73, 80].map((midi) => ({ midi, state: 'missed', tries: 3 })),
+        level: 'good',
+        findings: [{ label: 'Tuning', text: 'I hear the keys 2 semitones too low. If your piano can transpose, set that to 0.' }],
+        finished: true,
+      }),
+    }),
+    heard: heard(-24),
+  };
+
+  // ---- trouble
+
+  // A code this version of the page has never heard of, with a lot to say, and no MIDI in the browser.
+  all['trouble-unknown-code'] = {
+    model: model({
+      screen: 'trouble',
+      input: input('none', 'off', { midiAvailable: false }),
+      trouble: {
+        code: 'stream-interrupted',
+        message: 'The microphone stopped in the middle of listening and did not come back by itself.',
+        hint: 'Close other apps and browser tabs that may be using the microphone, check that the cable or the headset is still connected, then try again. If it keeps happening, another browser may get on better with this microphone.',
+        detail: 'InvalidStateError: The AudioContext was interrupted by the system (interruption-1700000000-0f3a9c21-77b4-4d9e-a1c0-5e2f6b8d9a10)',
+        canRetry: true,
+        ways: ['keys', 'listen'],
+      },
+    }),
+  };
+  // Nothing to try again and no MIDI in the browser: the fewest ways on there can be, and no footer.
+  all['trouble-two-ways'] = {
+    model: model({
+      screen: 'trouble',
+      input: input('none', 'off', { midiAvailable: false }),
+      trouble: { code: 'unsupported', message: 'This browser cannot give the page a microphone.', hint: 'Open the page in another browser.', detail: '', canRetry: false, ways: ['keys', 'listen'] },
+    }),
+  };
+
+  // ---- summary
+
+  // Everything confirmed, nothing wrong, no hard spot, no earlier pass.
+  const cleanRange = rangeOf(both, 2);
+  const clean = practice(both, { step: cleanRange.to, finished: true, range: cleanRange, played: 'hit', marks: { [cleanRange.to]: 'hit' } });
+  all['summary-clean'] = {
+    model: model({ screen: 'summary', practice: clean, summary: summary(both, clean, { title: both.sections[2].name, next: { section: 3, name: both.sections[3].name } }) }),
+  };
+
+  // The last section of the song: nothing comes next, so "again" is the button that matters.
+  const lastIndex = both.sections.length - 1;
+  const lastRange = rangeOf(both, lastIndex);
+  const lastMarks = { [lastRange.to]: 'hit', [lastRange.from + 2]: 'skipped', [lastRange.from + 3]: { status: 'unconfirmed', wrong: 2 } };
+  const lastPass = practice(both, { step: lastRange.to, finished: true, range: lastRange, played: 'hit', marks: lastMarks });
+  all['summary-last-section'] = {
+    model: model({ screen: 'summary', practice: lastPass, summary: summary(both, lastPass, { title: both.sections[lastIndex].name, next: null, best: { confirmed: 3, steps: lastRange.to - lastRange.from + 1 } }) }),
+  };
+
+  // Play-along with every kind of mark, and a pass that was left before its end: seven counts to keep apart.
+  const mixedRange = rangeOf(both, 3);
+  const mixedMarks = {};
+  for (let i = mixedRange.from; i <= mixedRange.to; i++) {
+    const n = i - mixedRange.from;
+    if (i > mixedRange.to - 9) mixedMarks[i] = 'pending';
+    else if (n % 7 === 2) mixedMarks[i] = { status: 'early', offset: -0.07 };
+    else if (n % 9 === 5) mixedMarks[i] = { status: 'late', offset: 0.1 };
+    else if (n % 11 === 6) mixedMarks[i] = { status: 'miss', wrong: 1 };
+    else if (n % 13 === 8) mixedMarks[i] = 'unconfirmed';
+    else if (n % 17 === 12) mixedMarks[i] = 'skipped';
+  }
+  const mixed = practice(both, { step: mixedRange.to, finished: true, range: mixedRange, played: 'hit', marks: mixedMarks });
+  all['summary-mixed'] = {
+    model: model({
+      screen: 'summary',
+      settings: { mode: 'along', tempo: 0.85 },
+      practice: mixed,
+      summary: summary(both, mixed, { timed: true, title: both.sections[3].name, next: { section: 4, name: both.sections[4].name }, best: { confirmed: 12, steps: mixedRange.to - mixedRange.from + 1 } }),
+    }),
+  };
+
+  // The longest words a summary can be given: a section label of sixty letters, long names in the hard spots,
+  // and wrong keys by the hundred.
+  const chorusRange = rangeOf(both, 0);
+  const chorus = practice(both, {
+    step: chorusRange.to,
+    finished: true,
+    range: chorusRange,
+    played: 'hit',
+    marks: { [chorusRange.to]: 'hit', 12: 'unconfirmed', 13: { status: 'skipped', wrong: 60 }, 19: 'skipped', 39: { status: 'unconfirmed', wrong: 4 }, 40: 'skipped', 47: { status: 'hit', wrong: 64 } },
+  });
+  const wordy = summary(both, chorus, { title: 'Chorus one, the second time round with the long ending (take 2)', next: { section: 1, name: 'Verse one with the pickup and the walking bass line' } });
+  const longNames = `B${FLAT}+D${FLAT}+F+A${FLAT}+\u2026 E${FLAT}+G${FLAT}+B${FLAT}+D${FLAT}+\u2026 A${FLAT}+C+E${FLAT}+G${FLAT}+\u2026 D${FLAT}+F+A${FLAT}+C+\u2026 \u2026`;
+  all['summary-long-names'] = {
+    model: model({
+      screen: 'summary',
+      practice: chorus,
+      summary: { ...wordy, spots: wordy.spots.map((spot) => ({ ...spot, names: longNames, text: '12 moved on \u00b7 11 not confirmed' })) },
+    }),
+  };
+
+  // One wrong key: the sentence in the singular.
+  const oneWrong = practice(both, { step: chorusRange.to, finished: true, range: chorusRange, played: 'hit', marks: { [chorusRange.to]: 'hit', 30: { status: 'hit', wrong: 1 } } });
+  all['summary-one-wrong'] = {
+    model: model({ screen: 'summary', practice: oneWrong, summary: summary(both, oneWrong, { title: both.sections[0].name, next: { section: 1, name: both.sections[1].name } }) }),
+  };
+
+  // The same with the screen keys: nothing was heard by ear, and nothing can have been in doubt.
+  all['summary-keys'] = { model: { ...all['summary-one-wrong'].model, input: input('keys', 'listening') } };
+
+  // A passing notice lies over the foot of the page for a few seconds.
+  all['summary-notice'] = {
+    model: model({
+      screen: 'summary',
+      practice: clean,
+      summary: summary(both, clean, { title: both.sections[2].name, next: { section: 3, name: both.sections[3].name } }),
+      notice: { id: 1, text: 'MIDI keyboard connected.' },
+    }),
+  };
+
+  // ---- menu
+
+  const under = practice(both, { step: 10, state: 'paused', message: 'Paused. Nothing is counted.' });
+  const twoSongs = [{ id: tools.song.id, title: tools.song.title, builtIn: true, current: true }, { id: 'imported', title: 'Prelude in C', builtIn: false, current: false }];
+
+  // Over the start page, before anything runs: the map sets where practice will start; no sound check yet.
+  all['menu-start'] = { model: model({ screen: 'start', input: noInput, menu: menu(both, null, { tuning: '' }) }) };
+  // Over the summary.
+  all['menu-summary'] = {
+    model: model({ screen: 'summary', practice: clean, summary: summary(both, clean, { title: both.sections[2].name, next: { section: 3, name: both.sections[3].name } }), menu: menu(both, clean) }),
+  };
+  // The screen keys are the input: the menu says how the letter rows of a computer keyboard play.
+  all['menu-keys'] = {
+    model: model({ settings: { input: 'keys' }, input: input('keys', 'listening'), practice: under, menu: menu(both, under, { tuning: '' }) }),
+  };
+  // A file is being read.
+  all['menu-busy'] = { model: model({ practice: under, menu: menu(both, under, { importBusy: true, songs: twoSongs }) }) };
+  // Everything that can be switched is the other way round, and a MIDI keyboard is the input.
+  const transposed = tools.chart('right', -2);
+  const along = practice(transposed, { step: transposed.sections[4].firstStep + 3, state: 'paused', message: 'Paused. Nothing is counted.', autoAdvance: 0 });
+  all['menu-along'] = {
+    model: model({
+      settings: {
+        mode: 'along', hands: 'right', input: 'midi', tempo: 0.7, through: true, loop: true, octaves: true, autoAdvance: 0, accompany: true, headphones: true,
+        clicks: false, keySounds: false, transpose: -2, theme: 'dark',
+      },
+      chart: transposed,
+      input: input('midi', 'listening', { device: 'Digital Piano MIDI 1' }),
+      practice: along,
+      menu: menu(transposed, along, { tuning: '' }),
+    }),
+  };
+  // No MIDI in the browser, a paused microphone with something to say, an imported song with the longest title
+  // on the stand, sections with the longest labels.
+  const wordyMenu = menu(both, under, {
+    songs: [{ id: tools.song.id, title: tools.song.title, builtIn: true, current: false }, { id: longSong.id, title: longSong.title, builtIn: false, current: true }],
+    tuning: 'The piano is 31 cents sharp. Adjusted.',
+    storage: 'This browser keeps nothing for this page. Settings last until the page is closed.',
+    version: '1.0.3',
+  });
+  wordyMenu.sections = wordyMenu.sections.map((section, index) => (index % 3 === 1 ? { ...section, name: 'A section with a label of sixty letters to see how it wraps' } : section));
+  all['menu-no-midi'] = {
+    model: model({
+      song: longSong,
+      input: input('mic', 'paused', {
+        midiAvailable: false,
+        device: 'USB audio interface with a very long product name (2 in, 2 out)',
+        warnings: [
+          { code: 'processing-on', message: 'Your browser is filtering the microphone for speech. Held notes may fade and be missed. Another browser or microphone may work better.' },
+          { code: 'low-rate', message: 'The microphone runs at a low sample rate. High notes may be missed.' },
+        ],
+      }),
+      practice: under,
+      menu: wordyMenu,
+    }),
+  };
+  // The numbers at their limits: a press further does nothing, and says so by its look.
+  const raised = tools.chart('both', 12);
+  const listening = practice(raised, { step: 5, state: 'paused', message: 'Paused.', autoAdvance: 10 });
+  all['menu-limits'] = {
+    model: model({ settings: { mode: 'listen', tempo: 0.4, transpose: 12, autoAdvance: 10 }, chart: raised, input: noInput, practice: listening, menu: menu(raised, listening) }),
+  };
+
+  return all;
+}

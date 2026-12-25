@@ -1,0 +1,654 @@
+/* The rules of view-strip.js. Every selector starts under .part-strip; tokens and whatever two parts share are in style.css. */
+
+/* Sizes come from the Layout: the custom properties the view sets on the stage (--strip-name, --strip-row,
+   --strip-label, --strip-rail, --strip-tag) and the ones view-strip.js sets on .st (--st-h, --st-hold, --st-dot,
+   --st-cross, --st-count, --st-box, --st-mark-r, --st-mark-l, --st-pin, --st-patch). Places are inline styles,
+   written once when a piece is made. Nothing here is decided by a media query but whether the strip may slide. */
+
+.part-strip {
+  background: var(--sheet);
+  color: var(--ink);
+  touch-action: manipulation;
+}
+
+.part-strip .st {
+  position: absolute;
+  inset: 0;
+}
+
+/* ---------------------------------------------------------------- what stands still */
+
+/* The past: hatched, between the tags and the now-line. Broad and faint: the red of a wrong key keeps 3:1 against
+   the stripes too, on the dark sheet as on the light one. */
+.part-strip .st-veil {
+  position: absolute;
+  background: repeating-linear-gradient(-45deg, transparent 0 6px, rgb(127 137 147 / 0.14) 6px 9px);
+}
+
+.part-strip .st-rule,
+.part-strip .st-mid,
+.part-strip .st-foot {
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+}
+
+/* Under the rail. */
+.part-strip .st-rule {
+  height: 2px;
+  background: var(--ink);
+}
+
+/* Between the lanes. */
+.part-strip .st-mid {
+  left: var(--strip-tag);
+  height: 2px;
+  background: var(--hair);
+}
+
+/* Under the strip. */
+.part-strip .st-foot {
+  bottom: 0;
+  height: 3px;
+  background: var(--ink);
+}
+
+/* The now-line lies under what moves; its head stands over it, so the line is found even under a block. */
+.part-strip .st-now {
+  position: absolute;
+  width: 6px;
+  background: var(--ink);
+}
+
+.part-strip .st-head {
+  position: absolute;
+  width: 0;
+  height: 0;
+  margin-left: -8px;
+  border: 8px solid transparent;
+  border-top: 10px solid var(--ink);
+  border-bottom: 0;
+  pointer-events: none;
+}
+
+/* The column that names the lanes: the hand's colour, its letter and its shape. Whatever moves passes under it. */
+.part-strip .st-tags {
+  position: absolute;
+  left: 0;
+  top: var(--strip-rail);
+  bottom: 0;
+  width: var(--strip-tag);
+  border-right: 3px solid var(--ink);
+  background: var(--sheet);
+}
+
+.part-strip .st-tag {
+  --fs: var(--strip-label);
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  overflow: hidden;
+  background: var(--hand);
+  color: var(--hand-ink);
+}
+
+.part-strip .st-tag i {
+  display: block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--hand-mark);
+  background: currentColor;
+}
+
+/* A lane too low for the letter over the shape: side by side. */
+.part-strip .st-tag.low {
+  flex-direction: row;
+  gap: 3px;
+}
+
+.part-strip .st-tag.low i {
+  width: 8px;
+  height: 8px;
+}
+
+/* A lane that is only a band for marks: the shape alone. */
+.part-strip .st-tag.tiny .lbl {
+  display: none;
+}
+
+.part-strip .st-tag.tiny i {
+  width: 6px;
+  height: 6px;
+}
+
+/* The hand that is not practised: a pale wash of its colour, its letter and its shape in the ink that reads on it. */
+.part-strip .st-tag.ctx {
+  background: var(--hand-tint);
+  color: var(--tint-ink);
+}
+
+/* ---------------------------------------------------------------- what moves */
+
+/* One element carries everything that moves; only its transform changes while the strip runs. */
+.part-strip .st-track,
+.part-strip .st-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+}
+
+.part-strip .st-track {
+  will-change: transform;
+}
+
+/* Only bars are tapped: whatever lies over them lets the tap through. */
+.part-strip .st-pass,
+.part-strip .st-pin {
+  pointer-events: none;
+}
+
+/* Follow steps with a short slide, and so does what moves the strip while play is held (data-seek). The label in
+   force slides back by the same amount in the same time, so it stands still. Not while the clock runs (frames
+   move the strip), not after a jump, and not where motion is not wanted. */
+@media (prefers-reduced-motion: no-preference) {
+  .part-strip[data-run="step"]:not([data-jump]) .st-track,
+  .part-strip[data-run="step"]:not([data-jump]) .st-lab,
+  .part-strip[data-seek]:not([data-jump]) .st-track,
+  .part-strip[data-seek]:not([data-jump]) .st-lab {
+    transition: transform 0.16s cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+}
+
+/* A bar: its line at its left edge, and the whole of it the thing to tap. */
+.part-strip .st-bar {
+  position: absolute;
+  top: 0;
+  height: var(--st-h);
+  border-left: 3px solid var(--ink);
+}
+
+.part-strip[data-seek] .st-bar {
+  cursor: pointer;
+}
+
+/* Pressed: its lanes light up. Not its rail, where the labels stand on the sheet (see .st-lab). */
+.part-strip[data-seek] .st-bar:active {
+  background: linear-gradient(transparent var(--strip-rail), rgb(127 137 147 / 0.22) 0);
+}
+
+/* A second line beside the bar line. Thin, before it: a section starts, or the stretch that is practised ends. */
+.part-strip .st-bar.sec::before,
+.part-strip .st-bar.end::before,
+.part-strip .st-bar.fin::before,
+.part-strip .st-bar.rep-a::before,
+.part-strip .st-bar.rep-b::before {
+  content: "";
+  position: absolute;
+  left: -8px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--ink);
+}
+
+/* Thick, after it: the song ends, or the loop turns back. The bar line itself is thinner there, so that both
+   together stay clear of the label of the bar after them. */
+.part-strip .st-bar.fin,
+.part-strip .st-bar.rep-b {
+  border-left-width: 2px;
+}
+
+.part-strip .st-bar.fin::before,
+.part-strip .st-bar.rep-b::before {
+  left: 2px;
+  width: 4px;
+}
+
+/* Thick, before it: the loop starts. */
+.part-strip .st-bar.rep-a::before {
+  left: -10px;
+  width: 5px;
+}
+
+/* The two dots of a repeat sign, on the inside. They stand in the rail, beside the label: in the lanes they
+   would lie under names, marks and hold bars. */
+.part-strip .st-bar.rep-a::after,
+.part-strip .st-bar.rep-b::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 5px;
+  height: calc(var(--strip-rail) - 2px);
+  background:
+    radial-gradient(circle closest-side, var(--ink) 90%, transparent) center 30% / 5px 5px no-repeat,
+    radial-gradient(circle closest-side, var(--ink) 90%, transparent) center 70% / 5px 5px no-repeat;
+}
+
+.part-strip .st-bar.rep-a::after {
+  left: 1px;
+}
+
+.part-strip .st-bar.rep-b::after {
+  left: -9px;
+}
+
+.part-strip .st-beat {
+  position: absolute;
+  top: var(--strip-rail);
+  width: 0;
+  height: calc(var(--st-h) - var(--strip-rail) - 4px);
+  border-left: 2px dotted var(--hair);
+  pointer-events: none;
+}
+
+/* A step: a point on the axis; its tiles hang from it, one in each lane its hands strike in. */
+.part-strip .st-col {
+  position: absolute;
+  top: 0;
+  width: 0;
+  height: 0;
+}
+
+/* A column of rows (a flex one: the margins of stacked names must not collapse, each row is --strip-row high). It
+   has the sheet behind it: where a long wait is squeezed together, a beat line may stand at the place of a name,
+   and then passes behind it. */
+.part-strip .st-t {
+  --st-mark: var(--st-mark-r);
+  position: absolute;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  font-size: var(--strip-name);
+  line-height: 0;
+  background: var(--sheet);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.part-strip .st-t.hand-L {
+  --st-mark: var(--st-mark-l);
+}
+
+/* Names stacked from the top key down, a row each. */
+.part-strip .st-t > .nm {
+  display: block;
+  flex: none;
+  margin: calc((var(--strip-row) - 0.7776em) / 2) 0;
+}
+
+/* The lowest name that is shown, with a pip for every key under it that is not. */
+.part-strip .st-r {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: var(--strip-row);
+}
+
+.part-strip .st-p {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 4px;
+}
+
+/* No room beside a name before the next strike: the pips have the lowest row to themselves. */
+.part-strip .st-r.under .st-p {
+  flex-direction: row;
+  margin-left: 0;
+}
+
+.part-strip .st-p i {
+  display: block;
+  width: var(--st-pip);
+  height: var(--st-pip);
+  border-radius: var(--hand-mark);
+  background: currentColor;
+}
+
+/* The same again. */
+.part-strip .st-t.sl {
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+}
+
+.part-strip .st-s {
+  display: block;
+  flex: none;
+  width: 0.36em;
+  height: 0.72em;
+  fill: currentColor;
+}
+
+.part-strip .st-s.big {
+  width: 0.5em;
+  height: min(1.3em, calc(100% - 2px));
+}
+
+/* A strike in a lane without room for names. */
+.part-strip .st-t.dot {
+  display: block;
+  background: none;
+}
+
+.part-strip .st-t.dot i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--hand-mark);
+  background: currentColor;
+}
+
+/* The count of a run, under or over its names: a line of no height at the middle of its capitals. */
+.part-strip .st-x {
+  --fs: var(--st-count);
+  position: absolute;
+  left: 0;
+  display: flex;
+  align-items: center;
+  height: 0;
+  color: var(--ink);
+}
+
+/* It is wider than a name: on the last sixteenth of a bar it reaches the bar line, which stops for it. As high as
+   its capitals and no higher: the rule between the lanes may be a px away. */
+.part-strip .st-x::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: -2px;
+  top: calc(-0.36 * var(--fs));
+  height: calc(0.72 * var(--fs));
+  background: var(--sheet);
+}
+
+/* A rolled chord: between its names and the bar line that may stand before them. The block of the step that is
+   due has no room for it there; by then it has been read. */
+.part-strip .st-w {
+  position: absolute;
+  left: -10px;
+  top: 0;
+  width: 8px;
+  background: var(--sheet);
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2.2;
+}
+
+/* The step that is due: a block in its hand's colour, square for the left hand and rounded for the right. It
+   reaches 3 px beyond the names and has a keyline round it; on the right it stops short of a tile that is near. */
+.part-strip .st-col.due .st-t {
+  isolation: isolate;
+  color: var(--hand-ink);
+}
+
+.part-strip .st-col.due .st-t::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -3px calc(-1 * var(--st-or, 3px)) -3px -3px;
+  border-radius: var(--hand-corner);
+  background: var(--hand);
+  box-shadow: 0 0 0 2px var(--keyline);
+}
+
+/* A count that stands close to its names would lie in that block, and so would the sign of a rolled chord. */
+.part-strip .st-col.due .st-x.near,
+.part-strip .st-col.due .st-w {
+  visibility: hidden;
+}
+
+/* With the strip at rest: what would stand cut in two by the tag column. Taken out of the drawing altogether: the
+   step that was just finished goes this way on a phone, and what is not drawn costs the step nothing. */
+.part-strip .st-col.out,
+.part-strip .st-h.out {
+  display: none;
+}
+
+/* Outside the stretch, or gone by unjudged: still there, and still readable. */
+.part-strip .st-col.dim .st-t,
+.part-strip .st-col.dim .st-x {
+  color: var(--ink-2);
+}
+
+.part-strip .st-col.dim .st-w {
+  stroke: var(--ink-2);
+}
+
+/* What has gone by may still lie across the now-line: no sheet behind it there, or the line would have gaps. */
+.part-strip .st-col.gone .st-t,
+.part-strip .st-col.gone .st-w,
+.part-strip .st-col.gone .st-x::before {
+  background: none;
+}
+
+/* Behind the now-line with a verdict: the mark stands where the names stood, on the instant of the step. */
+.part-strip .st-col.v .st-t {
+  visibility: hidden;
+}
+
+.part-strip .st-col .st-v {
+  visibility: visible;
+}
+
+.part-strip .st-v {
+  position: absolute;
+  left: calc(var(--st-mark) / -2);
+  top: 50%;
+  width: var(--st-mark);
+  height: var(--st-mark);
+  margin-top: calc(var(--st-mark) / -2);
+  line-height: 0;
+  color: var(--ink);
+}
+
+/* The same mark at the left end of the past zone, for the step that was finished last: on a patch of the sheet
+   that starts at the tag column, so that a hold bar passing behind it does not run through it. */
+.part-strip .st-pin {
+  position: absolute;
+  isolation: isolate;
+  width: var(--st-mark-r);
+  height: var(--st-mark-r);
+  line-height: 0;
+  color: var(--ink);
+}
+
+.part-strip .st-pin:not(:empty)::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  left: calc(-1 * var(--st-pin));
+  top: -2px;
+  bottom: -2px;
+  width: var(--st-patch);
+  background: var(--sheet);
+}
+
+.part-strip .st-pin.hand-L {
+  width: var(--st-mark-l);
+  height: var(--st-mark-l);
+}
+
+.part-strip .st-v > .ic,
+.part-strip .st-pin > .ic {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Each verdict has its own shape; the colour only says it again. */
+.part-strip .s-miss .st-v,
+.part-strip .st-pin.s-miss {
+  color: var(--bad);
+}
+
+.part-strip .s-skipped .st-v,
+.part-strip .st-pin.s-skipped,
+.part-strip .s-unconfirmed .st-v,
+.part-strip .st-pin.s-unconfirmed {
+  color: var(--ink-2);
+}
+
+/* Wrong keys struck at that step: a cross each. */
+.part-strip .st-bad {
+  position: absolute;
+  left: 50%;
+  display: flex;
+  gap: 1px;
+  color: var(--bad);
+  transform: translateX(-50%);
+}
+
+.part-strip .st-bad .ic {
+  display: block;
+  width: var(--st-cross);
+  height: var(--st-cross);
+}
+
+.part-strip .st-bad.below {
+  top: calc(100% + 2px);
+}
+
+.part-strip .st-bad.above {
+  bottom: calc(100% + 2px);
+}
+
+/* No room under or over the mark: on its corner, smaller, and short of the now-line. How far it hangs below the
+   mark is set with it; view-strip.js (markReach) counts on the size and on how far it stands out at the right. */
+.part-strip .st-bad.over {
+  left: auto;
+  right: -2px;
+  bottom: -4px;
+  transform: none;
+}
+
+.part-strip .st-bad.over .ic {
+  width: 8px;
+  height: 8px;
+}
+
+/* More than three. */
+.part-strip .st-bad.many {
+  padding-bottom: 2px;
+  border-bottom: 3px solid var(--bad);
+}
+
+/* Fingers stay down: a bar in the hand's colour to where they leave. */
+.part-strip .st-h {
+  position: absolute;
+  background: var(--hand);
+  box-shadow: 0 0 0 1.5px var(--keyline);
+}
+
+.part-strip .st-h::after {
+  content: "";
+  position: absolute;
+  right: -4px;
+  top: -4px;
+  bottom: -4px;
+  width: 4px;
+  background: var(--ink);
+}
+
+/* Outside the stretch that is practised: the bar without its colour. */
+.part-strip .st-h.dim {
+  background: var(--sheet);
+  box-shadow: 0 0 0 1.5px var(--ink-2);
+}
+
+.part-strip .st-h.dim::after {
+  background: var(--ink-2);
+}
+
+/* What the hand that is not practised plays: a faint mark for each strike and a thin line while it is held. */
+.part-strip .st-c {
+  position: absolute;
+  background: var(--hair);
+}
+
+.part-strip .st-c.hand-R {
+  border-radius: 99px;
+}
+
+.part-strip .st-c::after {
+  content: "";
+  position: absolute;
+  left: calc(100% + 2px);
+  top: 50%;
+  width: var(--st-held, 0);
+  height: 2px;
+  margin-top: -1px;
+  background: var(--hair);
+}
+
+/* A label of the rail: the rehearsal letter boxed, the bar number in a block of ink, the harmony. It has the sheet
+   behind it: where a bar is narrower than its label (long rests are squeezed together), the bar line stops under
+   the label and does not run through it. */
+.part-strip .st-lab {
+  --fs: var(--strip-label);
+  position: absolute;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: calc(var(--strip-rail) - 2px);
+  font-size: var(--strip-label);
+  background: var(--sheet);
+  color: var(--ink);
+  white-space: nowrap;
+  will-change: transform;
+}
+
+/* Half pushed out by the label after it, with the strip at rest. */
+.part-strip .st-lab.cut {
+  visibility: hidden;
+}
+
+/* The lettering of the rail stands in blocks that are hardly higher than itself, so it has to stand in the middle
+   of them. A browser puts the baseline of a line at whole px, by the metrics of the face, and that can be two px
+   off at these sizes. Here the baseline is where a strut of 0.8 em ends, and the capitals (0.716 em) are moved by
+   what puts their middle into the middle of the strut. */
+.part-strip .st-lab .lbl {
+  height: 0.8em;
+  line-height: 0;
+  transform: translateY(calc(-0.042em * var(--cnd-y))) scaleY(var(--cnd-y));
+}
+
+.part-strip .st-lab .lbl::before {
+  content: "";
+  display: inline-block;
+  height: 0.8em;
+}
+
+.part-strip .st-no,
+.part-strip .st-let {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--st-box);
+  height: var(--st-box);
+  padding: 0 0.2em;
+}
+
+/* The block of ink is an image and not a background colour. On a display at 125, 150 or 175 % the edges of a label
+   fall between two device px, and Chromium fills what is left of these with the colour it takes for the ground of
+   the label's layer: with a block of ink in a short label that would be ink, a hairline round the whole label. */
+.part-strip .st-no {
+  background: linear-gradient(var(--ink), var(--ink));
+  color: var(--sheet);
+}
+
+.part-strip .st-let {
+  box-shadow: inset 0 0 0 2px var(--ink);
+}

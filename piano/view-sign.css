@@ -1,0 +1,731 @@
+/* The rules of view-sign.js. Every selector starts under .part-sign (.part-sign-place, .part-sign-line, .part-sign-controls,
+   .part-sign-count); tokens and whatever two parts share are in style.css. Nothing here decides by a media query:
+   view-sign.js works the sizes out from the Layout and sets them as custom properties on its own elements (--sg-...),
+   and says which arrangement holds with data- attributes on the roots (data-rows, data-lines, data-at, data-dir). */
+
+/* Where the widths of the labels are measured, once for a layout: laid out, never seen. */
+.part-sign .sg-measure {
+  position: absolute;
+  left: 0;
+  top: 0;
+  visibility: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* ---------------------------------------------------------------- the place line */
+
+/* A block of the band right across the top: the section and the song above, the bar and its cells below (or all
+   of it on one row). */
+.part-sign-place {
+  background: var(--band);
+  color: var(--band-ink);
+}
+
+.part-sign-place .sg-place {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 var(--sg-pad);
+}
+
+.part-sign-place .sg-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sg-gap);
+  height: var(--sg-row);
+  min-width: 0;
+}
+
+.part-sign-place .lbl {
+  --fs: var(--sg-label);
+}
+
+/* The rehearsal letter, boxed as on a band part. Every letter of the song gets the same box, so that the name
+   always starts at the same place. */
+.part-sign-place .sg-letter {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--sg-letter);
+  height: var(--sg-box);
+  padding: 0 var(--sg-letter-pad);
+  border: var(--sg-border) solid currentColor;
+}
+
+/* The name stands in a column as wide as the longest name of the song, so that what follows never moves. */
+.part-sign-place .sg-name {
+  flex: none;
+  display: flex;
+  align-items: center;
+  width: var(--sg-name);
+  height: 100%;
+  min-width: 0;
+}
+
+.part-sign-place .sg-name .lbl {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The bar: 'Bar 12', or where the row is short the number alone as a block. */
+.part-sign-place .sg-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  width: var(--sg-bar);
+  height: 100%;
+}
+
+.part-sign-place[data-rows="1"] .sg-bar {
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.part-sign-place .sg-bar-in {
+  display: flex;
+  align-items: center;
+}
+
+.part-sign-place .sg-bar[data-form="number"] .sg-bar-in {
+  justify-content: center;
+  height: var(--sg-box);
+  padding: 0 var(--sg-block-pad);
+  background: var(--band-ink);
+  color: var(--band);
+}
+
+/* The song map: a button for every section. The buttons touch, and the 2 px between two boxes are inside
+   them: a tap anywhere along the map lands on a section, never between two. */
+.part-sign-place .sg-map {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  width: var(--sg-map);
+  height: 100%;
+}
+
+.part-sign-place .sg-map:not([data-mode="track"]) {
+  width: calc(var(--sg-map) + 2px);
+  margin: 0 -1px;
+}
+
+.part-sign-place[data-rows="2"] .sg-map {
+  margin-left: auto;
+}
+
+.part-sign-place .sg-sec,
+.part-sign-place .sg-cell {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.part-sign-place .sg-sec {
+  padding: 0 1px;
+}
+
+.part-sign-place .sg-sec i,
+.part-sign-place .sg-cell i {
+  display: block;
+  width: 100%;
+  font-style: normal;
+}
+
+/* With its letters, where ten of them fit: a box for every section. The ones behind are underlined, the one
+   play is in is filled. */
+.part-sign-place .sg-map[data-mode="letters"] .sg-sec i {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--sg-map-box);
+  border: 2px solid var(--band-ink);
+}
+
+.part-sign-place .sg-map[data-mode="letters"] .lbl {
+  --fs: var(--sg-map-letter);
+}
+
+.part-sign-place .sg-map[data-mode="letters"] .sg-sec.done i {
+  box-shadow: inset 0 -4px 0 var(--band-ink);
+}
+
+.part-sign-place .sg-map[data-mode="letters"] .sg-sec.cur i {
+  background: var(--band-ink);
+  color: var(--band);
+}
+
+/* Without letters, where the row is short: bars standing on one line. Low ones are still to come, taller ones
+   lie behind, the tallest (and the only one of brass) is where play is. */
+.part-sign-place .sg-map[data-mode="cells"] .sg-sec i {
+  height: calc(var(--sg-sky) * 0.3);
+  margin-top: calc(var(--sg-sky) * 0.7);
+  background: var(--band-2);
+}
+
+.part-sign-place .sg-map[data-mode="cells"] .sg-sec.done i {
+  height: calc(var(--sg-sky) * 0.62);
+  margin-top: calc(var(--sg-sky) * 0.38);
+  background: var(--band-ink);
+}
+
+.part-sign-place .sg-map[data-mode="cells"] .sg-sec.cur i {
+  height: var(--sg-sky);
+  margin-top: 0;
+  background: var(--brass);
+}
+
+/* Too many sections, or too many bars, for a cell each: one track. */
+.part-sign-place .sg-map[data-mode="track"],
+.part-sign-place .sg-cells[data-mode="track"] {
+  align-items: center;
+}
+
+.part-sign-place .sg-track {
+  flex: 1 1 auto;
+  position: relative;
+  display: block;
+  height: var(--sg-cell);
+  border: 2px solid var(--band-ink);
+  overflow: hidden;
+}
+
+.part-sign-place .sg-map .sg-track i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--brass);
+}
+
+/* The bars of the section: a cell each, filling from the left as its steps are played. Like the sections of
+   the map they touch, with the space between two cells inside them. */
+.part-sign-place .sg-cells {
+  flex: 1 1 0;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  height: 100%;
+}
+
+.part-sign-place .sg-cells[data-mode="cells"] {
+  margin: 0 calc(var(--sg-cgap, 2px) / -2);
+}
+
+.part-sign-place .sg-cell {
+  position: relative;
+  padding: 0 calc(var(--sg-cgap, 2px) / 2);
+}
+
+/* A pickup bar is a short bar: a narrower cell, but never so narrow that it has no inside. */
+.part-sign-place .sg-cell.pick {
+  flex-grow: 0.4;
+  min-width: calc(5px + var(--sg-cgap, 2px));
+}
+
+.part-sign-place .sg-cell i {
+  position: relative;
+  height: var(--sg-cell);
+  border: var(--sg-cborder, 2px) solid var(--band-ink);
+  overflow: hidden;
+}
+
+.part-sign-place .sg-cell b,
+.part-sign-place .sg-cells .sg-track b {
+  position: absolute;
+  inset: 0;
+  background: var(--band-ink);
+  transform-origin: 0 50%;
+  transform: scaleX(var(--p, 0));
+}
+
+/* A bar outside the stretch that is being practised (a looped spot is shorter than its section). */
+.part-sign-place .sg-cell.out i {
+  border-color: var(--band-3);
+}
+
+.part-sign-place .sg-cell.out b {
+  background: var(--band-3);
+}
+
+/* The bar play is in: ringed in brass. */
+.part-sign-place .sg-cell.cur {
+  z-index: 1;
+}
+
+.part-sign-place .sg-cell.cur i {
+  box-shadow: 0 0 0 2px var(--band), 0 0 0 4.5px var(--brass);
+}
+
+.part-sign-place .sg-sec:focus-visible,
+.part-sign-place .sg-cell:focus-visible {
+  outline: 3px solid var(--brass);
+  outline-offset: -3px;
+  box-shadow: none;
+}
+
+/* ---------------------------------------------------------------- the listening sign */
+
+.part-sign-line .sg-sign {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 var(--sg-pad);
+  color: var(--ink);
+}
+
+/* During a count-in the numeral stands on the right-hand end of a sign of two lines. */
+.part-sign-line .sg-sign.counting {
+  padding-right: calc(var(--sg-pad) + var(--sg-count));
+}
+
+.part-sign-line .lbl {
+  --fs: var(--sg-label);
+}
+
+.part-sign-line .sg-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: var(--sg-top);
+  min-width: 0;
+}
+
+/* The lamp. Off: a ring. Lit (what is played is heard and counted): a disc inside a wider ring, and the disc
+   grows with the level. A dashed ring: the input has given a warning. */
+.part-sign-line .sg-lamp {
+  flex: none;
+  position: relative;
+  width: var(--sg-lamp);
+  height: var(--sg-lamp);
+}
+
+.part-sign-line .sg-lamp::before {
+  content: "";
+  position: absolute;
+  inset: 17.5%;
+  border: calc(var(--sg-lamp) * 0.113) solid var(--ink);
+  border-radius: 50%;
+}
+
+.part-sign-line .sg-lamp.on::before {
+  inset: 0;
+  border-width: calc(var(--sg-lamp) * 0.08);
+}
+
+.part-sign-line .sg-lamp.warn::before {
+  border-style: dashed;
+}
+
+.part-sign-line .sg-core {
+  position: absolute;
+  inset: 17.5%;
+  border-radius: 50%;
+  background: var(--ink);
+  transform: scale(0);
+  transition: transform 0.08s linear;
+}
+
+/* The level: ten segments (six where the row is short), the loudest dotted. */
+.part-sign-line .sg-meter {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  height: var(--sg-meter);
+}
+
+.part-sign-line .sg-meter i {
+  display: block;
+  width: 5px;
+  border: 1.5px solid var(--ink);
+}
+
+.part-sign-line .sg-meter i.on {
+  background: var(--ink);
+}
+
+.part-sign-line .sg-meter i.hot,
+.part-sign-line .sg-meter[data-segments="6"] i:nth-child(6) {
+  border-style: dotted;
+}
+
+.part-sign-line .sg-meter[data-segments="6"] i:nth-child(n + 7) {
+  display: none;
+}
+
+/* The state word, and in the same place 'Hears' with the names of the keys sounding. */
+.part-sign-line .sg-say {
+  flex: none;
+  display: grid;
+  align-items: center;
+  height: 100%;
+}
+
+.part-sign-line .sg-say > * {
+  grid-area: 1 / 1;
+  justify-self: start;
+}
+
+.part-sign-line .sg-word {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  padding: 0 9px;
+  border: 3px solid transparent;
+  white-space: nowrap;
+}
+
+.part-sign-line .sg-word .ic,
+.part-sign-line .sg-last .ic,
+.part-sign-line .sg-warn .ic {
+  width: 22px;
+  height: 22px;
+}
+
+.part-sign-line .sg-word[data-tone="plain"] {
+  padding: 0;
+  border-width: 0;
+}
+
+.part-sign-line .sg-word[data-tone="box"] {
+  border-color: var(--ink);
+}
+
+/* The app is in doubt, or cannot hear: a dashed line, as round everything not confirmed on this page. */
+.part-sign-line .sg-word[data-tone="unsure"] {
+  border-style: dashed;
+  border-color: var(--ink);
+}
+
+.part-sign-line .sg-word[data-tone="bad"] {
+  border-color: var(--keyline);
+  background: var(--bad);
+  color: var(--bad-ink);
+}
+
+.part-sign-line .sg-word[data-tone="brass"] {
+  border-color: var(--keyline);
+  background: var(--brass);
+  color: var(--brass-ink);
+}
+
+.part-sign-line .sg-live {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  visibility: hidden;
+  white-space: nowrap;
+}
+
+.part-sign-line .sg-live .lbl {
+  margin-right: 4px;
+}
+
+.part-sign-line .sg-top.hears .sg-live {
+  visibility: visible;
+}
+
+.part-sign-line .sg-top.hears .sg-word {
+  visibility: hidden;
+}
+
+/* A drawn name. Bare: heard. As a block of ink: it counts towards the chord. As a block of the wrong-key colour:
+   heard instead of the step's keys. */
+.part-sign-line .sg-chips,
+.part-sign-line .sg-pending {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.part-sign-line .sg-chip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  font-size: var(--sg-chip);
+  line-height: 1;
+}
+
+.part-sign-line .sg-chip.have,
+.part-sign-line .sg-chip.wrong {
+  padding: 0.1em 0.14em;
+  background: var(--ink);
+  color: var(--ground);
+}
+
+.part-sign-line .sg-chip.wrong {
+  background: var(--bad);
+  color: var(--bad-ink);
+}
+
+/* A key of the chord as a mark in the shape of its hand (square: left, disc: right): empty while it is not
+   heard yet, full once it counts. */
+.part-sign-line .sg-sq {
+  flex: none;
+  display: block;
+  width: 14px;
+  height: 14px;
+  border: 2.5px solid var(--hand, var(--ink));
+  border-radius: var(--hand-mark, 0);
+}
+
+.part-sign-line .sg-sq.on {
+  background: var(--hand, var(--ink));
+}
+
+/* The unsure tries at this step: one filled for each, of as many as move it on. */
+.part-sign-line .sg-pips,
+.part-sign-line .sg-last {
+  flex: none;
+  display: flex;
+  gap: 3px;
+  margin-left: auto;
+}
+
+.part-sign-line .sg-pips i {
+  display: block;
+  width: 12px;
+  height: 12px;
+  border: 2.5px solid var(--ink);
+}
+
+.part-sign-line .sg-pips i.on {
+  background: var(--ink);
+}
+
+/* The message line (the page's one live region) and, when it has nothing to say, the warning of the input: one
+   stands where the other would. */
+.part-sign-line .sg-line {
+  flex: none;
+  display: grid;
+  min-width: 0;
+  height: calc(var(--sg-msg) * var(--sg-msg-lines));
+}
+
+.part-sign-line .sg-line > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+/* On one line: as many whole sentences as fit. Each sentence is an item that goes to the next line when it does
+   not fit, and the next line is not shown; only a first sentence longer than the line is cut short. */
+.part-sign-line .txt {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  column-gap: 0.26em;
+  margin: 0;
+  height: var(--sg-msg);
+  font-size: var(--sg-text);
+  line-height: var(--sg-msg);
+  overflow: hidden;
+}
+
+.part-sign-line .txt > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Where the sign has room for two lines of it, the message runs on as text does. */
+.part-sign-line .sg-sign[data-msg="2"] .txt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  height: calc(var(--sg-msg) * 2);
+}
+
+.part-sign-line .sg-sign[data-msg="2"] .txt > span {
+  white-space: normal;
+  overflow: visible;
+}
+
+.part-sign-line .sg-warn .ic {
+  margin-right: 8px;
+  vertical-align: -3px;
+}
+
+/* A phone on its side: one low line, on the band like the place line and the controls beside it. */
+.part-sign-line[data-at="line"] {
+  --ink: var(--band-ink);
+  --ground: var(--band);
+  --sheet: var(--band);
+  --keyline: var(--band);
+  background: var(--band);
+}
+
+.part-sign-line[data-at="line"] .sg-sign {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+}
+
+.part-sign-line[data-at="line"] .sg-line {
+  flex: 1 1 0;
+}
+
+.part-sign-line[data-at="line"] .sg-sq {
+  border-color: var(--hand-on-band, var(--ink));
+}
+
+.part-sign-line[data-at="line"] .sg-sq.on {
+  background: var(--hand-on-band, var(--ink));
+}
+
+/* ---------------------------------------------------------------- the controls */
+
+.part-sign-controls .sg-controls {
+  position: absolute;
+  inset: 0;
+}
+
+/* Down the side of a phone on its side the controls stand on the band, and take its inks. */
+.part-sign-controls[data-dir="column"] {
+  --ink: var(--band-ink);
+  --ground: var(--band);
+  --sheet: var(--band);
+  background: var(--band);
+}
+
+.part-sign-controls .btn {
+  position: absolute;
+  left: var(--bx);
+  top: var(--by);
+  width: var(--bw);
+  height: var(--bh);
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  gap: 10px;
+}
+
+.part-sign-controls .lbl {
+  --fs: var(--sg-label);
+}
+
+/* The big button: a block of ink. */
+.part-sign-controls .sg-main {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--ground);
+}
+
+/* After a wrong key or a strike that could not be made out it is the way on: an inner frame says so. */
+.part-sign-controls .sg-main.attn {
+  box-shadow: inset 0 0 0 2px var(--ink), inset 0 0 0 5px var(--ground);
+}
+
+/* Where the mark and the label only just fit side by side. */
+.part-sign-controls .sg-main.tight {
+  gap: 8px;
+}
+
+.part-sign-controls .sg-main.tight .ic {
+  width: 22px;
+  height: 22px;
+}
+
+.part-sign-controls .sg-main.stack {
+  flex-direction: column;
+  gap: 8px;
+}
+
+.part-sign-controls .sg-words {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* A label drawn narrower keeps the box of its full width: the margin takes back what that leaves at its ends,
+   so that the mark stands as close to it as to any other. */
+.part-sign-controls .sg-words > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: calc(var(--bfs) * 1.04);
+  margin: 0 var(--bpull, 0px);
+  transform: scaleX(var(--bsq, 1));
+}
+
+.part-sign-controls .sg-words .lbl {
+  --fs: var(--bfs);
+}
+
+/* Focus, for someone moving with the keyboard: the button changes its fill, and a ring is drawn inside it (a
+   part is cut off at its edges, so nothing can be drawn outside). */
+.part-sign-controls .btn:focus-visible {
+  outline: 3px solid currentColor;
+  outline-offset: -8px;
+  box-shadow: none;
+  background: var(--ink);
+  color: var(--sheet);
+}
+
+.part-sign-controls .sg-main:focus-visible {
+  border-color: var(--ink);
+  background: var(--ground);
+  color: var(--ink);
+}
+
+/* ---------------------------------------------------------------- the numeral of a count-in */
+
+/* A block of brass inside a keyline: over the end of the sign, or over the far end of the strip, it is its own
+   ground. */
+.part-sign-count .sg-count {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5%;
+  background: var(--brass);
+  color: var(--brass-ink);
+  box-shadow: inset 0 0 0 3px var(--keyline);
+}
+
+.part-sign-count .lbl {
+  --fs: var(--sg-num);
+}
+
+/* A square a beat, narrower where a count is long (seven beats lead to a pickup on the fourth). */
+.part-sign-count .sg-beats {
+  display: flex;
+  justify-content: center;
+  gap: min(4px, 5%);
+  width: calc(100% - 14px);
+}
+
+.part-sign-count .sg-beats i {
+  flex: 0 1 9px;
+  height: 9px;
+  border: 2px solid var(--brass-ink);
+}
+
+.part-sign-count .sg-beats i.on {
+  background: var(--brass-ink);
+}

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Piano practice: fixtures of the view</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../view-strip.css">
+<link rel="stylesheet" href="../view-keys.css">
+<link rel="stylesheet" href="../view-sign.css">
+<link rel="stylesheet" href="../view-pages.css">
+<style>
+/* Only this page's own: the list of fixtures and a word when something fails. The view is styled by the app. */
+.fixture-index { position: absolute; inset: 0; overflow: auto; padding: 16px 20px; font: 17px/1.5 var(--font-body); user-select: text; }
+.fixture-index h1 { font: 700 22px/1.2 var(--font-body); margin: 0 0 4px; }
+.fixture-index p { margin: 0 0 12px; color: var(--ink-2); max-width: 70ch; }
+.fixture-index ul { margin: 0; padding: 0; list-style: none; columns: 260px; }
+.fixture-index a { color: var(--lh-text); }
+.fixture-fail { position: absolute; inset: 0; padding: 20px; font: 700 19px/1.4 var(--font-body); color: var(--bad-text); background: var(--sheet); white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<!--
+  A hand-written Model in the real view.
+
+    tests/views.html?fixture=<name>&theme=light|dark|auto&w=<px>&h=<px>
+
+  fixture  a name from tests/fixtures/models.js (FIXTURE_NAMES), or <owner>:<name> for a fixture of
+           tests/fixtures/models-<owner>.js (see the head of models.js). Without it: the list.
+  theme    the Model's theme (default auto: the system's).
+  w, h     the size of the view in px (default: the window).
+
+  For tests, `window.fixture` holds: name, ready (true once drawn), error (a string, or null), errors (script
+  errors seen, and whatever was written to console.error: the view reports there what a part threw), actions
+  (every action the view sent, in order), model (the Model on show), layout (the Layout for it: view-layout.js
+  layoutFor of the view's size and the chart's facts, made as the view makes its own; view.layout() gives the
+  view's own object),
+  display (view-data.js buildDisplay for that chart and layout, or null), view (the view itself: render, frame,
+  heard, layout, destroy), tools (fixtureTools) and show(model) to draw another Model. The page answers
+  two actions itself, so that the sheet and the themes can be tried by hand: 'menu' opens and closes the menu,
+  and 'set' of 'theme' changes the theme. `document.documentElement.dataset.ready` is '1' when the fixture is
+  drawn and 'error' when it could not be.
+-->
+<div id="view"></div>
+<script type="module">
+import { buildDisplay, chartFacts } from '../view-data.js';
+import { measureLettering } from '../view-glyphs.js';
+import { layoutFor } from '../view-layout.js';
+import { createView } from '../view.js';
+import { FIXTURE_NAMES, fixtures, fixtureTools } from './fixtures/models.js';
+
+const params = new URLSearchParams(location.search);
+const name = params.get('fixture') || '';
+const theme = ['light', 'dark'].includes(params.get('theme')) ? params.get('theme') : 'auto';
+const width = Number(params.get('w')) || 0;
+const height = Number(params.get('h')) || 0;
+const root = document.getElementById('view');
+const state = { name, ready: false, error: null, errors: [], actions: [], model: null, layout: null, display: null, view: null, tools: null, show: null };
+window.fixture = state;
+window.addEventListener('error', (event) => state.errors.push(String(event.message || event.error)));
+window.addEventListener('unhandledrejection', (event) => state.errors.push(String(event.reason)));
+// What a part throws is caught by the view and reported on the console, so that the other parts are still drawn:
+// a test must see it all the same.
+const consoleError = console.error.bind(console);
+console.error = (...args) => {
+  state.errors.push(args.map((arg) => (arg instanceof Error ? arg.message : String(arg))).join(' '));
+  consoleError(...args);
+};
+
+if (width > 0 && height > 0) root.style.cssText = `position:fixed;left:0;top:0;width:${width}px;height:${height}px`;
+else root.className = 'app-root';
+if (theme !== 'auto') document.documentElement.dataset.theme = theme;
+
+function index() {
+  const link = (fixture, mode) => `<a href="?fixture=${encodeURIComponent(fixture)}&theme=${mode}">${mode}</a>`;
+  root.innerHTML = `<div class="fixture-index"><h1>Fixtures of the view</h1>
+    <p>?fixture=&lt;name&gt;&amp;theme=light|dark&amp;w=&lt;px&gt;&amp;h=&lt;px&gt;. A part's own fixtures: ?fixture=&lt;owner&gt;:&lt;name&gt;, from tests/fixtures/models-&lt;owner&gt;.js.</p>
+    <ul>${FIXTURE_NAMES.map((fixture) => `<li>${fixture} ${link(fixture, 'light')} ${link(fixture, 'dark')}</li>`).join('')}</ul></div>`;
+}
+
+async function show() {
+  if (!name) return index();
+  const response = await fetch('../songs/where-is-my-husband.json');
+  if (!response.ok) throw new Error(`The song file could not be loaded (${response.status}).`);
+  const tools = fixtureTools(await response.json());
+  state.tools = tools;
+  const [owner, own] = name.includes(':') ? name.split(':', 2) : ['', name];
+  if (owner && !/^[a-z][a-z0-9-]*$/.test(owner)) throw new Error(`"${owner}" cannot name a fixture file.`);
+  const set = owner ? (await import(`./fixtures/models-${owner}.js`)).fixtures(tools) : fixtures(tools);
+  const fixture = set[own];
+  if (!fixture) throw new Error(`There is no fixture "${name}". Known here: ${Object.keys(set).join(', ')}`);
+  if (typeof fixture.draw === 'function') {
+    measureLettering(document.documentElement); // what the view does when it is made
+    return fixture.draw(root);
+  }
+
+  const withTheme = (model) => ({ ...model, theme, settings: { ...model.settings, theme } });
+  const view = createView(root, {
+    onAction(action) {
+      state.actions.push(action);
+      const model = state.model;
+      if (action.type === 'menu') {
+        const menu = action.open && model.chart ? fixture.model.menu || tools.menu(model.chart, model.practice) : null;
+        state.show({ ...model, menu });
+      } else if (action.type === 'set' && action.key === 'theme' && ['auto', 'light', 'dark'].includes(action.value)) {
+        state.show({ ...model, theme: action.value, settings: { ...model.settings, theme: action.value } });
+      }
+    },
+  });
+  state.view = view;
+  state.show = (model) => {
+    state.model = model;
+    const facts = { ...chartFacts(model.chart), screenKeys: model.input.source === 'keys' };
+    state.layout = layoutFor(root.clientWidth, root.clientHeight, facts);
+    state.display = model.chart ? buildDisplay(model.chart, state.layout) : null;
+    view.render(model);
+  };
+  state.show(withTheme(fixture.model));
+  if (fixture.songTime !== undefined) view.frame({ songTime: fixture.songTime });
+  if (fixture.heard) view.heard(fixture.heard);
+  return undefined;
+}
+
+show().then(
+  () => {
+    state.ready = true;
+    document.documentElement.dataset.ready = '1';
+  },
+  (error) => {
+    state.error = String((error && error.message) || error);
+    const box = document.createElement('div');
+    box.className = 'fixture-fail';
+    box.textContent = state.error;
+    root.replaceChildren(box);
+    document.documentElement.dataset.ready = 'error';
+  },
+);
+</script>
+</body>
+</html>

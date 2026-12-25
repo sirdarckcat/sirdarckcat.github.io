@@ -1,0 +1,1801 @@
+// Tests for the sign (view-sign.js): the place line, the listening sign, the three controls and the numeral of
+// a count-in.
+//
+// First everything that is decided without a document, as plain functions on the real chart of the song. Then
+// the part in a real browser (Chromium through Playwright), on the fixture page, for every practice fixture of
+// tests/fixtures/models.js and of tests/fixtures/models-sign.js at the sizes ui-build.md names, in both themes:
+// no script errors, no request that leaves the page, nothing of the part outside its block or over its
+// neighbour, no text under 25 px, the contrast of every mark and text from the computed colours, the marked
+// things exactly the fixture's, the controls where the Layout puts them and reachable. Last, the part by itself:
+// what a step costs, what heard() may touch, what destroy() leaves.
+//
+// Run with: node --test piano/tests/view-sign.test.mjs
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { buildChart } from '../chart.js';
+import { decodeSong } from '../song.js';
+import { buildDisplay, chartFacts } from '../view-data.js';
+import { ICONS, STATUS_ICON } from '../view-glyphs.js';
+import { layoutFor, MIN_TEXT } from '../view-layout.js';
+import {
+  barCells, buttonPlan, buttonPlans, cellsPlan, fitLabel, heardNames, lampScale, mainButton, mapStates, meterLit, placePlan, sentences,
+  signFacts, signMetrics, signWord, SIGN_WORDS, WARNING_LINES, wordRowPlan,
+} from '../view-sign.js';
+import { checkModel } from './fixtures/fake-view.js';
+import { fixtures as baseFixtures, fixtureTools } from './fixtures/models.js';
+import { fixtures as signFixtures, SIGN_FIXTURE_NAMES } from './fixtures/models-sign.js';
+import { chromium } from './pw.mjs';
+import { startServer } from './serve.mjs';
+
+const pianoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const songJson = JSON.parse(readFileSync(path.join(pianoDir, 'songs', 'where-is-my-husband.json'), 'utf8'));
+const song = decodeSong(songJson);
+const tools = fixtureTools(songJson);
+const both = buildChart(song, { hands: 'both' });
+const left = buildChart(song, { hands: 'left' });
+const displayOf = (chart, width = 390, height = 844) => buildDisplay(chart, layoutFor(width, height, chartFacts(chart)));
+const display = displayOf(both);
+
+// The sizes ui-build.md names for the checks of every part.
+const SIZES = [[360, 640], [390, 664], [390, 844], [844, 390], [640, 360], [768, 1024], [1024, 768], [1440, 900]];
+// The edges of what the Layout promises: the smallest window, the lowest phone on its side, a large screen.
+const MORE_SIZES = [[320, 320], [320, 568], [360, 560], [640, 340], [480, 320], [600, 700], [1920, 1080]];
+// The fixtures of models.js that show the practice screen.
+const PRACTICE = ['follow-chord', 'follow-melody', 'building', 'wrong', 'unsure', 'moved-on', 'paused', 'count-in', 'along', 'listen',
+  'right-hand-only', 'left-hand-only', 'bridge', 'last-step', 'finished', 'screen-keys', 'sharps', 'notice'];
+
+// What every fixture must show: the state word, what the big button does, whether it carries its inner frame.
+const say = (word, does, more = {}) => ({ word, does, attention: false, ...more });
+const EXPECTED = {
+  'follow-chord': say('Listening', 'played'),
+  'follow-melody': say('Listening', 'played'),
+  building: say('Hears', 'played'),
+  wrong: say('Wrong key', 'played', { attention: true }),
+  unsure: say('Not sure', 'played-unsure', { attention: true }),
+  'moved-on': say('Listening', 'played'),
+  paused: say('Paused', 'continue'),
+  'count-in': say('Count in', 'pause'),
+  along: say('Listening', 'pause'),
+  listen: say('Playing', 'pause'),
+  'right-hand-only': say('Listening', 'played'),
+  'left-hand-only': say('Listening', 'played'),
+  bridge: say('Listening', 'played'),
+  'last-step': say('Listening', 'played'),
+  finished: say('The end', 'play'),
+  'screen-keys': say('Screen keys', 'played'),
+  sharps: say('Listening', 'played'),
+  notice: say('Listening', 'played'),
+  'sign:long-name': say('Listening', 'played'),
+  'sign:last-section': say('Listening', 'played'),
+  'sign:short-section': say('Listening', 'played'),
+  'sign:pickup': say('Ready', 'start'),
+  'sign:loop-spot': say('Listening', 'played'),
+  'sign:left-rest-bars': say('Listening', 'played'),
+  'sign:hears-three': say('Listening', 'played'),
+  'sign:loud': say('Listening', 'played'),
+  'sign:silent': say('Listening', 'played'),
+  'sign:building-wide': say('Hears', 'played'),
+  'sign:building-two': say('Hears', 'played'),
+  'sign:wrong-chord': say('Wrong key', 'played', { attention: true }),
+  'sign:unsure-2': say('Not sure', 'played-unsure', { attention: true }),
+  'sign:unsure-never': say('Not sure', 'played-unsure', { attention: true }),
+  'sign:unsure-5': say('Not sure', 'played-unsure', { attention: true }),
+  'sign:follow-unsure-ring': say('Listening', 'played-unsure'),
+  'sign:moved-unconfirmed': say('Listening', 'played'),
+  'sign:along-missed': say('Listening', 'pause'),
+  'sign:mic-starting': say('Starting', 'start'),
+  'sign:mic-recovering': say('Reconnecting', 'played'),
+  'sign:mic-error': say('Mic trouble', 'played'),
+  'sign:mic-held': say('Mic paused', 'played'),
+  'sign:off': say('Not listening', 'played'),
+  'sign:warn-no-sound': say('No sound', 'played'),
+  'sign:warn-interrupted': say('Interrupted', 'played'),
+  'sign:warn-processing': say('Listening', 'played'),
+  'sign:warn-low-sample-rate': say('Listening', 'played'),
+  'sign:warn-lossy-path': say('Listening', 'played'),
+  'sign:warn-main-thread-engine': say('Listening', 'played'),
+  'sign:warn-blocks-lost': say('Listening', 'played'),
+  'sign:warn-cannot-keep-up': say('Listening', 'played'),
+  'sign:warn-processing-message': say('Not sure', 'played-unsure', { attention: true }),
+  'sign:midi': say('MIDI keyboard', 'played'),
+  'sign:midi-no-keyboard': say('No keyboard', 'played'),
+  'sign:keys-live': say('Screen keys', 'played'),
+  'sign:count-zero': say('Count in', 'pause'),
+  'sign:count-ready': say('Count in', 'pause'),
+  'sign:count-one': say('Count in', 'pause'),
+  'sign:count-four': say('Count in', 'pause'),
+  'sign:count-pickup': say('Count in', 'pause'),
+  'sign:along-ready': say('Ready', 'start'),
+  'sign:along-paused': say('Paused', 'continue'),
+  'sign:listen-ready': say('Ready', 'play'),
+  'sign:listen-paused': say('Paused', 'continue'),
+  'sign:one-section': say('Listening', 'played'),
+  'sign:long-names': say('Listening', 'played'),
+  'sign:thirty-sections': say('Listening', 'played'),
+  'sign:many-sections': say('Listening', 'played'),
+};
+const ALL_NAMES = [...PRACTICE, ...SIGN_FIXTURE_NAMES.map((name) => `sign:${name}`)];
+const LABEL_OF = { played: 'I played it', 'played-unsure': 'I played it', pause: 'Pause', continue: 'Continue', start: 'Start', play: 'Play' };
+
+// A Model with only what the sign reads, for the tests of its words.
+const practiceOf = (more = {}) => ({
+  revision: 1, step: 10, results: both.steps.map(() => ({ status: 'pending', offset: null, wrong: 0, unclear: 0 })), range: { from: 0, to: 70 }, section: 0,
+  state: 'playing', countIn: null, verdict: { kind: 'waiting', have: [], missing: [], wrong: [], tries: 0, of: 3 }, lastAdvance: null, message: '', ...more,
+});
+const modelOf = ({ practice = {}, settings = {}, input = {} } = {}) => ({
+  practice: practiceOf(practice),
+  settings: { mode: 'follow', hands: 'both', loop: false, through: false, tempo: 1, autoAdvance: 3, ...settings },
+  input: { source: 'mic', status: 'listening', warnings: [], device: '', midiAvailable: true, ...input },
+});
+
+// ============================================================================ the words
+
+test('signWord: one word for every state of the practice and of the input, in a fixed order of precedence', () => {
+  const word = (how) => signWord(modelOf(how));
+  assert.deepEqual(word(), { key: 'listening', word: 'Listening', liveWord: 'Hears', tone: 'plain', icon: '', lamp: true, live: true });
+  assert.equal(word({ input: { source: 'midi' } }).word, 'MIDI keyboard');
+  assert.equal(word({ input: { source: 'midi' } }).liveWord, 'MIDI');
+  assert.equal(word({ input: { source: 'keys' } }).word, 'Screen keys');
+  assert.equal(word({ input: { source: 'keys' } }).liveWord, 'Keys');
+
+  const verdict = (kind) => ({ practice: { verdict: { kind, have: [], missing: [], wrong: [], tries: 1, of: 3 } } });
+  assert.deepEqual(word(verdict('building')), { key: 'building', word: 'Hears', liveWord: '', tone: 'plain', icon: '', lamp: true, live: false });
+  assert.deepEqual(word(verdict('wrong')), { key: 'wrong', word: 'Wrong key', liveWord: '', tone: 'bad', icon: 'cross', lamp: true, live: false });
+  assert.deepEqual(word(verdict('unsure')), { key: 'unsure', word: 'Not sure', liveWord: '', tone: 'unsure', icon: 'q', lamp: true, live: false });
+  assert.equal(word({ ...verdict('building'), input: { source: 'midi' } }).word, 'MIDI');
+
+  // The practice's own states come before anything the input says.
+  const countIn = { practice: { state: 'countin', countIn: { beat: 2, of: 4, barBeat: 2 } }, settings: { mode: 'along' } };
+  assert.deepEqual(word(countIn), { key: 'count', word: 'Count in', liveWord: '', tone: 'brass', icon: '', lamp: true, live: false });
+  assert.equal(word({ ...countIn, input: { status: 'starting' } }).lamp, false, 'the lamp is lit only while the input listens');
+  assert.equal(word({ practice: { state: 'paused' }, input: { status: 'error' } }).word, 'Paused');
+  assert.equal(word({ practice: { state: 'finished' } }).word, 'The end');
+  assert.equal(word({ practice: { state: 'ready' } }).word, 'Ready');
+  assert.equal(word({ practice: { state: 'countin', countIn: null } }).word, 'Ready', 'a count-in without its count is not one yet');
+
+  // Listen mode judges nothing: no lamp, whatever the input does.
+  assert.deepEqual(word({ settings: { mode: 'listen' }, input: { source: 'none', status: 'off' } }), {
+    key: 'playing', word: 'Playing', liveWord: '', tone: 'plain', icon: 'listen', lamp: false, live: false,
+  });
+  assert.equal(word({ settings: { mode: 'listen' }, practice: { state: 'ready' } }).word, 'Ready');
+  assert.equal(word({ settings: { mode: 'listen' } }).lamp, false);
+
+  // The input: off, in trouble, starting, getting its stream back, held.
+  assert.equal(word({ input: { source: 'none', status: 'off' } }).word, 'Not listening');
+  assert.equal(word({ input: { status: 'off' } }).word, 'Not listening');
+  assert.equal(word({ input: { status: 'error' } }).word, 'Mic trouble');
+  assert.equal(word({ input: { source: 'midi', status: 'error' } }).word, 'No input');
+  assert.equal(word({ input: { status: 'starting' } }).word, 'Starting');
+  assert.equal(word({ input: { status: 'recovering' } }).word, 'Reconnecting');
+  assert.equal(word({ input: { status: 'paused' } }).word, 'Mic paused');
+  assert.equal(word({ input: { source: 'midi', status: 'paused' } }).word, 'Paused');
+  for (const status of ['off', 'error', 'starting', 'recovering', 'paused']) assert.equal(word({ input: { status } }).lamp, false, status);
+
+  // Warnings that mean nothing can be heard are said by the word itself; the others leave it alone.
+  const warned = (code) => ({ input: { warnings: [{ code, message: 'A sentence.' }] } });
+  assert.deepEqual(word(warned('no-sound')), { key: 'no-sound', word: 'No sound', liveWord: '', tone: 'unsure', icon: 'micoff', lamp: false, live: false });
+  assert.equal(word(warned('interrupted')).word, 'Interrupted');
+  assert.equal(word({ input: { source: 'midi', warnings: [{ code: 'no-midi-keyboard', message: 'A sentence.' }] } }).word, 'No keyboard');
+  assert.equal(word(warned('processing-on')).word, 'Listening');
+  assert.equal(word(warned('processing-on')).lamp, true);
+  assert.equal(word({ ...warned('no-sound'), ...verdict('wrong') }).word, 'No sound', 'no verdict is shown while nothing can be heard');
+
+  // Every word is one of the list the part measures, every mark one of the shared marks, and none shouts.
+  const seen = [word(), word(verdict('building')), word(verdict('wrong')), word(verdict('unsure')), word(countIn), word({ practice: { state: 'paused' } }),
+    word({ practice: { state: 'finished' } }), word({ practice: { state: 'ready' } }), word({ settings: { mode: 'listen' } }),
+    word({ input: { status: 'off' } }), word({ input: { status: 'error' } }), word({ input: { source: 'keys', status: 'error' } }),
+    word({ input: { status: 'starting' } }), word({ input: { status: 'recovering' } }), word({ input: { status: 'paused' } }),
+    word(warned('no-sound')), word(warned('interrupted')), word(warned('no-midi-keyboard')), word({ input: { source: 'midi' } }),
+    word({ input: { source: 'keys' } })];
+  for (const one of seen) {
+    assert.ok(SIGN_WORDS.includes(one.word), `"${one.word}" is measured`);
+    if (one.liveWord) assert.ok(SIGN_WORDS.includes(one.liveWord), `"${one.liveWord}" is measured`);
+    if (one.icon) assert.ok(Object.hasOwn(ICONS, one.icon), `the mark "${one.icon}" exists`);
+  }
+  for (const text of SIGN_WORDS) assert.ok(!text.includes('!') && text.length <= 14, `"${text}" is calm and short`);
+  assert.equal(new Set(SIGN_WORDS).size, SIGN_WORDS.length);
+});
+
+test('signFacts: chips, pending marks, try pips, the beat, the last step and the warning', () => {
+  const facts = (how) => signFacts(modelOf(how), display);
+  // Step 1 of the chart: B flat, D flat, F in the left hand and a B flat above in the right.
+  assert.deepEqual(both.steps[1].notes.map((note) => `${note.midi}${note.hand}`), ['46L', '49L', '53L', '70R']);
+  const unsure = facts({ practice: { step: 1, verdict: { kind: 'unsure', have: [70, 49, 53, 49], missing: [46], wrong: [], tries: 1, of: 3 }, message: 'Again?' } });
+  assert.deepEqual(unsure.chips, [
+    { midi: 49, name: 'Db', kind: 'have', hand: 'L' }, { midi: 53, name: 'F', kind: 'have', hand: 'L' }, { midi: 70, name: 'Bb', kind: 'have', hand: 'R' },
+  ], 'the keys that count, each once, from the lowest up, with their hands');
+  assert.deepEqual(unsure.pending, ['L']);
+  assert.deepEqual(unsure.pips, { on: 1, of: 3 });
+  assert.equal(unsure.message, 'Again?');
+  assert.equal(unsure.last, null);
+  assert.equal(unsure.listens, true);
+
+  const building = facts({ practice: { step: 1, verdict: { kind: 'building', have: [46], missing: [49, 53, 70], wrong: [], tries: 0, of: 3 } } });
+  assert.deepEqual(building.chips.map((chip) => chip.name), ['Bb']);
+  assert.deepEqual(building.pending, ['L', 'L', 'R']);
+  assert.equal(building.pips, null, 'pips only count unsure strikes');
+
+  const wrong = facts({ practice: { step: 1, verdict: { kind: 'wrong', have: [46], missing: [49], wrong: [64, 57], tries: 0, of: 3 } } });
+  assert.deepEqual(wrong.chips, [{ midi: 57, name: 'A', kind: 'wrong', hand: '' }, { midi: 64, name: 'E', kind: 'wrong', hand: '' }]);
+  assert.deepEqual(wrong.pending, []);
+
+  // The app never moves on by itself: nothing to count. More tries than can be drawn: eight.
+  assert.equal(facts({ practice: { verdict: { kind: 'unsure', have: [], missing: [], wrong: [], tries: 4, of: 0 } } }).pips, null);
+  assert.deepEqual(facts({ practice: { verdict: { kind: 'unsure', have: [], missing: [], wrong: [], tries: 11, of: 12 } } }).pips, { on: 8, of: 8 });
+
+  // The last step is shown while the next is waited for, with the mark the summary uses for it.
+  const spoken = [['hit', 'confirmed'], ['early', 'early'], ['late', 'late'], ['miss', 'missed'], ['skipped', 'moved on by you'], ['unconfirmed', 'not confirmed']];
+  for (const [status, label] of spoken) {
+    const last = facts({ practice: { lastAdvance: { step: 9, status } } }).last;
+    assert.deepEqual(last, { status, icon: STATUS_ICON[status], label: `Last step: ${label}` });
+  }
+  assert.equal(facts({ practice: { lastAdvance: { step: 9, status: 'hit' }, state: 'paused' } }).last, null);
+  assert.equal(facts({ practice: { lastAdvance: { step: 9, status: 'pending' } } }).last, null);
+
+  // The count-in: its beat once it has one.
+  assert.deepEqual(facts({ practice: { state: 'countin', countIn: { beat: 3, of: 4, barBeat: 3 } } }).beat, { beat: 3, of: 4 });
+  assert.equal(facts({ practice: { state: 'countin', countIn: { beat: 0, of: 0, barBeat: 0 } } }).beat, null);
+  assert.equal(facts().beat, null);
+
+  // Warnings: the one that stops the listening first.
+  const two = [{ code: 'processing-on', message: 'Filtered.' }, { code: 'no-sound', message: 'No sound comes.' }];
+  assert.deepEqual(facts({ input: { warnings: two } }).warning, { code: 'no-sound', message: WARNING_LINES['no-sound'], critical: true });
+  assert.deepEqual(
+    facts({ input: { warnings: [two[0]] } }).warning,
+    { code: 'processing-on', message: WARNING_LINES['processing-on'], critical: false },
+  );
+  const unknown = { code: 'constructor', message: 'Something new.' };
+  assert.deepEqual(facts({ input: { warnings: [unknown] } }).warning, { ...unknown, critical: false }, 'a code without a line of its own');
+  assert.equal(facts().warning, null);
+
+  // No lamp and no level where nothing is listened to.
+  assert.equal(facts({ settings: { mode: 'listen' } }).listens, false);
+  assert.equal(facts({ input: { source: 'none', status: 'off' } }).listens, false);
+  assert.equal(facts({ input: { status: 'starting' } }).listens, true);
+
+  // A step past the end (the stretch is finished) still has a step to look at.
+  assert.doesNotThrow(() => facts({ practice: { step: both.steps.length, state: 'finished' } }));
+});
+
+test('mainButton: what the big button does and says in every mode and state', () => {
+  const button = (how) => mainButton(modelOf(how));
+  assert.deepEqual(button(), { key: 'played', label: 'I played it', icon: 'skip', attention: false });
+  const results = practiceOf().results;
+  results[10] = { status: 'pending', offset: null, wrong: 0, unclear: 2 };
+  assert.deepEqual(button({ practice: { results } }), { key: 'played-unsure', label: 'I played it', icon: 'ring', attention: false },
+    'after an unsure strike the step would end as not confirmed: the ring says so');
+  assert.equal(button({ practice: { verdict: { kind: 'unsure', have: [], missing: [], wrong: [], tries: 1, of: 3 } } }).attention, true);
+  assert.equal(button({ practice: { verdict: { kind: 'wrong', have: [], missing: [], wrong: [60], tries: 0, of: 3 } } }).attention, true);
+  assert.equal(button({ practice: { verdict: { kind: 'building', have: [46], missing: [], wrong: [], tries: 0, of: 3 } } }).attention, false);
+
+  assert.deepEqual(button({ settings: { mode: 'along' } }), { key: 'pause', label: 'Pause', icon: 'pause', attention: false });
+  assert.equal(button({ settings: { mode: 'listen' } }).key, 'pause');
+  assert.equal(button({ settings: { mode: 'along' }, practice: { state: 'countin', countIn: { beat: 1, of: 4, barBeat: 1 } } }).key, 'pause');
+  for (const mode of ['follow', 'along', 'listen']) {
+    assert.deepEqual(button({ settings: { mode }, practice: { state: 'paused' } }), { key: 'continue', label: 'Continue', icon: 'tri', attention: false });
+  }
+  assert.deepEqual(button({ practice: { state: 'ready' } }), { key: 'start', label: 'Start', icon: 'tri', attention: false });
+  assert.equal(button({ settings: { mode: 'along' }, practice: { state: 'finished' } }).key, 'start');
+  assert.deepEqual(button({ settings: { mode: 'listen' }, practice: { state: 'ready' } }), { key: 'play', label: 'Play', icon: 'tri', attention: false });
+  assert.equal(button({ settings: { mode: 'listen' }, practice: { state: 'finished', step: both.steps.length } }).key, 'play');
+  const ways = [
+    {}, { settings: { mode: 'along' } }, { practice: { state: 'paused' } }, { practice: { state: 'ready' } },
+    { settings: { mode: 'listen' }, practice: { state: 'ready' } },
+  ];
+  for (const how of ways) {
+    const { label, icon } = button(how);
+    assert.ok(Object.hasOwn(ICONS, icon) && !label.includes('!'));
+    assert.equal(label, LABEL_OF[button(how).key]);
+  }
+});
+
+test('sentences: a message taken apart where its sentences end', () => {
+  assert.deepEqual(sentences('That was A. Play A\u266d. It is the black key just to the left.'),
+    ['That was A.', 'Play A\u266d.', 'It is the black key just to the left.']);
+  assert.deepEqual(sentences('Low B\u266d not heard. Again?'), ['Low B\u266d not heard.', 'Again?']);
+  assert.deepEqual(sentences('One more: low B\u266d.'), ['One more: low B\u266d.']);
+  assert.deepEqual(sentences('Listening is paused (a call, Siri, another app). It continues when that ends.'),
+    ['Listening is paused (a call, Siri, another app).', 'It continues when that ends.']);
+  assert.deepEqual(sentences('Tempo 0.8 of the song'), ['Tempo 0.8 of the song'], 'a full stop inside a number ends nothing');
+  assert.deepEqual(sentences('  Paused.   Nothing is counted.  '), ['Paused.', 'Nothing is counted.']);
+  assert.deepEqual(sentences(''), []);
+  assert.deepEqual(sentences(null), []);
+  assert.deepEqual(sentences('No end'), ['No end']);
+});
+
+// ============================================================================ where play is
+
+test('barCells: the bars of the section fill with the steps that lie behind', () => {
+  const chorus = display.sections[0];
+  assert.deepEqual([chorus.name, chorus.barFrom, chorus.barTo], ['Chorus 1', 0, 9]);
+  const results = both.steps.map(() => ({ status: 'pending' }));
+  const at = (step, more = {}) => ({ step, section: both.steps[Math.min(step, both.steps.length - 1)].section, results, range: { from: 0, to: 70 }, ...more });
+
+  // Nothing played: the pickup bar is the place, every bar is empty, and a tap goes to a bar's first step.
+  const start = barCells(display, at(0), 'follow');
+  assert.equal(start.section, 0);
+  assert.equal(start.number, 0);
+  assert.equal(start.current, 0);
+  assert.deepEqual(start.bars.map((bar) => bar.number), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(start.bars.map((bar) => bar.fill), new Array(10).fill(0));
+  assert.deepEqual(start.bars.map((bar) => bar.step), display.bars.slice(0, 10).map((bar) => bar.firstStep));
+  assert.ok(start.bars.every((bar) => bar.inRange));
+
+  // Half-way through bar 2: what lies behind is full, bar 2 has the share of its steps that have a result.
+  const bar2 = display.bars[2];
+  const middle = bar2.firstStep + 3;
+  for (let i = 0; i < middle; i++) results[i] = { status: i === 4 ? 'skipped' : 'hit' };
+  const mid = barCells(display, at(middle), 'follow');
+  assert.equal(mid.number, 2);
+  assert.equal(mid.current, 2);
+  assert.deepEqual(mid.bars.slice(0, 2).map((bar) => bar.fill), [1, 1], 'a step moved on from lies behind as well');
+  assert.equal(mid.bars[2].fill, 3 / (bar2.lastStep - bar2.firstStep + 1));
+  assert.deepEqual(mid.bars.slice(3).map((bar) => bar.fill), new Array(7).fill(0));
+
+  // A looped spot: bars 7 and 8. The others are not part of the stretch.
+  const spot = { from: display.bars[7].firstStep, to: display.bars[8].lastStep };
+  const loop = barCells(display, at(display.bars[8].firstStep, { range: spot }), 'follow');
+  assert.deepEqual(loop.bars.map((bar) => bar.inRange), [false, false, false, false, false, false, false, true, true, false]);
+  assert.equal(loop.current, 8);
+
+  // The stretch finished: no bar is the place; the number is that of the last bar.
+  const whole = barCells(display, { step: both.steps.length, section: 9, results, range: { from: 0, to: both.steps.length - 1 } }, 'follow');
+  assert.equal(whole.current, -1);
+  assert.equal(whole.number, 92);
+  assert.equal(whole.bars.length, 18);
+
+  // Listen mode judges nothing: the bars fill with the steps before the one sounding, inside the stretch.
+  const none = both.steps.map(() => ({ status: 'pending' }));
+  const verse = display.sections[1];
+  const hearing = barCells(display, { step: display.bars[12].firstStep, section: 1, results: none, range: { from: verse.firstStep, to: verse.lastStep } }, 'listen');
+  assert.deepEqual(hearing.bars.map((bar) => bar.fill), [1, 1, 0, 0, 0, 0, 0, 0]);
+  assert.equal(hearing.current, 2);
+  assert.deepEqual(barCells(display, { step: display.bars[12].firstStep, section: 1, results: none, range: { from: verse.firstStep, to: verse.lastStep } }, 'follow')
+    .bars.map((bar) => bar.fill), new Array(8).fill(0), 'while a mode that judges shows only what was judged');
+
+  // A stretch that lies in another section leaves this one outside it; one that runs through holds it all.
+  const other = barCells(display, { step: 0, section: 0, results: none, range: { from: verse.firstStep, to: verse.lastStep } }, 'follow');
+  assert.ok(other.bars.every((bar) => !bar.inRange));
+  const through = barCells(display, { step: verse.firstStep, section: 1, results: none, range: { from: 0, to: both.steps.length - 1 } }, 'follow');
+  assert.ok(through.bars.every((bar) => bar.inRange));
+
+  // A section index from nowhere is kept inside the song.
+  assert.equal(barCells(display, at(0, { section: 99 }), 'follow').section, 9);
+  assert.equal(barCells(display, at(0, { section: -3 }), 'follow').section, 0);
+});
+
+test('barCells: a bar in which the practised hand rests is full once play is past it', () => {
+  const shown = displayOf(left);
+  const empty = shown.bars.findIndex((bar) => bar.number > 1 && bar.lastStep < bar.firstStep);
+  assert.ok(empty > 0, 'the left hand has a bar without a step');
+  const section = shown.bars[empty].section;
+  const { barFrom, firstStep, lastStep } = shown.sections[section];
+  const next = shown.bars[empty].firstStep; // the step after the rest
+  const results = left.steps.map((_, index) => ({ status: index < next ? 'hit' : 'pending' }));
+  const played = left.steps.map((_, index) => ({ status: index < next - 1 ? 'hit' : 'pending' }));
+  const before = barCells(shown, { step: next - 1, section, results: played, range: { from: firstStep, to: lastStep } }, 'follow');
+  const after = barCells(shown, { step: next, section, results, range: { from: firstStep, to: lastStep } }, 'follow');
+  assert.equal(before.bars[empty - barFrom].fill, 0);
+  assert.equal(after.bars[empty - barFrom].fill, 1);
+  assert.equal(after.bars[empty - barFrom].step, next, 'a tap on the resting bar goes to the step after it');
+  assert.ok(after.bars[empty - barFrom].inRange);
+  for (const bar of after.bars) assert.ok(bar.fill >= 0 && bar.fill <= 1 && bar.step >= 0 && bar.step < left.steps.length);
+});
+
+test('mapStates: the sections behind, the one play is in, the ones to come', () => {
+  assert.deepEqual(mapStates(display, { section: 0 }), ['current', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo']);
+  assert.deepEqual(mapStates(display, { section: 3 }), ['done', 'done', 'done', 'current', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo']);
+  assert.deepEqual(mapStates(display, { section: 9 }).filter((state) => state === 'done').length, 9);
+  assert.equal(mapStates(display, { section: 42 })[9], 'current');
+});
+
+// ============================================================================ what is heard
+
+test('meterLit and lampScale: the level as segments and as the size of the lamp', () => {
+  assert.equal(meterLit(-120), 0);
+  assert.equal(meterLit(-58), 0);
+  assert.equal(meterLit(-57.9), 1);
+  assert.equal(meterLit(-52), 1);
+  assert.equal(meterLit(-51.9), 2);
+  assert.equal(meterLit(-35), 4, 'a soft note at arm\'s length');
+  assert.equal(meterLit(-15), 8, 'a firm one: just under the dotted segments');
+  assert.equal(meterLit(-10), 8);
+  assert.equal(meterLit(-9.9), 9, 'above -10 dBFS the dotted segments light');
+  assert.equal(meterLit(-3), 10);
+  assert.equal(meterLit(6), 10);
+  assert.equal(meterLit(NaN), 0);
+  assert.equal(meterLit(-Infinity), 0);
+  assert.equal(meterLit(-30, 6), 3);
+  assert.equal(meterLit(-8, 6), 5);
+  assert.equal(meterLit(-7.9, 6), 6);
+  assert.equal(meterLit(-20, 0), 0);
+  for (let level = -130, before = 0; level <= 10; level += 0.5) {
+    const lit = meterLit(level);
+    assert.ok(lit >= before && lit <= 10, 'louder never lights fewer');
+    before = lit;
+    assert.ok(meterLit(level, 6) <= 6);
+  }
+
+  assert.equal(lampScale(-120), 0.5);
+  assert.equal(lampScale(-58), 0.5);
+  assert.equal(lampScale(-10), 1);
+  assert.equal(lampScale(0), 1);
+  assert.equal(lampScale(NaN), 0.5);
+  const sizes = new Set();
+  for (let level = -70, before = 0.5; level <= 0; level += 0.25) {
+    const scale = lampScale(level);
+    assert.ok(scale >= before && scale >= 0.5 && scale <= 1);
+    before = scale;
+    sizes.add(scale);
+  }
+  assert.equal(sizes.size, 11, 'eleven sizes: a level that wobbles changes nothing most of the time');
+});
+
+test('heardNames: the strongest keys by name, each name once, from the lowest up', () => {
+  const names = display.names;
+  assert.equal(names[70], 'Bb');
+  const notes = (...keys) => keys.map((midi, index) => ({ midi, strength: 1 - index * 0.1 }));
+  assert.deepEqual(heardNames(notes(70, 53, 49), names), ['Db', 'F', 'Bb']);
+  assert.deepEqual(heardNames(notes(70, 53, 49, 56), names), ['Db', 'F', 'Bb'], 'the three strongest');
+  assert.deepEqual(heardNames(notes(70, 53, 49, 46), names), ['Bb', 'Db', 'F'], 'an octave is one name, placed by the lowest key heard with it');
+  assert.deepEqual(heardNames(notes(70, 58, 66), names), ['Bb', 'Gb']);
+  assert.deepEqual(heardNames(notes(70, 53, 49), names, 2), ['F', 'Bb']);
+  assert.deepEqual(heardNames(notes(70, 53, 49), names, 0), []);
+  assert.deepEqual(heardNames([], names), []);
+  assert.deepEqual(heardNames(undefined, names), []);
+  assert.deepEqual(heardNames([{ midi: 300, strength: 1 }, null, { midi: 60, strength: 0.5 }], names), ['C']);
+});
+
+// ============================================================================ setting a line out
+
+// Widths as two label faces give them, in em for a character: the fallback this machine draws when no condensed
+// face is installed (the widest the labels come: 'Pre-Chorus 1' measures 0.535 em a character in Chromium here),
+// and a real condensed face.
+const FACES = { fallback: 0.54, condensed: 0.42 };
+const textWidth = (text, size, face) => Math.ceil(text.length * size * FACES[face]) + 1;
+function placeWidths(shown, label, face) {
+  const pad = Math.round(label * 0.2);
+  const digits = String(Math.max(...shown.bars.map((bar) => bar.number))).length;
+  const letter = Math.max(...shown.sections.map((section) => section.letter.length));
+  const mapLetter = Math.min(30, Math.max(MIN_TEXT, Math.round(label * 0.85)));
+  return {
+    letter: textWidth('W'.repeat(letter), label, face) + 2 * pad + 6,
+    name: Math.max(...shown.sections.map((section) => textWidth(section.name, label, face))),
+    bar: Math.max(textWidth(`Bar ${'8'.repeat(digits)}`, label, face), textWidth('Pickup', label, face)),
+    number: textWidth('8'.repeat(digits), label, face) + 2 * pad,
+    mapLetter: textWidth('W'.repeat(letter), mapLetter, face),
+  };
+}
+const longest = (shown) => Math.max(...shown.sections.map((section) => section.barTo - section.barFrom + 1));
+
+test('placePlan: nothing collides at any width, the name is never cut needlessly, the map keeps its place', () => {
+  const charts = {
+    song: both,
+    one: buildChart({ ...song, sections: [] }),
+    wordy: buildChart({ ...song, sections: [{ label: 'An introduction of some sixty characters, for the right hand', tick: 0 }, { label: 'B', tick: both.bars[40].tick }] }),
+    many: buildChart({ ...song, sections: both.bars.map((bar, index) => ({ label: `Phrase ${index + 1}`, tick: bar.tick })) }),
+  };
+  let checked = 0;
+  for (const [what, chart] of Object.entries(charts)) {
+    for (let width = 320; width <= 1920; width += 20) {
+      for (const height of [320, 390, 640, 844, 1080]) {
+        const layout = layoutFor(width, height, chartFacts(chart));
+        const shown = buildDisplay(chart, layout);
+        for (const face of ['fallback', 'condensed']) {
+          const { w, rows, label } = layout.place;
+          const widths = placeWidths(shown, label, face);
+          const sections = shown.sections.length;
+          const plan = placePlan({ width: w, rows, label, sections, longest: longest(shown), widths });
+          const where = `${what} ${width}x${height} ${face}`;
+          const room = w - 2 * plan.pad;
+          assert.ok(plan.pad >= 12 && plan.gap >= 7, where);
+          assert.ok(plan.name > 0 && plan.name <= widths.name, `${where}: the name has a place`);
+          assert.ok(plan.cells === 0 || plan.cells >= 40, where);
+          assert.ok(['word', 'number'].includes(plan.bar) && plan.barWidth === (plan.bar === 'word' ? widths.bar : widths.number), where);
+          if (plan.map) {
+            assert.ok(sections > 1, `${where}: one section needs no map`);
+            const narrow = sections * 7 - 2;
+            if (plan.map.mode === 'letters') {
+              assert.ok(plan.map.width >= sections * (widths.mapLetter + 10) + (sections - 1) * 2, `${where}: every letter has its width`);
+            }
+            if (plan.map.mode === 'cells') assert.ok(plan.map.width >= narrow, `${where}: every section has a bar of 5 px`);
+            if (plan.map.mode === 'track') assert.ok(plan.map.width >= 40 && plan.map.width <= 160, where);
+          }
+          const map = plan.map ? plan.map.width : 0;
+          if (rows === 2) {
+            assert.ok(widths.letter + plan.gap + plan.name + (map ? plan.gap + map : 0) <= room + 0.5,
+              `${where}: the upper row holds the section and the map`);
+            assert.ok(plan.barWidth + (plan.cells ? plan.gap + plan.cells : 0) <= room + 0.5, `${where}: the lower row holds the bar and its cells`);
+            if (widths.name <= room - widths.letter - plan.gap) assert.equal(plan.name, widths.name, `${where}: a name that fits is whole`);
+          } else {
+            const used = widths.letter + plan.gap + plan.name + plan.gap + (map ? map + plan.gap : 0) + (plan.cells ? plan.cells + plan.gap : 0) + plan.barWidth;
+            assert.ok(used <= room + 0.5, `${where}: the row holds what the plan puts in it (${used} of ${room})`);
+            if (widths.name <= room - widths.letter - widths.number - 2 * plan.gap) {
+              assert.equal(plan.name, widths.name, `${where}: a name that fits is whole`);
+            }
+          }
+          checked += 1;
+        }
+      }
+    }
+  }
+  assert.ok(checked > 3000);
+});
+
+test('placePlan: the built-in song at the sizes the parts are checked at', (t) => {
+  const seen = [];
+  const named = new Set(SIZES.map(([width, height]) => `${width}x${height}`));
+  for (const [width, height] of [...SIZES, ...MORE_SIZES]) {
+    const layout = layoutFor(width, height, chartFacts(both));
+    for (const face of ['fallback', 'condensed']) {
+      const widths = placeWidths(display, layout.place.label, face);
+      const plan = placePlan({ width: layout.place.w, rows: layout.place.rows, label: layout.place.label, sections: 10, longest: 18, widths });
+      seen.push(`${width}x${height} ${face}: name ${plan.name}/${widths.name}, bar ${plan.bar}, map ${plan.map ? `${plan.map.mode} ${plan.map.width}` : 'none'}, cells ${plan.cells}`);
+      assert.equal(plan.name, widths.name, `${width}x${height} ${face}: the longest name of the song is whole`);
+      if (!named.has(`${width}x${height}`)) continue;
+      assert.ok(plan.map && plan.map.mode !== 'track', `${width}x${height} ${face}: every section is a button of the map`);
+      assert.equal(plan.bar, 'word', `${width}x${height} ${face}: the bar is said in words`);
+      assert.equal(cellsPlan(plan.cells, 10).mode, 'cells', `${width}x${height} ${face}: the bars of a section have their cells`);
+      // The two long sections (13 and 18 bars) are one track on the lowest phone on its side, cells everywhere else.
+      if (width !== 640) {
+        assert.equal(cellsPlan(plan.cells, 18).mode, 'cells', `${width}x${height} ${face}: even the eighteen bars of the last section are cells`);
+      }
+      if (width >= 1024) assert.equal(plan.map.mode, 'letters', `${width}x${height} ${face}: the map carries its letters`);
+    }
+  }
+  for (const line of seen) t.diagnostic(line);
+});
+
+test('cellsPlan: a cell for every bar down to 5 px, one track below that', () => {
+  assert.equal(cellsPlan(0, 8), null);
+  assert.equal(cellsPlan(39, 8), null);
+  assert.equal(cellsPlan(200, 0), null);
+  assert.deepEqual(cellsPlan(260, 8), { mode: 'cells', gap: 3, border: 2 });
+  assert.deepEqual(cellsPlan(260, 18), { mode: 'cells', gap: 3, border: 2 });
+  assert.deepEqual(cellsPlan(160, 18), { mode: 'cells', gap: 2, border: 1.5 });
+  assert.deepEqual(cellsPlan(124, 18), { mode: 'cells', gap: 2, border: 1.5 }, 'at a pitch of 7 px a cell is 5 px wide');
+  assert.deepEqual(cellsPlan(123, 18), { mode: 'track', gap: 0, border: 2 });
+  assert.deepEqual(cellsPlan(300, 93), { mode: 'track', gap: 0, border: 2 });
+  for (let width = 40; width <= 1400; width += 7) {
+    for (const count of [1, 2, 8, 10, 13, 18, 40, 93]) {
+      const plan = cellsPlan(width, count);
+      if (plan.mode !== 'cells') continue;
+      const cell = (width + plan.gap) / count - plan.gap;
+      assert.ok(cell >= 4.99 && cell - 2 * plan.border >= 1.9, `${count} bars in ${width} px: a cell of ${cell} px has an inside`);
+    }
+  }
+});
+
+test('signMetrics: the rows of the sign fit its height at every size, and no name is under 25 px', () => {
+  for (let width = 320; width <= 1920; width += 20) {
+    for (let height = 320; height <= 1200; height += 20) {
+      const { sign } = layoutFor(width, height, chartFacts(both));
+      const metrics = signMetrics(sign);
+      const where = `${width}x${height} (sign ${sign.w}x${sign.h}, ${sign.lines} lines)`;
+      assert.ok(metrics.top >= sign.label, `${where}: the word row is as high as its label`);
+      assert.ok(metrics.message >= sign.text, where);
+      if (sign.lines === 2) assert.ok(metrics.top + metrics.message * metrics.messageLines <= sign.h, `${where}: word row and message fit`);
+      else assert.ok(metrics.top <= sign.h && metrics.message <= sign.h && metrics.messageLines === 1, `${where}: one line`);
+      assert.ok(metrics.name >= MIN_TEXT, `${where}: names of ${metrics.name} px`);
+      assert.ok(metrics.name * 0.7776 <= metrics.top, `${where}: a name fits the row`);
+      assert.ok(metrics.lamp >= 20 && metrics.lamp <= metrics.top && metrics.meter <= metrics.top, where);
+    }
+  }
+  assert.equal(signMetrics({ h: 112, lines: 2, label: 33, text: 25 }).messageLines, 2, 'a tall sign gives the message two lines');
+  assert.equal(signMetrics({ h: 70, lines: 2, label: 31, text: 25 }).messageLines, 1);
+});
+
+test('wordRowPlan: what the row shows never exceeds it, in the order of what matters', () => {
+  const meter = [68, 40];
+  // A phone: the word, the lamp, a meter; names after 'Hears' as far as they fit.
+  assert.deepEqual(wordRowPlan({ room: 336, word: 142, lamp: 31, last: 24, meter }),
+    { lamp: true, pips: false, last: true, chips: 'none', names: 0, meter: 10 });
+  assert.deepEqual(wordRowPlan({ room: 336, word: 93, lamp: 31, last: 24, names: [41, 41, 41], upTo: true, meter }), {
+    lamp: true, pips: false, last: true, chips: 'names', names: 3, meter: 0,
+  });
+  assert.equal(wordRowPlan({ room: 230, word: 93, lamp: 31, last: 24, names: [41, 41, 41], upTo: true, meter }).names, 1);
+  // A chord being built: every name and a mark for each missing key, or a mark for every key, never a part.
+  // (336 px less the word 93, the lamp 31 + 9 and the last mark 24 + 9 leave 170.)
+  const chord = { room: 336, word: 93, lamp: 31, last: 24, prefer: 'chips', meter };
+  assert.deepEqual(wordRowPlan({ ...chord, room: 400, names: [50, 40, 50], marks: 3, compact: 6 }),
+    { lamp: true, pips: false, last: true, chips: 'names', names: 3, meter: 0 },
+    'three names and three marks are 207 px: they fit 234');
+  assert.deepEqual(wordRowPlan({ ...chord, names: [50, 40, 50], marks: 3, compact: 6 }),
+    { lamp: true, pips: false, last: true, chips: 'marks', names: 0, meter: 6 },
+    'in 170 px they do not: six marks (109 px), and the short meter in what is left');
+  assert.deepEqual(wordRowPlan({ ...chord, names: [50, 40, 50, 50, 40], marks: 1, compact: 6 }),
+    { lamp: true, pips: false, last: true, chips: 'marks', names: 0, meter: 6 });
+  assert.deepEqual(wordRowPlan({ ...chord, room: 200, names: [50, 40, 50, 50, 40], marks: 1, compact: 6 }),
+    { lamp: true, pips: false, last: true, chips: 'none', names: 0, meter: 0 });
+  assert.deepEqual(wordRowPlan({ ...chord, names: [50], marks: 3, compact: 4 }),
+    { lamp: true, pips: false, last: true, chips: 'names', names: 1, meter: 6 },
+    'what the chips leave goes to the meter');
+  // After an unsure strike the level comes before the chips, and there is no compact form.
+  // (336 px less the word 192, the lamp 31 + 9 and the pips 42 + 9 leave 53.)
+  const unsure = { room: 336, word: 192, lamp: 31, pips: 42, prefer: 'meter', meter };
+  assert.deepEqual(wordRowPlan({ ...unsure, names: [50, 40], marks: 1 }),
+    { lamp: true, pips: true, last: false, chips: 'none', names: 0, meter: 6 });
+  assert.deepEqual(wordRowPlan({ ...unsure, room: 320, names: [50, 40], marks: 1 }),
+    { lamp: true, pips: true, last: false, chips: 'none', names: 0, meter: 0 });
+  assert.deepEqual(wordRowPlan({ ...unsure, room: 420, names: [50, 40], marks: 1 }),
+    { lamp: true, pips: true, last: false, chips: 'none', names: 0, meter: 10 });
+  assert.deepEqual(wordRowPlan({ ...unsure, room: 480, names: [50, 40], marks: 1 }),
+    { lamp: true, pips: true, last: false, chips: 'names', names: 2, meter: 6 },
+    'the short meter stays when the names take the rest');
+  assert.deepEqual(wordRowPlan({ ...unsure, room: 560, names: [50, 40], marks: 1 }),
+    { lamp: true, pips: true, last: false, chips: 'names', names: 2, meter: 10 });
+  // On one line the message shares the row. The try pips come before it, its first sentence before the lamp of a
+  // word in a block, the whole of its share before anything else.
+  assert.deepEqual(wordRowPlan({ room: 677, word: 192, message: 360, lamp: 31, pips: 42, meter, prefer: 'meter' }), {
+    lamp: true, pips: true, last: false, chips: 'none', names: 0, meter: 0,
+  });
+  const line = { room: 504, word: 190, message: 277, lamp: 31, meter, prefer: 'meter', names: [41], last: 24 };
+  assert.deepEqual(wordRowPlan({ ...line, first: 150 }),
+    { lamp: true, pips: false, last: false, chips: 'none', names: 0, meter: 0 },
+    'a short first sentence leaves the lamp its place; the rest of the share keeps out the meter and the chips');
+  assert.equal(wordRowPlan({ ...line, first: 300 }).lamp, false, 'a long one does not');
+  assert.equal(wordRowPlan({ ...line }).lamp, false, 'nor does a message of which nothing more is known');
+  assert.equal(wordRowPlan({ ...line, first: 300, lampFirst: true }).lamp, true, 'beside a plain word the lamp comes first');
+  assert.deepEqual(wordRowPlan({ ...line, word: 185, pips: 42, first: 277 }),
+    { lamp: false, pips: true, last: false, chips: 'none', names: 0, meter: 0 },
+    'the tries are counted even where the sentence then has less than its share');
+  assert.deepEqual(wordRowPlan({ ...line, room: 900, first: 150 }),
+    { lamp: true, pips: false, last: true, chips: 'names', names: 1, meter: 10 });
+  // No lamp, no meter.
+  assert.equal(wordRowPlan({ room: 500, word: 120, lamp: 0, meter }).meter, 0);
+  assert.equal(wordRowPlan({ room: 130, word: 120, lamp: 31, meter }).lamp, false);
+
+  // Whatever is asked: what is shown fits the row, and the message keeps what it was promised.
+  let seed = 7;
+  const random = (most) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed % (most + 1);
+  };
+  for (let run = 0; run < 6000; run++) {
+    const need = {
+      room: 120 + random(900), word: 60 + random(220), message: random(3) === 0 ? 200 + random(160) : 0, lamp: random(4) === 0 ? 0 : 20 + random(11),
+      lampFirst: random(2) === 0, pips: random(2) ? 12 + random(100) : 0, last: random(2) ? 24 : 0,
+      names: Array.from({ length: random(6) }, () => 30 + random(30)), marks: random(5), compact: random(2) ? 6 : 0, upTo: random(4) === 0,
+      prefer: random(2) ? 'chips' : 'meter', meter,
+    };
+    if (need.message && random(2)) need.first = 60 + random(300);
+    if (need.upTo) Object.assign(need, { marks: 0, compact: 0 });
+    const plan = wordRowPlan(need);
+    const about = `run ${run}: ${JSON.stringify({ need, plan })}`;
+    const width = (thing) => (plan[thing] ? need[thing] + 9 : 0);
+    let chipsWidth = 0;
+    if (plan.chips === 'names') {
+      const shown = [...need.names.slice(0, plan.names), ...(need.upTo ? [] : new Array(need.marks).fill(14))];
+      chipsWidth = 9 + shown.reduce((sum, one) => sum + one, 0) + (shown.length - 1) * 5;
+      if (!need.upTo) assert.equal(plan.names, need.names.length, `the names of a chord are all there or none is: ${about}`);
+    } else if (plan.chips === 'marks') {
+      chipsWidth = 9 + need.compact * 14 + (need.compact - 1) * 5;
+      assert.ok(!need.upTo && need.compact > 0, about);
+    }
+    const meterWidth = plan.meter ? 9 + (plan.meter === 10 ? 68 : 40) : 0;
+    const message = need.message ? need.message + 9 : 0;
+    const opening = need.message ? Math.min(need.first ?? need.message, need.message) + 9 : 0;
+    const things = width('lamp') + width('pips') + width('last') + chipsWidth + meterWidth;
+    // All that stands beside the word fits the row with it.
+    assert.ok(things === 0 || need.word + things <= need.room, `the row holds what is shown: ${about}`);
+    // A lamp that does not come first leaves the first sentence its width; anything after the lamp, the whole share.
+    if (plan.lamp && !need.lampFirst) {
+      assert.ok(need.word + width('pips') + opening + width('lamp') <= need.room, `the first sentence keeps its width: ${about}`);
+    }
+    if (width('last') + chipsWidth + meterWidth > 0) {
+      assert.ok(need.word + things + message <= need.room, `the message keeps its share: ${about}`);
+    }
+    assert.ok(plan.lamp || plan.meter === 0, `no meter without its lamp: ${about}`);
+    for (const thing of ['lamp', 'pips', 'last']) assert.ok(need[thing] > 0 || plan[thing] === false, `${thing} is not shown unasked: ${about}`);
+    // What comes first is there whenever it fits beside the word.
+    if (need.pips > 0 && need.word + need.pips + 9 + (need.lampFirst && need.lamp ? need.lamp + 9 : 0) <= need.room) {
+      assert.equal(plan.pips, true, `the pips come before the message: ${about}`);
+    }
+    if (need.lampFirst && need.lamp > 0 && need.word + need.lamp + 9 <= need.room) {
+      assert.equal(plan.lamp, true, `the lamp of a plain word comes first: ${about}`);
+    }
+  }
+});
+
+test('fitLabel, buttonPlan and buttonPlans: a label is made smaller, then narrower, then left out; never under 25 px', () => {
+  assert.deepEqual(fitLabel(100, 120, 31), { size: 31, squeeze: 1 });
+  assert.deepEqual(fitLabel(154, 140, 31), { size: 28, squeeze: 1 });
+  assert.deepEqual(fitLabel(154, 124, 31), { size: 25, squeeze: 0.99 });
+  assert.deepEqual(fitLabel(154, 107, 31), { size: 25, squeeze: 0.86 });
+  assert.equal(fitLabel(154, 106, 31), null);
+  assert.equal(fitLabel(0, 100, 31), null);
+  assert.equal(fitLabel(100, 0, 31), null);
+  for (let width = 20; width <= 400; width += 3) {
+    for (let room = 20; room <= 400; room += 7) {
+      const fit = fitLabel(width, room, 31);
+      if (!fit) continue;
+      assert.ok(fit.size >= MIN_TEXT && fit.size <= 31 && fit.squeeze >= 0.86 && fit.squeeze <= 1);
+      assert.ok((width * fit.size * fit.squeeze) / 31 <= room + 0.01, `${width} px in ${room}`);
+    }
+  }
+
+  // Along a row.
+  const row = (w, full) => buttonPlan({ w, h: 64, stacked: false, size: 31, full, words: [full] });
+  assert.deepEqual(row(340, 154), { icon: 28, label: { size: 31, squeeze: 1 }, stacked: false });
+  assert.deepEqual(row(180, 154), { icon: 22, label: { size: 25, squeeze: 1 }, stacked: false },
+    'a narrow phone: a smaller mark and a smaller label');
+  assert.deepEqual(row(170, 154), { icon: 22, label: { size: 25, squeeze: 0.93 }, stacked: false }, 'narrower: the label drawn a little narrower');
+  assert.deepEqual(row(160, 154), { icon: 0, label: { size: 27, squeeze: 1 }, stacked: false }, 'narrower still: the label alone');
+  assert.deepEqual(row(142, 154), { icon: 0, label: { size: 25, squeeze: 0.95 }, stacked: false });
+  assert.deepEqual(row(100, 154), { icon: 28, label: null, stacked: false }, 'where no label fits the mark stands for it');
+  // In a column: one word to a line.
+  const column = (w, h, words) => buttonPlan({ w, h, stacked: true, size: 28, full: 999, words });
+  assert.deepEqual(column(127, 200, [6, 97, 22]), { icon: 28, label: { size: 28, squeeze: 1 }, stacked: true });
+  assert.deepEqual(column(96, 170, [6, 97, 22]), { icon: 28, label: { size: 25, squeeze: 0.87 }, stacked: true });
+  assert.deepEqual(column(96, 100, [6, 97, 22]), { icon: 0, label: { size: 25, squeeze: 0.87 }, stacked: true },
+    'a low button: the words without the mark');
+  assert.deepEqual(column(96, 90, [6, 97, 22]), { icon: 28, label: null, stacked: true });
+  assert.deepEqual(column(96, 170, [123]), { icon: 28, label: null, stacked: true }, 'a word too wide for the column');
+
+  // One button, all its words: one size for them, and the small mark for all once one needs it.
+  const plans = buttonPlans({ w: 180, h: 64, stacked: false, size: 31 }, [{ full: 154, words: [154] }, { full: 80, words: [80] }, { full: 136, words: [136] }]);
+  assert.deepEqual(plans.map((plan) => plan.label.size), [25, 25, 25]);
+  assert.deepEqual(plans.map((plan) => plan.icon), [22, 22, 22]);
+  const roomy = buttonPlans({ w: 340, h: 84, stacked: false, size: 33 }, [{ full: 160, words: [160] }, { full: 80, words: [80] }]);
+  assert.deepEqual(roomy.map((plan) => [plan.icon, plan.label.size]), [[28, 33], [28, 33]]);
+  const mixed = buttonPlans({ w: 96, h: 170, stacked: true, size: 28 }, [{ full: 150, words: [6, 97, 22] }, { full: 123, words: [123] }]);
+  assert.deepEqual(mixed.map((plan) => plan.label && plan.label.size), [25, null]);
+});
+
+// ============================================================================ the files themselves
+
+test('the module keeps to what a part may do, and its style sheet to its own blocks', () => {
+  const source = readFileSync(path.join(pianoDir, 'view-sign.js'), 'utf8');
+  const imports = [...source.matchAll(/^import .* from '(.+)';$/gm)].map((match) => match[1]);
+  assert.deepEqual(imports.sort(), ['./view-glyphs.js', './view-layout.js'], 'a part imports only the shared modules');
+  for (const banned of ['matchMedia', 'innerWidth', 'innerHeight', '.focus(', 'document.addEventListener', 'window.addEventListener', 'win.addEventListener',
+    'doc.addEventListener', 'setInterval', 'requestAnimationFrame', 'localStorage', 'fetch(']) {
+    assert.ok(!source.includes(banned), `view-sign.js does not use ${banned}`);
+  }
+  assert.ok(source.includes('export function createSign(roots, { onAction })'), 'the export and its signature are the contract\'s');
+
+  const css = readFileSync(path.join(pianoDir, 'view-sign.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(!css.includes('@media') && !css.includes('@container') && !css.includes('@import') && !css.includes('url('),
+    'no media queries, nothing fetched');
+  assert.ok(!css.includes('!important'));
+  const selectors = [...css.matchAll(/([^{}]+)\{[^{}]*\}/g)].flatMap((match) => match[1].split(',').map((selector) => selector.trim()));
+  assert.ok(selectors.length > 80);
+  for (const selector of selectors) assert.match(selector, /^\.part-sign(-place|-line|-controls|-count)?($|[ .:[])/, `"${selector}" is under .part-sign`);
+  for (const [, value] of css.matchAll(/font-size:\s*([0-9.]+)px/g)) assert.ok(Number(value) >= MIN_TEXT, `a font size of ${value}px`);
+});
+
+test('the fixtures of the sign are sound Models, and every one has its expectation here', () => {
+  const own = signFixtures(tools);
+  assert.deepEqual(Object.keys(own), [...SIGN_FIXTURE_NAMES]);
+  const base = baseFixtures(tools);
+  for (const name of ALL_NAMES) {
+    const fixture = name.startsWith('sign:') ? own[name.slice(5)] : base[name];
+    assert.ok(fixture && fixture.model, `${name} exists`);
+    assert.deepEqual(checkModel(fixture.model), [], `${name} is a sound Model`);
+    assert.equal(fixture.model.screen, 'practice', name);
+    assert.ok(Object.hasOwn(EXPECTED, name), `${name} has its expectation`);
+    // The expectation is what the pure functions say as well: the browser test then checks the document against it.
+    const shown = buildDisplay(fixture.model.chart, layoutFor(390, 844, chartFacts(fixture.model.chart)));
+    assert.equal(signFacts(fixture.model, shown).word.word, EXPECTED[name].word, `${name}: the state word`);
+    assert.equal(mainButton(fixture.model).key, EXPECTED[name].does, `${name}: the big button`);
+    assert.equal(mainButton(fixture.model).attention, EXPECTED[name].attention, `${name}: its inner frame`);
+  }
+  assert.equal(Object.keys(EXPECTED).length, ALL_NAMES.length);
+});
+
+// ============================================================================ in a browser
+
+let server;
+let browser;
+
+before(async () => {
+  server = await startServer(pianoDir);
+  browser = await chromium.launch();
+});
+
+after(async () => {
+  if (browser) await browser.close();
+  if (server) await server.close();
+});
+
+/** Opens the fixture page at a size and theme. Returns the page and what went wrong while it ran. */
+async function openFixture(width, height, theme, fixture = 'follow-chord') {
+  const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, colorScheme: theme, reducedMotion: 'reduce' });
+  const page = await context.newPage();
+  const trouble = { errors: [], outside: [] };
+  page.on('pageerror', (error) => trouble.errors.push(`${error.message}\n${error.stack || ''}`));
+  page.on('request', (request) => {
+    const url = request.url();
+    if (!url.startsWith(server.url) && !url.startsWith('data:') && !url.startsWith('blob:')) trouble.outside.push(url);
+  });
+  await page.goto(`${server.url}/tests/views.html?fixture=${encodeURIComponent(fixture)}&theme=${theme}`);
+  await page.waitForFunction(() => document.documentElement.dataset.ready, null, { timeout: 20000 });
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.ready), '1', `the fixture page drew ${fixture} at ${width}x${height}`);
+  return { context, page, trouble };
+}
+
+/**
+ * Runs in the page: shows every fixture in turn and looks at what the sign drew. Returns the problems found (one
+ * sentence each) and a few numbers. It knows nothing of view-sign.js: what must be on show is worked out here
+ * from the Model and the Display, and from the expectations it is handed.
+ */
+async function auditInPage({ names, expected, labels, lines }) {
+  const problems = [];
+  const numbers = {
+    fixtures: 0, texts: 0, smallest: Infinity, weakestText: Infinity, weakestMark: Infinity, hiddenSentences: 0, clippedNames: [],
+    minSection: Infinity, minSectionSong: Infinity, sectionTap: 'none', minCell: Infinity, minCellAt: '', maps: {}, cells: {}, noLamp: [], levels: {},
+  };
+  const own = (await import('./fixtures/models-sign.js')).fixtures(window.fixture.tools);
+  const base = (await import('./fixtures/models.js')).fixtures(window.fixture.tools);
+  const theme = document.documentElement.dataset.theme || 'auto';
+  // The names after 'Hears' change at most four times a second: the page's clock jumps a second between fixtures.
+  const realNow = performance.now.bind(performance);
+  let skew = 0;
+  performance.now = () => realNow() + skew;
+
+  const q = (selector, root = document) => root.querySelector(selector);
+  const all = (selector, root = document) => [...root.querySelectorAll(selector)];
+  const roots = { place: q('.part-sign-place'), sign: q('.part-sign-line'), controls: q('.part-sign-controls'), count: q('.part-sign-count') };
+  const rectOf = (el) => el.getBoundingClientRect();
+  const shown = (el) => {
+    if (!el || el.closest('.vh') || el.closest('[hidden]')) return false;
+    const rect = rectOf(el);
+    return rect.width > 0.5 && rect.height > 0.5 && getComputedStyle(el).visibility !== 'hidden';
+  };
+  const within = (inner, outer, slack = 0.75) =>
+    inner.left >= outer.left - slack && inner.right <= outer.right + slack && inner.top >= outer.top - slack && inner.bottom <= outer.bottom + slack;
+  const overlap = (a, b) =>
+    Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+  const text = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : '');
+  // What a label draws: its capitals, 0.72 of its size high, in the middle of the line it was laid out on. (Its box
+  // is a line high, and style.css moves it so that the capitals sit in that middle: on a row as low as the label
+  // the box hangs over the edge of the block by a pixel or two, the letters do not.)
+  const inkOf = (el, rect) => {
+    if (!el.classList.contains('lbl') || !el.offsetHeight) return rect;
+    const matrix = new DOMMatrixReadOnly(getComputedStyle(el).transform);
+    const middle = (rect.top + rect.bottom) / 2 - matrix.m42;
+    const half = (parseFloat(getComputedStyle(el).fontSize) * matrix.m22 * 0.72) / 2;
+    return { left: rect.left, right: rect.right, top: middle - half, bottom: middle + half };
+  };
+  const spoken = (value) => value.replace(/\u266d/g, ' flat').replace(/\u266f/g, ' sharp').replace(/\u266e/g, ' natural').replace(/\s+/g, ' ').trim();
+
+  // ---- colours
+  const parse = (value) => {
+    const match = /^rgba?\(([^)]+)\)$/.exec(String(value).trim());
+    if (!match) return null;
+    const parts = match[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+    return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
+  };
+  const hex = (value) => {
+    const digits = String(value).trim().replace('#', '');
+    return { r: parseInt(digits.slice(0, 2), 16), g: parseInt(digits.slice(2, 4), 16), b: parseInt(digits.slice(4, 6), 16), a: 1 };
+  };
+  const mix = (top, under, part) => top[part] * top.a + under[part] * (1 - top.a);
+  const over = (top, under) => (top.a >= 1 ? top : { r: mix(top, under, 'r'), g: mix(top, under, 'g'), b: mix(top, under, 'b'), a: 1 });
+  const luminance = ({ r, g, b }) => {
+    const linear = (value) => (value / 255 <= 0.03928 ? value / 255 / 12.92 : ((value / 255 + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+  };
+  const ratio = (a, b) => {
+    const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (light + 0.05) / (dark + 0.05);
+  };
+  // The colour an element lies on: the fills of its ancestors, from the page up.
+  const behind = (el) => {
+    const fills = [];
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      const fill = parse(getComputedStyle(node).backgroundColor);
+      if (fill && fill.a > 0) {
+        fills.push(fill);
+        if (fill.a >= 1) break;
+      }
+    }
+    return fills.reverse().reduce((under, fill) => over(fill, under), { r: 255, g: 255, b: 255, a: 1 });
+  };
+  const fillOf = (el) => {
+    const fill = parse(getComputedStyle(el).backgroundColor);
+    return fill && fill.a > 0 ? over(fill, behind(el)) : null;
+  };
+  const lineOf = (el) => {
+    const style = getComputedStyle(el);
+    return parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle !== 'none' ? parse(style.borderTopColor) : null;
+  };
+  const token = (name) => hex(getComputedStyle(document.documentElement).getPropertyValue(name));
+
+  for (const name of names) {
+    const fixture = name.startsWith('sign:') ? own[name.slice(5)] : base[name];
+    const say = (what) => problems.push(`${name}: ${what}`);
+    skew += 1000;
+    window.fixture.errors.length = 0;
+    window.fixture.show({ ...fixture.model, theme, settings: { ...fixture.model.settings, theme } });
+    if (fixture.songTime !== undefined) window.fixture.view.frame({ songTime: fixture.songTime });
+    // A fixture that says nothing of what is heard is silent: the page it would be opened in has heard nothing yet.
+    window.fixture.view.heard(fixture.heard || { level: -120, notes: [] });
+    numbers.fixtures += 1;
+    const { model, layout, display } = window.fixture;
+    const practice = model.practice;
+    const want = expected[name];
+
+    // ---- no errors of the part
+    for (const error of window.fixture.errors) if (/sign/i.test(error)) say(`the view reported: ${error}`);
+
+    // ---- every block at the Layout's rectangle
+    const counting = practice.state === 'countin' && practice.countIn !== null;
+    for (const [part, rect] of [['place', layout.place], ['sign', layout.sign], ['controls', layout.controls], ['count', layout.count]]) {
+      if (part === 'count' && !counting) {
+        if (shown(roots.count)) say('the numeral shows outside a count-in');
+        continue;
+      }
+      const at = rectOf(roots[part]);
+      if (Math.abs(at.left - rect.x) > 0.6 || Math.abs(at.top - rect.y) > 0.6 || Math.abs(at.width - rect.w) > 0.6 || Math.abs(at.height - rect.h) > 0.6) {
+        say(`the ${part} block is at ${at.left},${at.top} ${at.width}x${at.height}, the Layout says ${rect.x},${rect.y} ${rect.w}x${rect.h}`);
+      }
+      if (roots[part].getAttribute('style') && /(^|;)\s*(left|top|width|height|display|position)\s*:/.test(roots[part].getAttribute('style'))) {
+        say(`the ${part} root carries an inline style of the part`);
+      }
+    }
+
+    // ---- nothing outside its block, nothing cut off
+    const mine = [];
+    for (const [part, root] of Object.entries(roots)) {
+      if (part === 'count' && !counting) continue;
+      const rootRect = rectOf(root);
+      for (const el of all('*', root)) {
+        if (!shown(el)) continue;
+        const rect = rectOf(el);
+        // A sentence that did not fit the message line waits on a line that is not shown: the only thing hidden on purpose.
+        const sentence = el.closest('.txt > span');
+        if (sentence) {
+          const lineRect = rectOf(sentence.parentElement);
+          if (rectOf(sentence).top >= lineRect.bottom - 1) {
+            if (el === sentence) numbers.hiddenSentences += 1;
+            continue;
+          }
+        }
+        // Where the sign has two lines, a text longer than that would end in an ellipsis.
+        if (sentence && getComputedStyle(sentence.parentElement).webkitLineClamp === '2' && rectOf(sentence).bottom > rectOf(sentence.parentElement).bottom + 1) {
+          say(`the ${sentence.parentElement.classList.contains('sg-msg') ? 'message' : 'warning'} does not fit its two lines`);
+          continue;
+        }
+        mine.push({ el, rect, part });
+        if (!within(inkOf(el, rect), rootRect)) {
+          const at = `${Math.round(rect.left)},${Math.round(rect.top)} ${Math.round(rect.width)}x${Math.round(rect.height)}`;
+          say(`<${el.tagName.toLowerCase()} class="${el.getAttribute('class') || ''}"> lies outside the ${part} block (${at})`);
+        }
+        for (let node = el.parentElement; node && node !== root; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+          if (!within(rect, rectOf(node), 1.5)) {
+            say(`<${el.tagName.toLowerCase()} class="${el.getAttribute('class') || ''}"> is cut off by .${node.className.split(' ').join('.')}`);
+          }
+        }
+      }
+    }
+    // The ring round the bar play is in is drawn outside its cell: it must not be cut by the block either.
+    for (const ring of all('.sg-cell.cur i', roots.place)) {
+      const rect = rectOf(ring);
+      const grown = { left: rect.left - 4.5, right: rect.right + 4.5, top: rect.top - 4.5, bottom: rect.bottom + 4.5 };
+      if (shown(ring) && !within(grown, rectOf(roots.place))) say('the ring round the current bar is cut off');
+    }
+
+    // ---- nothing over its neighbour
+    const beside = (parent, what) => {
+      const boxes = [...parent.children].filter(shown).map((el) => ({ el, rect: rectOf(el) }));
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          if (overlap(boxes[i].rect, boxes[j].rect) > 1) {
+            say(`in the ${what}, .${boxes[i].el.className.split(' ')[0]} and .${boxes[j].el.className.split(' ')[0]} overlap`);
+          }
+        }
+      }
+      return boxes;
+    };
+    for (const row of all('.sg-row', roots.place)) if (shown(row)) beside(row, 'place line');
+    const topRow = q('.sg-top', roots.sign);
+    beside(topRow, 'word row');
+    beside(q('.sg-controls', roots.controls), 'controls');
+    const line = q('.sg-line', roots.sign);
+    if (shown(line) && overlap(rectOf(topRow), rectOf(line)) > 1) say('the word row and the message line overlap');
+    const rowsOfPlace = all('.sg-row', roots.place).filter(shown);
+    if (rowsOfPlace.length === 2 && overlap(rectOf(rowsOfPlace[0]), rectOf(rowsOfPlace[1])) > 1) say('the rows of the place line overlap');
+    if (counting && layout.count.inSign) {
+      const numeral = rectOf(roots.count);
+      for (const { el, rect, part } of mine) {
+        if (part === 'sign' && el.children.length === 0 && overlap(rect, numeral) > 1) {
+          say(`.${el.getAttribute('class')} lies under the numeral of the count-in`);
+        }
+      }
+    }
+
+    // ---- no text under 25 px, and every text against its ground at 4.5:1
+    for (const { el, part } of mine) {
+      const isName = el.matches('svg.nm');
+      const hasText = [...el.childNodes].some((node) => node.nodeType === 3 && node.nodeValue.trim() !== '');
+      if (!isName && !hasText) continue;
+      const style = getComputedStyle(el);
+      let size;
+      if (isName) size = rectOf(el).height / 0.7776;
+      else size = parseFloat(style.fontSize) * (el.offsetHeight > 0 ? rectOf(el).height / el.offsetHeight : 1);
+      numbers.texts += 1;
+      numbers.smallest = Math.min(numbers.smallest, size);
+      if (size < 24.9) say(`text of ${size.toFixed(1)} px in the ${part} block: "${isName ? el.getAttribute('aria-label') : text(el).slice(0, 30)}"`);
+      const colour = parse(style.color);
+      const ground = fillOf(el) || behind(el);
+      const contrast = colour ? ratio(over(colour, ground), ground) : 0;
+      numbers.weakestText = Math.min(numbers.weakestText, contrast);
+      if (contrast < 4.5) {
+        const on = `rgb(${Math.round(ground.r)}, ${Math.round(ground.g)}, ${Math.round(ground.b)})`;
+        const what = isName ? el.getAttribute('aria-label') : text(el).slice(0, 30);
+        say(`text "${what}" has a contrast of ${contrast.toFixed(2)} (${style.color} on ${on})`);
+      }
+      if (/!/.test(text(el))) say(`an exclamation mark in "${text(el)}"`);
+    }
+    for (const el of [...Object.values(roots)].flatMap((root) => all('[aria-label]', root))) {
+      if (/!/.test(el.getAttribute('aria-label'))) say('an exclamation mark in a label');
+    }
+
+    // ---- every mark against what it lies on at 3:1
+    const mark = (el, kind, what) => {
+      if (!shown(el)) return;
+      const ground = behind(el);
+      const line = lineOf(el);
+      const fill = fillOf(el);
+      const candidates = kind === 'border' ? [line] : kind === 'fill' ? [fill] : [line, fill];
+      const best = Math.max(0, ...candidates.filter(Boolean).map((colour) => ratio(over(colour, ground), ground)));
+      numbers.weakestMark = Math.min(numbers.weakestMark, best);
+      if (best < 3) say(`${what} has a contrast of ${best.toFixed(2)} against what it lies on`);
+    };
+    const RULES = [
+      ['.part-sign-place .sg-letter', 'box', 'the box of the rehearsal letter'],
+      ['.part-sign-place .sg-map[data-mode="letters"] .sg-sec i', 'box', 'a lettered cell of the map'],
+      ['.part-sign-place .sg-map[data-mode="cells"] .sg-sec i', 'fill', 'a bar of the map'],
+      ['.part-sign-place .sg-cell i', 'border', 'a bar cell'],
+      ['.part-sign-place .sg-cell b', 'fill', 'the fill of a bar cell'],
+      ['.part-sign-place .sg-track', 'border', 'a track'],
+      ['.part-sign-place .sg-map .sg-track i', 'fill', 'the marker of the map'],
+      ['.part-sign-place .sg-cells .sg-track b', 'fill', 'the fill of the bars'],
+      ['.part-sign-place .sg-bar[data-form="number"] .sg-bar-in', 'fill', 'the block of the bar number'],
+      ['.part-sign-line .sg-core', 'fill', 'the lamp'],
+      ['.part-sign-line .sg-meter i', 'border', 'a segment of the meter'],
+      ['.part-sign-line .sg-meter i.on', 'fill', 'a lit segment of the meter'],
+      ['.part-sign-line .sg-word:not([data-tone="plain"])', 'box', 'the block of the state word'],
+      ['.part-sign-line .sg-chip.have, .part-sign-line .sg-chip.wrong', 'fill', 'a chip'],
+      ['.part-sign-line .sg-sq', 'border', 'the mark of a key'],
+      ['.part-sign-line .sg-sq.on', 'fill', 'the mark of a key heard'],
+      ['.part-sign-line .sg-pips i', 'border', 'a try pip'],
+      ['.part-sign-line .sg-pips i.on', 'fill', 'a try pip used'],
+      ['.part-sign-controls .btn', 'box', 'a button'],
+      ['.part-sign-count .sg-beats i', 'border', 'a beat of the count'],
+      ['.part-sign-count .sg-beats i.on', 'fill', 'a beat counted'],
+    ];
+    for (const [selector, kind, what] of RULES) for (const el of all(selector)) mark(el, kind, what);
+    // Marks drawn in the colour of the text.
+    for (const el of [...Object.values(roots)].flatMap((root) => all('svg.ic', root))) {
+      if (!shown(el)) continue;
+      const colour = parse(getComputedStyle(el).color);
+      const ground = fillOf(el.parentElement) || behind(el);
+      const contrast = ratio(over(colour, ground), ground);
+      numbers.weakestMark = Math.min(numbers.weakestMark, contrast);
+      if (contrast < 3) say(`a mark (.${el.getAttribute('class')}) has a contrast of ${contrast.toFixed(2)}`);
+    }
+    // The lamp's ring is drawn by a pseudo-element; the ring of the current bar and the inner frame of the big button by shadows.
+    const lamp = q('.sg-lamp', roots.sign);
+    if (shown(lamp)) {
+      const ring = parse(getComputedStyle(lamp, '::before').borderTopColor);
+      const contrast = ratio(ring, behind(lamp));
+      numbers.weakestMark = Math.min(numbers.weakestMark, contrast);
+      if (contrast < 3) say(`the ring of the lamp has a contrast of ${contrast.toFixed(2)}`);
+    }
+    const shadows = (el) => [...getComputedStyle(el).boxShadow.matchAll(/rgba?\([^)]+\)/g)].map((match) => parse(match[0]));
+    for (const el of all('.sg-cell.cur i', roots.place)) {
+      const colours = shadows(el);
+      if (!shown(el)) continue;
+      if (colours.length < 2 || ratio(colours[colours.length - 1], behind(el)) < 3) say('the ring round the current bar does not stand out');
+    }
+    const mainButton = q('.sg-main', roots.controls);
+    if (mainButton.classList.contains('attn')) {
+      const colours = shadows(mainButton);
+      if (colours.length < 2 || ratio(colours[1], fillOf(mainButton)) < 3) say('the inner frame of the big button does not stand out');
+    }
+    if (counting) {
+      const block = q('.sg-count', roots.count);
+      const brass = fillOf(block);
+      const edge = shadows(block)[0];
+      for (const under of [token('--ground'), token('--sheet')]) {
+        if (Math.max(ratio(brass, under), edge ? ratio(edge, under) : 0) < 3) say('the numeral\'s block does not stand out from what it covers');
+      }
+    }
+
+    // ---- the place line says where play is
+    const section = display.sections[practice.section];
+    const stepAt = Math.min(practice.step, display.steps.length - 1);
+    const barNumber = display.steps[stepAt].bar;
+    const finished = practice.step >= display.steps.length;
+    if (text(q('.sg-letter', roots.place)) !== `Section ${section.letter}`) {
+      say(`the letter reads "${text(q('.sg-letter', roots.place))}", not ${section.letter}`);
+    }
+    if (text(q('.sg-name', roots.place)) !== spoken(section.name)) say(`the name reads "${text(q('.sg-name', roots.place))}", not "${section.name}"`);
+    const nameLabel = q('.sg-name .lbl', roots.place);
+    if (nameLabel.scrollWidth > nameLabel.clientWidth + 1) numbers.clippedNames.push(name);
+    if (!shown(q('.sg-letter', roots.place)) || !shown(nameLabel)) say('the letter or the name is not on show');
+    const bar = q('.sg-bar', roots.place);
+    const barSays = text(bar);
+    const barWanted = bar.dataset.form === 'word' ? (barNumber === 0 ? 'Pickup' : `Bar ${barNumber}`) : barNumber === 0 ? 'PickupP' : `Bar ${barNumber}`;
+    if (!shown(q('.sg-bar .lbl', roots.place)) || barSays !== barWanted) say(`the bar reads "${barSays}", not "${barWanted}"`);
+
+    const map = q('.sg-map', roots.place);
+    const sectionButtons = all('.sg-sec', map);
+    const mapMode = shown(map) ? map.dataset.mode : 'none';
+    numbers.maps[mapMode] = (numbers.maps[mapMode] || 0) + 1;
+    if (shown(map) && map.dataset.mode !== 'track') {
+      if (sectionButtons.length !== display.sections.length) {
+        say(`the map has ${sectionButtons.length} sections, the song ${display.sections.length}`);
+      }
+      sectionButtons.forEach((button, index) => {
+        const isCurrent = index === practice.section;
+        if (button.classList.contains('cur') !== isCurrent || (button.getAttribute('aria-current') === 'true') !== isCurrent) {
+          say(`section ${index} of the map is ${isCurrent ? 'not ' : ''}marked as the current one`);
+        }
+        if (button.classList.contains('done') !== index < practice.section) {
+          say(`section ${index} of the map is ${index < practice.section ? 'not ' : ''}marked as behind`);
+        }
+        if (button.getAttribute('aria-label') !== `Section ${display.sections[index].letter}: ${display.sections[index].name}`) {
+          say(`section ${index} of the map is named "${button.getAttribute('aria-label')}"`);
+        }
+        if (button.dataset.index !== String(index) || button.tagName !== 'BUTTON' || button.type !== 'button') {
+          say(`section ${index} of the map is not a button for it`);
+        }
+        if (map.dataset.mode === 'letters' && text(button) !== display.sections[index].letter) {
+          say(`section ${index} of the map is lettered "${text(button)}"`);
+        }
+        const rect = rectOf(button);
+        const box = rectOf(button.firstElementChild);
+        numbers.minSection = Math.min(numbers.minSection, box.width);
+        if (display.sections.length === 10) {
+          Object.assign(numbers, { minSectionSong: Math.min(numbers.minSectionSong, box.width), sectionTap: `${rect.width.toFixed(1)}x${rect.height.toFixed(0)}` });
+        }
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        if (!hit || !button.contains(hit)) say(`section ${index} of the map cannot be reached by a tap`);
+        // No dead ground between two sections: a tap along the map always lands on one.
+        if (index > 0 && Math.abs(rect.left - rectOf(sectionButtons[index - 1]).right) > 0.6) say(`sections ${index - 1} and ${index} of the map do not touch`);
+        if (box.width < 4.9) say(`the box of section ${index} of the map is ${box.width.toFixed(1)} px wide`);
+      });
+      // The three states differ by more than colour: the size of the box (bars) or its fill and underline (letters).
+      const looks = new Set(sectionButtons.map((button) => {
+        const box = button.firstElementChild;
+        const style = getComputedStyle(box);
+        const state = button.classList.contains('cur') ? 'cur' : button.classList.contains('done') ? 'done' : 'todo';
+        const tone = luminance(fillOf(box) || behind(box)) > 0.4 ? 'light' : 'dark';
+        return `${state}|${Math.round(rectOf(box).height)}|${style.boxShadow === 'none' ? '' : 'line'}|${tone}`;
+      }));
+      const states = new Set(sectionButtons.map((button) => (button.classList.contains('cur') ? 'cur' : button.classList.contains('done') ? 'done' : 'todo')));
+      if (looks.size !== states.size) say(`the map shows ${states.size} states in ${looks.size} looks: ${[...looks].join(', ')}`);
+    } else if (sectionButtons.length) {
+      say('a map that is not on show has buttons');
+    }
+
+    const cells = q('.sg-cells', roots.place);
+    const barsOfSection = display.bars.slice(section.barFrom, section.barTo + 1);
+    const cellsMode = shown(cells) ? cells.dataset.mode : 'none';
+    numbers.cells[cellsMode] = (numbers.cells[cellsMode] || 0) + 1;
+    const judged = (index) => practice.results[index] && practice.results[index].status !== 'pending';
+    const passed = (index) => judged(index) || (model.settings.mode === 'listen' && index >= practice.range.from && index < practice.step);
+    if (shown(cells) && cells.dataset.mode === 'cells') {
+      const cellButtons = all('.sg-cell', cells);
+      if (cellButtons.length !== barsOfSection.length) say(`${cellButtons.length} bar cells for a section of ${barsOfSection.length} bars`);
+      const firstInRange = display.steps[practice.range.from].bar;
+      const lastInRange = display.steps[practice.range.to].bar;
+      const rangeSections = [display.steps[practice.range.from].section, display.steps[practice.range.to].section];
+      cellButtons.forEach((cell, index) => {
+        const one = barsOfSection[index];
+        if (!one) return;
+        const count = one.lastStep - one.firstStep + 1;
+        let fill = 0;
+        if (count > 0) {
+          for (let step = one.firstStep; step <= one.lastStep; step++) if (passed(step)) fill += 1 / count;
+        } else {
+          fill = one.firstStep - 1 >= 0 && passed(one.firstStep - 1) ? 1 : 0;
+        }
+        const drawn = Number(getComputedStyle(cell.querySelector('b')).getPropertyValue('--p') || 0);
+        if (Math.abs(drawn - fill) > 0.002) say(`bar ${one.number} is filled to ${drawn}, not ${fill.toFixed(3)}`);
+        const inner = rectOf(cell.querySelector('i'));
+        const fillRect = rectOf(cell.querySelector('b'));
+        if (Math.abs(fillRect.width - fill * (inner.width - 2 * parseFloat(getComputedStyle(cell.querySelector('i')).borderLeftWidth))) > 1.2) {
+          say(`the fill of bar ${one.number} is ${fillRect.width.toFixed(1)} px wide in a cell of ${inner.width.toFixed(1)}`);
+        }
+        const isCurrent = !finished && one.number === barNumber;
+        if (cell.classList.contains('cur') !== isCurrent || (cell.getAttribute('aria-current') === 'true') !== isCurrent) {
+          say(`bar ${one.number} is ${isCurrent ? 'not ' : ''}marked as the current one`);
+        }
+        const inRange = (rangeSections[0] < practice.section || one.number >= firstInRange) && (rangeSections[1] > practice.section || one.number <= lastInRange)
+          && rangeSections[0] <= practice.section && rangeSections[1] >= practice.section;
+        if (cell.classList.contains('out') === inRange) say(`bar ${one.number} is ${inRange ? '' : 'not '}marked as outside the stretch`);
+        if (Number(cell.dataset.step) !== Math.min(one.firstStep, display.steps.length - 1)) {
+          say(`a tap on bar ${one.number} goes to step ${cell.dataset.step}, not ${one.firstStep}`);
+        }
+        if (cell.getAttribute('aria-label') !== (one.number === 0 ? 'Pickup' : `Bar ${one.number}`)) {
+          say(`bar ${one.number} is named "${cell.getAttribute('aria-label')}"`);
+        }
+        if (cell.tagName !== 'BUTTON' || cell.tabIndex !== -1) say('a bar cell is not a button outside the Tab order');
+        const rect = rectOf(cell);
+        if (inner.width < numbers.minCell) Object.assign(numbers, { minCell: inner.width, minCellAt: `${name}, bar ${one.number} of ${barsOfSection.length}` });
+        if (inner.width < 4.9) say(`the cell of bar ${one.number} is ${inner.width.toFixed(1)} px wide`);
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        if (!hit || !cell.contains(hit)) say(`bar ${one.number} cannot be reached by a tap`);
+        if (index > 0 && Math.abs(rect.left - rectOf(cellButtons[index - 1]).right) > 0.6) say(`bars ${one.number - 1} and ${one.number} do not touch`);
+      });
+    } else if (shown(cells) && cells.dataset.mode === 'track') {
+      let fill = 0;
+      for (const one of barsOfSection) {
+        const count = one.lastStep - one.firstStep + 1;
+        if (count > 0) {
+          for (let step = one.firstStep; step <= one.lastStep; step++) if (passed(step)) fill += 1 / count / barsOfSection.length;
+        } else if (one.firstStep - 1 >= 0 && passed(one.firstStep - 1)) {
+          fill += 1 / barsOfSection.length;
+        }
+      }
+      const drawn = Number(getComputedStyle(q('.sg-track b', cells)).getPropertyValue('--p') || 0);
+      if (Math.abs(drawn - fill) > 0.002) say(`the track of the bars is filled to ${drawn}, not ${fill.toFixed(3)}`);
+    }
+
+    // ---- the sign says what the app hears and decided
+    const wordEl = q('.sg-word', roots.sign);
+    if (text(q('.lbl', wordEl)) !== want.word) say(`the state word reads "${text(q('.lbl', wordEl))}", not "${want.word}"`);
+    const live = topRow.classList.contains('hears');
+    const input = model.input;
+    const listening = model.settings.mode !== 'listen' && input.source !== 'none' && input.status === 'listening' && practice.state === 'playing'
+      && practice.verdict.kind === 'waiting' && !input.warnings.some((warning) => ['no-sound', 'interrupted', 'no-midi-keyboard'].includes(warning.code));
+    const sounding = fixture.heard ? fixture.heard.notes.filter((note) => display.names[note.midi]) : [];
+    const liveNames = all('.sg-live .sg-chip', roots.sign).filter(shown).map((chip) => chip.querySelector('svg').getAttribute('aria-label'));
+    if (live !== (listening && sounding.length > 0 && shown(q('.sg-live', roots.sign)))) {
+      say(`the names of the keys sounding are ${live ? '' : 'not '}on show`);
+    }
+    if (live) {
+      if (shown(wordEl)) say('the state word and the names heard are on show at once');
+      // The strongest keys, each name once, from the lowest up: as many as the row has room for.
+      const byName = new Map();
+      for (const note of sounding) {
+        const noteName = display.names[note.midi];
+        if (byName.has(noteName)) byName.set(noteName, Math.min(byName.get(noteName), note.midi));
+        else if (byName.size < liveNames.length) byName.set(noteName, note.midi);
+      }
+      const wanted = [...byName].sort((a, b) => a[1] - b[1]).map(([noteName]) => noteName.replace('b', ' flat').replace('#', ' sharp'));
+      if (liveNames.length === 0 || liveNames.join(',') !== wanted.join(',')) {
+        say(`after the live word stand ${liveNames.join(', ') || 'no names'}, not ${wanted.join(', ')}`);
+      }
+    } else if (!shown(wordEl)) {
+      say('the state word is not on show');
+    }
+    // The lamp stands beside the word wherever the app has an input, but for one case: on a one-line sign, beside a
+    // word in a block (which is a shape of its own), it gives its place to the first sentence of the message.
+    const lampWanted = model.settings.mode !== 'listen' && input.source !== 'none';
+    // (And on a window narrower than any phone a long word in a block, or five try pips, leave it no room.)
+    const lampMay = lampWanted && wordEl.dataset.tone !== 'plain' && (layout.sign.lines === 1 ? Boolean(practice.message || input.warnings.length) : layout.sign.w < 360);
+    if (lampWanted && !shown(lamp)) {
+      if (lampMay) numbers.noLamp.push(name);
+      else say('the lamp is not on show');
+    } else if (!lampWanted && shown(lamp)) {
+      say('the lamp is on show where nothing is listened to');
+    }
+    const lampLit = lampWanted && input.status === 'listening' && ['playing', 'countin'].includes(practice.state) && !['No sound', 'Interrupted', 'No keyboard'].includes(want.word);
+    if (shown(lamp) && lamp.classList.contains('on') !== lampLit) say(`the lamp is ${lampLit ? 'not ' : ''}lit`);
+    const meterEl = q('.sg-meter', roots.sign);
+    if (shown(meterEl)) {
+      const segments = all('i', meterEl).filter(shown);
+      if (![6, 10].includes(segments.length)) say(`the meter has ${segments.length} segments`);
+      const level = fixture.heard ? fixture.heard.level : null;
+      if (level !== null && lampLit) {
+        const lit = Math.min(segments.length, Math.max(0, Math.ceil(((level + 58) / 60) * segments.length - 1e-9)));
+        const on = segments.filter((segment) => segment.classList.contains('on')).length;
+        if (on !== lit || segments.slice(0, on).some((segment) => !segment.classList.contains('on'))) {
+          say(`the meter shows ${on} of ${segments.length} for ${level} dBFS, not ${lit}`);
+        }
+      }
+      if (!lampLit && segments.some((segment) => segment.classList.contains('on'))) say('the meter shows a level while nothing is listened to');
+    }
+    if (shown(lamp)) {
+      const scale = new DOMMatrixReadOnly(getComputedStyle(q('.sg-core', lamp)).transform).a;
+      numbers.levels[name] = { scale, lit: all('.sg-meter i.on', roots.sign).length };
+      if (lampLit && !(scale >= 0.5 && scale <= 1)) say(`the core of the lamp is drawn at ${scale} of its size`);
+      if (!lampLit && scale > 0.01 && getComputedStyle(q('.sg-core', lamp)).opacity !== '0' && lamp.classList.contains('on')) {
+        say('the lamp is lit while nothing is listened to');
+      }
+    }
+    const chips = q('.sg-chips', roots.sign);
+    const verdict = practice.verdict;
+    const chipsWanted = want.word === 'Wrong key' ? verdict.wrong : ['Hears', 'Not sure', 'MIDI', 'Keys'].includes(want.word) && verdict.kind !== 'waiting' ? verdict.have : [];
+    const namesOf = (keys) => [...new Set(keys)].sort((a, b) => a - b).map((midi) => display.names[midi].replace('b', ' flat').replace('#', ' sharp'));
+    if (shown(chips)) {
+      if (chips.dataset.shows === 'names') {
+        const drawn = all('.sg-chip svg', chips).map((svg) => svg.getAttribute('aria-label'));
+        if (drawn.join(',') !== namesOf(chipsWanted).join(',')) say(`the chips read ${drawn.join(', ')}, not ${namesOf(chipsWanted).join(', ')}`);
+        const pendingWanted = want.word === 'Wrong key' ? 0 : verdict.missing.length;
+        if (all('.sg-sq', chips).length !== pendingWanted || all('.sg-sq.on', chips).length !== 0) {
+          say(`${all('.sg-sq', chips).length} marks of missing keys, not ${pendingWanted}`);
+        }
+      } else if (chips.dataset.shows === 'marks') {
+        if (all('.sg-sq.on', chips).length !== new Set(verdict.have).size || all('.sg-sq', chips).length !== new Set(verdict.have).size + verdict.missing.length) {
+          say('the marks of the chord do not count its keys');
+        }
+        if (all('.sg-chip', chips).length) say('names and marks of a chord at once');
+      } else {
+        say('chips on show without a form');
+      }
+    } else if (chipsWanted.length && layout.sign.w >= 700 && layout.sign.lines === 2) {
+      say('a wide sign does not show the chips');
+    }
+    const pips = q('.sg-pips', roots.sign);
+    if (shown(pips)) {
+      const drawn = all('i', pips);
+      if (want.word !== 'Not sure' || drawn.length !== Math.min(verdict.of, 8) || drawn.filter((pip) => pip.classList.contains('on')).length !== Math.min(verdict.tries, verdict.of, 8)) {
+        say(`${drawn.length} try pips for ${verdict.tries} of ${verdict.of}`);
+      }
+      if (pips.getAttribute('aria-label') !== `Try ${Math.min(verdict.tries, verdict.of, 8)} of ${Math.min(verdict.of, 8)}`) {
+        say(`the pips are named "${pips.getAttribute('aria-label')}"`);
+      }
+    } else if (want.word === 'Not sure' && verdict.of > 0) {
+      say('the try pips are not on show');
+    }
+
+    // ---- the message line: the only live region of the page, with the controller's sentence as it is
+    const liveRegions = all('[aria-live], [role="status"], [role="alert"], [role="log"]');
+    const message = q('.sg-msg', roots.sign);
+    if (liveRegions.length !== 1 || liveRegions[0] !== message || message.getAttribute('aria-live') !== 'polite') {
+      say(`${liveRegions.length} live regions in the page`);
+    }
+    if (text(message) !== spoken(practice.message)) say(`the message reads "${text(message)}", not "${practice.message}"`);
+    // A sentence that only says the state word again is spoken and not shown.
+    const told = [...message.children];
+    const repeats = told.filter((one) => one.classList.contains('vh'));
+    if (repeats.length > 1 || (repeats.length === 1) !== practice.message.startsWith(`${want.word}.`) || (repeats.length && repeats[0] !== told[0])) {
+      say('the message says the state word again, or hides what does not');
+    }
+    const read = told.filter((one) => !repeats.includes(one));
+    if (read.length && !shown(read[0])) say('the message has no sentence on show');
+    const warn = q('.sg-warn', roots.sign);
+    const warning = input.warnings.find((one) => ['no-sound', 'interrupted', 'no-midi-keyboard'].includes(one.code)) || input.warnings[0];
+    if (shown(warn) !== Boolean(warning && !read.length)) say(`the warning of the input is ${shown(warn) ? '' : 'not '}on show`);
+    if (shown(warn) && text(warn) !== spoken(lines[warning.code])) say(`the warning reads "${text(warn)}"`);
+    if (shown(warn) && warn.firstElementChild.scrollWidth > warn.firstElementChild.clientWidth) say('the first sentence of the warning is cut');
+    if (shown(lamp) && lamp.classList.contains('warn') !== (lampLit && Boolean(warning))) say('the lamp does not say that the input gave a warning');
+
+    // ---- the controls: real buttons at the Layout's rectangles, 64 px or more, a gap between Back and the big one
+    const buttons = { back: q('.sg-back', roots.controls), main: mainButton, menu: q('.sg-menu', roots.controls) };
+    for (const [which, button] of Object.entries(buttons)) {
+      const rect = rectOf(button);
+      const at = layout.controls[which];
+      if (Math.abs(rect.left - at.x) > 0.6 || Math.abs(rect.top - at.y) > 0.6 || Math.abs(rect.width - at.w) > 0.6 || Math.abs(rect.height - at.h) > 0.6) {
+        say(`the ${which} button is at ${rect.left},${rect.top} ${rect.width}x${rect.height}, not ${at.x},${at.y} ${at.w}x${at.h}`);
+      }
+      if (rect.width < 64 || rect.height < 64) say(`the ${which} button is ${rect.width}x${rect.height}`);
+      if (button.tagName !== 'BUTTON' || button.type !== 'button' || button.disabled) say(`${which} is not a button that can be pressed`);
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      if (!hit || !button.contains(hit)) say(`the ${which} button is covered`);
+      if (!button.querySelector('svg.ic') && !text(button)) say(`the ${which} button shows nothing`);
+    }
+    if (buttons.back.getAttribute('aria-label') !== 'Back' || buttons.menu.getAttribute('aria-label') !== 'Menu') {
+      say('Back or Menu has lost its name');
+    }
+    if (buttons.main.getAttribute('aria-label') !== labels[want.does]) {
+      say(`the big button is named "${buttons.main.getAttribute('aria-label')}", not "${labels[want.does]}"`);
+    }
+    if (buttons.main.dataset.does !== want.does) say(`the big button does "${buttons.main.dataset.does}", not "${want.does}"`);
+    if (buttons.main.classList.contains('attn') !== want.attention) say(`the big button has ${want.attention ? 'no' : 'an'} inner frame`);
+    const words = q('.sg-words', buttons.main);
+    if (words && text(words).replace(/\s+/g, '').toLowerCase() !== labels[want.does].replace(/\s+/g, '').toLowerCase()) {
+      say(`the big button reads "${text(words)}"`);
+    }
+    const backRect = rectOf(buttons.back);
+    const mainRect = rectOf(buttons.main);
+    const gap = Math.max(mainRect.left - backRect.right, backRect.left - mainRect.right, mainRect.top - backRect.bottom, backRect.top - mainRect.bottom);
+    if (gap < 16) say(`only ${gap} px between Back and the big button`);
+    // The order of the Tab key is the order they are seen in.
+    const order = [...q('.sg-controls', roots.controls).children];
+    const along = layout.controls.direction === 'column' ? 'top' : 'left';
+    if (order.some((button, index) => index > 0 && rectOf(button)[along] < rectOf(order[index - 1])[along])) {
+      say('the controls are not in the order they are seen in');
+    }
+
+    // ---- the numeral of a count-in
+    if (counting) {
+      const numeral = q('.sg-count .lbl', roots.count);
+      if (text(numeral) !== (practice.countIn.beat > 0 ? String(practice.countIn.barBeat) : '')) {
+        say(`the numeral reads "${text(numeral)}" on beat ${practice.countIn.barBeat} of the bar`);
+      }
+      if (practice.countIn.beat > 0 && rectOf(numeral).height < 30) say('the numeral is small');
+      // (Not shown in a block too low for them.)
+      const beats = shown(q('.sg-beats', roots.count)) ? all('.sg-beats i', roots.count) : [];
+      const counted = beats.filter((one) => one.classList.contains('on')).length;
+      if (beats.length && (beats.length !== practice.countIn.of || counted !== practice.countIn.beat)) {
+        say('the beats under the numeral do not count the count-in');
+      }
+      const block = rectOf(q('.sg-count', roots.count));
+      for (const one of beats) {
+        const box = rectOf(one);
+        if (box.left < block.left + 4 || box.right > block.right - 4 || box.width < 4) say('a beat under the numeral is cut off or too small');
+      }
+      if (practice.countIn.beat > 0 && !text(wordEl).includes(`${practice.countIn.beat} of ${practice.countIn.of}`)) {
+        say('the sign does not say the beat in words');
+      }
+    }
+  }
+  performance.now = realNow;
+  return { problems, numbers };
+}
+
+/** Runs the audit of every fixture at one size and theme, and fails with all it found. */
+async function audit(t, width, height, theme) {
+  const { context, page, trouble } = await openFixture(width, height, theme);
+  try {
+    const { problems, numbers } = await page.evaluate(auditInPage, { names: ALL_NAMES, expected: EXPECTED, labels: LABEL_OF, lines: WARNING_LINES });
+    const mine = trouble.errors.filter((error) => /view-sign/.test(error));
+    const others = trouble.errors.filter((error) => !/view-sign/.test(error));
+    if (others.length) t.diagnostic(`script errors of other parts at ${width}x${height} ${theme}: ${[...new Set(others.map((error) => error.split('\n')[0]))].join(' | ')}`);
+    t.diagnostic(`${width}x${height} ${theme}: ${numbers.fixtures} fixtures, ${numbers.texts} texts, smallest ${numbers.smallest.toFixed(1)} px, weakest text ${numbers.weakestText.toFixed(2)}:1, `
+      + `weakest mark ${numbers.weakestMark.toFixed(2)}:1, narrowest box of a section of the song ${numbers.minSectionSong.toFixed(1)} px `
+      + `(its tap area ${numbers.sectionTap} px; narrowest of any song ${numbers.minSection.toFixed(1)}), narrowest bar cell ${numbers.minCell.toFixed(1)} px `
+      + `(${numbers.minCellAt}); map ${JSON.stringify(numbers.maps)}, cells ${JSON.stringify(numbers.cells)}; ${numbers.hiddenSentences} sentences waiting off the line; `
+      + `name cut short in [${numbers.clippedNames}]; no lamp beside a block word in [${numbers.noLamp}]`);
+    // The lamp and the meter follow the level: a loud note against silence.
+    const [loud, silent] = [numbers.levels['sign:loud'], numbers.levels['sign:silent']];
+    assert.ok(loud && silent, 'the lamp is on show while listening');
+    assert.equal(loud.scale, 1, 'a loud note fills the lamp');
+    assert.equal(silent.scale, 0.5, 'silence leaves its core small');
+    assert.equal(silent.lit, 0, 'silence lights no segment');
+    if (loud.lit === 0) assert.ok(width < 400 || height < 400, 'the meter has its place on every screen but the smallest');
+    assert.deepEqual(numbers.clippedNames.filter((name) => name !== 'sign:long-names'), [], 'only a name of sixty characters is cut short');
+    assert.deepEqual(mine, [], 'no script error of the sign');
+    assert.deepEqual(trouble.outside, [], 'no request leaves the page');
+    assert.equal(numbers.fixtures, ALL_NAMES.length);
+    assert.deepEqual(problems.slice(0, 40), [], `${problems.length} problems at ${width}x${height} ${theme}`);
+  } finally {
+    await context.close();
+  }
+}
+
+for (const [width, height] of SIZES) {
+  for (const theme of ['light', 'dark']) {
+    test(`in the browser at ${width}x${height}, ${theme}: every fixture drawn as its Model says, inside its blocks, readable`, async (t) => {
+      await audit(t, width, height, theme);
+    });
+  }
+}
+
+for (const [width, height] of MORE_SIZES) {
+  test(`in the browser at ${width}x${height} (an edge of the Layout): every fixture drawn as its Model says`, async (t) => {
+    await audit(t, width, height, 'light');
+  });
+}
+
+test('in the browser: taps and keys reach the controls, and each sends its action', async () => {
+  for (const [width, height] of [[390, 844], [844, 390], [1024, 768]]) {
+    const { context, page, trouble } = await openFixture(width, height, 'light');
+    try {
+      const centre = async (selector, nth = 0) => {
+        const box = await page.locator(selector).nth(nth).boundingBox();
+        return [box.x + box.width / 2, box.y + box.height / 2];
+      };
+      const actions = () => page.evaluate(() => window.fixture.actions.splice(0));
+      await page.mouse.click(...(await centre('.part-sign-controls .sg-back')));
+      await page.mouse.click(...(await centre('.part-sign-controls .sg-main')));
+      assert.deepEqual(await actions(), [{ type: 'back' }, { type: 'main' }], `${width}x${height}: Back and the big button`);
+      // The song map and the bar cells: the fourth section, the sixth bar of this one.
+      await page.mouse.click(...(await centre('.part-sign-place .sg-sec', 3)));
+      await page.mouse.click(...(await centre('.part-sign-place .sg-cell', 5)));
+      const wanted = await page.evaluate(() => ({ step: window.fixture.display.bars[5].firstStep }));
+      assert.deepEqual(await actions(), [{ type: 'section', index: 3 }, { type: 'seek', step: wanted.step }],
+        `${width}x${height}: the map and the cells`);
+      // After a tap the page has the focus again, not the button: Space must stay the pause key.
+      assert.equal(await page.evaluate(() => document.activeElement === document.body || document.activeElement === null), true,
+        'a tap leaves no focus on a control');
+
+      // By keys alone: Tab reaches every section of the map and the three controls, in the order they are seen in.
+      // (A tap in the corner of the place line, which is no control, puts the starting point before all of them.)
+      await page.mouse.click(2, 2);
+      assert.deepEqual(await actions(), [], 'the place line itself is no control');
+      const seen = [];
+      for (let i = 0; i < 80; i++) {
+        await page.keyboard.press('Tab');
+        const now = await page.evaluate(() => {
+          const el = document.activeElement;
+          if (!el || !el.closest('.part-sign')) return null;
+          const parse = (value) => /^rgba?\(([^)]+)\)$/.exec(value)[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+          const luminance = ([r, g, b]) => [r, g, b].map((value) => (value / 255 <= 0.03928 ? value / 255 / 12.92 : ((value / 255 + 0.055) / 1.055) ** 2.4))
+            .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+          const ratio = (a, b) => (Math.max(luminance(a), luminance(b)) + 0.05) / (Math.min(luminance(a), luminance(b)) + 0.05);
+          const style = getComputedStyle(el);
+          let ground = parse(style.backgroundColor);
+          for (let node = el.parentElement; (ground.length > 3 && ground[3] === 0) && node; node = node.parentElement) ground = parse(getComputedStyle(node).backgroundColor);
+          const rect = el.getBoundingClientRect();
+          return {
+            what: el.className.split(' ').filter((name) => name.startsWith('sg-'))[0] + (el.dataset.index !== undefined ? `:${el.dataset.index}` : ''),
+            ring: el.matches(':focus-visible') && style.outlineStyle !== 'none' ? parseFloat(style.outlineWidth) : 0,
+            contrast: ratio(parse(style.outlineColor), ground),
+            inside: parseFloat(style.outlineOffset) <= -parseFloat(style.outlineWidth),
+            x: rect.left, y: rect.top,
+          };
+        });
+        if (now) seen.push(now);
+        if (seen.length && !now) break;
+        if (seen.length >= 13) break;
+      }
+      const column = width === 844;
+      const sectionStops = Array.from({ length: 10 }, (_, index) => `sg-sec:${index}`);
+      assert.deepEqual(seen.map((one) => one.what), [...sectionStops, 'sg-back', ...(column ? ['sg-menu', 'sg-main'] : ['sg-main', 'sg-menu'])],
+        `${width}x${height}: the order of the Tab key`);
+      for (const one of seen) {
+        assert.ok(one.ring >= 3, `${width}x${height}: ${one.what} shows a focus ring of 3 px`);
+        assert.ok(one.contrast >= 3, `${width}x${height}: the focus ring of ${one.what} has a contrast of ${one.contrast.toFixed(2)}`);
+        assert.ok(one.inside, `${width}x${height}: the focus ring of ${one.what} is drawn inside the block, which is cut at its edge`);
+      }
+      // Enter presses the button that has the focus: the big one, Back, the last section of the map. (The focus is
+      // on the last control now: Menu in a row, the big button in a column.)
+      if (!column) await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Enter');
+      for (let i = 0; i < (column ? 2 : 1); i++) await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Enter');
+      assert.deepEqual(await actions(), [{ type: 'main' }, { type: 'back' }, { type: 'section', index: 9 }], `${width}x${height}: presses by key`);
+      assert.deepEqual(trouble.errors.filter((error) => /view-sign/.test(error)), []);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test('in the browser: the menu button opens the menu', async () => {
+  const { context, page } = await openFixture(390, 844, 'light');
+  try {
+    await page.locator('.part-sign-controls .sg-menu').click();
+    const sent = await page.evaluate(() => window.fixture.actions.filter((action) => action.type === 'menu'));
+    assert.deepEqual(sent, [{ type: 'menu', open: true }]);
+    assert.equal(await page.evaluate(() => document.querySelector('.part-sign-controls .sg-menu').getAttribute('aria-haspopup')), 'dialog');
+  } finally {
+    await context.close();
+  }
+});
+
+/**
+ * Runs in the page: the part by itself, in four blocks of its own that lie where the view's do, driven as the
+ * view drives it, with everything it could reach for being counted.
+ */
+async function aloneInPage({ steps }) {
+  const { createSign } = await import('../view-sign.js');
+  const { layout, display, model } = window.fixture;
+  const host = document.createElement('div');
+  host.style.cssText = `position:fixed;left:0;top:0;width:${layout.width || innerWidth}px;height:${innerHeight}px;visibility:hidden`;
+  document.body.append(host);
+  const roots = {};
+  for (const [name, cls] of [['place', 'part-sign-place'], ['sign', 'part-sign-line'], ['controls', 'part-sign-controls'], ['count', 'part-sign-count']]) {
+    const rect = layout[name === 'sign' ? 'sign' : name];
+    const el = document.createElement('div');
+    el.className = `part part-sign ${cls}`;
+    el.style.cssText = `--x:${rect.x}px;--y:${rect.y}px;--w:${rect.w}px;--h:${rect.h}px`;
+    host.append(el);
+    roots[name] = el;
+  }
+  const styles = Object.fromEntries(Object.entries(roots).map(([name, el]) => [name, el.getAttribute('style')]));
+
+  // ---- what the part must never reach for
+  const counts = { reads: 0, listeners: 0, focus: 0, timers: new Set(), timersMade: 0 };
+  const proto = HTMLElement.prototype;
+  const restore = [];
+  const countGetter = (owner, name) => {
+    const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+    if (!descriptor || !descriptor.get) return;
+    Object.defineProperty(owner, name, { ...descriptor, get() { counts.reads += 1; return descriptor.get.call(this); } });
+    restore.push(() => Object.defineProperty(owner, name, descriptor));
+  };
+  for (const name of ['offsetWidth', 'offsetHeight', 'offsetLeft', 'offsetTop']) countGetter(proto, name);
+  for (const name of ['clientWidth', 'clientHeight', 'scrollWidth', 'scrollHeight']) countGetter(Element.prototype, name);
+  const wrap = (owner, name, onCall) => {
+    const original = owner[name];
+    owner[name] = function wrapped(...args) {
+      onCall(args);
+      return original.apply(this, args);
+    };
+    restore.push(() => { owner[name] = original; });
+    return original;
+  };
+  wrap(Element.prototype, 'getBoundingClientRect', () => { counts.reads += 1; });
+  wrap(Element.prototype, 'getClientRects', () => { counts.reads += 1; });
+  wrap(window, 'getComputedStyle', () => { counts.reads += 1; });
+  wrap(document, 'addEventListener', () => { counts.listeners += 1; });
+  wrap(window, 'addEventListener', () => { counts.listeners += 1; });
+  wrap(proto, 'focus', () => { counts.focus += 1; });
+  const realSet = window.setTimeout;
+  const realClear = window.clearTimeout;
+  window.setTimeout = (callback, delay, ...rest) => {
+    counts.timersMade += 1;
+    const id = realSet(() => {
+      counts.timers.delete(id);
+      callback(...rest);
+    }, delay);
+    counts.timers.add(id);
+    return id;
+  };
+  window.clearTimeout = (id) => {
+    counts.timers.delete(id);
+    realClear(id);
+  };
+  restore.push(() => { window.setTimeout = realSet; window.clearTimeout = realClear; });
+
+  const out = { problems: [], actions: [] };
+  const say = (what) => out.problems.push(what);
+  const sign = createSign(roots, { onAction: (action) => out.actions.push(action) });
+  const chart = model.chart;
+  const section = chart.sections[0];
+  const practiceAt = (step, more = {}) => {
+    const results = chart.steps.map((_, index) => ({ status: index < step ? 'hit' : 'pending', offset: null, wrong: 0, unclear: 0 }));
+    return {
+      ...model.practice, revision: step + 1, step, results, range: { from: section.firstStep, to: section.lastStep }, section: chart.steps[step].section, state: 'playing', countIn: null,
+      verdict: { kind: 'waiting', have: [], missing: [], wrong: [], tries: 0, of: 3 }, lastAdvance: step > 0 ? { step: step - 1, status: 'hit' } : null, message: '', ...more,
+    };
+  };
+  const stateAt = (step, more) => ({ model: { ...model, practice: practiceAt(step, more) }, layout, display, letters: null });
+
+  // ---- the first drawing may measure; after that a step measures nothing
+  sign.update(stateAt(0));
+  out.firstReads = counts.reads;
+  counts.reads = 0;
+  const mutations = [];
+  const observer = new MutationObserver((records) => mutations.push(...records));
+  observer.observe(host, { subtree: true, childList: true, attributes: true, characterData: true });
+  const flush = () => mutations.push(...observer.takeRecords());
+
+  const times = [];
+  const perStep = [];
+  for (let step = 1; step <= steps; step++) {
+    const state = stateAt(step);
+    const from = performance.now();
+    sign.update(state);
+    times.push(performance.now() - from);
+    flush();
+    perStep.push({
+      step, bar: chart.steps[step].bar, records: mutations.length, added: mutations.reduce((sum, record) => sum + record.addedNodes.length, 0),
+      kinds: mutations.map((record) => {
+        const target = (record.target.className || record.target.nodeName || '').toString().split(' ')[0];
+        return `${target}${record.type === 'attributes' ? `@${record.attributeName}` : `#${record.type}`}`;
+      }),
+    });
+    mutations.length = 0;
+  }
+  out.stepReads = counts.reads;
+  out.times = times;
+  // Within a bar a step changes a handful of things and builds nothing; a new bar changes the number as well.
+  const sameBar = perStep.filter((one, index) => index > 0 && one.bar === perStep[index - 1].bar);
+  out.mostRecordsInBar = Math.max(...sameBar.map((one) => one.records));
+  out.mostAddedInBar = Math.max(...sameBar.map((one) => one.added));
+  out.mostRecords = Math.max(...perStep.map((one) => one.records));
+  out.worst = perStep.find((one) => one.records === out.mostRecords);
+
+  // ---- the same state again changes nothing at all
+  const again = stateAt(steps);
+  sign.update(again);
+  sign.update({ ...again });
+  flush();
+  out.recordsForNothing = mutations.length;
+  mutations.length = 0;
+
+  // ---- heard(): no measuring, no new elements for the level, names at most four times a second
+  counts.reads = 0;
+  const hear = (level, ...keys) => sign.heard({ level, notes: keys.map((midi, index) => ({ midi, strength: 1 - index * 0.1 })) });
+  hear(-30, 70);
+  await new Promise((done) => realSet(done, 300));
+  flush();
+  mutations.length = 0;
+  const begun = performance.now();
+  let calls = 0;
+  while (performance.now() - begun < 1000) {
+    hear(-20 - (calls % 7) * 5, calls % 2 ? 70 : 61, calls % 3 ? 53 : 56);
+    calls += 1;
+    await new Promise((done) => realSet(done, 25));
+  }
+  flush();
+  const liveBox = roots.sign.querySelector('.sg-live');
+  const textChanges = mutations.filter((record) => record.type === 'childList' && liveBox.contains(record.target));
+  // One change of the names writes each of the name slots once at most.
+  out.heardCalls = calls;
+  out.nameWrites = textChanges.length;
+  out.heardReads = counts.reads;
+  out.heardOutsideSign = mutations.filter((record) => !roots.sign.contains(record.target)).length;
+  const kindOf = (record) => `${record.target.className.split(' ')[0]}${record.type === 'attributes' ? `@${record.attributeName}` : `#${record.type}`}`;
+  out.heardKinds = [...new Set(mutations.map(kindOf))].sort();
+  await new Promise((done) => realSet(done, 300));
+  flush();
+  mutations.length = 0;
+
+  // ---- the controls send their actions and nothing else
+  for (const selector of ['.sg-back', '.sg-main', '.sg-menu']) roots.controls.querySelector(selector).click();
+  const sectionButton = roots.place.querySelectorAll('.sg-sec')[2];
+  if (sectionButton) sectionButton.click();
+  const cell = roots.place.querySelectorAll('.sg-cell')[4];
+  if (cell) cell.click();
+  out.hadMap = Boolean(sectionButton);
+  out.hadCells = Boolean(cell);
+  out.cellStep = cell ? Number(cell.dataset.step) : -1;
+
+  // ---- nothing of the roots but classes and data- attributes was touched
+  for (const [name, el] of Object.entries(roots)) if (el.getAttribute('style') !== styles[name]) say(`the part changed the inline style of the ${name} root`);
+  out.listeners = counts.listeners;
+  out.focus = counts.focus;
+
+  // ---- destroy(): the blocks are empty, no timer is left, and what comes after does nothing
+  hear(-30, 61);
+  hear(-30, 70, 49); // a change of names inside the quarter second: a timer is waiting now
+  out.timersBefore = counts.timers.size;
+  sign.destroy();
+  out.timersAfter = counts.timers.size;
+  for (const [name, el] of Object.entries(roots)) {
+    if (el.childNodes.length) say(`destroy() left ${el.childNodes.length} nodes in the ${name} root`);
+    if (Object.keys(el.dataset).length) say(`destroy() left data attributes on the ${name} root`);
+    if (el.className !== `part part-sign ${{ place: 'part-sign-place', sign: 'part-sign-line', controls: 'part-sign-controls', count: 'part-sign-count' }[name]}`) {
+      say(`destroy() left classes on the ${name} root`);
+    }
+  }
+  try {
+    sign.update(stateAt(3));
+    hear(-20, 70);
+    sign.destroy();
+  } catch (error) {
+    say(`after destroy(): ${error.message}`);
+  }
+  if (Object.values(roots).some((el) => el.childNodes.length)) say('update() after destroy() drew something');
+  await new Promise((done) => realSet(done, 320));
+  out.timersLater = counts.timers.size;
+
+  observer.disconnect();
+  for (const undo of restore.reverse()) undo();
+  host.remove();
+  return out;
+}
+
+test('in the browser, the part by itself: a step is cheap and measures nothing, heard() touches little, destroy() leaves nothing', async (t) => {
+  for (const [width, height] of [[390, 844], [844, 390]]) {
+    const { context, page, trouble } = await openFixture(width, height, 'light');
+    try {
+      const client = await context.newCDPSession(page);
+      await client.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+      const out = await page.evaluate(aloneInPage, { steps: 60 });
+      await client.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+      const sorted = [...out.times].sort((a, b) => a - b);
+      const median = sorted[Math.floor(sorted.length / 2)];
+      t.diagnostic(`${width}x${height}: an update of the sign at 4x CPU slow-down: median ${median.toFixed(2)} ms, 90th percentile ${sorted[Math.floor(sorted.length * 0.9)].toFixed(2)} ms, `
+        + `worst ${sorted[sorted.length - 1].toFixed(2)} ms; ${out.firstReads} reads of the layout on the first drawing, ${out.stepReads} in ${out.times.length} steps; `
+        + `at most ${out.mostRecordsInBar} changes for a step inside a bar, ${out.mostRecords} for any step; heard() ${out.heardCalls} times in a second: ${out.nameWrites} writes of names; `
+        + `touched ${out.heardKinds.join(', ')}`);
+      assert.deepEqual(out.problems, []);
+      assert.ok(out.firstReads > 0, 'the labels are measured once');
+      assert.equal(out.stepReads, 0, 'a step measures nothing');
+      assert.ok(median < 4, `a step of the sign costs ${median.toFixed(2)} ms at 4x slow-down`);
+      assert.ok(out.mostRecordsInBar <= 8, `a step inside a bar changes ${out.mostRecordsInBar} things`);
+      assert.equal(out.mostAddedInBar, 0, 'a step inside a bar builds nothing');
+      assert.ok(out.mostRecords <= 16, `no step changes more than a few things (${out.mostRecords}: ${JSON.stringify(out.worst)})`);
+      assert.equal(out.recordsForNothing, 0, 'the same state again changes nothing');
+      assert.equal(out.heardReads, 0, 'heard() measures nothing');
+      assert.equal(out.heardOutsideSign, 0, 'heard() touches the listening sign only');
+      assert.ok(out.heardCalls >= 20, `heard() was called ${out.heardCalls} times in the second`);
+      // Four changes a second at most, each writing up to three name slots.
+      assert.ok(out.nameWrites <= 5 * 3, `the names after the live word were written ${out.nameWrites} times in a second`);
+      // Classes of the meter's segments and of the row, the size of the lamp's core, the names after the live word.
+      const allowed = /^(sg-core@style|@class|on@class|hot@class|sg-top@class|sg-chip@hidden|sg-chip#childList)$/;
+      for (const kind of out.heardKinds) assert.match(kind, allowed, `heard() changed ${kind}`);
+      assert.equal(out.listeners, 0, 'the part listens on neither document nor window');
+      assert.equal(out.focus, 0, 'the part never sets the focus');
+      assert.ok(out.hadMap && out.hadCells);
+      assert.deepEqual(out.actions,
+        [{ type: 'back' }, { type: 'main' }, { type: 'menu', open: true }, { type: 'section', index: 2 }, { type: 'seek', step: out.cellStep }]);
+      assert.equal(out.timersBefore, 1, 'a change of names inside the quarter second waits on one timer');
+      assert.equal(out.timersAfter, 0, 'destroy() stops it');
+      assert.equal(out.timersLater, 0);
+      assert.deepEqual(trouble.errors.filter((error) => /view-sign/.test(error)), []);
+    } finally {
+      await context.close();
+    }
+  }
+});

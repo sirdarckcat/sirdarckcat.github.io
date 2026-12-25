@@ -1,0 +1,465 @@
+// Every word the controller puts on the screen: note names in the key of the song, the one line of the listening
+// sign, and the sentences of the summary, the sound check, the menu and the trouble screen.
+//
+// Pure: text in, text out, nothing kept. Three rules run through all of it. The doubt is always the app's, never
+// the player's ("not heard", never "you missed"). Nothing is praised and nothing ends in an exclamation mark: the
+// sign is read in a glance from a music desk, with both hands busy. And no word here comes from a song: section
+// names and titles are passed through as the song file gives them, lyrics never reach this app at all.
+
+import { isBlackKey, keyPrefersFlats, noteName, pitchClass } from './theory.js';
+
+const FLAT = '\u266d';
+const SHARP = '\u266f';
+const NUMBER_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+// Under this many cents from A = 440 nobody would call a piano out of tune, and the measurement is no finer.
+const IN_TUNE_CENTS = 5;
+const MAX_SENTENCE = 240; // characters of a module's own message that are shown before it is cut
+const MAX_TITLE = 80;
+
+const capital = (text) => (text ? text[0].toUpperCase() + text.slice(1) : text);
+const numberWord = (n) => (Number.isInteger(n) && n >= 0 && n < NUMBER_WORDS.length ? NUMBER_WORDS[n] : String(n));
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * Whether note names in a key are written with flats.
+ * @param {{ tonic: string, mode: string } | null} key  a song's key (chart.song.key), or null when it has none
+ * @returns {boolean} true for flat keys, C major and no key; false for sharp keys and A minor (as theory.js has it)
+ */
+export function flatsFor(key) {
+  return keyPrefersFlats(key || null);
+}
+
+/**
+ * The name of a key of the piano as it is shown: a letter and, for a black key, the flat or sharp sign itself.
+ * @param {number} midi  MIDI key number
+ * @param {boolean} [flats=true]  spell black keys as flats (see flatsFor)
+ * @returns {string} 'B\u266d', 'F\u266f', 'C': never an octave number
+ */
+export function keyLabel(midi, flats = true) {
+  return noteName(midi, { flats, octave: false }).replace('b', FLAT).replace('#', SHARP);
+}
+
+/**
+ * The names of several keys in the order given, for a run of notes or a chord named key by key.
+ * @param {number[]} keys  MIDI key numbers
+ * @param {boolean} [flats=true]
+ * @returns {string} 'A\u266d G A\u266d G'; '' for no keys
+ */
+export function keyLabels(keys, flats = true) {
+  return (Array.isArray(keys) ? keys : []).map((midi) => keyLabel(midi, flats)).join(' ');
+}
+
+/**
+ * What a song's key is called.
+ * @param {{ tonic: string, mode: string } | null} key
+ * @returns {string} 'B\u266d minor', 'F\u266f major'; '' when the song has no key
+ */
+export function keyTitle(key) {
+  if (!key || typeof key.tonic !== 'string' || !key.tonic) return '';
+  const tonic = key.tonic.replaceAll('b', FLAT).replaceAll('#', SHARP);
+  return `${tonic} ${key.mode === 'minor' ? 'minor' : 'major'}`;
+}
+
+/**
+ * A list as it is said: 'A', 'A and B', 'A, B and C'.
+ * @param {string[]} items
+ * @returns {string}
+ */
+export function listOf(items) {
+  if (items.length < 2) return items.join('');
+  return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+}
+
+// The name of one key of a step, told apart from the step's other keys where the bare name would not do: the
+// bottom of a chord is 'low', and of two keys with one name the upper is 'high'.
+function placedLabel(midi, stepKeys, flats) {
+  const name = keyLabel(midi, flats);
+  const twins = stepKeys.filter((other) => other !== midi && pitchClass(other) === pitchClass(midi));
+  const lowest = stepKeys.length > 0 && midi === Math.min(...stepKeys);
+  if (twins.some((other) => other < midi)) return `high ${name}`;
+  if (twins.length > 0 || (lowest && stepKeys.length >= 3)) return `low ${name}`;
+  return name;
+}
+
+/**
+ * The line of the sign while the app waits for a step and has heard nothing of it yet.
+ * Said only where it tells the player something the flags do not: at the start of a stretch that opens with a chord.
+ * @param {object} facts
+ * @param {number[]} facts.keys  the keys of the step
+ * @param {boolean} facts.first  whether the step opens the stretch
+ * @returns {string} 'Play all five keys.', 'Play both keys.' or ''
+ */
+export function waitingLine({ keys, first }) {
+  if (!first || !Array.isArray(keys) || keys.length < 2) return '';
+  return keys.length === 2 ? 'Play both keys.' : `Play all ${numberWord(keys.length)} keys.`;
+}
+
+/**
+ * The line of the sign while a chord is being built key by key.
+ * @param {object} facts
+ * @param {number[]} facts.have  keys of the step that count so far
+ * @param {number[]} facts.missing  keys of the step not heard yet
+ * @param {number[]} facts.keys  all the keys of the step
+ * @param {boolean} [facts.flats=true]
+ * @returns {string} 'One more: low B\u266d.', 'Three of five keys so far.' or '' when nothing counts yet
+ */
+export function buildingLine({ have, missing, keys, flats = true }) {
+  if (!have.length) return '';
+  if (missing.length === 1) return `One more: ${placedLabel(missing[0], keys, flats)}.`;
+  return `${capital(numberWord(have.length))} of ${numberWord(have.length + missing.length)} keys so far.`;
+}
+
+// Where a key lies from the one that was struck instead, when that is a thing a hand can use: the very next key,
+// or the next of its own colour. Further away the flag on the keyboard says it better than a sentence.
+function whereFrom(struck, wanted) {
+  const gap = Math.abs(wanted - struck);
+  const side = wanted < struck ? 'left' : 'right';
+  const colour = isBlackKey(wanted) ? 'black' : 'white';
+  if (gap === 1) return ` It is the ${colour} key just to the ${side}.`;
+  if (gap === 2 && isBlackKey(wanted) === isBlackKey(struck)) return ` It is the next ${colour} key to the ${side}.`;
+  return '';
+}
+
+/**
+ * The line of the sign after a wrong strike. Three wrong keys and more are counted, not named: so long a list is cut
+ * short on the smallest phones, and the flags on the keyboard name them.
+ * @param {object} facts
+ * @param {number[]} facts.wrong  the keys the source heard instead (may be empty: wrong, but not known which)
+ * @param {number[]} facts.keys  the keys of the step
+ * @param {boolean} [facts.flats=true]
+ * @returns {string} such as 'That was A. Play A\u266d. It is the black key just to the left.'
+ */
+export function wrongLine({ wrong, keys, flats = true }) {
+  const heard = Array.isArray(wrong) ? wrong : [];
+  const names = keys.map((midi) => keyLabel(midi, flats));
+  const wanted = keys.length === 1 ? names[0] : keys.length <= 3 ? listOf(keys.map((midi) => placedLabel(midi, keys, flats))) : '';
+  if (heard.length === 0) return keys.length === 1 ? `That was not ${wanted}. Once more.` : 'That was not this chord. Once more.';
+  const heardNames = heard.map((midi) => keyLabel(midi, flats));
+  if (heard.length > 2) return `${capital(numberWord(heard.length))} wrong keys. ${wanted ? `Play ${wanted}` : 'Once more'}.`;
+  const was = heard.length === 1 ? `That was ${heardNames[0]}.` : `Those were ${listOf(heardNames)}.`;
+  if (keys.length === 1 && heard.length === 1) {
+    const [struck] = heard;
+    const [key] = keys;
+    if (struck !== key && pitchClass(struck) === pitchClass(key)) {
+      return `That was ${names[0]} too ${struck > key ? 'high' : 'low'}. Play it ${struck > key ? 'lower' : 'higher'}.`;
+    }
+    return `${was} Play ${wanted}.${whereFrom(struck, key)}`;
+  }
+  return wanted ? `${was} Play ${wanted}.` : `${was} ${heard.length === 1 ? 'It is' : 'They are'} not in this chord.`;
+}
+
+/**
+ * The line of the sign after a strike the app could not make out. Two keys are named only by their bare names (a
+ * line with 'low' and 'high' in it as well is cut short on the smallest phones); otherwise the flags say which.
+ * @param {object} facts
+ * @param {number[]} facts.missing  the keys of the step the source says it has not heard; empty when it did not say
+ * @param {number[]} facts.keys  the keys of the step
+ * @param {boolean} [facts.flats=true]
+ * @returns {string} 'Low B\u266d not heard. Again?', or 'Not sure that was it. Again?' when nothing is known
+ */
+export function unsureLine({ missing, keys, flats = true }) {
+  const gone = Array.isArray(missing) ? missing : [];
+  if (gone.length === 0 || gone.length === keys.length) return 'Not sure that was it. Again?';
+  if (gone.length === 1) return `${capital(placedLabel(gone[0], keys, flats))} not heard. Again?`;
+  const twin = (midi) => keys.some((other) => other !== midi && pitchClass(other) === pitchClass(midi));
+  const named = gone.length === 2 && !gone.some(twin) ? listOf(gone.map((midi) => keyLabel(midi, flats))) : '';
+  return `${named || `${capital(numberWord(gone.length))} keys`} not heard. Again?`;
+}
+
+/**
+ * The line of the sign just after a step was finished without being confirmed.
+ * @param {'skipped' | 'unconfirmed'} status  how the step ended
+ * @param {boolean} byPlayer  true when the player moved on ("I played it"), false when the app did after unsure tries
+ * @returns {string}
+ */
+export function movedOnLine(status, byPlayer) {
+  if (byPlayer) return 'Marked as played.';
+  return status === 'unconfirmed' ? 'Moved on. I could not be sure of that one.' : '';
+}
+
+/**
+ * What a bar is called in a sentence.
+ * @param {number} bar  bar number; 0 is a pickup bar
+ * @returns {string} 'bar 7' or 'the pickup'
+ */
+export function barName(bar) {
+  return bar === 0 ? 'the pickup' : `bar ${bar}`;
+}
+
+/**
+ * The line of the sign after going back.
+ * @param {number} bar  the bar play went back to
+ * @returns {string} 'Back to bar 7.'
+ */
+export function backLine(bar) {
+  return `Back to ${barName(bar)}.`;
+}
+
+/**
+ * The line of the sign for a state in which nothing is being judged.
+ * @param {'follow' | 'along' | 'listen'} mode
+ * @param {'ready' | 'countin' | 'playing' | 'paused' | 'finished'} state
+ * @returns {string} '' where the sign has nothing to add
+ */
+export function stateLine(mode, state) {
+  if (state === 'paused') return mode === 'listen' ? 'Paused.' : 'Paused. Nothing is counted.';
+  if (state === 'ready') return mode === 'listen' ? 'Press play to hear it.' : 'Start when ready. You are counted in.';
+  if (state === 'finished' && mode === 'listen') return 'The end. Play starts it again.';
+  return '';
+}
+
+/**
+ * A stretch of bars as a title.
+ * @param {number} first  first bar number (0 is a pickup bar)
+ * @param {number} last  last bar number
+ * @returns {string} 'Bar 7', 'Bars 7 to 8', 'Pickup', 'Pickup to bar 2'
+ */
+export function barsTitle(first, last) {
+  if (first === last) return first === 0 ? 'Pickup' : `Bar ${first}`;
+  return first === 0 ? `Pickup to bar ${last}` : `Bars ${first} to ${last}`;
+}
+
+/**
+ * The place practice begins at, as the start page names it.
+ * @param {string} section  name of the section; may be empty
+ * @param {number} bar  bar number (0 is a pickup bar)
+ * @returns {string} 'Verse 1 \u00b7 Bar 12'
+ */
+export function placeTitle(section, bar) {
+  return [section, barsTitle(bar, bar)].filter(Boolean).join(' \u00b7 ');
+}
+
+/**
+ * A stretch of bars as the song map writes it, with an en dash. A pickup bar is not counted: a section that
+ * starts in it starts at bar 1.
+ * @param {number} first
+ * @param {number} last
+ * @returns {string} '1\u20139', or '5' for a single bar
+ */
+export function barsSpan(first, last) {
+  const from = Math.max(1, first);
+  const to = Math.max(from, last);
+  return from === to ? String(from) : `${from}\u2013${to}`;
+}
+
+/**
+ * The label of a bar under the marked part of the summary.
+ * @param {number} bar
+ * @returns {string} the number, or 'P' for a pickup bar
+ */
+export function barLabel(bar) {
+  return bar === 0 ? 'P' : String(bar);
+}
+
+/**
+ * The rehearsal letter of a section: A to Z, then AA, AB and so on.
+ * @param {number} index  from 0
+ * @returns {string}
+ */
+export function sectionLetter(index) {
+  let n = Math.max(0, Math.floor(index));
+  let out = '';
+  do {
+    out = String.fromCharCode(65 + (n % 26)) + out;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return out;
+}
+
+/**
+ * What went on at a hard spot, as the summary lists it: the two things that happened most, in a fixed order.
+ * @param {{ moved?: number, unconfirmed?: number, missed?: number, wrong?: number, late?: number, early?: number }} counts
+ * @returns {string} '4 moved on \u00b7 1 not confirmed'
+ */
+export function spotText(counts) {
+  const bits = [];
+  if (counts.moved) bits.push(`${counts.moved} moved on`);
+  if (counts.unconfirmed) bits.push(`${counts.unconfirmed} not confirmed`);
+  if (counts.missed) bits.push(`${counts.missed} missed`);
+  if (counts.wrong) bits.push(plural(counts.wrong, 'wrong key', 'wrong keys'));
+  if (counts.late) bits.push(`${counts.late} late`);
+  if (counts.early) bits.push(`${counts.early} early`);
+  return bits.slice(0, 2).join(' \u00b7 ');
+}
+
+/**
+ * The passing notice when a looped stretch comes round.
+ * @param {object} facts
+ * @param {number} facts.pass  which time round this was, from 1
+ * @param {number} facts.confirmed  steps confirmed in it
+ * @param {number} facts.steps  steps of the stretch
+ * @returns {string} 'Round 2: 14 of 16 confirmed.'
+ */
+export function roundNotice({ pass, confirmed, steps }) {
+  return `Round ${pass}: ${confirmed} of ${steps} confirmed.`;
+}
+
+// 'n cents flat' as far as it goes, or '' for a piano that is in tune or not measured.
+function centsOff(cents) {
+  if (!Number.isFinite(cents) || Math.abs(cents) < IN_TUNE_CENTS) return '';
+  return `${plural(Math.round(Math.abs(cents)), 'cent', 'cents')} ${cents < 0 ? 'flat' : 'sharp'}`;
+}
+
+/**
+ * What the app measured of the piano's tuning, for the menu.
+ * @param {number | null | undefined} cents  the profile's tuningCents: negative is flat; null when not measured
+ * @returns {string} 'The piano is 18 cents flat. Adjusted.', 'The piano is in tune.' or '' when not measured
+ */
+export function tuningLine(cents) {
+  if (!Number.isFinite(cents)) return '';
+  const off = centsOff(cents);
+  return off ? `The piano is ${off}. Adjusted.` : 'The piano is in tune.';
+}
+
+/**
+ * The same for the sound check's list of findings.
+ * @param {number | null | undefined} cents
+ * @returns {string} '18 cents flat. I have tuned my ear to it.', 'In tune.' or 'Not measured yet.'
+ */
+export function tuningFinding(cents) {
+  if (!Number.isFinite(cents)) return 'Not measured yet.';
+  const off = centsOff(cents);
+  return off ? `${capital(off)}. I have tuned my ear to it.` : 'In tune.';
+}
+
+/**
+ * What the sound check says when the keys sound the same distance away from where they are.
+ * @param {number} semitones  how far too high; negative when too low
+ * @returns {string} 'I hear the keys a semitone too high. If your piano can transpose, set that to 0.'
+ */
+export function transposedFinding(semitones) {
+  const far = Math.abs(semitones) === 1 ? 'a semitone' : plural(Math.abs(semitones), 'semitone', 'semitones');
+  const way = semitones > 0 ? 'high' : 'low';
+  return `I hear the keys ${far} too ${way}. If your piano can transpose, set that to 0.`;
+}
+
+/**
+ * What the sound check says about the bottom of the keyboard.
+ * @param {object} facts
+ * @param {number} facts.midi  the lowest key that was asked for
+ * @param {'done' | 'missed' | 'now' | 'todo'} facts.state  how it went
+ * @param {number} facts.tries  unsure or wrong tries it took
+ * @param {boolean} [facts.flats=true]
+ * @returns {string} 'Low B\u266d was faint.', 'Low notes come through.' or '' while it has not been played
+ */
+export function lowNotesFinding({ midi, state, tries, flats = true }) {
+  if (state === 'missed') return `Low ${keyLabel(midi, flats)} was not heard. Move the device nearer the low keys.`;
+  if (state === 'done') return tries > 0 ? `Low ${keyLabel(midi, flats)} was faint.` : 'Low notes come through.';
+  return '';
+}
+
+/**
+ * What the sound check says about how loud the piano arrives.
+ * @param {'none' | 'quiet' | 'good' | 'loud'} zone
+ * @returns {string}
+ */
+export function levelFinding(zone) {
+  if (zone === 'quiet') return 'The piano arrives quietly. Move the device closer if keys are missed.';
+  if (zone === 'loud') return 'The piano arrives very loud. Move the device a little away.';
+  return zone === 'good' ? 'The piano arrives at a good level.' : '';
+}
+
+/**
+ * The one line the menu shows when nothing can be kept between visits.
+ * @param {'ok' | 'missing' | 'full'} status  as store.js reports it
+ * @returns {string} '' when storage works
+ */
+export function storageLine(status) {
+  if (status === 'missing') return 'This browser keeps nothing for this page. Settings last until the page is closed.';
+  if (status === 'full') return 'The browser has no room left to save. Some things last only until the page is closed.';
+  return '';
+}
+
+/**
+ * One readable sentence (or two short ones) for a MIDI file that could not be used. Never a stack, never a
+ * message that was not written for a person: only the plain Errors the song modules throw are passed on.
+ * @param {*} error  whatever was thrown, or one of the codes 'too-large' and 'unreadable'
+ * @returns {string}
+ */
+export function importErrorLine(error) {
+  if (error === 'too-large') return 'That file is too big to be a piano piece.';
+  if (error === 'unreadable') return 'That file could not be read.';
+  const plain = error instanceof Error && error.constructor === Error && typeof error.message === 'string' ? error.message : '';
+  const message = plain.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  if (/^Not a MIDI file/.test(message)) return 'That is not a MIDI file. Choose a file that ends in .mid or .midi.';
+  if (/^Truncated MIDI file/.test(message)) return 'That MIDI file is incomplete. Try exporting or downloading it again.';
+  if (/^Corrupt MIDI file/.test(message)) return 'That MIDI file is damaged and cannot be read.';
+  if (!message || /^parseMidi|^Invalid song/.test(message)) return 'That file could not be used.';
+  return message.length > MAX_SENTENCE ? `${message.slice(0, MAX_SENTENCE - 1)}\u2026` : message;
+}
+
+/**
+ * A title for an imported song, from the name of its file.
+ * @param {*} fileName  as the browser gives it; anything else gives the default
+ * @returns {string} the name without its ending, cut to 80 characters; 'Your song' when nothing is left
+ */
+export function titleFromFileName(fileName) {
+  const name = typeof fileName === 'string' ? fileName : '';
+  const bare = name.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\.(mid|midi|kar|smf)$/i, '').replace(/[_\s]+/g, ' ').trim();
+  return bare.slice(0, MAX_TITLE).trim() || 'Your song';
+}
+
+/**
+ * The words of the 'failed' screen: the song could not be loaded.
+ * @returns {{ message: string, hint: string }}
+ */
+export function failedWords() {
+  return { message: 'The song could not be loaded.', hint: 'Check the connection, then try again.' };
+}
+
+/**
+ * What to do about a trouble, in the words of the page that shows it. The hints of mic.js speak of a button
+ * called Start; on the trouble page the button that asks for the microphone once more is called Try again.
+ * @param {string} hint  a hint of mic.js or of midiTrouble()
+ * @returns {string} 'Close that app, then press Try again.' for 'Close that app, then press Start.'
+ */
+export function retryHint(hint) {
+  return String(hint || '').replace(/\b(P|p)ress Start(?: again| to try again)?\b/g, '$1ress Try again');
+}
+
+/**
+ * Trouble with a MIDI keyboard, worded like the microphone's troubles in mic.js.
+ * @param {'midi-unsupported' | 'midi-refused'} code
+ * @returns {{ code: string, message: string, hint: string, detail: string }}
+ */
+export function midiTrouble(code) {
+  if (code === 'midi-refused') {
+    return {
+      code,
+      message: 'The MIDI keyboard was not allowed.',
+      hint: 'Try again and choose Allow. If nothing asks you, allow MIDI devices for this site in the browser.',
+      detail: '',
+    };
+  }
+  return {
+    code: 'midi-unsupported',
+    message: 'This browser cannot use a MIDI keyboard on this page.',
+    hint: 'Chrome, Edge and Firefox can. The microphone and the keys on the screen do without it.',
+    detail: '',
+  };
+}
+
+/**
+ * The warning shown while MIDI is allowed and no keyboard is connected.
+ * @returns {{ code: string, message: string }}
+ */
+export function noKeyboardWarning() {
+  return { code: 'no-midi-keyboard', message: 'No MIDI keyboard is connected. Plug one in and it is used at once.' };
+}
+
+/**
+ * Trouble starting sound at all, for an input that needs none of the microphone's wording.
+ * @returns {string} the passing notice shown when the app has to stay silent
+ */
+export function silentNotice() {
+  return 'This browser gives no sound. The rest works.';
+}
+
+/**
+ * The notice when the hands asked for have nothing to play in a song.
+ * @param {'right' | 'left'} hands
+ * @returns {string} 'This song has no left hand. Showing both.'
+ */
+export function emptyHandNotice(hands) {
+  return `This song has no ${hands} hand. Showing both.`;
+}

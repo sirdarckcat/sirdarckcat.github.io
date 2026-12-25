@@ -1,0 +1,426 @@
+// The words the controller puts on the screen (words.js): note names in the key of the song, the one line of the
+// sign for every verdict, and the sentences of the summary, the sound check, the menu and the trouble screen.
+// Run: node --test piano/tests/words.test.mjs
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { describe, test } from 'node:test';
+
+import { buildChart } from '../chart.js';
+import { describeError } from '../mic.js';
+import { decodeSong } from '../song.js';
+import {
+  backLine, barLabel, barName, barsSpan, barsTitle, buildingLine, emptyHandNotice, failedWords, flatsFor, importErrorLine, keyLabel,
+  keyLabels, keyTitle, levelFinding, listOf, lowNotesFinding, midiTrouble, movedOnLine, noKeyboardWarning, placeTitle, retryHint, roundNotice,
+  sectionLetter, silentNotice, spotText, stateLine, storageLine, titleFromFileName, transposedFinding, tuningFinding, tuningLine,
+  unsureLine, waitingLine,
+  wrongLine,
+} from '../words.js';
+
+const SONG = decodeSong(JSON.parse(fs.readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8')));
+const FLAT = '\u266d';
+const SHARP = '\u266f';
+
+describe('note names follow the key of the song', () => {
+  test('flats in flat keys and where there is no key, sharps in sharp keys', () => {
+    assert.equal(flatsFor({ tonic: 'Bb', mode: 'minor' }), true);
+    assert.equal(flatsFor({ tonic: 'F', mode: 'major' }), true);
+    assert.equal(flatsFor({ tonic: 'C', mode: 'major' }), true);
+    assert.equal(flatsFor(null), true);
+    assert.equal(flatsFor(undefined), true);
+    assert.equal(flatsFor({ tonic: 'D', mode: 'major' }), false);
+    assert.equal(flatsFor({ tonic: 'E', mode: 'minor' }), false);
+    assert.equal(flatsFor({ tonic: 'F#', mode: 'major' }), false);
+  });
+
+  test('every key of the octave, with the real signs and never an octave number', () => {
+    const octave = Array.from({ length: 12 }, (_, i) => 60 + i);
+    assert.deepEqual(
+      octave.map((midi) => keyLabel(midi)),
+      ['C', `D${FLAT}`, 'D', `E${FLAT}`, 'E', 'F', `G${FLAT}`, 'G', `A${FLAT}`, 'A', `B${FLAT}`, 'B'],
+    );
+    assert.deepEqual(
+      octave.map((midi) => keyLabel(midi, false)),
+      ['C', `C${SHARP}`, 'D', `D${SHARP}`, 'E', 'F', `F${SHARP}`, 'G', `G${SHARP}`, 'A', `A${SHARP}`, 'B'],
+    );
+    for (let midi = 21; midi <= 108; midi++) {
+      for (const flats of [true, false]) {
+        const label = keyLabel(midi, flats);
+        assert.match(label, flats ? /^[A-G]\u266d?$/ : /^[A-G]\u266f?$/, `key ${midi}`);
+        assert.equal(label, keyLabel(midi % 12 + 60, flats), 'the same name in every octave');
+      }
+    }
+    assert.equal(keyLabel(71), 'B', 'the letter B is no flat sign');
+  });
+
+  test('several keys, and the name of a key signature', () => {
+    assert.equal(keyLabels([68, 67, 68, 67]), `A${FLAT} G A${FLAT} G`);
+    assert.equal(keyLabels([66, 61], false), `F${SHARP} C${SHARP}`);
+    assert.equal(keyLabels([]), '');
+    assert.equal(keyLabels(undefined), '');
+    assert.equal(keyTitle({ tonic: 'Bb', mode: 'minor' }), `B${FLAT} minor`);
+    assert.equal(keyTitle({ tonic: 'F#', mode: 'major' }), `F${SHARP} major`);
+    assert.equal(keyTitle({ tonic: 'C', mode: 'major' }), 'C major');
+    assert.equal(keyTitle({ tonic: 'B', mode: 'minor' }), 'B minor');
+    assert.equal(keyTitle(null), '');
+    assert.equal(keyTitle({ tonic: '', mode: 'major' }), '');
+    assert.equal(keyTitle({ mode: 'major' }), '');
+  });
+
+  test('a list as it is said', () => {
+    assert.equal(listOf([]), '');
+    assert.equal(listOf(['A']), 'A');
+    assert.equal(listOf(['A', 'B']), 'A and B');
+    assert.equal(listOf(['A', 'B', 'C']), 'A, B and C');
+  });
+});
+
+describe('the one line of the sign', () => {
+  const chord = [53, 65, 69, 72, 77]; // F, F, A, C, F: the song's first step
+
+  test('waiting: a hint only where a stretch opens with a chord', () => {
+    assert.equal(waitingLine({ keys: chord, first: true }), 'Play all five keys.');
+    assert.equal(waitingLine({ keys: [46, 49, 53], first: true }), 'Play all three keys.');
+    assert.equal(waitingLine({ keys: [58, 70], first: true }), 'Play both keys.');
+    assert.equal(waitingLine({ keys: [70], first: true }), '', 'one key needs no telling');
+    assert.equal(waitingLine({ keys: chord, first: false }), '', 'and nothing on every later step');
+    assert.equal(waitingLine({ keys: Array.from({ length: 12 }, (_, i) => 48 + i), first: true }), 'Play all 12 keys.');
+    assert.equal(waitingLine({ keys: undefined, first: true }), '');
+  });
+
+  test('building: how far a chord has got, and the one key that is left', () => {
+    assert.equal(buildingLine({ have: [], missing: chord, keys: chord }), '', 'nothing counts yet: nothing to say');
+    assert.equal(buildingLine({ have: [53], missing: [65, 69, 72, 77], keys: chord }), 'One of five keys so far.');
+    assert.equal(buildingLine({ have: [53, 65], missing: [69, 72, 77], keys: chord }), 'Two of five keys so far.');
+    assert.equal(buildingLine({ have: [53, 65, 69], missing: [72, 77], keys: chord }), 'Three of five keys so far.');
+    assert.equal(buildingLine({ have: [53, 65, 69, 72], missing: [77], keys: chord }), 'One more: high F.');
+    assert.equal(buildingLine({ have: [65, 69, 72, 77], missing: [53], keys: chord }), 'One more: low F.');
+    assert.equal(buildingLine({ have: [53, 65, 72, 77], missing: [69], keys: chord }), 'One more: A.');
+    assert.equal(buildingLine({ have: [49, 53], missing: [46], keys: [46, 49, 53] }), `One more: low B${FLAT}.`);
+    assert.equal(buildingLine({ have: [58], missing: [70], keys: [58, 70] }), `One more: high B${FLAT}.`);
+    assert.equal(buildingLine({ have: [62], missing: [66], keys: [62, 66], flats: false }), `One more: F${SHARP}.`);
+  });
+
+  test('wrong, one key wanted: what it was, what to play, and where that is when it is next door', () => {
+    assert.equal(wrongLine({ wrong: [69], keys: [68] }), `That was A. Play A${FLAT}. It is the black key just to the left.`);
+    assert.equal(wrongLine({ wrong: [69], keys: [70] }), `That was A. Play B${FLAT}. It is the black key just to the right.`);
+    assert.equal(wrongLine({ wrong: [70], keys: [69] }), `That was B${FLAT}. Play A. It is the white key just to the left.`);
+    assert.equal(wrongLine({ wrong: [64], keys: [65] }), 'That was E. Play F. It is the white key just to the right.');
+    assert.equal(wrongLine({ wrong: [60], keys: [62] }), 'That was C. Play D. It is the next white key to the right.');
+    assert.equal(wrongLine({ wrong: [70], keys: [68] }), `That was B${FLAT}. Play A${FLAT}. It is the next black key to the left.`);
+    assert.equal(wrongLine({ wrong: [61], keys: [63] }), `That was D${FLAT}. Play E${FLAT}. It is the next black key to the right.`);
+    assert.equal(
+      wrongLine({ wrong: [64], keys: [66] }),
+      `That was E. Play G${FLAT}.`,
+      'two keys off and of another colour: the flag says it better',
+    );
+    assert.equal(wrongLine({ wrong: [60], keys: [67] }), 'That was C. Play G.');
+    assert.equal(
+      wrongLine({ wrong: [65], keys: [66], flats: false }),
+      `That was F. Play F${SHARP}. It is the black key just to the right.`,
+    );
+  });
+
+  test('wrong, the right note in the wrong octave', () => {
+    assert.equal(wrongLine({ wrong: [82], keys: [70] }), `That was B${FLAT} too high. Play it lower.`);
+    assert.equal(wrongLine({ wrong: [58], keys: [70] }), `That was B${FLAT} too low. Play it higher.`);
+    assert.equal(wrongLine({ wrong: [36], keys: [72] }), 'That was C too low. Play it higher.');
+  });
+
+  test('wrong, several keys heard or several wanted', () => {
+    assert.equal(wrongLine({ wrong: [69, 71], keys: [70] }), `Those were A and B. Play B${FLAT}.`);
+    assert.equal(wrongLine({ wrong: [60, 62, 64], keys: [70] }), `Three wrong keys. Play B${FLAT}.`, 'counted: so many names are cut short on a small phone');
+    assert.equal(wrongLine({ wrong: [54], keys: [58, 70] }), `That was G${FLAT}. Play low B${FLAT} and high B${FLAT}.`);
+    assert.equal(wrongLine({ wrong: [54], keys: [46, 49, 53] }), `That was G${FLAT}. Play low B${FLAT}, D${FLAT} and F.`);
+    assert.equal(wrongLine({ wrong: [54], keys: [49, 53] }), `That was G${FLAT}. Play D${FLAT} and F.`, 'two different keys need no "low"');
+    assert.equal(wrongLine({ wrong: [54], keys: chord }), `That was G${FLAT}. It is not in this chord.`);
+    assert.equal(wrongLine({ wrong: [54, 56], keys: chord }), `Those were G${FLAT} and A${FLAT}. They are not in this chord.`);
+    assert.equal(wrongLine({ wrong: [54, 56, 58, 60], keys: chord }), 'Four wrong keys. Once more.');
+  });
+
+  test('wrong, and the source did not say which key', () => {
+    assert.equal(wrongLine({ wrong: [], keys: [70] }), `That was not B${FLAT}. Once more.`);
+    assert.equal(wrongLine({ wrong: [], keys: chord }), 'That was not this chord. Once more.');
+    assert.equal(wrongLine({ wrong: undefined, keys: [58, 70] }), 'That was not this chord. Once more.');
+  });
+
+  test('unsure: the doubt is the app\'s, and it names what it did not hear when it knows', () => {
+    assert.equal(unsureLine({ missing: [46], keys: [46, 49, 53, 70] }), `Low B${FLAT} not heard. Again?`);
+    assert.equal(unsureLine({ missing: [77], keys: chord }), 'High F not heard. Again?');
+    assert.equal(unsureLine({ missing: [69, 72], keys: chord }), 'A and C not heard. Again?');
+    assert.equal(unsureLine({ missing: [53, 77], keys: chord }), 'Two keys not heard. Again?', 'two that a bare name does not tell apart');
+    assert.equal(unsureLine({ missing: [46, 53], keys: [46, 49, 53, 70] }), 'Two keys not heard. Again?', 'one of them has a twin');
+    assert.equal(unsureLine({ missing: [46, 53], keys: [46, 49, 53] }), `B${FLAT} and F not heard. Again?`);
+    assert.equal(unsureLine({ missing: [65, 69, 72], keys: chord }), 'Three keys not heard. Again?');
+    assert.equal(unsureLine({ missing: [53, 65, 69, 72], keys: chord }), 'Four keys not heard. Again?');
+    assert.equal(unsureLine({ missing: [], keys: chord }), 'Not sure that was it. Again?');
+    assert.equal(unsureLine({ missing: chord, keys: chord }), 'Not sure that was it. Again?', 'nothing of it heard is nothing known');
+    assert.equal(unsureLine({ missing: undefined, keys: [70] }), 'Not sure that was it. Again?');
+    assert.equal(unsureLine({ missing: [70], keys: [70] }), 'Not sure that was it. Again?');
+    assert.equal(unsureLine({ missing: [66], keys: [62, 66, 69], flats: false }), `F${SHARP} not heard. Again?`);
+  });
+
+  test('moved on, back, and the states in which nothing is judged', () => {
+    assert.equal(movedOnLine('skipped', true), 'Marked as played.');
+    assert.equal(movedOnLine('unconfirmed', true), 'Marked as played.');
+    assert.equal(movedOnLine('unconfirmed', false), 'Moved on. I could not be sure of that one.');
+    assert.equal(movedOnLine('hit', false), '', 'a step that was heard is not talked about');
+    assert.equal(movedOnLine('miss', false), '');
+    assert.equal(barName(7), 'bar 7');
+    assert.equal(barName(0), 'the pickup');
+    assert.equal(backLine(7), 'Back to bar 7.');
+    assert.equal(backLine(0), 'Back to the pickup.');
+    assert.equal(stateLine('follow', 'paused'), 'Paused. Nothing is counted.');
+    assert.equal(stateLine('along', 'paused'), 'Paused. Nothing is counted.');
+    assert.equal(stateLine('listen', 'paused'), 'Paused.');
+    assert.equal(stateLine('along', 'ready'), 'Start when ready. You are counted in.');
+    assert.equal(stateLine('listen', 'ready'), 'Press play to hear it.');
+    assert.equal(stateLine('listen', 'finished'), 'The end. Play starts it again.');
+    for (const mode of ['follow', 'along', 'listen']) for (const state of ['playing', 'countin']) assert.equal(stateLine(mode, state), '');
+    assert.equal(stateLine('follow', 'finished'), '');
+    assert.equal(stateLine('along', 'finished'), '');
+  });
+
+  // Section 2, "Words": short, plain, the doubt the app's, no exclamation marks, no praise, names in the key.
+  test('in the spirit of the spec, for every step of the song in every hand and in a sharp key', () => {
+    const praise = /\b(great|good job|well done|perfect|nice|awesome|excellent|bravo|super|correct|congrat\w*|amazing|wow)\b/i;
+    const blame = /\byou (missed|failed|got|were wrong|played (it )?wrong|made)\b|\byour (mistake|error|fault)\b|\bwrong\b|\bbad\b|\bfail/i;
+    let longest = '';
+    let lines = 0;
+    const check = (line, flats, what) => {
+      if (line === '') return;
+      lines += 1;
+      if (line.length > longest.length) longest = line;
+      assert.ok(!line.includes('!'), `${what}: no exclamation mark in "${line}"`);
+      assert.ok(!praise.test(line), `${what}: no praise in "${line}"`);
+      assert.ok(!blame.test(line), `${what}: no blame in "${line}"`);
+      assert.match(line, /^[A-Z].*[.?]$/, `${what}: a sentence: "${line}"`);
+      assert.ok(!/[A-G][b#]/.test(line), `${what}: real signs, not letters, in "${line}"`);
+      assert.ok(!line.includes(flats ? SHARP : FLAT), `${what}: the accidentals of the key in "${line}"`);
+      assert.ok(!/\d\d\d|undefined|null|NaN|\[object/.test(line), `${what}: nothing of the machine in "${line}"`);
+    };
+    const untransposed = ['both', 'right', 'left'].map((hands) => ({ hands }));
+    for (const options of [...untransposed, { hands: 'both', transpose: 1 }, { hands: 'left', transpose: -3 }]) {
+      const chart = buildChart(SONG, options);
+      const flats = flatsFor(chart.song.key);
+      assert.equal(flats, options.transpose !== 1, 'B minor is written with sharps, B flat minor and G minor with flats');
+      for (const step of chart.steps) {
+        const keys = step.notes.map((note) => note.midi);
+        const what = `${options.hands} ${options.transpose || 0} step ${step.index}`;
+        check(waitingLine({ keys, first: true }), flats, what);
+        for (let have = 1; have < keys.length; have++) {
+          check(buildingLine({ have: keys.slice(0, have), missing: keys.slice(have), keys, flats }), flats, what);
+        }
+        for (const missing of [[], [keys[0]], [keys[keys.length - 1]], keys.slice(0, 2), keys.slice(0, 3), keys]) {
+          check(unsureLine({ missing, keys, flats }), flats, what);
+        }
+        for (const off of [-13, -12, -2, -1, 1, 2, 12, 14]) check(wrongLine({ wrong: [keys[0] + off], keys, flats }), flats, what);
+        check(wrongLine({ wrong: [keys[0] + 1, keys[0] + 3], keys, flats }), flats, what);
+        check(wrongLine({ wrong: [], keys, flats }), flats, what);
+        check(backLine(step.bar), flats, what);
+      }
+    }
+    for (const mode of ['follow', 'along', 'listen']) for (const state of ['ready', 'countin', 'playing', 'paused', 'finished']) {
+      check(stateLine(mode, state), true, 'state');
+    }
+    check(movedOnLine('skipped', true), true, 'moved');
+    check(movedOnLine('unconfirmed', false), true, 'moved');
+    assert.ok(lines > 20000, 'the sweep said something');
+    assert.ok(longest.length <= 64, `the longest line is one line of a sign: "${longest}" (${longest.length})`);
+  });
+});
+
+describe('the summary, the song map and the notices', () => {
+  test('a stretch of bars as a title, on the song map and under the summary', () => {
+    assert.equal(barsTitle(7, 7), 'Bar 7');
+    assert.equal(barsTitle(7, 8), 'Bars 7 to 8');
+    assert.equal(barsTitle(0, 0), 'Pickup');
+    assert.equal(barsTitle(0, 2), 'Pickup to bar 2');
+    assert.equal(barsSpan(1, 9), '1\u20139');
+    assert.equal(barsSpan(0, 9), '1\u20139', 'a pickup is not counted');
+    assert.equal(barsSpan(5, 5), '5');
+    assert.equal(barsSpan(0, 0), '1');
+    assert.equal(barLabel(0), 'P');
+    assert.equal(barLabel(12), '12');
+    assert.equal(placeTitle('Verse 1', 12), 'Verse 1 \u00b7 Bar 12');
+    assert.equal(placeTitle('Chorus 1', 0), 'Chorus 1 \u00b7 Pickup');
+    assert.equal(placeTitle('', 7), 'Bar 7');
+  });
+
+  test('rehearsal letters never run out', () => {
+    assert.deepEqual([0, 1, 9, 25, 26, 27, 51, 52, 701, 702].map(sectionLetter), ['A', 'B', 'J', 'Z', 'AA', 'AB', 'AZ', 'BA', 'ZZ', 'AAA']);
+    assert.equal(sectionLetter(-3), 'A');
+    assert.equal(sectionLetter(2.9), 'C');
+    assert.equal(new Set(Array.from({ length: 1000 }, (_, i) => sectionLetter(i))).size, 1000);
+  });
+
+  test('a hard spot says the two things that happened most, in a fixed order', () => {
+    assert.equal(spotText({ moved: 4, unconfirmed: 1 }), '4 moved on \u00b7 1 not confirmed');
+    assert.equal(spotText({ wrong: 1 }), '1 wrong key');
+    assert.equal(spotText({ wrong: 3, late: 2, early: 1 }), '3 wrong keys \u00b7 2 late');
+    assert.equal(spotText({ missed: 2, early: 1 }), '2 missed \u00b7 1 early');
+    assert.equal(spotText({ moved: 1, unconfirmed: 1, missed: 1, wrong: 1, late: 1, early: 1 }), '1 moved on \u00b7 1 not confirmed');
+    assert.equal(spotText({ confirmed: 5, moved: 0 }), '');
+    assert.equal(spotText({}), '');
+  });
+
+  test('the notices', () => {
+    assert.equal(roundNotice({ pass: 2, confirmed: 14, steps: 16 }), 'Round 2: 14 of 16 confirmed.');
+    assert.equal(silentNotice(), 'This browser gives no sound. The rest works.');
+    assert.equal(emptyHandNotice('left'), 'This song has no left hand. Showing both.');
+    assert.equal(emptyHandNotice('right'), 'This song has no right hand. Showing both.');
+  });
+
+  test('storage, said once and only when there is something to say', () => {
+    assert.equal(storageLine('ok'), '');
+    assert.equal(storageLine('missing'), 'This browser keeps nothing for this page. Settings last until the page is closed.');
+    assert.equal(storageLine('full'), 'The browser has no room left to save. Some things last only until the page is closed.');
+    assert.equal(storageLine(undefined), '');
+  });
+});
+
+describe('the sound check and the tuning', () => {
+  test('the tuning, for the menu and for the sound check', () => {
+    assert.equal(tuningLine(-18), 'The piano is 18 cents flat. Adjusted.');
+    assert.equal(tuningLine(12.4), 'The piano is 12 cents sharp. Adjusted.');
+    assert.equal(tuningLine(-5), 'The piano is 5 cents flat. Adjusted.');
+    assert.equal(tuningLine(4.9), 'The piano is in tune.');
+    assert.equal(tuningLine(0), 'The piano is in tune.');
+    for (const none of [null, undefined, NaN, '12', Infinity]) assert.equal(tuningLine(none), '', 'not measured: nothing said');
+    assert.equal(tuningFinding(-18), '18 cents flat. I have tuned my ear to it.');
+    assert.equal(tuningFinding(31), '31 cents sharp. I have tuned my ear to it.');
+    assert.equal(tuningFinding(-2), 'In tune.');
+    assert.equal(tuningFinding(null), 'Not measured yet.');
+    assert.equal(tuningFinding(undefined), 'Not measured yet.');
+    assert.equal(transposedFinding(1), 'I hear the keys a semitone too high. If your piano can transpose, set that to 0.');
+    assert.equal(transposedFinding(-1), 'I hear the keys a semitone too low. If your piano can transpose, set that to 0.');
+    assert.equal(transposedFinding(-5), 'I hear the keys 5 semitones too low. If your piano can transpose, set that to 0.');
+  });
+
+  test('the low key and the level', () => {
+    assert.equal(lowNotesFinding({ midi: 34, state: 'done', tries: 0 }), 'Low notes come through.');
+    assert.equal(lowNotesFinding({ midi: 34, state: 'done', tries: 2 }), `Low B${FLAT} was faint.`);
+    assert.equal(
+      lowNotesFinding({ midi: 34, state: 'missed', tries: 3 }),
+      `Low B${FLAT} was not heard. Move the device nearer the low keys.`,
+    );
+    assert.equal(
+      lowNotesFinding({ midi: 34, state: 'missed', tries: 3, flats: false }),
+      `Low A${SHARP} was not heard. Move the device nearer the low keys.`,
+    );
+    assert.equal(lowNotesFinding({ midi: 34, state: 'now', tries: 1 }), '');
+    assert.equal(lowNotesFinding({ midi: 34, state: 'todo', tries: 0 }), '');
+    assert.equal(levelFinding('quiet'), 'The piano arrives quietly. Move the device closer if keys are missed.');
+    assert.equal(levelFinding('loud'), 'The piano arrives very loud. Move the device a little away.');
+    assert.equal(levelFinding('good'), 'The piano arrives at a good level.');
+    assert.equal(levelFinding('none'), '');
+  });
+
+  test('a hint names the button of the page it stands on: Try again, not Start', () => {
+    assert.equal(retryHint('Press Start and choose Allow. If nothing asks you, look elsewhere.'), 'Press Try again and choose Allow. If nothing asks you, look elsewhere.');
+    assert.equal(retryHint('Close that app, then press Start.'), 'Close that app, then press Try again.');
+    assert.equal(retryHint('Press Start again. If that does not help, reload the page.'), 'Press Try again. If that does not help, reload the page.');
+    assert.equal(retryHint('Press Start to try again. If it keeps failing, reload the page.'), 'Press Try again. If it keeps failing, reload the page.');
+    assert.equal(retryHint(midiTrouble('midi-refused').hint), midiTrouble('midi-refused').hint);
+    assert.equal(retryHint(undefined), '');
+    const codes = [
+      'insecure-context', 'unsupported', 'permission-denied', 'blocked-by-embedder', 'no-microphone', 'microphone-busy', 'context-failed',
+      'engine-failed', 'device-lost', 'unknown',
+    ];
+    for (const code of codes) {
+      for (const variant of ['', 'framed', 'policy', 'stopped', 'ended']) {
+        const hint = retryHint(describeError(code, '', variant).hint);
+        assert.match(hint, /^[A-Z][^!]*\.$/, code);
+        assert.doesNotMatch(hint, /\bStart\b/, `${code}/${variant}: there is no button called Start on that page`);
+      }
+    }
+  });
+
+  test('trouble with a MIDI keyboard is worded like the microphone\'s, and the warning says what to do', () => {
+    const refused = midiTrouble('midi-refused');
+    assert.deepEqual(Object.keys(refused), ['code', 'message', 'hint', 'detail']);
+    assert.deepEqual([refused.code, refused.message, refused.detail], ['midi-refused', 'The MIDI keyboard was not allowed.', '']);
+    const none = midiTrouble('midi-unsupported');
+    assert.deepEqual([none.code, none.message], ['midi-unsupported', 'This browser cannot use a MIDI keyboard on this page.']);
+    assert.equal(midiTrouble('anything else').code, 'midi-unsupported');
+    for (const text of [refused.message, refused.hint, none.message, none.hint]) assert.match(text, /^[A-Z][^!]*\.$/);
+    assert.deepEqual(
+      noKeyboardWarning(),
+      { code: 'no-midi-keyboard', message: 'No MIDI keyboard is connected. Plug one in and it is used at once.' },
+    );
+    assert.deepEqual(failedWords(), { message: 'The song could not be loaded.', hint: 'Check the connection, then try again.' });
+  });
+});
+
+describe('importing: one readable sentence, and a title from the name of the file', () => {
+  test('the errors of the song modules become sentences for a person', () => {
+    assert.equal(importErrorLine('too-large'), 'That file is too big to be a piano piece.');
+    assert.equal(importErrorLine('unreadable'), 'That file could not be read.');
+    assert.equal(
+      importErrorLine(new Error('Not a MIDI file: a MIDI file starts with "MThd". Choose a .mid or .midi file.')),
+      'That is not a MIDI file. Choose a file that ends in .mid or .midi.',
+    );
+    assert.equal(
+      importErrorLine(new Error('Truncated MIDI file: track 2 ends early. It may be incomplete: try exporting or downloading it again.')),
+      'That MIDI file is incomplete. Try exporting or downloading it again.',
+    );
+    assert.equal(
+      importErrorLine(new Error('Corrupt MIDI file: a variable-length number is too long.')),
+      'That MIDI file is damaged and cannot be read.',
+    );
+    assert.equal(
+      importErrorLine(new Error('parseMidi needs the bytes of a MIDI file as an ArrayBuffer or a Uint8Array.')),
+      'That file could not be used.',
+    );
+    assert.equal(importErrorLine(new Error('Invalid song: notes must be a list.')), 'That file could not be used.');
+    // The modules' own plain sentences pass as they are.
+    assert.equal(
+      importErrorLine(new Error('This MIDI file has no notes a piano could play.')),
+      'This MIDI file has no notes a piano could play.',
+    );
+    const format2 = 'Unsupported MIDI file: format 2. Only format 0 (one track) and format 1 (simultaneous tracks) can be read.';
+    assert.equal(importErrorLine(new Error(format2)), format2);
+  });
+
+  test('nothing that was not written for a person is ever shown', () => {
+    const fallback = 'That file could not be used.';
+    assert.equal(importErrorLine(new TypeError('Cannot read properties of undefined (reading \'length\')')), fallback);
+    assert.equal(importErrorLine(new RangeError('Invalid typed array length: -1')), fallback);
+    class OwnError extends Error {}
+    assert.equal(importErrorLine(new OwnError('internal detail')), fallback);
+    for (const odd of [undefined, null, '', 'a string that was thrown', 42, {}, { message: 'looks like an error' }, new Error('')]) {
+      assert.equal(importErrorLine(odd), fallback);
+    }
+    assert.equal(
+      importErrorLine(new Error('  line one\n\tline two\u0000\u0007 ')),
+      'line one line two',
+      'no line breaks or control characters',
+    );
+    const long = importErrorLine(new Error(`This MIDI file ${'goes on and on '.repeat(40)}.`));
+    assert.equal(long.length, 240);
+    assert.ok(long.endsWith('\u2026'));
+    const stack = importErrorLine(Object.assign(new Error('This MIDI file is odd.'), { stack: 'Error: at parse (midifile.js:1:1)' }));
+    assert.equal(stack, 'This MIDI file is odd.');
+  });
+
+  test('the name of the file becomes a title', () => {
+    assert.equal(titleFromFileName('My_Tune.mid'), 'My Tune');
+    assert.equal(titleFromFileName('moonlight sonata.MIDI'), 'moonlight sonata');
+    assert.equal(titleFromFileName('song.kar'), 'song');
+    assert.equal(titleFromFileName('a.b.c.smf'), 'a.b.c');
+    assert.equal(titleFromFileName('  spaced   out__name .mid'), 'spaced out name');
+    assert.equal(titleFromFileName('tab\there\nand\u0000there.mid'), 'tab here and there');
+    assert.equal(titleFromFileName('.mid'), 'Your song');
+    assert.equal(titleFromFileName(''), 'Your song');
+    assert.equal(titleFromFileName('___.midi'), 'Your song');
+    for (const odd of [undefined, null, 7, {}, ['a.mid']]) assert.equal(titleFromFileName(odd), 'Your song');
+    const long = titleFromFileName(`${'long name '.repeat(30)}.mid`);
+    assert.ok(long.length <= 80);
+    assert.equal(long, long.trim());
+    assert.equal(
+      titleFromFileName('<b>bold</b>.mid'),
+      '<b>bold</b>',
+      'plain text: showing it safely is the view\'s business, as with every text',
+    );
+  });
+});

@@ -1,0 +1,311 @@
+// What the app keeps between visits: the settings, what the engine learned about the piano, the place in each
+// song, the best pass of each stretch, one imported song, and whether the sound check has been done.
+//
+// Everything lives in memory first and is only copied to localStorage. Storage may be missing (a sandboxed frame
+// throws on the very first touch), full, or hold anything at all (an older version, another page of the site, a
+// curious visitor): every read is checked value by value and falls back to the default for just that value, and
+// every write may fail without anything else noticing. Each kind of thing has its own key, so that a large
+// imported song that does not fit cannot take the settings down with it.
+
+import { decodeSong, encodeSong } from './song.js';
+
+const PREFIX = 'piano-follow:v1:';
+const NAMES = ['settings', 'profile', 'places', 'best', 'song', 'current', 'checked'];
+
+const MODES = ['follow', 'along', 'listen'];
+const HANDS = ['both', 'right', 'left'];
+const INPUTS = ['mic', 'midi', 'keys'];
+const THEMES = ['auto', 'light', 'dark'];
+const TEMPO_MIN = 0.4;
+const TEMPO_MAX = 1;
+const TEMPO_STEPS = 20; // steps of 0.05, counted in whole numbers so that 0.7 stays 0.7
+const TRANSPOSE_MAX = 12;
+const AUTO_ADVANCE_MAX = 10;
+// A profile is the engine's own business and is stored as it comes, but not at any size: the engine's is a few
+// kilobytes, and something far larger is not a profile.
+const PROFILE_MAX_CHARS = 200000;
+const ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const ID_MAX = 64;
+const BEST_MAX = 600; // stretches remembered: ten sections, three hand choices and two modes are sixty
+const BEST_KEY_MAX = 200;
+const PLACES_MAX = 8;
+
+/**
+ * The settings of a first visit. Frozen.
+ * @type {Readonly<{ mode: string, hands: string, input: string, tempo: number, through: boolean, loop: boolean,
+ *   octaves: boolean, autoAdvance: number, accompany: boolean, headphones: boolean, clicks: boolean,
+ *   keySounds: boolean, transpose: number, theme: string }>}
+ */
+export const DEFAULT_SETTINGS = Object.freeze({
+  mode: 'follow',
+  hands: 'both',
+  input: 'mic',
+  tempo: 1,
+  through: false,
+  loop: false,
+  octaves: false,
+  autoAdvance: 3,
+  accompany: false,
+  headphones: false,
+  clicks: true,
+  keySounds: true,
+  transpose: 0,
+  theme: 'auto',
+});
+
+const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isId = (value) => typeof value === 'string' && value.length <= ID_MAX && ID_PATTERN.test(value);
+// A number as a menu may hand it over: itself, or the text of one (the value of a select).
+const numberOf = (value) => (typeof value === 'string' && value.trim() !== '' ? Number(value) : value);
+
+/**
+ * One setting, made valid.
+ * @param {string} key  a key of Settings
+ * @param {*} value  what was stored, or what the menu sent
+ * @returns {*} the value to use: a member of the setting's list, a boolean, `tempo` brought to a step of 0.05
+ *   between 0.4 and 1, `transpose` to a whole number from -12 to 12, `autoAdvance` to a whole number from 0 to 10.
+ *   `undefined` when the key is no setting or the value cannot be read as one (a number may come as its text)
+ */
+export function cleanSetting(key, value) {
+  if (!Object.hasOwn(DEFAULT_SETTINGS, key)) return undefined;
+  const list = { mode: MODES, hands: HANDS, input: INPUTS, theme: THEMES }[key];
+  if (list) return list.includes(value) ? value : undefined;
+  if (typeof DEFAULT_SETTINGS[key] === 'boolean') return typeof value === 'boolean' ? value : undefined;
+  const number = numberOf(value);
+  if (typeof number !== 'number' || !Number.isFinite(number)) return undefined;
+  if (key === 'tempo') return Math.round(Math.min(TEMPO_MAX, Math.max(TEMPO_MIN, number)) * TEMPO_STEPS) / TEMPO_STEPS;
+  if (key === 'transpose') return Math.min(TRANSPOSE_MAX, Math.max(-TRANSPOSE_MAX, Math.round(number))) + 0;
+  return Math.min(AUTO_ADVANCE_MAX, Math.max(0, Math.round(number))) + 0; // autoAdvance; + 0 turns -0 into 0
+}
+
+/**
+ * A whole set of settings, made valid: every key of DEFAULT_SETTINGS and no other, each with a valid value.
+ * @param {*} raw  anything: what was stored, or settings with one value changed
+ * @returns {Readonly<object>} frozen; values that cannot be used are replaced by the defaults
+ */
+export function cleanSettings(raw) {
+  const out = {};
+  for (const key of Object.keys(DEFAULT_SETTINGS)) {
+    // Its own values only: what an object merely inherits was not stored and was not chosen.
+    const value = isObject(raw) && Object.hasOwn(raw, key) ? cleanSetting(key, raw[key]) : undefined;
+    out[key] = value === undefined ? DEFAULT_SETTINGS[key] : value;
+  }
+  return Object.freeze(out);
+}
+
+// The engine's profile as it may be stored and handed back: a plain object of bounded size, or null.
+function cleanProfile(raw) {
+  if (!isObject(raw)) return null;
+  try {
+    const text = JSON.stringify(raw);
+    return text.length <= PROFILE_MAX_CHARS ? JSON.parse(text) : null;
+  } catch {
+    return null; // something that cannot be written down (a cycle, a BigInt) is no profile
+  }
+}
+
+// The two tables are keyed by text that comes from outside (a stored file, the caller), so they are objects
+// without a prototype: a key such as '__proto__' is then a key like any other.
+const table = () => Object.create(null);
+
+// songId -> { tick }: where in each song play was left.
+function cleanPlaces(raw) {
+  const out = table();
+  if (!isObject(raw)) return out;
+  for (const [id, place] of Object.entries(raw).slice(0, PLACES_MAX)) {
+    if (isId(id) && isObject(place) && Number.isFinite(place.tick) && place.tick >= 0) out[id] = { tick: place.tick };
+  }
+  return out;
+}
+
+const isBest = (value) => {
+  if (!isObject(value) || !Number.isInteger(value.confirmed) || !Number.isInteger(value.steps)) return false;
+  return value.confirmed >= 0 && value.steps >= value.confirmed;
+};
+
+// stretch key -> { confirmed, steps }: the best pass of each stretch.
+function cleanBest(raw) {
+  const out = table();
+  if (!isObject(raw)) return out;
+  for (const [key, best] of Object.entries(raw).slice(0, BEST_MAX)) {
+    if (key.length <= BEST_KEY_MAX && isBest(best)) out[key] = { confirmed: best.confirmed, steps: best.steps };
+  }
+  return out;
+}
+
+// The imported song as a Song, or null: decodeSong checks every value of it.
+function cleanSong(raw) {
+  try {
+    return raw === undefined || raw === null ? null : decodeSong(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Opens the store over a localStorage-like object and reads everything in it once.
+ *
+ * @param {Storage | null} [storage]  `{ getItem, setItem, removeItem }`, or nothing where the browser has none
+ *   to give. It is only ever touched inside try/catch.
+ * @returns {{
+ *   status: 'ok' | 'missing' | 'full',
+ *   settings: Readonly<object>, setSettings: (settings: object) => Readonly<object>,
+ *   profile: object | null, setProfile: (profile: object | null) => void,
+ *   place: (songId: string) => { tick: number } | null, setPlace: (songId: string, tick: number) => void,
+ *   best: (key: string) => { confirmed: number, steps: number } | null,
+ *   setBest: (key: string, best: { confirmed: number, steps: number }) => void,
+ *   song: object | null, setSong: (song: object | null) => boolean,
+ *   current: string, setCurrent: (songId: string) => void,
+ *   checked: boolean, setChecked: (done: boolean) => void,
+ *   returning: boolean,
+ *   forget: (songId: string) => void }}
+ *
+ * - `status` (a getter): 'missing' when there is no storage or it cannot be read at all, 'full' when the latest
+ *   write of something failed (it is tried again with every later change), 'ok' otherwise. Nothing else tells:
+ *   no call here throws, and what could not be written is still held in memory until the page goes.
+ * - `settings` is always a complete, valid, frozen Settings object. `setSettings` cleans what it is given
+ *   (cleanSettings) and returns what is now in force.
+ * - `profile` is what the engine's getProfile() returned, as plain JSON data, or null. `setProfile(null)` keeps
+ *   the one there is: an engine that has nothing to say has not unlearned the piano.
+ * - `place(songId)` is where play was left in a song, as the tick of the step, or null.
+ * - `best(key)` is the best pass of a stretch; the key is the caller's (song, hands, mode and section). `setBest`
+ *   keeps the pass only if it confirmed more steps than the one remembered.
+ * - `song` is the imported song as a Song (decodeSong has checked it), or null. `setSong(song)` stores it as
+ *   encodeSong writes it and answers whether it could be encoded; `setSong(null)` removes it.
+ * - `current` is the id of the song that was in use last ('' when none was noted).
+ * - `checked`: whether a sound check has been finished or skipped once.
+ * - `returning`: whether an earlier visit practised here, that is, whether a place, a best pass or a finished
+ *   sound check was stored when the store was opened. What this visit does to it changes nothing.
+ * - `forget(songId)` drops the place and the best passes of a song (keys that start with the id and a bar).
+ */
+export function createStore(storage) {
+  const failed = new Set(); // names whose latest write did not get through
+  let usable = false;
+  try {
+    usable = Boolean(storage) && ['getItem', 'setItem', 'removeItem'].every((name) => typeof storage[name] === 'function');
+    if (usable) storage.getItem(PREFIX + NAMES[0]); // a frame without storage rights throws here, once and for all
+  } catch {
+    usable = false;
+  }
+
+  function read(name) {
+    if (!usable) return undefined;
+    try {
+      const text = storage.getItem(PREFIX + name);
+      return typeof text === 'string' ? JSON.parse(text) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function write(name, value) {
+    if (!usable) return;
+    try {
+      if (value === null || value === undefined) storage.removeItem(PREFIX + name);
+      else storage.setItem(PREFIX + name, JSON.stringify(value));
+      failed.delete(name);
+    } catch {
+      failed.add(name);
+    }
+  }
+
+  let settings = cleanSettings(read('settings'));
+  let profile = cleanProfile(read('profile'));
+  const places = cleanPlaces(read('places'));
+  const best = cleanBest(read('best'));
+  let song = cleanSong(read('song'));
+  let current = ((id) => (isId(id) ? id : ''))(read('current'));
+  let checked = read('checked') === true;
+  const returning = checked || Object.keys(places).length > 0 || Object.keys(best).length > 0;
+
+  return {
+    returning,
+    get status() {
+      return !usable ? 'missing' : failed.size ? 'full' : 'ok';
+    },
+    get settings() {
+      return settings;
+    },
+    setSettings(next) {
+      settings = cleanSettings(next);
+      write('settings', settings);
+      return settings;
+    },
+    get profile() {
+      return profile;
+    },
+    setProfile(next) {
+      const clean = cleanProfile(next);
+      if (!clean) return;
+      profile = clean;
+      write('profile', profile);
+    },
+    place(songId) {
+      return Object.hasOwn(places, songId) ? { ...places[songId] } : null;
+    },
+    setPlace(songId, tick) {
+      if (!isId(songId) || !Number.isFinite(tick) || tick < 0) return;
+      if (Object.hasOwn(places, songId) && places[songId].tick === tick) return;
+      // Places of songs long gone must not pile up: beyond a handful the oldest is dropped.
+      const ids = Object.keys(places).filter((id) => id !== songId);
+      while (ids.length >= PLACES_MAX) delete places[ids.shift()];
+      places[songId] = { tick };
+      write('places', places);
+    },
+    best(key) {
+      return Object.hasOwn(best, key) ? { ...best[key] } : null;
+    },
+    setBest(key, pass) {
+      if (typeof key !== 'string' || key.length > BEST_KEY_MAX || !isBest(pass)) return;
+      const known = Object.hasOwn(best, key) ? best[key] : null;
+      if (known && known.steps === pass.steps && known.confirmed >= pass.confirmed) return;
+      const keys = Object.keys(best).filter((other) => other !== key);
+      while (keys.length >= BEST_MAX) delete best[keys.shift()];
+      best[key] = { confirmed: pass.confirmed, steps: pass.steps };
+      write('best', best);
+    },
+    get song() {
+      return song;
+    },
+    setSong(next) {
+      if (next === null || next === undefined) {
+        song = null;
+        write('song', null);
+        return true;
+      }
+      let encoded;
+      try {
+        encoded = encodeSong(next);
+        song = decodeSong(encoded); // our own copy: what the page does to its song later does not reach the store
+      } catch {
+        return false;
+      }
+      write('song', encoded);
+      return true;
+    },
+    get current() {
+      return current;
+    },
+    setCurrent(songId) {
+      if (!isId(songId) || songId === current) return;
+      current = songId;
+      write('current', current);
+    },
+    get checked() {
+      return checked;
+    },
+    setChecked(done) {
+      checked = done === true;
+      write('checked', checked ? true : null);
+    },
+    forget(songId) {
+      if (Object.hasOwn(places, songId)) {
+        delete places[songId];
+        write('places', places);
+      }
+      const keys = Object.keys(best).filter((key) => key.startsWith(`${songId}|`));
+      for (const key of keys) delete best[key];
+      if (keys.length) write('best', best);
+    },
+  };
+}

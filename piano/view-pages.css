@@ -1,0 +1,1577 @@
+/* The rules of view-pages.js and view-menu.js. Every selector starts under .part-pages or .part-menu; tokens and
+   whatever two parts share are in style.css. Nothing here is decided by a media query: sizes come from the custom
+   properties the view sets from the Layout, and what depends on the shape of the window from classes the two
+   parts put on their own root from the same Layout (pg-low, pg-cols2, pg-beside, pg-narrow; mn-wide). */
+
+/* ---------------------------------------------------------------- the pages: frame */
+
+.part-pages {
+  background: var(--ground);
+  color: var(--ink);
+  font-size: var(--page-text, 19px);
+  line-height: 1.3;
+}
+
+.part-pages h1,
+.part-pages h2,
+.part-pages p,
+.part-pages ul,
+.part-pages ol,
+.part-pages dl,
+.part-pages dd {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.part-pages h1,
+.part-pages h2 {
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+.part-pages .pg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.part-pages .pg-main {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The band: the heading of the page in the capitals of a printed part. */
+.part-pages .pg-band {
+  flex: none;
+  height: var(--page-band);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 var(--page-pad);
+  background: var(--band);
+  color: var(--band-ink);
+  --fs: var(--page-head);
+}
+
+.part-pages .pg-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.part-pages .pg-title .lbl {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.part-pages .pg-mark {
+  width: calc(var(--page-head) * 0.9);
+  height: calc(var(--page-head) * 0.9);
+}
+
+.part-pages .pg-sub {
+  flex: none;
+  color: var(--band-2);
+  --fs: calc(var(--page-head) * 0.7);
+}
+
+/* Menu: a cell at the end of the band, as tall as the band. */
+.part-pages .pg-menu {
+  flex: none;
+  align-self: stretch;
+  min-width: max(64px, var(--page-band));
+  min-height: 0;
+  margin-right: calc(-1 * var(--page-pad));
+  padding: 0 16px;
+  border: 0;
+  border-left: 3px solid var(--band-ink);
+  background: var(--band);
+  color: var(--band-ink);
+  --fs: calc(var(--page-head) * 0.7);
+}
+
+/* What scrolls is also what the hidden texts in it are placed by (.vh): placed by the page, they would make the page
+   itself scroll, and a control reached with Tab would push the band out of the window. */
+.part-pages .pg-body {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+/* A low window: the band scrolls away with the body, and only the footer stays. */
+.part-pages.pg-low .pg-main {
+  position: relative;
+  display: block;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.part-pages.pg-low .pg-body {
+  overflow: visible;
+}
+
+/* The scrolling element takes the focus from the keyboard so that the arrow keys scroll it. It is cut at its
+   edges, so its ring is drawn inside. */
+.part-pages .pg-main:focus-visible,
+.part-pages .pg-body:focus-visible {
+  outline-offset: -4px;
+  box-shadow: none;
+}
+
+.part-pages .pg-in {
+  padding: 16px var(--page-pad) 22px;
+}
+
+/* The footer: one line of buttons, pinned. */
+.part-pages .pg-foot {
+  flex: none;
+  height: var(--page-footer);
+  display: flex;
+  align-items: center;
+  padding: 0 var(--page-pad);
+  border-top: 3px solid var(--ink);
+  background: var(--ground);
+}
+
+.part-pages .pg-foot:empty {
+  display: none;
+}
+
+.part-pages .pg-row {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.part-pages .pg-row .btn {
+  flex: 0 0 auto;
+  min-width: 0;
+  height: var(--page-button);
+  min-height: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.part-pages .pg-row .btn.main,
+.part-pages .pg-row .btn.brass {
+  min-width: 260px;
+}
+
+.part-pages .pg-row .btn.skip {
+  min-width: 200px;
+}
+
+.part-pages.pg-narrow .pg-row .btn {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.part-pages .pg-row .btn.bare {
+  flex: 0 0 64px;
+  padding: 0;
+}
+
+.part-pages .pg-row .btn .lbl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------------------------------------------------------------- the pages: what several share */
+
+/* A grid of one column is as wide as its place and no wider, whatever it holds (a label does not wrap). */
+.part-pages .st,
+.part-pages .tr,
+.part-pages .sm,
+.part-pages .alts,
+.part-pages .st-notes,
+.part-pages .facts,
+.part-pages .mp,
+.part-pages .spots,
+.part-pages .sc-level,
+.part-pages .chip {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.part-pages h2 {
+  --fs: calc(var(--label) * 0.9);
+}
+
+.part-pages h2 .lbl {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A way in or a way on: a wide button with a line under its name. */
+.part-pages .alts {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.part-pages .btn.alt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1px 12px;
+  align-items: center;
+  justify-content: stretch;
+  width: 100%;
+  min-height: 66px;
+  padding: 8px 12px;
+  text-align: left;
+}
+
+.part-pages .alt b {
+  font-size: calc(var(--page-text) * 1.08);
+  line-height: 1.15;
+}
+
+.part-pages .alt span {
+  grid-column: 1;
+  font-size: calc(var(--page-text) * 0.86);
+  line-height: 1.2;
+  color: var(--ink-2);
+}
+
+.part-pages .alt .ic {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+}
+
+/* ---------------------------------------------------------------- start */
+
+/* The widths are view-pages.js waysPlan's, handed over as custom properties on .st and .tr. */
+.part-pages .st {
+  display: grid;
+  gap: 22px var(--ways-gap);
+  align-content: start;
+}
+
+.part-pages.pg-beside .st {
+  grid-template-columns: var(--ways-lead) minmax(0, 1fr);
+}
+
+.part-pages.pg-cols2 .st {
+  padding-top: 28px;
+}
+
+.part-pages .st-wait {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 3px dashed var(--ink);
+  background: var(--sheet);
+}
+
+/* The title of the song: a label a line (view-pages.js wrapLabel), as a label cannot run over two. */
+.part-pages .st-song {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(var(--fs) * 0.16);
+}
+
+/* Who it is by on one line, its key and tempo on the next. */
+.part-pages .st-facts {
+  margin-top: 12px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.part-pages .st-facts > span {
+  display: block;
+}
+
+.part-pages .st-what {
+  margin-top: 18px;
+  text-wrap: balance;
+}
+
+.part-pages .st-how {
+  margin-top: 8px;
+  max-width: 54ch;
+}
+
+.part-pages .st-notes {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+  max-width: 58ch;
+}
+
+.part-pages .st-notes:empty {
+  display: none;
+}
+
+.part-pages .st-notes li {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.part-pages .st-notes .ic {
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+}
+
+.part-pages .st-setup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.part-pages .st-setup .boxed {
+  padding: 5px 9px 4px;
+  background: var(--sheet);
+}
+
+/* ---------------------------------------------------------------- sound check */
+
+.part-pages .bill > li {
+  padding: 11px var(--page-pad) 14px;
+  border-bottom: 3px solid var(--ink);
+}
+
+.part-pages .bill > li:last-child {
+  border-bottom: 0;
+}
+
+.part-pages.pg-cols2 .bill {
+  display: grid;
+  grid-template-columns: minmax(0, 56fr) minmax(0, 44fr);
+  grid-template-rows: auto 1fr;
+  min-height: 100%;
+}
+
+.part-pages.pg-cols2 .bill > .sc-found {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  border-left: 3px solid var(--ink);
+}
+
+.part-pages.pg-cols2 .bill > .sc-keys {
+  border-bottom: 0;
+}
+
+.part-pages .head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+}
+
+/* The state of the microphone goes under the heading of its step where it has no room beside it. */
+.part-pages .head h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  min-width: 0;
+  --fs: var(--label);
+}
+
+.part-pages .boxno {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: calc(var(--label) * 1.2);
+  height: calc(var(--label) * 1.2);
+  padding: 0 8px;
+  background: var(--ink);
+  color: var(--ground);
+  --fs: calc(var(--label) * 0.94);
+}
+
+/* The state of the microphone: a filled block while it listens, an outline in every other state. */
+/* The places of what is written apart (the state of the microphone, the choice of device) hold no box of
+   their own: what is in them is laid out as if it stood in their place. */
+.part-pages .sc-slot {
+  display: contents;
+}
+
+.part-pages .pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--label);
+  padding: 0 9px;
+  border: 3px dashed var(--ink);
+  --fs: calc(var(--label) * 0.8);
+}
+
+.part-pages .pill[data-mic="listening"] {
+  border-style: solid;
+  background: var(--ink);
+  color: var(--ground);
+}
+
+.part-pages .pill .ic {
+  width: 18px;
+  height: 18px;
+}
+
+.part-pages .sc-pick {
+  flex: 1 1 240px;
+  max-width: 420px;
+}
+
+.part-pages .sc-pick select {
+  width: 100%;
+  height: 56px;
+  padding: 0 12px;
+  border: 3px solid var(--ink);
+  border-radius: 0;
+  background: var(--sheet);
+  color: var(--ink);
+  font-size: var(--page-text);
+  font-weight: 700;
+}
+
+.part-pages .sc-device {
+  font-weight: 700;
+}
+
+.part-pages .sc-note {
+  margin-top: 14px;
+  max-width: 64ch;
+}
+
+/* The sentence of a step stands beside its heading where there is room, under it where not. */
+.part-pages .head .sc-note {
+  flex: 1 1 280px;
+  margin-top: 0;
+}
+
+.part-pages .sc-count {
+  margin-left: auto;
+  color: var(--ink-2);
+  --fs: calc(var(--label) * 0.8);
+}
+
+.part-pages .sc-count:empty {
+  display: none;
+}
+
+/* The check over, the page moves on to what it found. On a phone the keys and how they went stay in view above that as
+   far as there is room: what only helps to play them goes. */
+.part-pages[data-page="soundcheck"] .pg-main,
+.part-pages[data-page="soundcheck"] .pg-body {
+  scroll-behavior: smooth;
+}
+
+.part-pages .sc-report {
+  scroll-margin: 12px 0 14px;
+}
+
+.part-pages.pg-done.pg-narrow .sc-pic,
+.part-pages.pg-done.pg-narrow .sc-keys .sc-note {
+  display: none;
+}
+
+/* The keys to play, the picture of the keyboard and the level: one under the other, or (a phone on its side)
+   the picture beside the rest. */
+.part-pages .sc-grid.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: auto auto 1fr;
+  gap: 0 24px;
+}
+
+.part-pages .sc-grid.split .sc-pic {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+}
+
+.part-pages .sc-now {
+  margin-top: 8px;
+  text-wrap: balance;
+}
+
+.part-pages .sc-now:empty {
+  display: none;
+}
+
+/* The keys to play, one chip each: confirmed is a block of ink with a tick, the one to play now is brass with an
+   arrow, one that waits is a dashed outline, one that was not heard an outline with the dashed ring. */
+.part-pages .chips {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.part-pages .chip {
+  flex: 0 1 132px;
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 3px;
+}
+
+.part-pages .chip-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: calc(var(--label) * 1.7);
+  padding: 0 6px;
+  border: 3px solid var(--ink);
+  background: var(--sheet);
+  font-size: calc(var(--label) * 1.12);
+}
+
+.part-pages .chip-box .ic {
+  width: 20px;
+  height: 20px;
+}
+
+.part-pages .chip.done .chip-box {
+  background: var(--ink);
+  color: var(--ground);
+}
+
+.part-pages .chip.now .chip-box {
+  border-color: var(--keyline);
+  background: var(--brass);
+  color: var(--brass-ink);
+}
+
+.part-pages .chip.todo .chip-box {
+  border-style: dashed;
+  background: none;
+}
+
+.part-pages .chip.missed .chip-box {
+  background: none;
+}
+
+/* A lamp: a slot of felt with a light in it. */
+.part-pages .chip-lamp {
+  position: relative;
+  height: 10px;
+  background: var(--felt);
+}
+
+.part-pages .chip-lamp::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  background: var(--lamp);
+  opacity: 0;
+}
+
+.part-pages .chip-lamp.on::after {
+  opacity: 1;
+}
+
+.part-pages .chip-word {
+  justify-self: center;
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+  --fs: calc(var(--small) * 0.9);
+}
+
+/* The keyboard picture. */
+.part-pages .sc-pic {
+  margin-top: 10px;
+  max-width: 780px;
+}
+
+.part-pages .kb {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.part-pages .kb .felt {
+  fill: var(--felt);
+}
+
+.part-pages .kb .k {
+  fill: var(--key-w);
+  stroke: var(--key-edge);
+  stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke;
+}
+
+.part-pages .kb .k.b {
+  fill: var(--key-b);
+}
+
+.part-pages .kb .k.now {
+  fill: var(--brass);
+  stroke: var(--keyline);
+  stroke-width: 3px;
+}
+
+.part-pages .kb .m {
+  fill: var(--keyline);
+}
+
+.part-pages .kb .m.b {
+  fill: var(--key-w);
+}
+
+.part-pages .kb .m.now {
+  fill: var(--brass-ink);
+}
+
+.part-pages .kb .m .o {
+  fill: none;
+  stroke: var(--keyline);
+  stroke-width: 2px;
+  stroke-dasharray: 3 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.part-pages .kb .m.b .o {
+  stroke: var(--key-w);
+}
+
+.part-pages .kb .lamp,
+.part-pages .kb .edge {
+  fill: var(--felt-sep);
+}
+
+.part-pages .kb .lamp.on,
+.part-pages .kb .edge.on {
+  fill: var(--lamp);
+}
+
+/* The whole piano under it: a strip of a fixed height, stretched to the width. */
+.part-pages .loc {
+  display: block;
+  width: 100%;
+  height: 22px;
+  margin-top: 5px;
+}
+
+.part-pages .loc .bed {
+  fill: var(--key-w);
+  stroke: var(--key-edge);
+  stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke;
+}
+
+.part-pages .loc .b {
+  fill: var(--key-b);
+}
+
+.part-pages .loc .win {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 3px;
+  vector-effect: non-scaling-stroke;
+}
+
+.part-pages .loc .dot {
+  fill: var(--key-w);
+  stroke: var(--keyline);
+  stroke-width: 2px;
+  vector-effect: non-scaling-stroke;
+}
+
+.part-pages .loc .dot.done {
+  fill: var(--keyline);
+}
+
+.part-pages .loc .dot.now {
+  fill: var(--brass);
+}
+
+.part-pages .loc .dot.todo {
+  stroke-dasharray: 2 2;
+}
+
+/* The level: a ladder over its three zones. */
+.part-pages .sc-level {
+  display: grid;
+  gap: 4px;
+  margin-top: 12px;
+  max-width: 520px;
+}
+
+.part-pages .sc-lvl {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  --fs: calc(var(--label) * 0.8);
+}
+
+.part-pages .ladder {
+  display: flex;
+  gap: 3px;
+  height: 26px;
+}
+
+.part-pages .ladder i {
+  flex: 1 1 0;
+  border: 2px solid var(--ink);
+}
+
+.part-pages .ladder i.loud {
+  border-style: dotted;
+}
+
+.part-pages .ladder i.on {
+  background: var(--ink);
+}
+
+.part-pages .zones {
+  display: flex;
+  gap: 3px;
+  --fs: calc(var(--small) * 0.9);
+}
+
+.part-pages .zone {
+  min-width: 0;
+  padding-top: 4px;
+  border-top: 3px solid var(--hair);
+  color: var(--ink-2);
+}
+
+.part-pages .zone .lbl {
+  padding: 3px 4px 2px;
+}
+
+.part-pages .zone.on {
+  border-top-color: var(--ink);
+}
+
+.part-pages .zone.on .lbl {
+  background: var(--ink);
+  color: var(--ground);
+}
+
+/* What the check found: a label and its sentences, the news in bold. */
+.part-pages .facts {
+  display: grid;
+  gap: 14px 32px;
+  margin-top: 8px;
+}
+
+.part-pages:not(.pg-narrow):not(.pg-cols2) .facts {
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+}
+
+.part-pages .fact dt {
+  --fs: calc(var(--label) * 0.8);
+}
+
+.part-pages .fact dd {
+  margin-top: 5px;
+  max-width: 60ch;
+}
+
+.part-pages .fact dd b {
+  font-size: var(--text);
+  line-height: 1.16;
+}
+
+.part-pages .sc-none {
+  margin-top: 8px;
+  color: var(--ink-2);
+}
+
+/* ---------------------------------------------------------------- trouble */
+
+.part-pages .tr {
+  display: grid;
+  gap: 22px var(--ways-gap);
+  align-content: start;
+}
+
+.part-pages.pg-beside .tr {
+  grid-template-columns: var(--ways-lead) minmax(0, 1fr);
+}
+
+.part-pages.pg-cols2 .tr {
+  padding-top: 30px;
+}
+
+.part-pages .tr-what {
+  text-wrap: balance;
+}
+
+.part-pages .tr-fine {
+  margin-top: 10px;
+}
+
+.part-pages .tr-lead h2 {
+  margin: 18px 0 6px;
+}
+
+.part-pages .tr-hint {
+  max-width: 54ch;
+}
+
+.part-pages .tr-detail {
+  margin-top: 16px;
+  font-size: calc(var(--page-text) * 0.84);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.part-pages .tr-detail span {
+  font-weight: 700;
+}
+
+/* What is sent with a bug report can be marked and copied (the view switches selection off everywhere else). */
+.part-pages .tr-detail {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* ---------------------------------------------------------------- summary */
+
+/* The widths are view-pages.js summaryPlan's, handed over as custom properties on .sm. */
+.part-pages .sm {
+  display: grid;
+  gap: 20px var(--sm-gap);
+  align-content: start;
+}
+
+.part-pages.pg-cols2 .sm {
+  grid-template-columns: var(--sm-part) minmax(0, 1fr);
+}
+
+.part-pages.pg-cols2 .sm-counts {
+  grid-column: 1 / -1;
+}
+
+.part-pages:not(.pg-narrow) .sm-counts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--sm-side);
+  gap: 0 var(--sm-gap);
+  align-items: start;
+}
+
+/* The counts: each in a ruled column of its own, so that two numerals side by side are never read as one. */
+.part-pages .tally {
+  display: grid;
+  grid-template-columns: repeat(var(--cells, 3), minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+
+.part-pages .tc {
+  min-width: 0;
+  padding-left: 10px;
+  border-left: 3px solid var(--ink);
+}
+
+.part-pages .tally .n {
+  display: block;
+  margin: 0.06em 0 0.1em;
+}
+
+.part-pages .tally .c {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--cap, calc(var(--page-text) * 0.9));
+  font-weight: 700;
+  line-height: 1.1;
+  /* The width of a caption is reckoned (captionEm); in a face that runs wider than reckoned it breaks sooner
+     than it lies over the next count. */
+  overflow-wrap: anywhere;
+}
+
+.part-pages .tally.tight .c {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.part-pages .tally .c .ic,
+.part-pages .tally .c .none {
+  width: 22px;
+  height: 22px;
+}
+
+.part-pages .tally .c .none {
+  flex: none;
+  border: 3px solid var(--hair);
+  border-radius: 50%;
+}
+
+.part-pages .sm-of {
+  margin-top: 12px;
+  max-width: 56ch;
+}
+
+.part-pages:not(.pg-narrow) .sm-of {
+  margin-top: 0;
+}
+
+.part-pages .wrongline {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  line-height: 1.2;
+}
+
+.part-pages .wrongline .x {
+  flex: none;
+  gap: 7px;
+  height: 42px;
+  padding: 0 10px;
+  --fs: 32px;
+}
+
+.part-pages .wrongline .x .ic {
+  width: 20px;
+  height: 20px;
+}
+
+.part-pages .sm-best {
+  margin-top: 10px;
+  font-weight: 700;
+}
+
+/* The marked part: the bars of the stretch in rows, a mark for every step where it falls in its bar. */
+.part-pages .mp {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.part-pages .mp-row {
+  display: flex;
+  align-items: flex-start;
+  padding-right: 3px;
+}
+
+.part-pages .mp-bar {
+  position: relative;
+  display: block;
+  min-width: 48px;
+  margin: 0 -3px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.part-pages .mp-marks {
+  display: block;
+  width: 100%;
+  height: var(--mp-h);
+  border: 3px solid var(--ink);
+  background: var(--sheet);
+}
+
+.part-pages .mp-bar:focus-visible {
+  outline-offset: -7px;
+  box-shadow: none;
+}
+
+.part-pages .mp-marks .mk {
+  fill: var(--ink);
+}
+
+.part-pages .mp-marks .mk .o {
+  fill: none;
+  stroke: var(--hair);
+  stroke-width: 3;
+}
+
+.part-pages .mp-marks .wx {
+  fill: var(--bad);
+}
+
+.part-pages .mp-no {
+  display: inline-flex;
+  margin-top: 9px;
+  padding: 3px 5px 2px;
+  --fs: calc(var(--small) * 0.95);
+}
+
+.part-pages .mp-bar.hard .mp-no {
+  background: var(--ink);
+  color: var(--ground);
+}
+
+/* A hard spot: a loop drawn round its bars, with the mark of the loop at its corner. */
+.part-pages .mp-loop {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.part-pages .mp-loop::after {
+  content: "";
+  position: absolute;
+  left: -5px;
+  right: -2px;
+  top: -5px;
+  height: calc(var(--mp-h) + 10px);
+  border: 4px solid var(--ink);
+  border-radius: 15px;
+  pointer-events: none;
+}
+
+.part-pages .mp-tag {
+  position: absolute;
+  z-index: 1;
+  right: 8px;
+  top: -9px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 20px;
+  background: var(--ink);
+  color: var(--ground);
+  pointer-events: none;
+}
+
+.part-pages .mp-tag .ic {
+  width: 15px;
+  height: 15px;
+}
+
+.part-pages .mp-fill {
+  min-width: 0;
+}
+
+.part-pages .legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 8px;
+  font-size: calc(var(--page-text) * 0.84);
+  color: var(--ink-2);
+}
+
+.part-pages .legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.part-pages .legend .ic,
+.part-pages .legend .none {
+  width: 16px;
+  height: 16px;
+  color: var(--ink);
+}
+
+.part-pages .legend .none {
+  border: 3px solid var(--hair);
+  border-radius: 50%;
+}
+
+.part-pages .legend .w .ic {
+  color: var(--bad);
+}
+
+.part-pages .sm-tap {
+  margin-top: 4px;
+  font-size: calc(var(--page-text) * 0.84);
+  color: var(--ink-2);
+}
+
+/* The hardest spots: a button each, which loops it. */
+.part-pages .spots {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* A wide page of one column: the spots side by side. */
+.part-pages:not(.pg-narrow):not(.pg-cols2) .spots {
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+}
+
+.part-pages .btn.spot {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0 12px;
+  align-items: center;
+  justify-content: stretch;
+  width: 100%;
+  min-height: 66px;
+  padding: 0 12px 0 0;
+  text-align: left;
+}
+
+.part-pages .spot .bn {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 60px;
+  padding: 6px 8px;
+  background: var(--ink);
+  color: var(--sheet);
+  --fs: var(--label);
+}
+
+.part-pages .spot .bn small {
+  font-size: max(14px, calc(var(--small) * 0.75));
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.part-pages .spot .tx {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 7px 0;
+}
+
+.part-pages .spot .names {
+  font-size: var(--text);
+  line-height: 1.12;
+  text-wrap: balance;
+}
+
+/* A chord goes to the next line whole; only one that no line holds breaks, behind a plus (chordsHtml). */
+.part-pages .spot .ch {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.part-pages .spot .d {
+  font-size: calc(var(--page-text) * 0.86);
+  color: var(--ink-2);
+}
+
+.part-pages .sm-nospots {
+  margin-top: 8px;
+  color: var(--ink-2);
+}
+
+/* ---------------------------------------------------------------- loading, failed */
+
+.part-pages .ld,
+.part-pages .fd {
+  padding-top: 28px;
+}
+
+.part-pages .fd-hint {
+  margin-top: 10px;
+  max-width: 54ch;
+}
+
+/* ---------------------------------------------------------------- the menu */
+
+.part-menu {
+  font-size: var(--page-text, 19px);
+  line-height: 1.3;
+  /* The sheet is narrower than the window its margins were made for. */
+  --mn-pad: min(var(--page-pad, 16px), 24px);
+}
+
+.part-menu h2,
+.part-menu h3,
+.part-menu p,
+.part-menu ul,
+.part-menu ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.part-menu h2,
+.part-menu h3 {
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+.part-menu .mn {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--ground);
+  color: var(--ink);
+}
+
+.part-menu .mn-band {
+  flex: none;
+  height: var(--page-band);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-left: var(--mn-pad);
+  background: var(--band);
+  color: var(--band-ink);
+  --fs: var(--page-head);
+}
+
+.part-menu .mn-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.part-menu .mn-close {
+  flex: none;
+  align-self: stretch;
+  min-height: 0;
+  padding: 0 16px;
+  border: 0;
+  border-left: 3px solid var(--band-ink);
+  background: var(--band);
+  color: var(--band-ink);
+  --fs: calc(var(--page-head) * 0.7);
+}
+
+.part-menu .mn-body {
+  position: relative; /* see .pg-body */
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.part-menu .mn-sec {
+  padding: 12px var(--mn-pad) 18px;
+  border-bottom: 3px solid var(--ink);
+}
+
+.part-menu .mn-sec:last-child {
+  border-bottom: 0;
+  padding-bottom: 28px;
+}
+
+.part-menu .mn-h {
+  margin-bottom: 8px;
+  --fs: calc(var(--label) * 0.8);
+}
+
+.part-menu .mn-h .lbl {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.part-menu .mn-note {
+  margin-top: 8px;
+  max-width: 60ch;
+  font-size: calc(var(--page-text) * 0.92);
+  color: var(--ink-2);
+}
+
+.part-menu .mn-h + .mn-note {
+  margin: 0 0 8px;
+}
+
+.part-menu .mn-name {
+  margin: 14px 0 6px;
+  font-weight: 700;
+}
+
+.part-menu .mn-list {
+  display: grid;
+  gap: 8px;
+}
+
+/* A grid of one column is as wide as its place and no wider, whatever it holds. */
+.part-menu .mn-list,
+.part-menu .mn-map,
+.part-menu .mn-map li,
+.part-menu .mn-songs,
+.part-menu .mn-songs li,
+.part-menu .mn-t {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* A row that is a button: a mark, two lines, a mark. */
+.part-menu .btn.mn-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0 12px;
+  align-items: center;
+  justify-content: stretch;
+  width: 100%;
+  min-height: 64px;
+  padding: 8px 12px;
+  text-align: left;
+}
+
+.part-menu .mn-t {
+  grid-column: 2;
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.part-menu .mn-t b {
+  font-size: calc(var(--page-text) * 1.08);
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.part-menu .mn-t > span {
+  font-size: calc(var(--page-text) * 0.86);
+  line-height: 1.2;
+  color: var(--ink-2);
+}
+
+/* On a row that is on, and on one that cannot be used, the second line takes the colour of the first. */
+.part-menu .btn[aria-pressed="true"] .mn-t > span,
+.part-menu .btn[aria-checked="true"] .mn-t > span,
+.part-menu .btn[aria-current="true"] .mn-t > span,
+.part-menu .btn[aria-disabled="true"] .mn-t > span {
+  color: inherit;
+}
+
+.part-menu .mn-row > .ic {
+  grid-column: 3;
+}
+
+/* The box of a choice: empty, or ticked in the one that is chosen. */
+.part-menu .mn-tick {
+  grid-column: 1;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 3px solid currentColor;
+}
+
+.part-menu .mn-tick .ic {
+  width: 18px;
+  height: 18px;
+  visibility: hidden;
+}
+
+.part-menu .btn[aria-pressed="true"] .mn-tick .ic,
+.part-menu .btn[aria-current="true"] .mn-tick .ic {
+  visibility: visible;
+}
+
+/* Short choices side by side: the tick of the chosen one stands in its corner. */
+.part-menu .mn-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.part-menu .mn-pick {
+  position: relative;
+  min-width: 0;
+  padding: 0 6px;
+  --fs: calc(var(--label) * 0.72);
+}
+
+.part-menu .mn-pick .mn-tick {
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  width: 16px;
+  height: 16px;
+  border: 0;
+}
+
+.part-menu .mn-pick .mn-tick .ic {
+  width: 16px;
+  height: 16px;
+}
+
+/* A switch: its state as a word in a tab, dashed while it is off. */
+.part-menu .mn-state {
+  grid-column: 3;
+  display: grid;
+  place-items: center;
+  min-width: 62px;
+  height: 38px;
+  padding: 0 8px;
+  border: 3px dashed currentColor;
+  --fs: calc(var(--label) * 0.66);
+}
+
+.part-menu .btn[aria-checked="true"] .mn-state {
+  border-style: solid;
+  border-color: var(--sheet);
+  background: var(--sheet);
+  color: var(--ink);
+}
+
+/* A number: a button either side of its value. */
+.part-menu .mn-step {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 64px;
+  min-height: 64px;
+}
+
+.part-menu .mn-nudge {
+  min-width: 64px;
+  padding: 0;
+}
+
+.part-menu .mn-val {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 0 6px;
+  border-top: 3px solid var(--ink);
+  border-bottom: 3px solid var(--ink);
+  background: var(--sheet);
+  --fs: calc(var(--label) * 0.72);
+}
+
+.part-menu .mn-val .lbl {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.part-menu .mn-sub {
+  font-size: calc(var(--page-text) * 0.86);
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--ink-2);
+}
+
+/* The song map. In a wide sheet it runs down two columns. */
+.part-menu .mn-map {
+  display: grid;
+  gap: 8px;
+}
+
+.part-menu.mn-wide .mn-map {
+  grid-auto-flow: column;
+  grid-template-rows: repeat(var(--rows, 5), auto);
+  grid-auto-columns: minmax(0, 1fr);
+}
+
+.part-menu .mn-map li {
+  display: grid;
+}
+
+.part-menu .mn-letter {
+  grid-column: 1;
+  min-width: 42px;
+  height: 42px;
+  --fs: calc(var(--label) * 0.8);
+}
+
+.part-menu .mn-t > .mn-done {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-weight: 700;
+  color: inherit;
+}
+
+.part-menu .mn-meter {
+  flex: 0 1 120px;
+  height: 12px;
+  border: 2px solid currentColor;
+}
+
+.part-menu .mn-meter i {
+  display: block;
+  height: 100%;
+  background: currentColor;
+}
+
+/* The songs. One that was opened from a file can be forgotten. */
+.part-menu .mn-songs {
+  display: grid;
+  gap: 8px;
+}
+
+.part-menu .mn-songs li {
+  display: grid;
+  gap: 8px;
+}
+
+.part-menu .mn-songs li.two {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.part-menu .mn-forget {
+  padding: 0 10px;
+  --fs: calc(var(--label) * 0.66);
+}
+
+.part-menu .mn-forget .ic {
+  width: 20px;
+  height: 20px;
+}
+
+.part-menu .mn-file {
+  position: relative;
+  margin-top: 8px;
+}
+
+/* The file field itself is not seen: its label shows where the keyboard is. */
+.part-menu .mn-file:focus-within {
+  outline: 4px solid var(--focus);
+  outline-offset: -8px;
+  box-shadow: inset 0 0 0 4px var(--focus-gap);
+}
+
+.part-menu .mn-file.busy {
+  border-style: dashed;
+  border-color: var(--ink-2);
+  background: transparent;
+  color: var(--ink-2);
+  cursor: default;
+}
+
+.part-menu .mn-file.busy .mn-t > span {
+  color: inherit;
+}
+
+/* What the menu has to say about an import, or about the input: a mark and a sentence. */
+.part-menu .mn-err,
+.part-menu .mn-busy,
+.part-menu .mn-warn {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  margin-top: 10px;
+}
+
+.part-menu .mn-err .ic,
+.part-menu .mn-busy .ic,
+.part-menu .mn-warn .ic {
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+}
+
+.part-menu .mn-err {
+  padding: 10px 12px;
+  border: 3px solid var(--ink);
+  border-left: 10px solid var(--bad);
+  background: var(--sheet);
+}
+
+.part-menu .mn-err .ic {
+  color: var(--bad);
+}

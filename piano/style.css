@@ -1,0 +1,592 @@
+/* The tokens of the design, both themes, and every style that two parts share. A part's own rules live in
+   its own file (view-strip.css, view-keys.css, view-sign.css, view-pages.css), each selector under the part's
+   root class. Nothing here or there decides the layout by a media query: sizes and places come from the
+   custom properties view.js sets from the Layout (view-layout.js). */
+
+/* ---------------------------------------------------------------- tokens */
+
+:root {
+  color-scheme: light;
+
+  /* Paper and print. A band part on a stand: cool grey desk, off-white sheet, one black ink. */
+  --ground: #DDE3E8;      /* the desk: behind everything */
+  --sheet: #FCFCF8;       /* the part: what is read lies on it */
+  --ink: #0F1318;         /* text, rules, whatever is already printed (so: confirmed) */
+  --ink-2: #434E59;       /* second voice of text: 6.6:1 on ground, 8.3:1 on sheet */
+  --hair: #6F7B86;        /* thin rules that carry meaning (beat lines): 3.3:1 on ground, 4.2:1 on sheet */
+
+  /* The band: the dark blocks that carry labels (place line, rail, state word, big button). Dark in both themes. */
+  --band: #0F1318;
+  --band-ink: #F6F5EE;    /* text on the band: 17:1 */
+  --band-2: #AEB9C3;      /* second voice on the band: 9.3:1 */
+  --band-3: #5E666E;      /* marks on the band that must not shout: 3.2:1 */
+  --brass: #FFC414;       /* the bright brass. Only on the band or the felt (11.7:1), or as a fill inside an ink keyline */
+  --brass-ink: #0F1318;   /* text on brass: 11.7:1 */
+
+  /* The hands and the wrong key. As marks every one is 3:1 or more against the white key, the black key,
+     the sheet, the ground and the band (measured: see tests/fixtures/models.js, fixture `glyphs`, and the
+     foundation's report). The left hand is blue and dark, the right hand brass and lighter; they also differ
+     in shape and place, never in colour alone. */
+  --lh: #2F62EE;          /* left hand. ground 3.96, sheet 4.98, white key 5.12, black key 3.48, band 3.64 */
+  --lh-ink: #FFFFFF;      /* text on --lh: 5.12:1 */
+  --lh-tint: #CBD8FB;     /* a pale wash of it; pale in both themes, so text on it is --tint-ink (13:1) */
+  --lh-text: #1B55BE;     /* the left hand's colour as text on ground or sheet: 5.3:1 and 6.6:1 */
+  --rh: #B06E00;          /* right hand. ground 3.20, sheet 4.02, white key 4.14, black key 4.31, band 4.51 */
+  --rh-ink: #0F1318;      /* text on --rh: 4.51:1 */
+  --rh-tint: #FFEDB9;
+  --tint-ink: #0F1318;    /* text on either tint: dark in both themes */
+  --rh-text: #875400;     /* 4.9:1 on ground, 6.2:1 on sheet */
+  --bad: #DC2A1E;         /* a wrong key. ground 3.69, sheet 4.65, white key 4.78, black key 3.73, band 3.90 */
+  --bad-ink: #FFFFFF;     /* text on --bad: 4.78:1 */
+  --bad-text: #B02A18;    /* 5.1:1 on ground, 6.4:1 on sheet */
+  /* The same three as text on the band (which is dark in both themes): 8.5, 9.9 and 8.3 to 1. */
+  --band-lh: #7DB0FF;
+  --band-rh: #F0B243;
+  --band-bad: #FF8E78;
+
+  /* The keyboard picture. */
+  --keyline: #0F1318;     /* the line round flags and blocks */
+  --key-w: #FFFFFF;
+  --key-b: #14181D;
+  --key-edge: #0F1318;
+  --felt: #14181D;        /* the strip the lamps sit in */
+  --felt-sep: #313A44;
+  --lamp: #FFF1B8;        /* a lamp that is lit: 15.7:1 on the felt */
+
+  /* Focus: a ring of ink with a gap of sheet inside it, so that one of the two always stands out. */
+  --focus: #0F1318;
+  --focus-gap: #FCFCF8;
+  --scrim: rgb(15 19 24 / 0.55);
+
+  /* Lettering. No stack ends in a generic family: on some systems the default sans-serif is a face this
+     design must not use, so every stack names real grotesques of every platform to its very end.
+     The label stack asks for a condensed bold; where a system has none, view-glyphs.js measureLettering()
+     finds that out and sets `html.faux`, under which labels are set narrower and stretched tall instead. */
+  --font-label: "HelveticaNeue-CondensedBold", "Avenir Next Condensed", "Roboto Condensed", "sans-serif-condensed", Bahnschrift,
+    "Arial Narrow", "Liberation Sans Narrow", "Nimbus Sans Narrow", "DejaVu Sans Condensed", "Nimbus Sans", FreeSans, "Helvetica Neue",
+    Helvetica, Arial, "Liberation Sans", Roboto, "Noto Sans", "DejaVu Sans";
+  --font-plain: "Nimbus Sans", FreeSans, "Helvetica Neue", Helvetica, Arial, "Liberation Sans", Roboto, "Noto Sans", "DejaVu Sans";
+  --font-body: "Nimbus Sans", FreeSans, "Helvetica Neue", Helvetica, Arial, "Liberation Sans", Roboto, "Noto Sans", "DejaVu Sans";
+  --cnd-fs: 1;            /* html.faux: labels are set at this share of their size ... */
+  --cnd-y: 1;             /* ... and drawn this many times as tall */
+  --cap-dy: 0;            /* em: moves the capitals of a label to the middle of its line (measureLettering sets it) */
+}
+
+/* Dark: lamp light on a dark stage. Every token has its own value; the hands and the wrong key are a little
+   lighter, as light as the ivory key under them allows. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --ground: #0D1116;
+    --sheet: #171D25;
+    --ink: #F4F2E8;
+    --ink-2: #AAB5C0;     /* 9.1:1 on ground, 8.1:1 on sheet */
+    --hair: #6E7C8A;      /* 4.4:1 on ground, 4.0:1 on sheet */
+    --band: #1E2731;
+    --band-ink: #F4F2E8;  /* 13.5:1 */
+    --band-2: #A3AEB9;    /* 6.7:1 */
+    --band-3: #6B7682;    /* 3.3:1 */
+    --brass: #FFC414;     /* 9.5:1 on the band */
+    --brass-ink: #0D1116;
+    --lh: #2E6FE8;        /* ground 4.11, sheet 3.68, white key 3.56, black key 4.20, band 3.28 */
+    --lh-ink: #FFFFFF;    /* 4.61:1 */
+    --lh-tint: #B8C2DC;
+    --lh-text: #7DB0FF;   /* 8.6:1 on ground, 7.7:1 on sheet */
+    --rh: #B27000;        /* ground 4.70, sheet 4.21, white key 3.11, black key 4.80, band 3.75 */
+    --rh-ink: #0D1116;    /* 4.70:1 */
+    --rh-tint: #EED99C;
+    --tint-ink: #0D1116;  /* 10.6:1 and 13.6:1 */
+    --rh-text: #F0B243;   /* 10.1:1 on ground, 9.0:1 on sheet */
+    --bad: #DE3226;       /* ground 4.14, sheet 3.71, white key 3.53, black key 4.23, band 3.30 */
+    --bad-ink: #FFFFFF;   /* 4.58:1 */
+    --bad-text: #FF8E78;  /* 8.5:1 on ground, 7.6:1 on sheet */
+    --band-lh: #7DB0FF;
+    --band-rh: #F0B243;
+    --band-bad: #FF8E78;
+    --keyline: #0D1116;
+    --key-w: #E6E2D6;
+    --key-b: #0B0E12;
+    --key-edge: #0B0E12;
+    --felt: #1B232C;
+    --felt-sep: #0D1116;
+    --lamp: #FFF1B8;
+    --focus: #F4F2E8;
+    --focus-gap: #0D1116;
+    --scrim: rgb(0 0 0 / 0.62);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ground: #0D1116;
+  --sheet: #171D25;
+  --ink: #F4F2E8;
+  --ink-2: #AAB5C0;
+  --hair: #6E7C8A;
+  --band: #1E2731;
+  --band-ink: #F4F2E8;
+  --band-2: #A3AEB9;
+  --band-3: #6B7682;
+  --brass: #FFC414;
+  --brass-ink: #0D1116;
+  --lh: #2E6FE8;
+  --lh-ink: #FFFFFF;
+  --lh-tint: #B8C2DC;
+  --lh-text: #7DB0FF;
+  --rh: #B27000;
+  --rh-ink: #0D1116;
+  --rh-tint: #EED99C;
+  --tint-ink: #0D1116;
+  --rh-text: #F0B243;
+  --bad: #DE3226;
+  --bad-ink: #FFFFFF;
+  --bad-text: #FF8E78;
+  --band-lh: #7DB0FF;
+  --band-rh: #F0B243;
+  --band-bad: #FF8E78;
+  --keyline: #0D1116;
+  --key-w: #E6E2D6;
+  --key-b: #0B0E12;
+  --key-edge: #0B0E12;
+  --felt: #1B232C;
+  --felt-sep: #0D1116;
+  --lamp: #FFF1B8;
+  --focus: #F4F2E8;
+  --focus-gap: #0D1116;
+  --scrim: rgb(0 0 0 / 0.62);
+}
+
+html.faux {
+  --cnd-fs: 0.84;
+  --cnd-y: 1.19;
+}
+
+/* ---------------------------------------------------------------- the page */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  height: 100%;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  height: 100%;
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 19px;
+  line-height: 1.3;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  margin: 0;
+  border-radius: 0;
+  touch-action: manipulation;
+}
+
+/* Read by assistive technology, seen by nobody. */
+.vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- lettering */
+
+/* The label: condensed bold capitals. Its size is --fs. Every label on the page is one of these, so that the
+   measured fallback (html.faux) reaches them all. `.sym` keeps small letters, for chord symbols (B♭m, F/A). */
+.lbl {
+  display: inline-block;
+  font-family: var(--font-label);
+  font-weight: 700;
+  font-stretch: condensed;
+  font-size: calc(var(--fs, var(--label, 32px)) * var(--cnd-fs));
+  line-height: 1;
+  letter-spacing: 0.012em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  transform: translateY(calc(var(--cap-dy) * 1em)) scaleY(var(--cnd-y));
+}
+
+.lbl.sym {
+  text-transform: none;
+}
+
+/* A drawn note name (view-glyphs.js nameSvg). Its size is the font size around it: the capital is 0.72 em. */
+.nm {
+  display: inline-block;
+  width: auto;
+  height: 0.7776em;
+  flex: none;
+  fill: currentColor;
+  vertical-align: baseline;
+  overflow: visible;
+}
+
+/* A drawn accidental inside running text or a chord symbol (view-glyphs.js textHtml, chordHtml). */
+.fl {
+  display: inline-block;
+  width: auto;
+  height: 0.7776em;
+  margin: 0 0.02em 0 0.05em;
+  fill: currentColor;
+  vertical-align: baseline;
+  overflow: visible;
+}
+
+/* Inside a stretched label the drawn sign must not be stretched again. */
+.lbl .fl {
+  height: calc(0.7776em / var(--cnd-y));
+}
+
+/* A word with a drawn accidental in it (view-glyphs.js textHtml): never broken between the letter and its sign. */
+.nb {
+  white-space: nowrap;
+}
+
+/* A shared mark (view-glyphs.js iconSvg). */
+.ic {
+  display: inline-block;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  fill: currentColor;
+  vertical-align: middle;
+}
+
+/* Running text read while playing: the message line and its like. */
+.txt {
+  font-size: var(--text, 25px);
+  line-height: 1.16;
+  font-weight: 700;
+}
+
+/* ---------------------------------------------------------------- blocks */
+
+/* A flat block of ink with a label in it: the state word, a bar number, a hand's letter. */
+.block {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.25em;
+  padding: 0 0.3em;
+  background: var(--band);
+  color: var(--band-ink);
+}
+
+.block.lh {
+  background: var(--lh);
+  color: var(--lh-ink);
+}
+
+.block.rh {
+  background: var(--rh);
+  color: var(--rh-ink);
+}
+
+.block.bad {
+  background: var(--bad);
+  color: var(--bad-ink);
+}
+
+.block.brass {
+  background: var(--brass);
+  color: var(--brass-ink);
+  box-shadow: inset 0 0 0 3px var(--keyline);
+}
+
+/* A hand. Put the class on anything that belongs to one hand and style it from these, so that the strip, the
+   keyboards and the sign tell the hands apart in the same way: by colour, and by shape (the left hand's blocks
+   and marks are square, the right hand's rounded and round). The letter and the place are the part's to give. */
+.hand-L {
+  --hand: var(--lh);
+  --hand-ink: var(--lh-ink);
+  --hand-tint: var(--lh-tint);
+  --hand-text: var(--lh-text);
+  --hand-on-band: var(--band-lh);
+  --hand-corner: 0;       /* the corners of its blocks and flags */
+  --hand-mark: 0;         /* the border-radius of its mark on a key or in a lane: a square */
+}
+
+.hand-R {
+  --hand: var(--rh);
+  --hand-ink: var(--rh-ink);
+  --hand-tint: var(--rh-tint);
+  --hand-text: var(--rh-text);
+  --hand-on-band: var(--band-rh);
+  --hand-corner: 0.14em;
+  --hand-mark: 50%;       /* a disc */
+}
+
+/* The same, as an outline: a boxed bar number, a boxed rehearsal letter. */
+.boxed {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.25em;
+  padding: 0 0.3em;
+  border: 3px solid currentColor;
+}
+
+/* ---------------------------------------------------------------- buttons */
+
+/* Every control is a real button with this class. 64 px is the least a control used in a passage may be;
+   the Layout gives the real sizes. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-width: 64px;
+  min-height: 64px;
+  padding: 0 14px;
+  border: 3px solid var(--ink);
+  background: var(--sheet);
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 0.06s;
+}
+
+.btn:active {
+  transform: translateY(2px);
+}
+
+/* The one that matters most on a screen: a block of ink, as on the sign of the practice view. */
+.btn.main {
+  background: var(--ink);
+  color: var(--ground);
+}
+
+/* A button that is the brass: start, on the pages. */
+.btn.brass {
+  border-color: var(--keyline);
+  background: var(--brass);
+  color: var(--brass-ink);
+}
+
+/* Quiet: no fill, for the lesser choice beside a main button. */
+.btn.quiet {
+  background: transparent;
+}
+
+/* A switch or a choice that is on. */
+.btn[aria-pressed="true"],
+.btn[aria-checked="true"],
+.btn[aria-current="true"] {
+  background: var(--ink);
+  color: var(--sheet);
+}
+
+/* Not available now. Still readable (ink-2 on sheet is 8:1): the dashed line says it, not a faded label. */
+.btn:disabled,
+.btn[aria-disabled="true"] {
+  border-style: dashed;
+  border-color: var(--ink-2);
+  background: transparent;
+  color: var(--ink-2);
+  cursor: default;
+  transform: none;
+}
+
+/* ---------------------------------------------------------------- focus */
+
+:focus {
+  outline: none;
+}
+
+/* Two rings, one of ink and one of paper, so that one of them stands out on any fill (each is 14:1 or more
+   against the other). Shown only to someone moving with the keyboard: the view takes the focus away after a tap. */
+:focus-visible {
+  outline: 4px solid var(--focus);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 3px var(--focus-gap);
+  z-index: 2;
+}
+
+/* On a button both rings are drawn inside it: a part is cut off at its edges, and a button may touch them. */
+.btn:focus-visible {
+  outline-offset: -8px;
+  box-shadow: inset 0 0 0 4px var(--focus-gap);
+}
+
+/* ---------------------------------------------------------------- the view */
+
+/* Where index.html puts the view: over the whole window, inside the parts of a phone's screen that can be used
+   (the page asks for viewport-fit=cover, so the notch and the home bar are kept clear here). */
+.app-root {
+  position: fixed;
+  top: env(safe-area-inset-top, 0px);
+  right: env(safe-area-inset-right, 0px);
+  bottom: env(safe-area-inset-bottom, 0px);
+  left: env(safe-area-inset-left, 0px);
+}
+
+/* The root element createView() is given. It fills whatever it is put in, and its size is what is laid out. */
+.view {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--ground);
+  color: var(--ink);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Everything stands on the stage, which has the size the Layout was made for. In a window smaller than the
+   smallest the Layout answers for (320 px) the view scales the stage down from its corner. */
+.view-stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+
+.view-screen {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+/* A part: placed by the view from the Layout (--x, --y, --w, --h, in px) and cut off at its edges, so that
+   nothing a part draws can reach a neighbour. It is its own containing block for positioned children. */
+.part {
+  position: absolute;
+  left: var(--x, 0);
+  top: var(--y, 0);
+  width: var(--w, 0);
+  height: var(--h, 0);
+  overflow: hidden;
+  contain: strict;
+}
+
+/* The numeral of a count-in lies over the end of the sign, or over the far end of the strip where the sign is
+   one low line (the Layout's `count`), for as long as the count lasts: the view shows and hides it. */
+.part-sign-count {
+  z-index: 5;
+  pointer-events: none;
+}
+
+/* The menu lies over whatever screen is showing: a scrim, and a sheet at the place the Layout gives. */
+.view-menu {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+}
+
+.view-menu-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+}
+
+.view-menu-sheet {
+  background: var(--sheet);
+  color: var(--ink);
+  overflow: hidden;
+  box-shadow: -4px 0 0 var(--keyline);
+}
+
+/* The sheet itself takes the focus when it opens after a tap; it is the whole dialog and needs no ring. */
+.view-menu-sheet:focus-visible {
+  outline: none;
+  box-shadow: -4px 0 0 var(--keyline);
+}
+
+/* A passing notice: a block of the band over the place line, there for a few seconds. One that needs a second
+   line grows down from there; on a page it stands above the footer and grows up. */
+.view-notice {
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: auto;
+  min-height: var(--h, 0);
+  padding: 0 14px;
+  background: var(--band);
+  color: var(--band-ink);
+  border: 3px solid var(--band-ink);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-8px);
+  transition: opacity 0.18s, transform 0.18s;
+  contain: layout paint;
+}
+
+.view-notice.on-page {
+  top: auto;
+  bottom: calc(var(--page-footer) + 10px);
+  left: var(--page-pad);
+  right: var(--page-pad);
+  width: auto;
+  max-width: 560px;
+  min-height: 0;
+  margin: 0 auto;
+  padding: 10px 14px;
+  transform: translateY(8px);
+}
+
+.view-notice.on {
+  opacity: 1;
+  transform: none;
+}
+
+.view-notice .txt {
+  text-align: center;
+}
+
+/* ---------------------------------------------------------------- motion */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ---------------------------------------------------------------- forced colours */
+
+/* Where the system forces its own few colours (Windows high contrast), text, rules and buttons take them. The strip
+   and the keyboards are pictures that say by their fills which hand strikes which key: they keep the page's inks, on
+   the page's own ground. */
+@media (forced-colors: active) {
+  .part-strip,
+  .part-keys {
+    background: var(--ground);
+    color: var(--ink);
+    forced-color-adjust: none;
+  }
+
+  .part-strip {
+    background: var(--sheet);
+  }
+}
