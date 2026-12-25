@@ -1,15 +1,18 @@
 // Tests for layoutFor (view-layout.js): its invariants over every window from 320 x 320 to 1920 x 1200 in
-// steps of 10 px, for all three choices of hands, with the facts of the built-in song. The sizes it gives at
-// the windows people really use are printed as diagnostics.
+// steps of 10 px, for all three choices of hands, with the facts of the built-in song, in letters and in Do Re Mi,
+// with and without the Pause button. The sizes it gives at the windows people really use are printed as diagnostics.
 // Run with: node --test piano/tests/view-layout.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildChart } from '../chart.js';
 import { decodeSong } from '../song.js';
+import { noteName } from '../theory.js';
+import { boardFor } from '../view-board.js';
 import { chartFacts } from '../view-data.js';
 import { CAP_HEIGHT, NAME_HEIGHT, nameWidth } from '../view-glyphs.js';
 import {
@@ -21,6 +24,7 @@ import {
   ONE_KEYBOARD_KEY_WIDTH,
   STRIP_LANE_PAD,
   flagFloorFor,
+  flagPadFor,
   flagSizeFor,
   layoutFor,
   layoutProperties,
@@ -30,7 +34,23 @@ import {
 const pianoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const song = decodeSong(JSON.parse(readFileSync(path.join(pianoDir, 'songs', 'where-is-my-husband.json'), 'utf8')));
 const HANDS = ['both', 'right', 'left'];
-const FACTS = Object.fromEntries(HANDS.map((hands) => [hands, chartFacts(buildChart(song, { hands }))]));
+const CHARTS = Object.fromEntries(HANDS.map((hands) => [hands, buildChart(song, { hands })]));
+const FACTS = Object.fromEntries(HANDS.map((hands) => [hands, chartFacts(CHARTS[hands])]));
+
+// Every chord of a chart once, as the names on its flags: `hand` those of one hand, `both` those of a whole step.
+function chordsOf(chart, names) {
+  const seen = { hand: new Map(), both: new Map() };
+  const add = (where, notes) => {
+    const chord = notes.map((note) => noteName(note.midi, { key: chart.song.key, names, octave: false }));
+    if (chord.length > 1) seen[where].set(chord.join(), chord);
+  };
+  for (const { notes } of chart.steps) {
+    add('both', notes);
+    for (const hand of ['R', 'L']) add('hand', notes.filter((note) => note.hand === hand));
+  }
+  return { hand: [...seen.hand.values()], both: [...seen.both.values()] };
+}
+const SOLFEGE_CHORDS = chordsOf(CHARTS.both, 'solfege');
 
 // The windows people really use, or nearly: phones both ways, with and without the browser's bars, tablets, laptops.
 const NAMED = [
@@ -164,12 +184,19 @@ function fault(layout, width, height, facts) {
     if (flagNeeds(layout) > panel.flags.h) return 'the flags row cannot hold a single flag';
     if (panel.flags.h !== layout.flag.row) return 'flag.row is not the height of the flags row';
   }
-  // The widest chord of one hand (four keys, three of them flats) fits its row at the chord size.
+  // The widest chord of one hand (four keys, three of them flats) fits its row at the chord size; in syllables every chord
+  // of the song does.
   const chordWidth = (count, em) => em * layout.flag.chord + count * 2 * FLAG.border + (count - 1) * FLAG.gap;
-  const widest =
-    layout.arrangement === 'stack' || facts.alone
+  const oneHand = layout.arrangement === 'stack' || facts.alone;
+  let widest;
+  if (facts.names === 'solfege') {
+    const em = (chord) => chord.reduce((all, name) => all + nameWidth(name) + 2 * FLAG.padX, 0);
+    widest = Math.max(...SOLFEGE_CHORDS[oneHand ? 'hand' : 'both'].map((chord) => chordWidth(chord.length, em(chord))));
+  } else {
+    widest = oneHand
       ? chordWidth(4, 0.698 + 0.698 + 0.331 + 0.727 + 8 * FLAG.padX)
       : chordWidth(7, 2 * (0.698 + 0.698 + 0.331) + 0.727 + 14 * FLAG.padX);
+  }
   if (layout.flag.chord > MIN_TEXT && widest > practised[0].flags.w + 1e-6) {
     return `the widest chord is ${widest.toFixed(0)} px in a row of ${practised[0].flags.w}`;
   }
@@ -213,17 +240,39 @@ function fault(layout, width, height, facts) {
     if (panel.keys.h < 30 || panel.lamps.h < 6) return 'keys or lamps too low';
   }
   // Controls: 64 px or more each way, inside their block, apart from one another.
-  const { back, main, menu } = layout.controls;
-  for (const [name, button] of Object.entries({ back, main, menu })) {
+  const { back, main, menu, pause, whole: big } = layout.controls;
+  if (Boolean(pause) !== Boolean(facts.pause)) return pause ? 'a Pause button nobody asked for' : 'no Pause button';
+  const buttons = pause ? { back, pause, main, menu } : { back, main, menu };
+  for (const [name, button] of Object.entries({ ...buttons, whole: big })) {
     if (!whole(button) || !inside(button, layout.controls)) return `${name} leaves the controls`;
     if (button.w < MIN_CONTROL || button.h < MIN_CONTROL) return `${name} is ${button.w} x ${button.h}`;
   }
-  if (overlap(back, main) || overlap(back, menu) || overlap(main, menu)) return 'two controls overlap';
+  const drawn = Object.values(buttons);
+  if (drawn.some((one, i) => drawn.slice(i + 1).some((other) => overlap(one, other)))) return 'two controls overlap';
+  if (overlap(big, back) || overlap(big, menu)) return 'the big button overlaps a control';
   // Back keeps clear of the main button: a thumb that misses "I played it" must not go back a bar.
   const row = layout.controls.direction === 'row';
-  const apart = row ? main.x - right(back) : main.y - bottom(back);
-  if (apart < 16) return `Back is ${apart} px from the main button`;
-  if ((row ? menu.x - right(main) : main.y - bottom(menu)) < 8) return 'Menu touches the main button';
+  const between = (one, other) => (row ? other.x - right(one) : other.y - bottom(one));
+  if (between(back, main) < 16) return `Back is ${between(back, main)} px from the main button`;
+  if ((row ? between(main, menu) : between(menu, main)) < 8) return 'Menu touches the main button';
+  if (pause) {
+    // Where the buttons carry words, there is room for the longest of the small ones: else none of them would show its own.
+    if (layout.controls.captions && pause.w < 149) return `${pause.w} px for the word "Pause"`;
+    // Pause lies before "I played it", as clear of it as of the button before; what is struck most is the largest.
+    const before = between(row ? back : menu, pause);
+    if (before < 12) return `Pause is ${before} px from the button before it`;
+    if (between(pause, main) < 12) return `Pause is ${between(pause, main)} px from the main button`;
+    // (By far, but for the smallest windows, where the others already have no more than they must.)
+    const by = width < 360 || (!row && height < 340) ? 1.01 : 1.4;
+    if (drawn.some((one) => one !== main && by * one.w * one.h > main.w * main.h)) return '"I played it" is not by far the largest';
+    // Without it the big button has the room of both, so that who has paused goes on with a tap on the same place.
+    const joined = row
+      ? { x: pause.x, y: pause.y, w: right(main) - pause.x, h: main.h }
+      : { x: pause.x, y: pause.y, w: main.w, h: bottom(main) - pause.y };
+    if (['x', 'y', 'w', 'h'].some((side) => joined[side] !== big[side])) return 'the big button is not Pause and the main button';
+  } else if (['x', 'y', 'w', 'h'].some((side) => main[side] !== big[side])) {
+    return 'without Pause the big button is not the main button';
+  }
 
   // The strip: rail and lanes fill it; names fit their rows; the second step ahead always fits whole.
   const strip = layout.strip;
@@ -305,6 +354,150 @@ test('every window from 320 x 320 to 1920 x 1200 keeps every promise, for each c
   t.diagnostic(`${checked} layouts checked`);
 });
 
+test('they are kept in Do Re Mi and with the Pause button, on the same keyboards', () => {
+  for (const hands of HANDS) {
+    const facts = { ...FACTS[hands], names: 'solfege', pause: true };
+    const faults = [];
+    for (const [width, height] of GRID) {
+      const layout = layoutFor(width, height, facts);
+      const wrong = fault(layout, width, height, facts);
+      if (wrong) faults.push(`${width}x${height}: ${wrong}`);
+      // Longer names cost no key, no row of the strip and no size but that of a wide chord.
+      const letters = layoutFor(width, height, { ...FACTS[hands], pause: true });
+      const same = (part) => JSON.stringify(layout[part]) === JSON.stringify(letters[part]);
+      if (!['panels', 'strip', 'controls', 'sign', 'type'].every(same)) faults.push(`${width}x${height}: laid out otherwise`);
+      if (layout.flag.single !== letters.flag.single) faults.push(`${width}x${height}: a single flag of another size`);
+    }
+    assert.deepEqual(faults.slice(0, 12), [], `${hands}: ${faults.length} windows break a promise`);
+  }
+});
+
+test('Pause takes its room from the controls and the sign beside them, and from nothing else', () => {
+  for (const hands of HANDS) {
+    for (const names of ['letters', 'solfege']) {
+      const faults = [];
+      for (const [width, height] of GRID) {
+        if (width % 30 !== 20 || height % 30 !== 20) continue;
+        const facts = { ...FACTS[hands], names };
+        const { controls, sign, count, facts: known, ...rest } = layoutFor(width, height, facts);
+        const withPause = layoutFor(width, height, { ...facts, pause: true });
+        const wrong = fault(withPause, width, height, withPause.facts);
+        if (wrong) faults.push(`${width}x${height}: ${wrong}`);
+        for (const [part, value] of Object.entries(rest)) {
+          if (JSON.stringify(value) !== JSON.stringify(withPause[part])) faults.push(`${width}x${height}: ${part} is another`);
+        }
+        const [y, h] = [controls.y, controls.h];
+        if (withPause.controls.y !== y || withPause.controls.h !== h || withPause.controls.back.y !== controls.back.y) {
+          faults.push(`${width}x${height}: the controls lie elsewhere`);
+        }
+        // Beside the controls the sign gives up some of its width; elsewhere it stays as it is.
+        const least = rest.signAt === 'beside' ? Math.min(sign.w, 340) : sign.w;
+        if (withPause.sign.w < least || withPause.sign.y !== sign.y || withPause.sign.h !== sign.h) {
+          faults.push(`${width}x${height}: a sign ${withPause.sign.w} px wide, ${sign.w} without Pause`);
+        }
+      }
+      assert.deepEqual(faults.slice(0, 12), [], `${hands}, ${names}: ${faults.length}`);
+    }
+  }
+  // "I played it" on a phone held upright: 102 px hold "I played" at 25 px in the widest lettering there is.
+  for (const [width, height] of [[360, 560], [360, 640], [375, 667], [390, 664], [390, 844], [412, 915]]) {
+    const { controls } = layoutFor(width, height, { ...FACTS.both, pause: true });
+    assert.ok(controls.main.w >= 114, `${width}x${height}: ${controls.main.w} px`);
+    assert.ok(controls.whole.w >= 192, `${width}x${height}: ${controls.whole.w} px for "Continue"`);
+  }
+  // On a tablet or a laptop the sign stands beside the buttons. It keeps the width in which it can say which keys of a chord it
+  // heard ('Not sure', then D♭ F B♭); the buttons give way for it, down to what their marks and words take: a frame of 12 px, a
+  // mark of 28 and 10 px after it, then "I played it", 4.89 times the size of the label (in a tall window a mark of 22 and 8 px,
+  // and a label of 38 px), or "Pause", 87 px at the least.
+  for (const [width, height, room] of [
+    [1024, 768, 512], [1024, 1366, 490], [1112, 834, 575], [1180, 820, 585], [1200, 608, 455], [1280, 585, 505], [1280, 720, 525],
+    [1366, 600, 530], [1366, 1024, 585], [1440, 625, 590], [1440, 900, 595], [1920, 1080, 1000],
+  ]) {
+    for (const names of ['letters', 'solfege']) {
+      const { sign, controls } = layoutFor(width, height, { ...FACTS.both, names, pause: true });
+      const { back, pause, main, menu, captions, label } = controls;
+      const said = `${width}x${height}: a sign of ${sign.w} px, buttons of ${back.w} and ${main.w}`;
+      assert.ok(sign.w >= room, said);
+      assert.ok(main.w >= Math.min(24 + 28 + 10 + 4.89 * label, 24 + 22 + 8 + 4.89 * 38), `${said} for "I played it" at ${label} px`);
+      for (const { w } of [back, pause, menu]) assert.ok(w === back.w && w >= (captions ? 24 + 28 + 10 + 87 : 68), said);
+    }
+  }
+});
+
+test('in letters and without the Pause button every number is what the players know', () => {
+  // The layout people have learnt to play from. A digest of every Layout on the grid, as it was before the names could be
+  // others and before there was a Pause button: whoever changes a size on purpose looks at the screens, and writes it anew.
+  const sorted = (value) => {
+    if (Array.isArray(value)) return value.map(sorted);
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])]));
+  };
+  const known = ({ facts: { names, pause, ...facts }, controls: { pause: none, whole: big, ...controls }, ...layout }) => {
+    assert.deepEqual([names, pause, none, big], ['letters', false, null, controls.main]);
+    return JSON.stringify(sorted({ ...layout, facts, controls }));
+  };
+  const digests = { both: '52050c591f59ad8f', right: '3651aef1a8a61253', left: '2fd2c2b46c52c39d' };
+  for (const hands of HANDS) {
+    const hash = createHash('sha256');
+    for (const [width, height] of GRID) {
+      if (height % 20 === 0) hash.update(known(layoutFor(width, height, FACTS[hands])));
+    }
+    assert.equal(hash.digest('hex').slice(0, 16), digests[hands], hands);
+  }
+  // The same in plain numbers for a few windows: single and chord flags, names of the strip and its sixteenth, white keys
+  // of the first keyboard, the big button.
+  const sizes = {
+    '360x640': [64.4, 64.4, 25, 26, 20, '188x64'],
+    '390x844': [93, 90.2, 25, 26, 20, '196x74'],
+    '844x390': [61.3, 61.3, 30, 31, 40, '127x200'],
+    '768x1024': [120.7, 120.7, 34, 35, 20, '526x81'],
+    '1440x900': [150.3, 150.3, 44, 44, 40, '340x84'],
+  };
+  for (const [window, wanted] of Object.entries(sizes)) {
+    const { flag, strip, panels, controls: { main } } = layoutFor(...window.split('x').map(Number), FACTS.both);
+    assert.deepEqual([flag.single, flag.chord, strip.name, strip.slot, panels[0].white, `${main.w}x${main.h}`], wanted, window);
+  }
+});
+
+test('in Do Re Mi no chord of the song falls under the floor, in whatever key it is played', () => {
+  // The widest of every transposition, of one hand and of both: 24 half tones, with sharps and with flats.
+  const wide = { hand: new Map(), both: new Map() };
+  for (let transpose = -12; transpose <= 12; transpose++) {
+    const all = chordsOf(buildChart(song, { transpose }), 'solfege');
+    for (const where of ['hand', 'both']) for (const chord of all[where]) wide[where].set(chord.join(), chord);
+  }
+  const em = (chord) => chord.reduce((all, name) => all + nameWidth(name), 0);
+  const px = (chord) => chord.length * 2 * FLAG.border + (chord.length - 1) * FLAG.gap;
+  let tight = 0;
+  let narrow = false;
+  for (const where of ['hand', 'both']) {
+    const chords = [...wide[where].values()].sort((a, b) => em(b) + px(b) / 60 - em(a) - px(a) / 60).slice(0, 40);
+    assert.ok(em(chords[0]) > (where === 'hand' ? 4 : 5), `${where}: ${chords[0]}`);
+    for (const [width, height] of GRID) {
+      if (width % 30 !== 0 || height % 40 !== 0 || flagFloorFor(width, height) < 40) continue;
+      const layout = layoutFor(width, height, { ...FACTS.both, names: 'solfege' });
+      if ((layout.arrangement === 'one') !== (where === 'both')) continue;
+      const [panel] = layout.panels;
+      for (const chord of chords) {
+        const size = flagSizeFor(layout, panel, chord);
+        const pad = flagPadFor(layout, panel, chord);
+        const wrong = `${width}x${height}, ${chord}: size ${size}, ${pad.toFixed(3)} em of air`;
+        assert.ok(size * CAP_HEIGHT >= 40 && size <= layout.flag.chord, wrong);
+        assert.ok(pad >= 0.05 && pad <= FLAG.padX, wrong);
+        assert.ok((em(chord) + 2 * pad * chord.length) * size + px(chord) <= panel.flags.w + 1e-6, `${wrong}: wider than its row`);
+        if (pad < FLAG.padX) [tight, narrow] = [tight + 1, narrow || width === 360];
+      }
+    }
+  }
+  assert.ok(tight > 0 && narrow, 'the widest chords give up air on the narrowest phones');
+  // In letters the air is always the same, and so it is for a single name and for a chord with room to spare.
+  const small = layoutFor(360, 640, { ...FACTS.both, names: 'solfege' });
+  assert.equal(flagPadFor(small, small.panels[0], ['Sol#']), FLAG.padX);
+  assert.equal(flagPadFor(small, small.panels[0], ['Reb', 'Fa', 'Lab']), FLAG.padX);
+  const letters = layoutFor(360, 640, FACTS.both);
+  assert.equal(flagPadFor(letters, letters.panels[0], ['Bb', 'Db', 'Eb', 'Gb', 'Ab', 'Bb']), FLAG.padX);
+});
+
 test('the promises hold with screen keys and with the facts of other music', () => {
   const others = [
     { hands: 'both', screenKeys: true, ...FACTS.both },
@@ -314,6 +507,8 @@ test('the promises hold with screen keys and with the facts of other music', () 
     { hands: 'left', whiteRight: 30, whiteLeft: 12, whiteBoth: 45, chordRight: 5, chordLeft: 2, screenKeys: true },
     { hands: 'right', alone: true, whiteRight: 10, whiteLeft: 1, whiteBoth: 10, chordRight: 1, chordLeft: 1 },
     { hands: 'left', alone: true, whiteRight: 1, whiteLeft: 30, whiteBoth: 30, chordRight: 1, chordLeft: 5, screenKeys: true },
+    { hands: 'both', screenKeys: true, ...FACTS.both, names: 'solfege', pause: true },
+    { hands: 'right', alone: true, whiteRight: 10, whiteBoth: 10, chordRight: 1, names: 'solfege', pause: true },
   ];
   for (const given of others) {
     const faults = [];
@@ -399,6 +594,20 @@ test('flagSizeFor gives one size for a row of flags, smaller only when a chord i
   assert.equal(flagSizeFor(layout, panel, Array(12).fill('Ab')), layout.flag.min);
 });
 
+test('the keyboard on a page is laid out for the names of the view it stands in', () => {
+  for (const naming of ['letters', 'solfege']) {
+    const names = Array.from({ length: 128 }, (_, midi) => noteName(midi, { key: song.key, names: naming, octave: false }));
+    for (const [width, height] of [[360, 640], [844, 390], [1024, 768]]) {
+      const view = layoutFor(width, height, { ...FACTS.both, names: naming });
+      const { layout, display } = boardFor({ height: 260, hands: 'right', asks: [{ L: [], R: [58, 61, 65, 68] }], names, view });
+      const [panel] = layout.panels;
+      const chord = display.steps[0].R.names;
+      assert.equal(layout.facts.names, naming, 'view-keys.js draws a chord in syllables by a rule of its own');
+      assert.equal(flagSizeFor(layout, panel, chord), layout.flag.chord, `${width}x${height}: ${chord} has room at the size it was given`);
+    }
+  }
+});
+
 test('flags grow with the screen', (t) => {
   const cap = (width, height) => layoutFor(width, height, FACTS.both).flag.single * CAP_HEIGHT;
   assert.ok(cap(390, 844) > cap(360, 560));
@@ -441,6 +650,8 @@ test('layoutFor is total: any numbers give a layout', () => {
   }
   assert.deepEqual(layoutFor(390, 844), layoutFor(390.2, 843.8), 'sizes are rounded to whole px');
   assert.deepEqual(layoutFor(390, 844, { hands: 'nonsense', whiteBoth: -3 }).facts, layoutFor(390, 844).facts);
+  const { names, pause } = layoutFor(390, 844, { names: 'german' }).facts;
+  assert.deepEqual([names, pause], ['letters', false], 'names nobody has heard of are letters');
 });
 
 test('the custom properties are the sizes the style sheets read, in px, and no more', () => {
@@ -456,7 +667,7 @@ test('the custom properties are the sizes the style sheets read, in px, and no m
     assert.doesNotMatch(css, new RegExp(`[\\s{;]${name}\\s*:`), `${name} is set by the view alone`);
   }
   assert.equal(properties['--strip-name'], `${layout.strip.name}px`);
-  assert.equal(properties['--flag-tail'], `${layout.flag.tail}px`);
+  assert.equal(properties['--strip-rail'], `${layout.strip.rail}px`);
   assert.equal(properties['--page-button'], `${layout.page.button}px`);
 });
 
@@ -466,9 +677,10 @@ test('rectIn measures a rectangle from the corner of the part it lies in', () =>
   const inside = rectIn(panel.keys, layout.hands);
   assert.deepEqual(inside, { x: panel.keys.x - layout.hands.x, y: panel.keys.y - layout.hands.y, w: panel.keys.w, h: panel.keys.h });
   assert.ok(inside.x >= 0 && inside.y >= 0 && inside.x + inside.w <= layout.hands.w && inside.y + inside.h <= layout.hands.h);
-  for (const name of ['back', 'main', 'menu']) {
-    const button = rectIn(layout.controls[name], layout.controls);
-    assert.ok(button.x >= 0 && button.y >= 0 && button.x + button.w <= layout.controls.w && button.y + button.h <= layout.controls.h, name);
+  const { controls } = layoutFor(390, 844, { ...FACTS.both, pause: true });
+  for (const name of ['back', 'pause', 'main', 'whole', 'menu']) {
+    const button = rectIn(controls[name], controls);
+    assert.ok(button.x >= 0 && button.y >= 0 && button.x + button.w <= controls.w && button.y + button.h <= controls.h, name);
   }
   assert.deepEqual(rectIn(layout.strip, layout.strip), { x: 0, y: 0, w: layout.strip.w, h: layout.strip.h });
 });

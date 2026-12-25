@@ -9,6 +9,7 @@
 // imported song that does not fit cannot take the settings down with it.
 
 import { decodeSong, encodeSong } from './song.js';
+import { NOTE_NAMES } from './theory.js';
 
 const PREFIX = 'piano-follow:v1:';
 const NAMES = ['settings', 'profile', 'places', 'best', 'song', 'current', 'checked', 'device', 'noted'];
@@ -36,7 +37,7 @@ const PLACES_MAX = 8;
  * The settings of a first visit. Frozen.
  * @type {Readonly<{ mode: string, hands: string, input: string, tempo: number, through: boolean, loop: boolean,
  *   octaves: boolean, autoAdvance: number, accompany: boolean, headphones: boolean, clicks: boolean,
- *   keySounds: boolean, transpose: number, theme: string }>}
+ *   keySounds: boolean, transpose: number, names: string, chordNames: boolean, theme: string }>}
  */
 export const DEFAULT_SETTINGS = Object.freeze({
   mode: 'follow',
@@ -52,6 +53,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   clicks: true,
   keySounds: true,
   transpose: 0,
+  names: 'letters',
+  chordNames: true,
   theme: 'auto',
 });
 
@@ -71,7 +74,7 @@ const numberOf = (value) => (typeof value === 'string' && value.trim() !== '' ? 
  */
 export function cleanSetting(key, value) {
   if (!Object.hasOwn(DEFAULT_SETTINGS, key)) return undefined;
-  const list = { mode: MODES, hands: HANDS, input: INPUTS, theme: THEMES }[key];
+  const list = { mode: MODES, hands: HANDS, input: INPUTS, names: NOTE_NAMES, theme: THEMES }[key];
   if (list) return list.includes(value) ? value : undefined;
   if (typeof DEFAULT_SETTINGS[key] === 'boolean') return typeof value === 'boolean' ? value : undefined;
   const number = numberOf(value);
@@ -150,6 +153,8 @@ function cleanSong(raw) {
  *
  * @param {Storage | null} [storage]  `{ getItem, setItem, removeItem }`, or nothing where the browser has none
  *   to give. It is only ever touched inside try/catch.
+ * @param {object} [options]
+ * @param {'letters' | 'solfege'} [options.names='letters']  what the notes are called until the person has chosen
  * @returns {{
  *   status: 'ok' | 'missing' | 'full',
  *   settings: Readonly<object>, setSetting: (key: string, value: *) => Readonly<object>,
@@ -170,10 +175,11 @@ function cleanSong(raw) {
  *   write of something failed (it is tried again with every later change), 'ok' otherwise. Nothing else tells:
  *   no call here throws, and what could not be written is still held in memory until the page goes.
  * - `settings` is always a complete, valid, frozen Settings object. `setSetting` changes one of them, if the value can
- *   be one (cleanSetting), and returns what is now in force. Two are kept in another way than they are told:
+ *   be one (cleanSetting), and returns what is now in force. Three are kept in another way than they are told:
  *   `keySounds` is kept once for a MIDI keyboard, false at first, and once for the other inputs, and told and set for
- *   the one that `input` names; and listen mode is a visit, so that the `mode` a later visit begins with, and
- *   `playMode` at any time, is the last one that was not 'listen'.
+ *   the one that `input` names; listen mode is a visit, so that the `mode` a later visit begins with, and
+ *   `playMode` at any time, is the last one that was not 'listen'; and `names` is kept from the first time it is set, be
+ *   it to what it was: before, it is what `options.names` says, on every visit anew.
  * - `profile` is what the engine's getProfile() returned, as plain JSON data, or null. `setProfile(null)` keeps
  *   the one there is: an engine that has nothing to say has not unlearned the piano.
  * - `place(songId)` is where play was left in a song, as the tick of the step, or null.
@@ -189,7 +195,7 @@ function cleanSong(raw) {
  *   sound check was stored when the store was opened. What this visit does to it changes nothing.
  * - `forget(songId)` drops the place and the best passes of a song (keys that start with the id and a bar).
  */
-export function createStore(storage) {
+export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
   const failed = new Set(); // names whose latest write did not get through
   let usable = false;
   try {
@@ -224,11 +230,13 @@ export function createStore(storage) {
   const written = read('settings');
   const kept = { ...cleanSettings(written), midiSounds: isObject(written) && written.midiSounds === true };
   if (kept.mode === 'listen') kept.mode = DEFAULT_SETTINGS.mode;
+  if (!isObject(written) || cleanSetting('names', written.names) === undefined) kept.names = undefined; // which JSON leaves out
   let listening = false;
   function inForce() {
     const { midiSounds, ...told } = kept;
     if (listening) told.mode = 'listen';
     if (kept.input === 'midi') told.keySounds = midiSounds;
+    if (kept.names === undefined) told.names = cleanSetting('names', names) || DEFAULT_SETTINGS.names;
     return Object.freeze(told);
   }
   let settings = inForce();

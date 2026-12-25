@@ -2,7 +2,8 @@
 //
 // What is pure is tested here in Node: the sizes the strip derives, what a tile shows and where it stands, the
 // labels of the rail, and the whole plan of the real chart, once through and looped, for each choice of hands at the
-// sizes people use and a few more. The part itself is then looked at in a real browser (Chromium, through Playwright):
+// sizes people use and a few more, in letters and in Do Re Mi. The part itself is then looked at in a real browser
+// (Chromium, through Playwright):
 // every fixture of the practice screen at those sizes in both themes, a tap on a bar, a walk through the chart
 // step by step and by the clock, a count-in, a loop that comes round, and what a step and a frame cost on a
 // slowed-down phone.
@@ -36,6 +37,7 @@ const SIZES = ['360x640', '390x664', '390x844', '844x390', '640x360', '768x1024'
 const MORE_SIZES = ['320x320', '320x568', '568x320', '375x553', '1920x1200'];
 const PHONES = ['360x640', '390x664', '390x844', '844x390', '640x360', '320x568', '568x320', '375x553'];
 const HANDS = ['both', 'right', 'left'];
+const NAMES = ['letters', 'solfege'];
 const LANES = ['R', 'L'];
 const sizeOf = (text) => text.split('x').map(Number);
 
@@ -67,15 +69,16 @@ function committed() {
   return known;
 }
 
-// The chart of a choice of hands in a window of a size: its Layout, its Display and the strip's plan of them.
-function planned(size, hands) {
+// The chart of a choice of hands in a window of a size, in letters or in Do Re Mi: its Layout, its Display and the strip's
+// plan of them.
+function planned(size, hands, names = 'letters') {
   const { charts, plans } = committed();
-  const key = `${size}|${hands}`;
+  const key = `${size}|${hands}|${names}`;
   if (!plans.has(key)) {
     const [width, height] = sizeOf(size);
     const chart = charts[hands];
-    const layout = layoutFor(width, height, chartFacts(chart));
-    const display = buildDisplay(chart, layout);
+    const layout = layoutFor(width, height, { ...chartFacts(chart), names });
+    const display = buildDisplay(chart, layout, { names });
     plans.set(key, { chart, layout, strip: layout.strip, display, plan: planStrip(display, layout.strip) });
   }
   return plans.get(key);
@@ -246,7 +249,7 @@ test('the module touches nothing when it is imported, and its code reaches for n
   }
   assert.deepEqual(code.match(/\bdocument\b/g) || [], [], 'the document is reached only through root.ownerDocument');
   const imports = [...code.matchAll(/from '([^']+)'/g)].map((match) => match[1]).sort();
-  assert.deepEqual(imports, ['./view-glyphs.js', './view-layout.js'], 'a part imports only the shared modules');
+  assert.deepEqual(imports, ['./view-data.js', './view-glyphs.js', './view-layout.js'], 'a part imports only the shared modules');
   const css = readFileSync(path.join(pianoDir, 'view-strip.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   for (const rule of css.matchAll(/(^|\})\s*([^{}@]+)\{/g)) {
     for (const selector of rule[2].split(',')) {
@@ -362,6 +365,11 @@ test('tilePlan: names from the top key down, side by side where the rows do not 
   assert.deepEqual(tilePlan(chord, one, PHONE), { kind: 'names', rows: [['Bb', 'Db', 'F']], ...plain, ...box(row('Bb', 'Db', 'F'), 1) });
   const ends = tilePlan(chord, one, PHONE, 60);
   assert.deepEqual([ends.rows, ends.more, ends.pips, ends.pip, ends.tight], [[['Bb', 'F']], 1, 1, 7, false]);
+  // The pips beside the two end before the next tile, or the higher name gives way as well.
+  const both = Math.ceil(row('Bb', 'F'));
+  const barely = tilePlan(chord, one, PHONE, both + CLEAR + 1);
+  assert.deepEqual([barely.rows, barely.pips, barely.block, barely.w], [[['Bb', 'F']], 1, both, both + CLEAR]);
+  assert.deepEqual(tilePlan(chord, one, PHONE, both + CLEAR).rows, [['Bb']]);
   const alone = tilePlan(chord, one, PHONE, 38);
   assert.deepEqual([alone.rows, alone.more, alone.pips, alone.pip], [[['Bb']], 2, 2, 7]);
   const six = tilePlan(hand([48, 52, 55, 58, 60, 64], ['C', 'E', 'G', 'Bb', 'C', 'E']), one, PHONE, 60);
@@ -463,6 +471,11 @@ test('labelWidth: the room a rail label is given', () => {
   const widths = ['F', 'Db', 'Bbm', 'Cdim', 'Bbm/F'].map((symbol) => labelWidth({ letter: '', number: 0, chord: symbol }, PHONE));
   assert.deepEqual([...widths].sort((a, b) => a - b), widths, `longer symbols are wider: ${widths}`);
   assert.ok(labelWidth({ letter: '', number: 0, chord: 'Bbm' }, { ...PHONE, label: 31 }) > chord, 'and larger labels');
+  // Syllables: longer than a letter, their signs as wide as the signs of the letters.
+  const symbols = ['Si', 'Sib', 'Solsus4', 'Solbsus4', 'B', 'Bb'];
+  const [si, sib, sol, solb, plain, flat] = symbols.map((symbol) => labelWidth({ letter: '', number: 0, chord: symbol }, PHONE));
+  const sign = flat - plain;
+  assert.ok(si < sib && sol < solb && Math.abs(sib - si - sign) <= 1 && Math.abs(solb - sol - sign) <= 1, `${[si, sib, sol, solb, sign]}`);
 });
 
 test('the rail: where labels stand, what they leave out where a bar is short, and what waits for what', () => {
@@ -628,8 +641,10 @@ test('railLabels: every bar is numbered, every section lettered, every change of
   }
 });
 
-test('planStrip on the real chart: every key is accounted for, nothing reaches into anything else', (t) => {
-  const least = { room: Infinity, countGap: Infinity };
+// Holds the plan of the real chart against all it promises, at every size and for each choice of hands. Returns what was
+// seen on the way, how close things came, and how many chords have not a name for every key.
+function holdPlans(names) {
+  const least = { room: Infinity, countGap: Infinity, line: Infinity };
   const seen = {
     tiles: 0, names: 0, slashes: 0, dots: 0, abreast: 0, pipped: 0, tight: 0, counts: 0, near: 0, back: 0, holds: 0, lines: 0, labels: 0,
     shortened: 0,
@@ -638,7 +653,7 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
   const cut = new Map(); // size and hands -> how many chords have not a name for every key
   for (const size of [...SIZES, ...MORE_SIZES]) {
     for (const hands of HANDS) {
-      const { strip, display, plan } = planned(size, hands);
+      const { strip, display, plan } = planned(size, hands, names);
       const where = `${size} ${hands}`;
       const { slot } = strip;
       const at = (x) => Math.round(x * slot);
@@ -707,7 +722,8 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
             drawn.block + CLEAR <= room && drawn.w < room,
             `${what}: ${drawn.block} px of names, ${drawn.w} with its pips, the next tile ${room} px on`,
           );
-          assert.equal(drawn.over, Math.max(0, Math.min(3, room - drawn.block - CLEAR)), `${what}: how far its block may reach`);
+          const over = Math.max(names === 'solfege' ? 2 : 0, Math.min(3, room - drawn.block - CLEAR));
+          assert.equal(drawn.over, over, `${what}: how far its block may reach`);
           least.room = Math.min(least.room, room - drawn.block);
           if (drawn.runAt) {
             const middle = drawn.top + drawn.runY;
@@ -740,10 +756,16 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
       // Bar lines: one for each bar and one that closes the sheet; before their downbeat, after the last name.
       assert.equal(plan.lines.length, display.bars.length + 1, where);
       const starts = new Set(display.sections.map((section) => section.barFrom));
+      let passed = 0; // steps before the line
+      const ends = { R: -Infinity, L: -Infinity }; // of the names each hand has last before it
       plan.lines.forEach((line, k) => {
         const bar = display.bars[k];
         const next = plan.lines[k + 1];
         seen.lines += 1;
+        for (; passed < steps.length && plan.tiles[passed].px < line.px; passed++) {
+          for (const side of LANES) if (plan.tiles[passed][side]) ends[side] = plan.tiles[passed].px + plan.tiles[passed][side].block;
+        }
+        least.line = Math.min(least.line, line.px - Math.max(ends.R, ends.L));
         if (!bar) {
           assert.deepEqual(
             [line.final, line.x, line.w, line.section], [true, display.length, 0, false], `${where}: the line that closes the sheet`,
@@ -770,7 +792,8 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
             `${where}: line ${k}`,
           );
         } else {
-          assert.equal(line.px, Math.max(natural, before ? before.px + before.w + 4 : -Infinity), `${where}: line ${k} of an empty bar`);
+          const behind = Math.max(natural, before ? before.px + before.w + 4 : -Infinity);
+          assert.equal(line.px, Math.min(behind, next.px), `${where}: line ${k} of an empty bar`);
         }
       });
 
@@ -786,8 +809,9 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
       if (sizeOf(size)[0] >= 360) {
         assert.deepEqual([rail.missing, rail.over], [0, 0], `${where}: labels that are missing, and that run over their bar line`);
       }
-      assert.ok(rail.over <= 1, `${where}: ${rail.over} labels run over their bar line`);
-      assert.ok(rail.early < 1.75 * slot && rail.late < 1.25 * slot, `${where}: ${JSON.stringify(rail)}`);
+      assert.ok(rail.over <= (names === 'solfege' ? 2 : 1), `${where}: ${rail.over} labels run over their bar line`);
+      // One slash chord of the song comes on the last beat of a short bar: in syllables it stands half a beat early on a phone.
+      assert.ok(rail.early < (names === 'solfege' ? 2.5 : 1.75) * slot && rail.late < 1.25 * slot, `${where}: ${JSON.stringify(rail)}`);
       // The label in force over a step says the harmony the chart gives it, or, in a bar too short for it, none.
       let read = -1;
       steps.forEach((step, i) => {
@@ -841,6 +865,11 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
       else assert.ok(plan.context.length > 100, `${where}: the other hand is not shown`);
     }
   }
+  return { seen, least, cut };
+}
+
+test('planStrip on the real chart: every key is accounted for, nothing reaches into anything else', (t) => {
+  const { seen, least, cut } = holdPlans('letters');
   assert.ok(
     seen.tiles > 20000 && seen.names > 15000 && seen.slashes > 2000 && seen.dots > 200 && seen.counts > 500 && seen.holds > 2000,
     JSON.stringify(seen),
@@ -850,7 +879,7 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
     JSON.stringify(seen),
   );
   assert.ok(seen.labels > 3000 && seen.shortened > 50 && seen.silent < 0.05 * seen.tiles, JSON.stringify(seen));
-  assert.ok(least.room >= CLEAR && least.countGap >= 2 - TINY, JSON.stringify(least));
+  assert.ok(least.room >= CLEAR && least.countGap >= 2 - TINY && least.line >= -2, JSON.stringify(least));
   // A chord that is still to come is spelled out: of the 354 of the song no more than four are without a name in the
   // middle, and 33 where the right hand has two rows only: on a phone on its side when that hand is practised alone, or
   // upright with every bar of its browser on show.
@@ -864,6 +893,22 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
     }
   }
   assert.equal(two, 3);
+  t.diagnostic(
+    `looked at: ${JSON.stringify(seen)}; chords without a name for every key: ${[...cut].map(([where, n]) => `${where} ${n}`).join(', ')}`,
+  );
+});
+
+test('planStrip in Do Re Mi: the same, with names half as wide again', (t) => {
+  const letters = holdPlans('letters').cut;
+  const { seen, least, cut } = holdPlans('solfege');
+  assert.ok(least.room >= CLEAR && least.countGap >= 2 - TINY && least.line >= -2, JSON.stringify(least));
+  // The chords to come are spelled out as they are in letters: what follows them makes way.
+  for (const size of [...SIZES, '375x553']) {
+    for (const hands of HANDS) {
+      const [less, before] = [cut, letters].map((counts) => counts.get(`${size} ${hands}`) || 0);
+      assert.ok(less <= before, `${size} ${hands}: ${less} chords have not a name for every key, ${before} in letters`);
+    }
+  }
   t.diagnostic(
     `looked at: ${JSON.stringify(seen)}; chords without a name for every key: ${[...cut].map(([where, n]) => `${where} ${n}`).join(', ')}`,
   );
@@ -1041,9 +1086,9 @@ test('restPosition, trackOffset and stretchLines: where the strip stands and whi
 
 test('look-ahead: on every phone, at every step, two more steps are in sight whole, and one while that step is counted in to', (t) => {
   const report = [];
-  for (const size of PHONES) {
+  for (const [size, names] of PHONES.flatMap((one) => NAMES.map((naming) => [one, naming]))) {
     for (const hands of HANDS) {
-      const { strip, display, plan } = planned(size, hands);
+      const { strip, display, plan } = planned(size, hands, names);
       const count = display.steps.length;
       // While play is counted in, the first step waits this far after the now-line.
       const lead = Math.round(Math.min(4 * strip.slot, strip.ahead / 3));
@@ -1060,12 +1105,12 @@ test('look-ahead: on every phone, at every step, two more steps are in sight who
         least = Math.min(least, whole);
         leastCounting = Math.min(leastCounting, counting);
       }
-      assert.ok(least >= 2, `${size} ${hands}: only ${least} steps ahead of some step`);
-      assert.ok(leastCounting >= 1, `${size} ${hands}: during a count-in no step after the first is in sight`);
-      report.push(`${size} ${hands} ${least} (${leastCounting})`);
+      assert.ok(least >= 2, `${size} ${hands} ${names}: only ${least} steps ahead of some step`);
+      assert.ok(leastCounting >= 1, `${size} ${hands} ${names}: during a count-in no step after the first is in sight`);
+      report.push(`${size} ${hands} ${names} ${least} (${leastCounting})`);
     }
   }
-  assert.equal(report.length, PHONES.length * HANDS.length);
+  assert.equal(report.length, PHONES.length * HANDS.length * NAMES.length);
   t.diagnostic(`least number of whole steps ahead of any step (and while it is counted in to): ${report.join('; ')}`);
 });
 
@@ -1303,7 +1348,8 @@ async function inspectFixtures({ themes }) {
       const S = fx.layout.strip;
       const D = fx.display;
       const P = model.practice;
-      const key = `${model.settings.hands}|${model.settings.transpose}|${JSON.stringify(S)}`;
+      const { hands, transpose, names: naming, chordNames } = model.settings;
+      const key = [hands, transpose, naming, chordNames, JSON.stringify(S)].join('|');
       if (!plans.has(key)) plans.set(key, part.planStrip(D, S));
       const song = plans.get(key);
       const sizes = part.stripSizes(S);
@@ -1732,7 +1778,8 @@ async function inspectFixtures({ themes }) {
         bad('the step that is due is not the one drawn as due');
       }
       if (rest && inRange && !shown.has(P.step)) bad('the step that is due is not in the document');
-      // Names never run into one another, and the block of the due step keeps out of the next names.
+      // Names never run into one another, and the block of the due step keeps out of the next names: by 4 px, of which a
+      // syllable that fills its place gives 2 to the colour of its block.
       for (const side of ['R', 'L']) {
         const row = lanes[side].sort((a, b) => a.l - b.l);
         for (let n = 1; n < row.length; n++) {
@@ -1740,7 +1787,8 @@ async function inspectFixtures({ themes }) {
           if (clear < -0.5) bad(`${side}: step ${row[n - 1].i} reaches ${(-clear).toFixed(1)} px into step ${row[n].i}`);
           if (!row[n - 1].due) continue;
           seen.leastClear = Math.min(seen.leastClear, clear);
-          if (clear < 4 - 0.5) bad(`${side}: ${clear.toFixed(1)} px from the block of the due step to the next name`);
+          const least = naming === 'letters' ? 4 : 2;
+          if (clear < least - 0.5) bad(`${side}: ${clear.toFixed(1)} px from the block of the due step to the next name`);
         }
       }
       // Look-ahead: with play in the stretch and steps left to play, two more of them are in sight whole.
@@ -3086,7 +3134,7 @@ function walkOn({ from, steps }) {
 }
 
 // What follow steps leave the browser to do, counted from its own trace and not timed: how many elements it styled
-// anew for a step. The same on every machine, however busy; null where the browser does not write it down.
+// anew for a step. How busy the machine is makes no difference to it; null where the browser does not write it down.
 async function countWork(page, { from, steps }) {
   await page.evaluate((at) => {
     window.bench.forget();
@@ -3159,8 +3207,10 @@ test('what a step and a frame cost on the phone layout with the processor slowed
     judge('a step', 'follow', 4);
     judge('a render by the clock', 'renderByClock', 4);
     judge('a frame', 'frame', 2);
-    // What makes a step cheap: only the columns that change are styled anew, and what is out of sight is not at all.
-    if (work) assert.ok(work.mean < 26, `a step has the browser style ${work.mean} elements anew (mean)`);
+    // What makes a step cheap: only the columns that change are styled anew, and what is out of sight is not at all. It
+    // comes to 25.2 elements; in some pages, from their first moment to their last, Chromium takes the names of one more
+    // tile along, which makes 27.9.
+    if (work) assert.ok(work.mean < 29, `a step has the browser style ${work.mean} elements anew (mean)`);
     assert.deepEqual(await page.evaluate(() => ({ ...window.bench.counts })), { measure: 0, timers: 0, listeners: 0, focus: 0 });
     const line = (what, one) =>
       `${what}: script ${one.script.median} ms median (mean ${one.script.mean}, p95 ${one.script.p95}, max ${one.script.max}), style and `

@@ -19,6 +19,8 @@ export const SIGN_FIXTURE_NAMES = Object.freeze([
   'warn-low-sample-rate', 'warn-lossy-path', 'warn-main-thread-engine', 'warn-blocks-lost', 'warn-cannot-keep-up',
   'warn-processing-message', 'midi', 'midi-no-keyboard', 'keys-live',
   'count-zero', 'count-ready', 'count-one', 'count-four', 'count-pickup', 'along-ready', 'along-paused', 'listen-ready', 'listen-paused',
+  'paused-heard', 'solfege-follow', 'solfege-hears', 'solfege-four', 'solfege-five', 'solfege-wrong', 'solfege-wrong-chord',
+  'solfege-unsure', 'solfege-paused',
   'one-section', 'long-names', 'thirty-sections', 'many-sections',
 ]);
 
@@ -313,6 +315,53 @@ export function fixtures(tools) {
     }),
     songTime: both.steps[120].time,
   };
+
+  // Follow is paused and somebody goes on playing: the meter shows that the microphone hears, the lamp that nothing counts.
+  all['paused-heard'] = {
+    model: model({
+      practice: practice(both, {
+        step: 10, state: 'paused',
+        message: 'Paused. Nothing is counted.',
+      }),
+    }),
+    heard: heard(-22, 70, 58),
+  };
+
+  // ---------------------------------------------------------------- the notes called Do Re Mi: the names are wider
+
+  const doReMi = (options, level, ...keys) => ({
+    model: model({ settings: { names: 'solfege' }, practice: practice(both, options) }), heard: heard(level, ...keys),
+  });
+  all['solfege-follow'] = doReMi({ step: 10 }, -31, 82);
+  // The three widest names there are, after 'Hears'.
+  all['solfege-hears'] = doReMi({ step: 10 }, -20, 66, 58, 49);
+  // The four widest names side by side, of which the chord wants one. (No chord of this song has them all: it is the
+  // fullest the row can be asked to hold.)
+  const most = both.steps.findIndex((step) => step.bar === 68 && step.notes.length === 6);
+  const widest = both.steps[most].notes.map((note) => note.midi).sort((a, b) => a - b);
+  all['solfege-four'] = doReMi({
+    step: most, verdict: { kind: 'building', have: [54], missing: widest.filter((midi) => midi !== 54) },
+    message: 'One of six keys so far.',
+  }, -24, 54, 58, 61, 68);
+  // The chord of this song with the widest names, all but the top key of it heard.
+  all['solfege-five'] = doReMi({
+    step: most, verdict: { kind: 'building', have: widest.slice(0, 5), missing: widest.slice(5) },
+    message: `One more: Si${FLAT}.`,
+  }, -24, ...widest.slice(0, 5));
+  all['solfege-wrong'] = doReMi({
+    step: 11, marks: { 11: { wrong: 1 } }, verdict: { kind: 'wrong', wrong: [69] },
+    message: `That was La. Play La${FLAT}. It is the black key just to the left.`,
+  }, -22, 69);
+  const triad = both.steps.findIndex((step) => step.bar === 24 && step.notes.every((note) => note.hand === 'L') && step.notes.length === 3);
+  all['solfege-wrong-chord'] = doReMi({
+    step: triad, marks: { [triad]: { wrong: 1 } }, verdict: { kind: 'wrong', wrong: [57, 59] },
+    message: `Those were La and Si. Play low Si${FLAT}, Re${FLAT} and Sol${FLAT}.`,
+  }, -22, 57, 59);
+  all['solfege-unsure'] = doReMi({
+    step: 1, marks: { 1: { unclear: 1 } }, verdict: { kind: 'unsure', have: [49, 53, 70], missing: [46], tries: 1 },
+    message: `Low Si${FLAT} not heard. Again?`,
+  }, -29, 70, 53, 49);
+  all['solfege-paused'] = doReMi({ step: 10, state: 'paused', message: 'Paused. Nothing is counted.' }, -35, 70);
 
   // ---------------------------------------------------------------- other songs: what an imported file may bring
 

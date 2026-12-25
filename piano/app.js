@@ -29,7 +29,7 @@ import { createTransport } from './transport.js';
 import { rehearsalLetter } from './view-data.js';
 import {
   askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, darkLine, deafLine, emptyBarsNotice,
-  emptyHandNotice, failedWords, flatsFor, importErrorLine, keyLabel, keyTitle, movedOnLine, placeTitle, roundNotice, silentNotice,
+  emptyHandNotice, failedWords, importErrorLine, keyLabel, keyTitle, movedOnLine, namesFor, placeTitle, roundNotice, silentNotice,
   spotText, stateLine, storageLine, titleFromFileName, tuningLine, unsureLine, waitingLine, wrongLine,
 } from './words.js';
 
@@ -48,6 +48,8 @@ const NOTICE_SECONDS = 6;
 const ROUND_SECONDS = 2.5; // the notice of a round: a looped bar takes no longer than that at full tempo
 const CLOCK_SECONDS = 2; // how long the audio clock may take to begin to run: opening a wireless headphone is not done at once
 const ASKING_SECONDS = 2; // an input allowed already has started by then, on a slow phone too: one that has not waits for an answer
+const WITH_THE_TAP = 0.1; // s: what was struck so shortly before play went on was struck with the tap or the pedal that did it
+const PAUSED_AWAKE_SECONDS = 600; // how long a pause keeps the screen on, for whoever tries the passage or reads on meanwhile
 const LOAD_SECONDS = 15; // the song is a few kilobytes: a request that takes longer than this is not answered at all
 // A MIDI file of a piano piece is tens of kilobytes. Reading is refused beyond this before a byte is parsed, so
 // that a file chosen by mistake (a recording, a video) cannot stall the page. Two megabytes is also the size up
@@ -74,9 +76,9 @@ const clampInt = (value, lo, hi) => Math.min(hi, Math.max(lo, Math.round(value))
 const untouched = () => ({ status: 'pending', offset: null, wrong: 0, unclear: 0 }); // a step nobody has played yet
 
 // The name of a step for the list of hard spots: its key, or its keys from the bass up.
-function stepName(step, flats) {
+function stepName(step, naming) {
   const keys = step.notes.map((note) => note.midi);
-  const names = keys.slice(0, CHORD_KEYS_NAMED).map((midi) => keyLabel(midi, flats));
+  const names = keys.slice(0, CHORD_KEYS_NAMED).map((midi) => keyLabel(midi, naming));
   return names.join('+') + (keys.length > CHORD_KEYS_NAMED ? '+\u2026' : '');
 }
 
@@ -92,6 +94,7 @@ function stepName(step, flats) {
  * @param {string} [facts.title='']
  * @param {{ section: number, name: string } | null} [facts.next=null]
  * @param {{ confirmed: number, steps: number } | null} [facts.best=null]  the best earlier pass
+ * @param {'letters' | 'solfege'} [facts.names='letters']  what the notes are called
  * @returns {import('./model.js').SummaryView} `confirmed` counts 'hit', 'early' and 'late'; `moved` is 'skipped'; `missed` is
  *   'miss'; `wrong` adds up the wrong keys. `bars` holds every step of the stretch bar by bar, the label of a
  *   pickup bar being 'P'. `spots` are the bars that cost most, worst first and at most three: neighbouring hard
@@ -100,8 +103,9 @@ function stepName(step, flats) {
  *   up to four of them by their keys (`names`), what happened (`text`) and the steps to loop: `from` the first
  *   step of its first bar to `to` the last step of its last.
  */
-export function summarizePass({ chart, range, results, input = 'mic', timed = false, title = '', next = null, best = null }) {
-  const flats = flatsFor(chart.song.key);
+export function summarizePass(facts) {
+  const { chart, range, results, input = 'mic', timed = false, title = '', next = null, best = null, names = 'letters' } = facts;
+  const naming = { key: chart.song.key, names };
   const counts = { confirmed: 0, unconfirmed: 0, moved: 0, missed: 0, early: 0, late: 0, wrong: 0 };
   const tally = (into, status, wrong) => {
     if (CONFIRMED.includes(status)) into.confirmed += 1;
@@ -135,11 +139,11 @@ export function summarizePass({ chart, range, results, input = 'mic', timed = fa
     const hard = marks.filter((mark) => costOf(mark) > 0);
     const spot = { confirmed: 0, unconfirmed: 0, moved: 0, missed: 0, early: 0, late: 0, wrong: 0 };
     for (const mark of marks) tally(spot, mark.status, mark.wrong);
-    const names = hard.slice(0, SPOT_STEPS_NAMED).map((mark) => stepName(chart.steps[mark.step], flats));
+    const named = hard.slice(0, SPOT_STEPS_NAMED).map((mark) => stepName(chart.steps[mark.step], naming));
     return {
       step: hard[0].step,
       bar: chart.steps[hard[0].step].bar,
-      names: names.join(' ') + (hard.length > SPOT_STEPS_NAMED ? ' \u2026' : ''),
+      names: named.join(' ') + (hard.length > SPOT_STEPS_NAMED ? ' \u2026' : ''),
       text: spotText(spot, input),
       from: marks[0].step,
       to: marks[marks.length - 1].step,
@@ -167,8 +171,8 @@ export function summarizePass({ chart, range, results, input = 'mic', timed = fa
  *   - `createMicInput(config)`: default mic.js; `mic: { env, urls }` are passed on to it as its own `env` (through
  *     which getUserMedia, Worker and the rest are replaced) and `urls` (another engine file)
  *   - `openMidiInput(handlers)`: default midi-in.js, which reads navigator.requestMIDIAccess itself
- *   - `navigator`: asked whether `requestMIDIAccess` exists, for `wakeLock` and `audioSession` (default:
- *     globalThis.navigator)
+ *   - `navigator`: asked for its language, whether `requestMIDIAccess` exists, for `wakeLock` and `audioSession`
+ *     (default: globalThis.navigator)
  *   - `wakeLock`: `{ request('screen') }` (default: navigator.wakeLock)
  *   - `document`: `visibilityState`, add/removeEventListener for 'visibilitychange', and the policy that says what
  *     a page in a frame may use (`permissionsPolicy` or `featurePolicy`), where there is one
@@ -209,7 +213,8 @@ export function startApp({ root, createView, env = {} }) {
   });
   const wall = pick('now', () => () => globalThis.performance.now() / 1000);
   const makeSynth = pick('createSynth', () => realSynth);
-  const store = createStore(pick('storage', () => safely(() => globalThis.localStorage) || null));
+  const language = safely(() => (nav.languages && nav.languages[0]) || nav.language);
+  const store = createStore(pick('storage', () => safely(() => globalThis.localStorage) || null), { names: namesFor(language) });
   // Whether this document may use a feature. A page in a frame may not have been given it, and to ask for it all the
   // same only puts an error on the console. Where the browser does not tell, it is found out by asking.
   const permitted = (feature) => safely(() => (doc.permissionsPolicy || doc.featurePolicy).allowsFeature(feature)) !== false;
@@ -227,7 +232,7 @@ export function startApp({ root, createView, env = {} }) {
   let noHand = ''; // the hand it has no notes for
   let chart = null;
   let songInfo = NO_SONG;
-  let flats = true;
+  const naming = () => ({ key: chart.song.key, names: settings.names }); // how keys are called, in every sentence that names one
   let playbacks = {}; // sound -> the chart's playback, laid out when first wanted
   let blank = []; // an untouched result for every step of the chart: what there is to show before and beside a pass
   let failed = null;
@@ -249,6 +254,7 @@ export function startApp({ root, createView, env = {} }) {
   let source = null;
   let input = { source: 'none', status: 'off', warnings: [], device: '', midiAvailable };
   let starting = null; // the source whose start() has not answered yet
+  let onceListening = {}; // and how practice begins as soon as it listens: `run` and `stay` of setup
   let askingAt = Infinity; // while it may still start by itself: when the browser's question is brought up
   let checkNext = false; // the sound check is to follow the start whatever the store says
   let failedKind = ''; // the input the trouble screen is about
@@ -280,8 +286,11 @@ export function startApp({ root, createView, env = {} }) {
   let countIn = null;
   let beats = []; // count-in beats announced and still to fall
   let playFrom = 0; // the step play was last started, resumed or moved to: where its count-in leads
+  let playSince = -Infinity; // and when that was, by the clock: what was struck before it is no playing
+  let sleepAt = -Infinity; // on the wall: until then a pause keeps the screen on
   let listenStep = 0;
   let summary = null;
+  let passed = null; // the facts of the pass counted last, from which its summary is made (summarizePass)
   let savedBar = -1; // the bar the stored place was last written for
   let check = null;
   let checkView = null;
@@ -405,10 +414,10 @@ export function startApp({ root, createView, env = {} }) {
     if (!session) return '';
     const step = chart.steps[position()];
     const keys = step.notes.map((note) => note.midi);
-    if (verdict.kind === 'wrong') return wrongLine({ wrong: verdict.wrong, keys, flats });
-    if (verdict.kind === 'unsure') return unsureLine({ missing: verdict.missing, keys, flats });
+    if (verdict.kind === 'wrong') return wrongLine({ wrong: verdict.wrong, keys, naming: naming() });
+    if (verdict.kind === 'unsure') return unsureLine({ missing: verdict.missing, keys, naming: naming() });
     if (flash) return flash.text;
-    if (verdict.kind === 'building') return buildingLine({ have: verdict.have, missing: verdict.missing, keys, flats });
+    if (verdict.kind === 'building') return buildingLine({ have: verdict.have, missing: verdict.missing, keys, naming: naming() });
     if (playState === 'countin') return '';
     // The hint that a chord wants all its keys is for the very start of a stretch, before anything has gone by.
     return waitingLine({ keys, first: step.index === range.from && lastAdvance === null });
@@ -482,7 +491,7 @@ export function startApp({ root, createView, env = {} }) {
 
   function buildModel() {
     if (screen === 'soundcheck' && check && !checkView) {
-      checkView = soundCheckView(check.state, { tuningCents: tuning, warnings: input.warnings, devices, flats });
+      checkView = soundCheckView(check.state, { tuningCents: tuning, warnings: input.warnings, devices, naming: naming() });
     }
     return {
       screen,
@@ -524,11 +533,14 @@ export function startApp({ root, createView, env = {} }) {
 
   // ---------------------------------------------------------------- wake lock, visibility, frames, timers
 
+  // The screen is not to go dark on somebody who has paused and still sits there. But they may also have gone away.
+  const awakeInPause = () => heldByPlayer() && wall() < sleepAt;
+
   // Keeps the screen on while somebody plays without touching it. Safari gives the first lock only for a few seconds
   // after a tap, so it is asked for as soon as an input is started and not when the browser's question about that input
   // has been answered; and once refused, it is asked for again with the next tap that is no key of the piano.
   function updateWakeLock() {
-    const playing = screen === 'practice' && (moving() || (playState === 'paused' && pausedBy === 'hidden'));
+    const playing = screen === 'practice' && (moving() || awakeInPause());
     if (!visible() || !(playing || screen === 'soundcheck' || starting)) {
       dropLock();
       return;
@@ -598,6 +610,7 @@ export function startApp({ root, createView, env = {} }) {
         return;
       }
       lockRefused = false; // a refusal may have been for a page that was not showing
+      sleepAt = wall() + PAUSED_AWAKE_SECONDS;
       touch();
     });
   }
@@ -622,7 +635,8 @@ export function startApp({ root, createView, env = {} }) {
 
   // One timer for all that passes by itself, set for whatever comes first.
   function scheduleLapse() {
-    const passing = [verdictUntil, buildingAt, askingAt, clockDue, noticeUntil, flash ? flash.until : Infinity];
+    const dozing = awakeInPause() ? sleepAt : Infinity;
+    const passing = [verdictUntil, buildingAt, askingAt, clockDue, noticeUntil, dozing, flash ? flash.until : Infinity];
     const next = visible() ? Math.min(...passing) : Infinity;
     if (next === lapseAt) return;
     if (lapseId !== null) cancelLater(lapseId);
@@ -816,7 +830,6 @@ export function startApp({ root, createView, env = {} }) {
     chart = next;
     epoch += 1;
     playbacks = {};
-    flats = flatsFor(chart.song.key);
     blank = chart.steps.map(untouched);
     const first = chart.song.tempo && chart.song.tempo[0] ? chart.song.tempo[0].bpm : 120;
     const own = song === builtIn;
@@ -824,7 +837,7 @@ export function startApp({ root, createView, env = {} }) {
       id: song.id,
       title: song.title,
       artist: own ? (song.artist ? `${song.artist}, arranged for piano` : 'Arranged for piano') : 'From your MIDI file',
-      keyName: keyTitle(chart.song.key),
+      keyName: keyTitle(chart.song.key, settings.names),
       bpm: Math.round(first),
       builtIn: own,
     };
@@ -1008,8 +1021,9 @@ export function startApp({ root, createView, env = {} }) {
     beats = [];
   }
 
-  // The same, and the first beat announced at once, so that its click gets all the notice there is.
+  // The same by the person's own doing, and the first beat announced at once, so that its click gets all the notice there is.
   function go(now) {
+    playSince = now;
     lead();
     if (along()) onSessionEvents(session.tick(now), now);
   }
@@ -1017,6 +1031,10 @@ export function startApp({ root, createView, env = {} }) {
   function startPlay() {
     if (!source && settings.mode !== 'listen') {
       setup(here(), { run: true }); // the input was let go of when the page was left: this tap starts it again
+      return;
+    }
+    if (starting && settings.mode !== 'listen') {
+      onceListening = { run: true }; // no tap is lost on an input that is not ready yet
       return;
     }
     const now = clock();
@@ -1054,6 +1072,7 @@ export function startApp({ root, createView, env = {} }) {
     }
     playState = 'paused';
     pausedBy = by;
+    sleepAt = wall() + PAUSED_AWAKE_SECONDS;
     countIn = null;
     beats = [];
     flash = null;
@@ -1085,7 +1104,7 @@ export function startApp({ root, createView, env = {} }) {
       if (at !== range.from) transport.seek(chart.steps[at].time, clock());
       if (run) startPlay();
     } else if (!source || source.kind !== settings.input) {
-      begin(settings.input, { run });
+      begin(settings.input, { run, stay });
       return;
     } else if (!starting) {
       // The pass goes on from here, unless it is over or was of another stretch.
@@ -1124,10 +1143,13 @@ export function startApp({ root, createView, env = {} }) {
     const key = bestKey(whole ? '*' : title, pass.timed);
     const best = spot ? null : store.best(key);
     const judge = pass.unheard ? 'mic' : settings.input;
-    const counted = summarizePass({ chart, range, results: pass.results, input: judge, timed: along(), title, next, best });
+    passed = { chart, range, results: pass.results, input: judge, timed: along(), title, next, best };
+    const counted = summed();
     if (!spot) store.setBest(key, { confirmed: counted.confirmed, steps: counted.steps });
     return counted;
   }
+
+  const summed = () => summarizePass({ ...passed, names: settings.names });
 
   function showSummary(counted) {
     summary = counted;
@@ -1475,9 +1497,24 @@ export function startApp({ root, createView, env = {} }) {
         onProgress(event);
         return;
       }
+      if (moving() && event.onsetTime < playSince - WITH_THE_TAP) {
+        passOver(event);
+        return;
+      }
       const now = clock();
       onSessionEvents(session.handle(event, now), now);
     });
+  }
+
+  // A detector that is given a new step listens back over the last half second, since in play most steps reach it late. Given
+  // one because play goes on, it finds what was struck in the pause. That was no playing: nothing is said of it, and the step
+  // the detector takes for done is asked for once more, from its beginning.
+  function passOver(event) {
+    if (event.type !== 'match') return;
+    progress = null;
+    settleVerdict();
+    pushed = null;
+    pushTarget();
   }
 
   // Lets go of the sound check there is; its ids are not used again.
@@ -1553,8 +1590,8 @@ export function startApp({ root, createView, env = {} }) {
   }
 
   // Starts an input. Always the direct result of a tap: the audio context is made and the microphone asked for
-  // before anything here waits. `run` is for the practice it leads to (setup).
-  function begin(kind, { run = false } = {}) {
+  // before anything here waits. `run` and `stay` are for the practice it leads to.
+  function begin(kind, { run = false, stay = false } = {}) {
     // Another microphone picked during the sound check: the check stays on show while that one starts.
     const checking = kind === 'mic' && checkNext && screen === 'soundcheck' && check !== null;
     const seen = visible();
@@ -1590,6 +1627,7 @@ export function startApp({ root, createView, env = {} }) {
           : createKeysSource(hooks);
     source = made;
     starting = made;
+    onceListening = { run, stay };
     askingAt = wall() + ASKING_SECONDS;
     if (kind === 'mic' && store.device) made.choose(store.device);
     input = { source: kind, status: 'starting', warnings: [], device: '', midiAvailable };
@@ -1602,7 +1640,7 @@ export function startApp({ root, createView, env = {} }) {
           askingAt = Infinity;
           if (state.status === 'error') failSource(state.error || describeError('unknown'), kind);
           else if (listening()) quietMic(true); // the person went to listen while the browser asked: leaving it takes the input up
-          else enterPractice({ run });
+          else enterPractice(onceListening);
           if (seen && !visible()) putAway(); // the person has left meanwhile: nothing is played behind their back
         });
       }),
@@ -1636,8 +1674,8 @@ export function startApp({ root, createView, env = {} }) {
       }
       let next;
       try {
-        const naming = { id: IMPORTED_ID, title: titleFromFileName(file.name), credit: 'Imported from a MIDI file' };
-        next = songFromMidi(parseMidi(buffer), naming);
+        const about = { id: IMPORTED_ID, title: titleFromFileName(file.name), credit: 'Imported from a MIDI file' };
+        next = songFromMidi(parseMidi(buffer), about);
         if (!next.notes.length) throw new Error('This MIDI file has no notes a piano could play.');
       } catch (error) {
         refuse(error);
@@ -1686,13 +1724,23 @@ export function startApp({ root, createView, env = {} }) {
 
   function onSet(key, raw) {
     const value = cleanSetting(key, raw);
-    if (value === undefined || value === settings[key]) return;
+    if (value === undefined) return;
+    if (value === settings[key]) {
+      // The names in force may be there because of the browser's language. Tapped, they are the person's choice, and stay.
+      if (key === 'names') store.setSetting(key, value);
+      return;
+    }
     if (key === 'hands' && value === noHand) return;
     const { mode } = settings;
     setSetting(key, value);
     if (!chart) return;
     const now = clock();
-    if (key === 'octaves') {
+    if (key === 'names') {
+      // Play is left alone. What names a note is said again: here what is kept, by the next render all the rest.
+      songInfo = { ...songInfo, keyName: keyTitle(chart.song.key, value) };
+      checkView = null;
+      if (summary) summary = summed();
+    } else if (key === 'octaves') {
       if (source) source.setOptions({ octaveTolerant: value });
     } else if (key === 'autoAdvance') {
       if (session) session.setAutoAdvance(value);
@@ -1736,7 +1784,7 @@ export function startApp({ root, createView, env = {} }) {
       enterPractice({ stay });
     } else if (key === 'input') {
       // In listen mode nothing is played: the input chosen is started on leaving it, and the other one is let go.
-      if (settings.mode !== 'listen' && !['start', 'loading', 'failed'].includes(screen)) begin(value);
+      if (settings.mode !== 'listen' && !['start', 'loading', 'failed'].includes(screen)) begin(value, { stay: heldByPlayer() });
       else if (listening()) closeSource();
     }
   }

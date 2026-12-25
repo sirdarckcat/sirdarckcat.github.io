@@ -5,6 +5,7 @@
 
 const SCREENS = ['loading', 'failed', 'start', 'soundcheck', 'practice', 'summary', 'trouble'];
 const THEMES = ['auto', 'light', 'dark'];
+const NAMES = ['letters', 'solfege'];
 const MODES = ['follow', 'along', 'listen'];
 const HANDS = ['both', 'right', 'left'];
 const INPUTS = ['mic', 'midi', 'keys'];
@@ -18,7 +19,7 @@ const LEVELS = ['none', 'quiet', 'good', 'loud'];
 const WAYS = ['mic', 'midi', 'keys', 'listen'];
 const SETTING_KEYS = [
   'mode', 'hands', 'input', 'tempo', 'through', 'loop', 'octaves', 'autoAdvance', 'accompany', 'headphones', 'clicks', 'keySounds',
-  'transpose', 'theme',
+  'transpose', 'names', 'chordNames', 'theme',
 ];
 const MODEL_KEYS = [
   'screen', 'theme', 'song', 'chart', 'settings', 'input', 'start', 'practice', 'soundcheck', 'summary', 'trouble', 'failed', 'menu',
@@ -114,11 +115,12 @@ export function checkModel(model) {
     need(INPUTS.includes(settings.input), 'settings.input');
     need(tempo >= 0.4 && tempo <= 1, 'settings.tempo must be 0.4 to 1');
     need(Math.abs(tempo * 20 - Math.round(tempo * 20)) < 1e-9, 'settings.tempo must be a step of 0.05');
-    for (const key of ['through', 'loop', 'octaves', 'accompany', 'headphones', 'clicks', 'keySounds']) {
+    for (const key of ['through', 'loop', 'octaves', 'accompany', 'headphones', 'clicks', 'keySounds', 'chordNames']) {
       need(isFlag(settings[key]), `settings.${key} must be a boolean`);
     }
     need(isCount(settings.autoAdvance), 'settings.autoAdvance must be a count');
     need(Number.isInteger(settings.transpose) && Math.abs(settings.transpose) <= 12, 'settings.transpose must be -12 to 12');
+    need(NAMES.includes(settings.names), 'settings.names');
     need(THEMES.includes(settings.theme) && settings.theme === model.theme, 'settings.theme must be the theme');
   }
 

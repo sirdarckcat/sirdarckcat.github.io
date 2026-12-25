@@ -429,17 +429,17 @@
 .part-keys .fh {
   position: absolute;
   left: 0;
-  bottom: var(--flag-tail);
+  bottom: var(--stand);
   display: flex;
   width: max-content;
 }
 
-/* The block: view-layout.js FLAG says how much stands round the name (padX, padY, border). */
+/* The block: view-layout.js FLAG says how much stands round the name (padY, border), and flagPadFor how much beside it. */
 .part-keys .fb {
   position: relative;
   display: flex;
   align-items: center;
-  padding: 0.1em 0.11em;
+  padding: 0.1em var(--pad);
   border: 3px solid var(--keyline);
   border-radius: var(--hand-corner);
   background: var(--hand);
@@ -628,7 +628,7 @@
 .part-keys .ft {
   position: absolute;
   left: 0;
-  top: calc(var(--flag-tail) * -1);
+  top: calc(var(--stand) * -1);
   width: 1px;
   height: 1px;
   overflow: visible;

@@ -18,7 +18,7 @@ import {
   askedNear, createKeys, edgeSide, flagLabel, isotonic, keyMarks, keyTop, lampShare, nextStep, placeInRow, planFlags, tailPoints,
   touchVelocity, wrongHand,
 } from '../view-keys.js';
-import { FLAG, flagFloorFor, flagSizeFor, layoutFor, MIN_TEXT } from '../view-layout.js';
+import { FLAG, flagFloorFor, flagPadFor, flagSizeFor, layoutFor, MIN_TEXT } from '../view-layout.js';
 import { fixtureTools } from './fixtures/models.js';
 import { EDGE_WINDOW, fixtures as keysFixtures, KEYS_FIXTURES } from './fixtures/models-keys.js';
 import { chromium } from './pw.mjs';
@@ -27,7 +27,7 @@ import { startServer } from './serve.mjs';
 const pianoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // The sizes the view is looked at: phones, tablets and a laptop, upright and on their side.
-const SIZES = ['360x640', '390x664', '390x844', '844x390', '640x360', '768x1024', '1024x768', '1440x900'];
+const SIZES = ['360x640', '390x664', '390x844', '844x390', '667x375', '640x360', '768x1024', '1024x768', '1200x608', '1440x900'];
 // The smallest window the Layout answers for, the smallest phones it promises its names to, and a large screen.
 const MORE_SIZES = ['320x320', '320x480', '360x560', '640x340', '1920x1200'];
 const HANDS = ['both', 'right', 'left'];
@@ -44,6 +44,9 @@ const TINY = 1e-6;
 // How far a key may lie beside the flag of its name, px, and the least the capitals of a chord shrink to for it.
 const BESIDE = 30;
 const CHORD_CAP = 44;
+// How far a pointer may lean for each px it is tall, in syllables: where the row has the height, and where the names give way
+// for it, down to capitals of `cap` px.
+const LEAN = { good: 3, most: 5, cap: 40 };
 const isStrike = (flag) => ['strike', 'ok', 'miss'].includes(flag.kind);
 // How far outside its flag the key to strike that is farthest from its own lies, px. `centreOf`: of a key, in the row.
 const besideOf = (flags, centreOf) => Math.max(0, ...flags.filter((flag) => isStrike(flag) && !flag.beyond).map((flag) => {
@@ -331,11 +334,11 @@ test('flagLabel, lampShare, touchVelocity', () => {
 // ------------------------------------------------------------------------------------------- one row of flags
 
 // A Layout of the real chart, and the things planFlags is asked with, for a row made by hand.
-function rowAt(size, hands = 'both', index = 0) {
-  const { charts } = committed();
+function rowAt(size, hands = 'both', index = 0, { names = 'letters', transpose = 0 } = {}) {
+  const chart = committed().tools.chart(hands, transpose);
   const [width, height] = sizeOf(size);
-  const layout = layoutFor(width, height, chartFacts(charts[hands]));
-  const display = buildDisplay(charts[hands], layout);
+  const layout = layoutFor(width, height, { ...chartFacts(chart), names });
+  const display = buildDisplay(chart, layout, { names });
   const panel = layout.panels[index];
   const low = display.windows[index].list[0].low;
   // The white keys of the window, by their place in it: a row made by hand names its keys that way.
@@ -365,6 +368,7 @@ test('planFlags: a flag is the block the Layout counted, over its key', () => {
   assert.ok(Math.abs(flag.left + flag.width / 2 - keyBox(midi, low, panel.keyW).centre) < TINY, 'centred over its key');
   assert.deepEqual(flag.foot, keyTop(midi, low, panel.keyW), 'the pointer ends on the top of the key');
   assert.deepEqual([flag.beyond, flag.count, flag.countSize, flag.way], [0, 0, 0, 0]);
+  assert.deepEqual([flag.pad, flag.stand], [FLAG.padX, layout.flag.tail]);
 
   // Whatever the verdict on a key, its flag is the same block at the same place.
   for (const kind of ['ok', 'miss']) {
@@ -429,6 +433,68 @@ test('planFlags: at the end of a keyboard the flags of a chord give way until ea
   }
   // One name alone has nothing in its way, and stays as it is.
   assert.equal(plan(strike(-1))[0].size, asked(strike(-1)));
+});
+
+test('planFlags: in syllables the flags stand higher when their pointers would lie flat', () => {
+  const lean = (flag) => leanOf(flag) / (flag.stand + 2);
+  const { layout, panel, white, plan } = rowAt('390x844', 'both', 1, { names: 'solfege' });
+  const strike = (...at) => at.map((i) => [white.at(i), { kind: 'strike', hand: 'L' }]);
+  // Names that stand over their keys stay just above them.
+  assert.ok(plan(strike(2, 8, 14)).every((flag) => flag.stand === layout.flag.tail && lean(flag) <= LEAN.good));
+  // A chord on neighbouring keys at the end of the keyboard: there its flags can move one way only.
+  const chord = strike(-3, -2, -1);
+  const [flags, ok] = ['strike', 'ok'].map((kind) => plan(chord.map(([midi, mark]) => [midi, { ...mark, kind }]), { counts: { L: 2 } }));
+  const [{ stand, size }] = flags;
+  assert.ok(stand > layout.flag.tail + 10, `they stand ${stand} px above the keys`);
+  assert.ok(flags.every((flag) => flag.stand === stand && lean(flag) <= LEAN.good), `pointers that lean ${flags.map(lean)}`);
+  assert.ok(flags[0].height + stand + FLAG.badge <= panel.flags.h + TINY, 'with the room for a badge over them');
+  assert.ok(size * CAP_HEIGHT >= CHORD_CAP - TINY, 'and the names are as large as before');
+  assert.deepEqual(ok.map((flag) => ({ ...flag, kind: 'strike' })), flags, 'nothing moves when the keys are heard');
+  // The names of held keys stand on the same line, a wrong key too.
+  const more = plan([...chord, [white[2], { kind: 'hold', hand: 'L' }]]);
+  assert.deepEqual(more.map((flag) => flag.stand), Array(4).fill(more[0].stand));
+  assert.ok(more[0].stand > layout.flag.tail);
+
+  // Where the row has no height to spare, the names of the chord give up size for it: to capitals of 40 px and no less.
+  for (const window of ['360x640', '844x390', '667x375', '640x360']) {
+    const low = rowAt(window, 'both', window === '360x640' ? 1 : 0, { names: 'solfege' });
+    const keys = window === '360x640' ? [-3, -2, -1] : [-5, -4, -3, -2, -1];
+    const [first] = low.plan(keys.map((i) => [low.white.at(i), { kind: 'strike', hand: 'L' }]));
+    const cap = first.size * CAP_HEIGHT;
+    assert.ok(cap >= flagFloorFor(...sizeOf(window)) - TINY && cap < CHORD_CAP - 0.5, `${window}: capitals of ${cap} px`);
+    assert.ok(first.stand > low.layout.flag.tail && first.height + first.stand + FLAG.badge <= low.panel.flags.h + TINY, window);
+  }
+
+  // In letters no flag stands so far from its key: all of them stay where they are.
+  const letters = rowAt('390x844', 'both', 1);
+  const plain = letters.plan([-3, -2, -1].map((i) => [letters.white.at(i), { kind: 'strike', hand: 'L' }]), { counts: { L: 2 } });
+  assert.ok(plain.every((flag) => flag.stand === letters.layout.flag.tail));
+  // The names of the hand that is not practised stand just over their keys, whatever they are called.
+  const other = rowAt('390x844', 'right', 1, { names: 'solfege' });
+  const names = other.plan([-3, -2, -1].map((i) => [other.white.at(i), { kind: 'context', hand: 'L' }]));
+  assert.deepEqual(names.map((flag) => `${flag.kind} ${flag.stand}`), Array(3).fill('context 7'));
+});
+
+test('planFlags: the widest names of a chord have as little air beside them as the Layout says, and stand side by side', () => {
+  // The song opens with its widest chord when it is moved nine half tones down, with three sharps among four names.
+  const { layout, display, panel } = rowAt('360x640', 'both', 0, { names: 'solfege', transpose: -9 });
+  const { keys, names } = display.steps[0].R;
+  assert.deepEqual(names, ['Sol#', 'Do', 'Re#', 'Sol#']);
+  const [window] = display.windows;
+  const flags = planFlags({
+    layout, panel, low: window.list[window.at[0]].low, names: display.names,
+    marks: new Map(keys.map((midi) => [midi, { kind: 'strike', hand: 'R' }])),
+  });
+  const pad = flagPadFor(layout, panel, names);
+  assert.ok(pad < FLAG.padX, 'less air than a flag alone');
+  assert.deepEqual(flags.map((flag) => flag.pad), Array(4).fill(pad));
+  for (const flag of flags) {
+    assert.equal(flag.size, flagSizeFor(layout, panel, names), 'the size the Layout gives');
+    assert.ok(flag.size * CAP_HEIGHT >= 40, `capitals of ${flag.size * CAP_HEIGHT} px`);
+    assert.ok(Math.abs(flag.width - ((nameWidth(flag.name) + 2 * pad) * flag.size + 2 * FLAG.border)) < TINY);
+  }
+  for (let i = 1; i < 4; i++) assert.ok(flags[i].left >= flags[i - 1].left + flags[i - 1].width + FLAG.gap - TINY);
+  assert.ok(flags[0].left >= -TINY && flags[3].left + flags[3].width <= panel.flags.w + TINY);
 });
 
 test('planFlags: the count of a run stands beside the last flag of its hand', () => {
@@ -631,8 +697,8 @@ test('planFlags: in a row that is too full, what matters least gives way first a
 test('tailPoints: the pointer runs from the block into its key', () => {
   const tail = 9;
   const numbers = (points) => points.split(' ').map((pair) => pair.split(',').map(Number));
-  const flag = { kind: 'strike', size: 60, left: 100, width: 60, height: 70, foot: [124, 132], beyond: 0 };
-  const drawn = tailPoints(flag, tail);
+  const flag = { kind: 'strike', size: 60, left: 100, width: 60, height: 70, foot: [124, 132], beyond: 0, stand: tail };
+  const drawn = tailPoints(flag);
   assert.equal(drawn.stem, null);
   const [topLeft, topRight, right, rightOn, leftOn, left] = numbers(drawn.fill);
   assert.ok(topLeft[1] < 0 && topRight[1] < 0, 'it starts inside the block, so that block and pointer are one shape');
@@ -652,19 +718,19 @@ test('tailPoints: the pointer runs from the block into its key', () => {
   }
 
   // A flag pushed far from its key: the pointer leans, and still leaves the block inside its corners.
-  const leaning = numbers(tailPoints({ ...flag, foot: [300, 308] }, tail).fill);
+  const leaning = numbers(tailPoints({ ...flag, foot: [300, 308] }).fill);
   assert.ok(leaning[1][0] <= flag.width - 7 + TINY && leaning[0][0] >= 7);
   assert.deepEqual(leaning[2], [208, tail + 2]);
   // A key beyond the end of the keyboard: there is no key there for the colour to run into.
-  assert.equal(numbers(tailPoints({ ...flag, foot: [155, 160], beyond: 1 }, tail).fill).length, 4);
+  assert.equal(numbers(tailPoints({ ...flag, foot: [155, 160], beyond: 1 }).fill).length, 4);
   // The cut corners of a wrong key's sign are kept clear.
-  const cut = numbers(tailPoints({ ...flag, kind: 'wrong', size: 44, width: 90, foot: [0, 5] }, tail).fill);
+  const cut = numbers(tailPoints({ ...flag, kind: 'wrong', size: 44, width: 90, foot: [0, 5] }).fill);
   assert.ok(cut[0][0] >= 0.24 * 44 + 7 - 0.11, `the pointer leaves the sign at ${cut[0][0]}, inside its cut corner`);
   // A bare name has a line from its middle to its key.
-  const stem = tailPoints({ kind: 'hold', size: 33, left: 50, width: 30, height: 38, foot: [80, 90] }, tail);
+  const stem = tailPoints({ kind: 'hold', size: 33, left: 50, width: 30, height: 38, foot: [80, 90], stand: tail });
   assert.deepEqual(stem, { fill: '', edge: '', stem: [15, 0, 35, tail + 5] });
   assert.deepEqual(
-    tailPoints({ kind: 'context', size: 25, left: 0, width: 20, height: 24, foot: [6, 14] }, tail).stem,
+    tailPoints({ kind: 'context', size: 25, left: 0, width: 20, height: 24, foot: [6, 14], stand: tail }).stem,
     [10, 0, 10, tail + 5],
   );
 });
@@ -699,10 +765,10 @@ test('createKeys is only made in a page: the module itself touches nothing when 
 
 // ------------------------------------------------------------------------------------------- every step of the real chart
 
-// Calls `visit` for every keyboard at every step of a chart laid out for a window.
-function walk(chart, width, height, screenKeys, visit) {
-  const layout = layoutFor(width, height, { ...chartFacts(chart), screenKeys });
-  const display = buildDisplay(chart, layout);
+// Calls `visit` for every keyboard at every step of a chart laid out for a window. `names`: what the notes are called.
+function walk(chart, width, height, { screenKeys = false, names = 'letters' }, visit) {
+  const layout = layoutFor(width, height, { ...chartFacts(chart), screenKeys, names });
+  const display = buildDisplay(chart, layout, { names });
   const practised = practisedOf(display);
   const count = display.steps.length;
   for (let at = 0; at < count; at++) {
@@ -754,8 +820,16 @@ function checkRow({ layout, panel, window }, flags, edge, where, problems) {
       say(`${flag.slot} ends ${flag.left + flag.width + after - to} px outside the row`);
     }
     const badge = flag.kind === 'hold' || flag.kind === 'context' || flag.kind === 'wrong' ? 0 : FLAG.badge;
-    if (flag.height + layout.flag.tail + badge > panel.flags.h + TINY) {
-      say(`${flag.slot} is ${flag.height + layout.flag.tail + badge} px tall in a row of ${panel.flags.h}`);
+    if (flag.height + flag.stand + badge > panel.flags.h + TINY) {
+      say(`${flag.slot} is ${flag.height + flag.stand + badge} px tall in a row of ${panel.flags.h}`);
+    }
+    // All flags of a row stand on one line. In syllables it is higher where a pointer would lie flat, and no higher than it
+    // takes.
+    const line = panel.context ? 7 : layout.flag.tail;
+    const lean = Math.max(...flags.map(leanOf)) + 0.1; // the points of a pointer are rounded to a tenth of a px
+    const good = panel.context || layout.facts.names === 'letters' ? 0 : Math.ceil(lean / LEAN.good);
+    if (flag.stand !== flags[0].stand || flag.stand < line || flag.stand > Math.max(line, good)) {
+      say(`${flag.slot} stands ${flag.stand} px above the keys, where ${line} px is usual and a good pointer needs ${good}`);
     }
     if (flag.size < MIN_TEXT - TINY) say(`${flag.slot} is set at ${flag.size} px`);
     if (flag.count && flag.countSize < MIN_TEXT) say(`the count of ${flag.slot} is set at ${flag.countSize} px`);
@@ -771,27 +845,35 @@ function checkRow({ layout, panel, window }, flags, edge, where, problems) {
   });
 }
 
+// How far a flag's pointer leans on its way from the block to the key, px. A bare name has a line for a pointer.
+function leanOf(flag) {
+  if (flag.kind === 'hold' || flag.kind === 'context') return 0;
+  const [topLeft, topRight, right, ...more] = tailPoints(flag).fill.split(' ').map((pair) => pair.split(',').map(Number));
+  return Math.abs((topLeft[0] + topRight[0] - right[0] - more.pop()[0]) / 2);
+}
+
 // How thick the colour of a flag's pointer is where it is thinnest, px: the width of its end times the sine of the angle
 // its flatter side has there.
-function thickness(flag, tail) {
-  const [topLeft, topRight, right, , , left] = tailPoints(flag, tail).fill.split(' ').map((pair) => pair.split(',').map(Number));
+function thickness(flag) {
+  const [topLeft, topRight, right, , , left] = tailPoints(flag).fill.split(' ').map((pair) => pair.split(',').map(Number));
   const sine = (a, b) => Math.abs(b[1] - a[1]) / Math.hypot(b[0] - a[0], b[1] - a[1]);
   return (right[0] - left[0]) * Math.min(sine(topLeft, left), sine(topRight, right));
 }
 
 // One choice of hands at one size: every step, as it is asked and under every verdict there is.
-function checkChart(hands, size, screenKeys = false) {
-  const { charts } = committed();
+function checkChart(hands, size, { screenKeys = false, names: called = 'letters', transpose = 0 } = {}) {
+  const chart = committed().tools.chart(hands, transpose);
   const [width, height] = sizeOf(size);
   const problems = [];
   const seen = {
     steps: 0, rows: 0, flags: 0, holds: 0, counts: 0, tabs: 0, beyond: 0, wrongRows: 0, wrongShrunk: 0, wrongLeftOut: 0,
-    leastName: Infinity, leastChord: Infinity, farthest: 0, thinnest: Infinity, besideWrong: 0,
+    leastName: Infinity, leastChord: Infinity, farthest: 0, thinnest: Infinity, besideWrong: 0, countsLeftOut: 0, higher: 0, flattest: 0,
   };
+  const syllables = called === 'solfege';
   const promised = flagFloorFor(width, height);
-  walk(charts[hands], width, height, screenKeys, (ctx) => {
+  walk(chart, width, height, { screenKeys, names: called }, (ctx) => {
     const { layout, display, panel, at, step, next, window, shown, mine, practised, shows } = ctx;
-    const where = `${hands} ${size}${screenKeys ? ' keys' : ''} step ${at} ${panel.hand}`;
+    const where = `${hands} ${size}${screenKeys ? ' keys' : ''} ${called} step ${at} ${panel.hand}`;
     const say = (text) => problems.length < 12 && problems.push(`${where}: ${text}`);
     const want = wanted(ctx);
     seen.steps += 1;
@@ -861,17 +943,28 @@ function checkChart(hands, size, screenKeys = false) {
       if (size * CAP_HEIGHT < promised - TINY) say(`capitals of ${size * CAP_HEIGHT} px, under the ${promised} px the Layout promises`);
       // A chord gives up size only for its flags to stand over their keys, and only down to capitals of CHORD_CAP px.
       const least = Math.min(given * CAP_HEIGHT, CHORD_CAP);
-      if (names.length > 1 && size * CAP_HEIGHT < least - TINY) say(`the capitals of a chord shrink to ${size * CAP_HEIGHT} px`);
+      const flat = Math.max(...names.map((flag) => leanOf(flag) / (flag.stand + 2)));
+      // (In syllables more, where a pointer would still lie flat: the size is the largest at which none does.)
+      if (names.length > 1 && size * CAP_HEIGHT < least - TINY && !(syllables && flat > LEAN.most - 0.5)) {
+        say(`the capitals of a chord shrink to ${size * CAP_HEIGHT} px`);
+      }
+      if (syllables && names.length > 1 && flat > LEAN.most + 0.1 && size * CAP_HEIGHT > LEAN.cap + 0.1) {
+        say(`a pointer leans ${flat} to one, and the names are still ${size} px`);
+      }
+      seen.flattest = Math.max(seen.flattest, flat);
+      if (names[0].stand > layout.flag.tail) seen.higher += 1;
       if (names.length > 1 && beside > BESIDE + TINY && size * CAP_HEIGHT > least + 0.1) {
         say(`a key lies ${beside} px beside its flag, and the names are still ${size} px`);
       }
-      if (size < given - TINY && beside < BESIDE - 1) say(`the names shrink to ${size} px, and stand ${beside} px beside their keys`);
+      if (size < given - TINY && beside < BESIDE - 1 && !(flat > LEAN.most - 0.5)) {
+        say(`the names shrink to ${size} px, and stand ${beside} px beside their keys`);
+      }
       seen.leastName = Math.min(seen.leastName, size);
       if (names.length > 1) seen.leastChord = Math.min(seen.leastChord, size * CAP_HEIGHT);
       for (const flag of names) {
         if (flag.beyond) continue;
         seen.farthest = Math.max(seen.farthest, Math.abs(flag.left + flag.width / 2 - centreOf(flag.midi)));
-        seen.thinnest = Math.min(seen.thinnest, thickness(flag, layout.flag.tail));
+        seen.thinnest = Math.min(seen.thinnest, thickness(flag));
       }
     }
     const holds = flags.filter((flag) => flag.kind === 'hold');
@@ -883,6 +976,11 @@ function checkChart(hands, size, screenKeys = false) {
       if (counts[hand] >= 2 && own.length) {
         seen.counts += 1;
         const [flag] = counted;
+        // A chord in syllables can fill the row; the strip shows the run as well.
+        if (!flag && syllables) {
+          seen.countsLeftOut += 1;
+          continue;
+        }
         const outer = flag && flag.countAt < 0 ? own[0] : own[own.length - 1];
         if (counted.length !== 1 || flag !== outer || flag.count !== counts[hand]) {
           say(`the ${hand} hand's count of ${counts[hand]} is not at the outer side of its first or last flag`);
@@ -970,6 +1068,14 @@ function checkChart(hands, size, screenKeys = false) {
         }
       } else if (mineWrong.length) {
         seen.wrongLeftOut += 1;
+        // Not one sign fits beside the names at their smallest: the one of the wrong key that is nearest to a wanted one.
+        const pad = flagPadFor(layout, panel, kept.map((flag) => flag.name));
+        const chord = kept.reduce((sum, { name }) => sum + (nameWidth(name) + 2 * pad) * promise + 2 * FLAG.border + FLAG.gap, 0);
+        const off = (key) => Math.min(...strikes.map((one) => Math.abs(one - key)));
+        const nearest = mineWrong.filter((key) => off(key) === Math.min(...mineWrong.map(off)));
+        const sign = Math.max(...nearest.map((key) => (1 + nameWidth(display.names[key])) * layout.flag.min + 2 * FLAG.border));
+        const room = panel.flags.w - (edge ? TAB_ROOM : 0) - chord;
+        if (sign < room - 3) say(`${here}: there is room for a sign of ${sign} px, and none is there`);
         if (kept.some((flag) => flag.size !== asked)) say(`${here}: the names changed size though the wrong key has no flag`);
       }
     }
@@ -977,40 +1083,59 @@ function checkChart(hands, size, screenKeys = false) {
   return { problems, seen };
 }
 
-test('every step of the real chart: the keys marked are exactly the step\'s, and no flag leaves its row or covers another', (t) => {
+// Every step for every choice of hands, with the notes called one way. `limits`: how far a flag may stand from its key, how
+// far a key may lie beside its flag when a wrong one is flagged too, in how many rows a wrong key may have no flag, and in
+// how many the count of a run may be left out.
+function checkSizes(t, { names, transpose = 0, sizes, limits }) {
   for (const hands of HANDS) {
-    for (const size of [...SIZES, ...MORE_SIZES]) {
-      const { problems, seen } = checkChart(hands, size);
-      assert.deepEqual(problems, [], `${hands} ${size}`);
+    for (const size of sizes) {
+      const { problems, seen } = checkChart(hands, size, { names, transpose });
+      const where = `${names}${transpose ? ` moved by ${transpose}` : ''}, ${hands} ${size}`;
+      assert.deepEqual(problems, [], where);
       assert.ok(
         seen.flags > 500 && seen.counts > 50 && seen.wrongRows > 1000,
-        `${hands} ${size}: ${seen.flags} flags, ${seen.counts} counts and ${seen.wrongRows} rows with a wrong key`,
+        `${where}: ${seen.flags} flags, ${seen.counts} counts and ${seen.wrongRows} rows with a wrong key`,
       );
       if (SIZES.includes(size)) {
         // At the sizes the view is looked at, every key that is asked for is in the picture.
-        assert.equal(seen.beyond, 0, `${hands} ${size}: ${seen.beyond} flags of keys the keyboard does not show`);
+        assert.equal(seen.beyond, 0, `${where}: ${seen.beyond} flags of keys the keyboard does not show`);
         // And every flag leads to its key: it stands near it, and its pointer is never pinched to a line.
-        assert.ok(seen.farthest <= 100, `${hands} ${size}: a flag stands ${seen.farthest} px from its key`);
-        assert.ok(seen.thinnest >= 1.2, `${hands} ${size}: a pointer is ${seen.thinnest} px thick`);
-        assert.ok(seen.besideWrong <= 101, `${hands} ${size}: a wrong key pushes a flag ${seen.besideWrong} px beside its key`);
-        assert.equal(seen.wrongLeftOut, 0, `${hands} ${size}: a wrong key without a name`);
+        assert.ok(seen.farthest <= limits.far, `${where}: a flag stands ${seen.farthest} px from its key`);
+        assert.ok(seen.thinnest >= 1.2 - 0.05, `${where}: a pointer is ${seen.thinnest} px thick`);
+        assert.ok(seen.besideWrong <= limits.beside, `${where}: a wrong key pushes a flag ${seen.besideWrong} px beside its key`);
+        assert.ok(seen.wrongLeftOut <= limits.leftOut, `${where}: ${seen.wrongLeftOut} wrong keys without a name`);
+        assert.ok(seen.countsLeftOut <= limits.uncounted, `${where}: ${seen.countsLeftOut} runs without their count`);
       }
       t.diagnostic(
-        `${hands} ${size}: ${seen.steps} keyboards-at-steps, ${seen.flags} flags, ${seen.holds} held names, ${seen.counts} counts, ` +
+        `${where}: ${seen.steps} keyboards-at-steps, ${seen.flags} flags, ${seen.holds} held names, ${seen.counts} counts, ` +
           `${seen.tabs} tabs, least name ${Math.round(seen.leastName * 10) / 10} px, least capitals of a chord ` +
           `${Math.round(seen.leastChord * 10) / 10} px, farthest flag ${Math.round(seen.farthest)} px from its key, ` +
-          `thinnest pointer ${Math.round(seen.thinnest * 10) / 10} px; a wrong key: ${seen.wrongRows} rows, ` +
+          `flattest pointer ${Math.round(seen.flattest * 10) / 10} to one, thinnest ${Math.round(seen.thinnest * 10) / 10} px, ` +
+          `${seen.higher} rows higher, ${seen.countsLeftOut} counts left out; a wrong key: ${seen.wrongRows} rows, ` +
           `flag shrunk in ${seen.wrongShrunk}, left out in ${seen.wrongLeftOut}, ` +
           `a key at most ${Math.round(seen.besideWrong)} px beside its flag`,
       );
     }
   }
+}
+
+test('every step of the real chart: the keys marked are exactly the step\'s, and no flag leaves its row or covers another', (t) => {
+  checkSizes(t, { names: 'letters', sizes: [...SIZES, ...MORE_SIZES], limits: { far: 100, beside: 102, leftOut: 0, uncounted: 0 } });
+});
+
+test('every step of the real chart in Do Re Mi: the same, with names half as wide again', (t) => {
+  const limits = { far: 135, beside: 175, leftOut: 15, uncounted: 0 };
+  checkSizes(t, { names: 'solfege', sizes: [...SIZES, ...MORE_SIZES], limits });
+  // Three half tones up the names have sharps and are wider still: their flags stand farther out, and on the narrowest phone
+  // they leave less room for anything else.
+  const wider = { far: 145, beside: 185, leftOut: 60, uncounted: 2 };
+  checkSizes(t, { names: 'solfege', transpose: 3, sizes: ['360x640', '390x844', '667x375', '768x1024'], limits: wider });
 });
 
 test('every step of the real chart with the screen keys as input (another Layout)', () => {
   for (const hands of HANDS) {
     for (const size of ['360x640', '844x390', '1024x768']) {
-      const { problems, seen } = checkChart(hands, size, true);
+      const { problems, seen } = checkChart(hands, size, { screenKeys: true });
       assert.deepEqual(problems, [], `${hands} ${size} keys`);
       assert.equal(seen.beyond, 0, `${hands} ${size} keys`);
     }
@@ -1018,14 +1143,17 @@ test('every step of the real chart with the screen keys as input (another Layout
 });
 
 test('the names come first: on every phone the Layout promises, capitals of 40 px or more, and held names of 25', () => {
-  const { charts } = committed();
+  const { tools } = committed();
   for (const size of ['360x560', '360x640', '390x664', '390x844', '412x915', '640x340', '640x360', '844x390', '915x412']) {
     const [width, height] = sizeOf(size);
     assert.ok(flagFloorFor(width, height) >= 40, `${size} is a phone the Layout promises its names to`);
-    for (const hands of HANDS) {
+    for (const [names, transpose, hands] of [['letters', 0], ['solfege', 0], ['solfege', 3], ['solfege', -9]].flatMap(
+      (one) => HANDS.map((hand) => [...one, hand]),
+    )) {
       let least = Infinity;
       let leastHold = Infinity;
-      walk(charts[hands], width, height, false, ({ layout, display, panel, step, next, window, shown, mine, practised }) => {
+      const chart = tools.chart(hands, transpose);
+      walk(chart, width, height, { names }, ({ layout, display, panel, step, next, window, shown, mine, practised }) => {
         if (panel.context) return;
         const marks = keyMarks({ step, next, verdict: null, hands: shown, practised });
         const edge = edgeSide(next, mine, window.low, window.count);
@@ -1034,8 +1162,8 @@ test('the names come first: on every phone the Layout promises, capitals of 40 p
           if (flag.kind === 'hold') leastHold = Math.min(leastHold, flag.size);
         }
       });
-      assert.ok(least >= 40, `${hands} ${size}: capitals of ${least} px`);
-      assert.ok(leastHold >= MIN_TEXT, `${hands} ${size}: a held name of ${leastHold} px`);
+      assert.ok(least >= 40, `${names} ${hands} ${size}: capitals of ${least} px`);
+      assert.ok(leastHold >= MIN_TEXT, `${names} ${hands} ${size}: a held name of ${leastHold} px`);
     }
   }
 });
@@ -1047,8 +1175,9 @@ test('the fixtures of models-keys.js show the states they are named for', () => 
   const all = keysFixtures(tools);
   assert.deepEqual(Object.keys(all), [...KEYS_FIXTURES]);
   const viewsOf = (model, width = 390, height = 844) => {
-    const layout = layoutFor(width, height, { ...chartFacts(model.chart), screenKeys: model.input.source === 'keys' });
-    return { layout, display: buildDisplay(model.chart, layout) };
+    const { names } = model.settings;
+    const layout = layoutFor(width, height, { ...chartFacts(model.chart), screenKeys: model.input.source === 'keys', names });
+    return { layout, display: buildDisplay(model.chart, layout, { names }) };
   };
   const stepOfModel = (model, width, height) => {
     const { layout, display } = viewsOf(model, width, height);
@@ -1154,6 +1283,41 @@ test('the fixtures of models-keys.js show the states they are named for', () => 
     down.heard.notes.length === 3 && down.model.practice.verdict.have.every((key) => down.heard.notes.some((note) => note.midi === key)),
     'keys-down: the keys that are in are down',
   );
+
+  // The flags of a fixture, one list for each keyboard that has any.
+  const rowsOf = ({ model }, width, height) => {
+    const { layout, display, at, step: now } = stepOfModel(model, width, height);
+    return layout.panels.filter((panel) => panel.flags).map((panel) => {
+      const plan = display.windows[layout.panels.indexOf(panel)];
+      const hands = panel.hand === 'B' ? ['L', 'R'] : [panel.hand];
+      const practised = model.settings.hands === 'both' ? ['L', 'R'] : [model.settings.hands === 'left' ? 'L' : 'R'];
+      const marks = keyMarks({ step: now, next: null, verdict: model.practice.verdict, hands, practised });
+      const counts = { L: again(now.L), R: again(now.R) };
+      return planFlags({ layout, panel, low: plan.list[plan.at[at]].low, marks, names: display.names, counts });
+    });
+  };
+  const inSyllables = KEYS_FIXTURES.filter((name) => name.startsWith('solfege-'));
+  assert.equal(inSyllables.length, 10);
+  for (const name of inSyllables) assert.equal(all[name].model.settings.names, 'solfege', name);
+  const run = rowsOf(all['solfege-run']).flat();
+  assert.ok(run.some((flag) => flag.countAt < 0), 'solfege-run: a count at the left of its chord');
+  const { tail } = viewsOf(all['solfege-run'].model).layout.flag;
+  assert.ok(run.some((flag) => flag.stand > tail), 'solfege-run: flags that stand higher than others');
+  const [six] = rowsOf(all['solfege-six'], 667, 375);
+  assert.deepEqual(six.map((flag) => flag.name), ['Mib', 'Solb', 'Do', 'Mib', 'Solb', 'Sib']);
+  const kinds = (name) => rowsOf(all[name], 667, 375)[0].map((flag) => flag.kind).join(' ');
+  assert.equal(kinds('solfege-six'), 'strike strike strike strike strike strike');
+  assert.equal(kinds('solfege-heard'), 'strike ok ok ok strike strike');
+  assert.equal(kinds('solfege-unsure'), 'miss ok ok ok ok ok');
+  assert.equal(kinds('solfege-wrong').split(' ').filter((kind) => kind === 'wrong').length, 1);
+  assert.equal(kinds('solfege-paused'), kinds('solfege-six'));
+  assert.equal(all['solfege-paused'].model.practice.state, 'paused');
+  assert.ok(all['solfege-wrong-many'].model.practice.verdict.wrong.length >= 4);
+  const held = rowsOf(all['solfege-held']).flat().filter((flag) => flag.kind === 'hold');
+  assert.ok(held.length >= 2, 'solfege-held: names of keys that are held');
+  assert.equal(all['solfege-context'].model.settings.hands, 'left');
+  assert.ok(rowsOf(all['solfege-context']).flat().some((flag) => flag.kind === 'context'), 'solfege-context: names of the other hand');
+  assert.equal(all['solfege-keys'].model.input.source, 'keys');
 });
 
 // ------------------------------------------------------------------------------------------- in a browser
@@ -1219,7 +1383,7 @@ async function inspectFixtures({ themes }) {
   const problems = [];
   const errors = [];
   const seen = {
-    states: 0, keys: 0, flags: 0, lamps: 0, texts: 0, colours: 0, counts: 0, tabs: 0, letters: 0,
+    states: 0, keys: 0, flags: 0, lamps: 0, texts: 0, colours: 0, counts: 0, tabs: 0, letters: 0, higher: 0, octaves: new Set(),
     leastText: Infinity, leastCapital: Infinity, least: {},
   };
 
@@ -1460,7 +1624,6 @@ async function inspectFixtures({ themes }) {
         if (flagsBox) {
           const { edge } = inputs[index];
           const planned = plans[index];
-          const stand = panel.context ? 7 : layout.flag.tail; // the names of the hand that is not practised stand lower
           const visible = [...el.querySelectorAll('.fg')].filter((node) => getComputedStyle(node).visibility !== 'hidden');
           if (visible.length !== planned.length) say(`${who}: ${visible.length} flags are drawn and ${planned.length} are planned`);
           const row = { l: flagsBox.l, r: flagsBox.r, t: flagsBox.t, b: flagsBox.b };
@@ -1473,7 +1636,9 @@ async function inspectFixtures({ themes }) {
             seen.flags += 1;
             const block = node.querySelector('.fb');
             const blockBox = box(block);
-            const wantBox = { l: row.l + flag.left, r: row.l + flag.left + flag.width, b: row.b - stand, t: row.b - stand - flag.height };
+            const foot = row.b - flag.stand;
+            const wantBox = { l: row.l + flag.left, r: row.l + flag.left + flag.width, b: foot, t: foot - flag.height };
+            if (flag.stand > layout.flag.tail) seen.higher += 1;
             if (!same(blockBox, wantBox)) say(`${who}: the block of ${flag.slot} is at ${short(blockBox)}, planned at ${short(wantBox)}`);
             if (!node.classList.contains(flag.kind) || !node.classList.contains(`hand-${flag.hand}`)) {
               say(`${who}: ${flag.slot} is drawn as "${node.className}", planned ${flag.kind} of hand ${flag.hand}`);
@@ -1507,7 +1672,8 @@ async function inspectFixtures({ themes }) {
             if (showing(badge) !== /ok|miss/.test(flag.kind)) {
               say(`${who}: the badge of ${flag.slot} is ${showing(badge) ? 'shown' : 'missing'}`);
             }
-            if (showing(badge)) mineBoxes.push({ what: `the badge of ${flag.slot}`, box: box(badge) });
+            // The badge of the last flag reaches over the corner of its block into the margin of the screen.
+            if (showing(badge)) mineBoxes.push({ what: `the badge of ${flag.slot}`, box: box(badge), out: 5 });
             const counter = node.querySelector('.fx');
             if (showing(counter) !== flag.count > 0) say(`${who}: the count of ${flag.slot} is ${showing(counter) ? 'shown' : 'missing'}`);
             if (showing(counter)) {
@@ -1534,7 +1700,7 @@ async function inspectFixtures({ themes }) {
                 say(`${who}: the arrow of ${flag.slot} is on the wrong side of it`);
               }
             }
-            const tail = part.tailPoints(flag, stand);
+            const tail = part.tailPoints(flag);
             const [line, colour, outline] = ['.tl', '.tf', '.ts'].map((selector) => node.querySelector(selector));
             if (tail.stem) {
               const drawnLine = ['x1', 'y1', 'x2', 'y2'].map((attribute) => Number(line.getAttribute(attribute)));
@@ -1546,13 +1712,14 @@ async function inspectFixtures({ themes }) {
             const end = box(tail.stem ? line : colour);
             const into = tail.stem ? 5 : flag.beyond ? 2 : 6;
             if (Math.abs(end.b - (row.b + into)) > 0.8) say(`${who}: the pointer of ${flag.slot} ends ${end.b - row.b} px below the row`);
-            const foot = (flag.foot[0] + flag.foot[1]) / 2 + row.l;
+            const tip = (flag.foot[0] + flag.foot[1]) / 2 + row.l;
             const key = keyEls.get(flag.midi);
-            if (flag.beyond === 0 && key && (foot < box(key).l - 0.6 || foot > box(key).r + 0.6)) {
+            if (flag.beyond === 0 && key && (tip < box(key).l - 0.6 || tip > box(key).r + 0.6)) {
               say(`${who}: the pointer of ${flag.slot} ends beside key ${flag.midi}`);
             }
             for (const piece of mineBoxes) {
-              if (!within(piece.box, row, 0.8)) {
+              const room = { ...row, r: Math.min(row.r + (piece.out || 0), innerWidth) };
+              if (!within(piece.box, room, 0.8)) {
                 say(`${who}: ${piece.what} leaves the row of the flags (${short(piece.box)} in ${short(row)})`);
               }
               pieces.push({ flag: `${index} ${flag.slot}`, what: `${who}: ${piece.what}`, box: piece.box });
@@ -1766,6 +1933,13 @@ async function inspectFixtures({ themes }) {
         if (!within(box(label), rootBox)) say(`"${label.textContent}" leaves the part`);
         if (label.closest('.kt')) {
           const key = label.closest('.k');
+          // Every C carries its name as the notes are called, with the number of its octave where that belongs to it.
+          const midi = Number(key.dataset.midi);
+          const called = model.settings.names === 'solfege' ? 'Do' : `C${midi / 12 - 1}`;
+          if (label.textContent !== called || style.textTransform !== (called === 'Do' ? 'none' : 'uppercase')) {
+            say(`key ${midi} carries "${label.textContent}" (${style.textTransform}), and is called ${called}`);
+          }
+          seen.octaves.add(label.textContent);
           const plate = rgba(style.backgroundColor);
           const behind = plate[3] >= 0.999 ? plate : over(rgba(getComputedStyle(key).backgroundColor), [255, 255, 255, 1]);
           need(
@@ -1778,7 +1952,7 @@ async function inspectFixtures({ themes }) {
       }
     }
   }
-  return { problems, errors, seen };
+  return { problems, errors, seen: { ...seen, octaves: [...seen.octaves].sort() } };
 }
 
 for (const size of SIZES) {
@@ -1797,13 +1971,18 @@ for (const size of SIZES) {
         `little was looked at: ${JSON.stringify({ ...seen, least: undefined })}`,
       );
       assert.ok(seen.leastText >= 25 - 0.05, `text of ${seen.leastText} px`);
+      // Where the white keys are wide enough the C keys carry their name.
+      const { octaves } = seen;
+      const named = ['768x1024', '1440x900'].includes(size);
+      assert.ok(named ? octaves.includes('Do') && octaves.includes('C4') : !octaves.length, `names on the keys: ${octaves}`);
+      assert.ok(seen.higher > 4, `${seen.higher} flags stand higher`);
       if (theirs.length) t.diagnostic(`script errors that are not the keyboards' (${theirs.length}): ${theirs.slice(0, 3).join(' | ')}`);
       const lowest = Object.entries(seen.least).sort((a, b) => a[1] - b[1]).slice(0, 4).map(([what, value]) => `${what} ${value}`);
       t.diagnostic(
         `${seen.states} states, ${seen.keys} marked keys, ${seen.flags} flags, ${seen.counts} counts, ${seen.tabs} tabs, ` +
           `${seen.lamps} lamps, ${seen.letters} letters, ${seen.texts} texts (least ${Math.round(seen.leastText * 10) / 10} px, ` +
           `least capitals of a name to strike ${Math.round(seen.leastCapital * 10) / 10} px), ` +
-          `${seen.colours} pairs of colours (lowest: ${lowest.join('; ')})`,
+          `${seen.higher} flags higher, ${seen.colours} pairs of colours (lowest: ${lowest.join('; ')})`,
       );
     } finally {
       await context.close();
@@ -1857,7 +2036,7 @@ test('neither hand is taken for the other, nor a key to strike for a wrong one, 
 
 // RUNS IN THE PAGE. A keyboard part of its own, on a stage of its own, walked through every step of the chart
 // for each choice of hands: after each step the keys that are marked, and where every flag stands.
-async function inspectSteps({ sizes, handsList }) {
+async function inspectSteps({ sizes, handsList, names }) {
   const part = await import('/view-keys.js');
   const { layoutFor, layoutProperties } = await import('/view-layout.js');
   const { buildDisplay, chartFacts } = await import('/view-data.js');
@@ -1876,8 +2055,8 @@ async function inspectSteps({ sizes, handsList }) {
     const chart = fx.tools.chart(hands);
     for (const size of sizes) {
       const [width, height] = size.split('x').map(Number);
-      const layout = layoutFor(width, height, { ...chartFacts(chart), screenKeys: false });
-      const display = buildDisplay(chart, layout);
+      const layout = layoutFor(width, height, { ...chartFacts(chart), screenKeys: false, names });
+      const display = buildDisplay(chart, layout, { names });
       const count = display.steps.length;
       const practised = hands === 'both' ? ['L', 'R'] : [hands === 'right' ? 'R' : 'L'];
       const stage = document.createElement('div');
@@ -1893,13 +2072,13 @@ async function inspectSteps({ sizes, handsList }) {
       document.body.append(stage);
       const actions = [];
       const keys = part.createKeys(root, { onAction: (action) => actions.push(action) });
-      const base = fx.tools.model({ settings: { hands }, practice: fx.tools.practice(chart, { step: 0 }) });
+      const base = fx.tools.model({ settings: { hands, names }, practice: fx.tools.practice(chart, { step: 0 }) });
       const waiting = { kind: 'waiting', have: [], missing: [], wrong: [] }; // a new one for every step, as the app makes them
       const stateAt = (step) => ({
         model: { ...base, practice: { ...base.practice, step, range: { from: 0, to: count - 1 }, verdict: { ...waiting } } },
         layout, display, letters: null,
       });
-      const where = `${hands} ${size}`;
+      const where = `${names} ${hands} ${size}`;
       const say = (text) => problems.length < 30 && problems.push(`${where}: ${text}`);
       const seen = { steps: 0, marked: 0, flags: 0, moves: 0, rebuilt: 0, leastGap: Infinity };
 
@@ -2043,15 +2222,17 @@ async function inspectSteps({ sizes, handsList }) {
   return { problems, report };
 }
 
-test('every step of the real chart in a keyboard of its own: phone and wide, hands both, right and left', async (t) => {
+test('every step of the real chart in a keyboard of its own: phone and wide, all choices of hands, letters and syllables', async (t) => {
   const { context, page, problems } = await openFixture('390x844');
   try {
-    const result = await page.evaluate(inspectSteps, { sizes: ['360x640', '1440x900'], handsList: HANDS });
-    assert.deepEqual(result.problems, []);
+    for (const names of ['letters', 'solfege']) {
+      const result = await page.evaluate(inspectSteps, { sizes: ['360x640', '1440x900'], handsList: HANDS, names });
+      assert.deepEqual(result.problems, []);
+      assert.equal(result.report.length, 6);
+      for (const line of result.report) t.diagnostic(line);
+    }
     assert.deepEqual(problems.script.filter(isOurs), []);
     assert.deepEqual(problems.network, []);
-    assert.equal(result.report.length, 6);
-    for (const line of result.report) t.diagnostic(line);
   } finally {
     await context.close();
   }

@@ -5,8 +5,8 @@
  * - `root`: an element of the view (view.js), as large as the view, which shows it on these screens and hides it on the
  *   practice screen. The part owns the children of root and may set classes and data- attributes on it.
  * - `update(state)` on every render while one of the pages shows. `state` holds the Model (model.js), the Layout
- *   (view-layout.js; the same object until the window or the facts of the chart change) and the Display (view-data.js;
- *   null on 'loading' and 'failed', where there is no song).
+ *   (view-layout.js; the same object until the window, the chart, the mode or the names of the notes change) and the
+ *   Display (view-data.js; null on 'loading' and 'failed', where there is no song).
  * - `heard({ level, notes })` 10 to 20 times a second: the lamps and the level of the sound check.
  * - `onAction(action)` is the only way anything leaves the part. It never asks the browser for anything itself: a
  *   microphone is asked for by the controller, from the tap that is reported here.
@@ -18,13 +18,17 @@
  * - Whoever sits at the piano has no hand free to scroll. In the sound check the sentence that names the key and the
  *   keyboard with the flag on that key stand above the footer in every window from 360 x 540 upright and from 640 x 320 on
  *   its side (checkPlan), and the result takes their place when it comes.
- * - The other ways to start are in sight on a phone without scrolling, next to the big button of the way chosen last.
+ * - What the notes are called can be chosen before the first one is played: the choice is in sight on the start page
+ *   without scrolling, under the key of the song, which changes with it, and in the heading of the sound check wherever
+ *   that has room for it (bandPlan). The other ways to start are in sight on a phone without scrolling as well, next to the
+ *   big button of the way chosen last. What the page says of itself gives way to all three (leadPlan).
  * - The summary keeps its counts apart, says "not heard" and not "missed" of what a microphone did not catch, and shows
  *   the hardest spots before the part with every step marked.
  * - Sizes come from `layout` alone, never from the window, a media query or the document. Where it matters how wide a
  *   text is, that is reckoned from a table (labelEm, captionEm).
- * - A page is built once for its screen and Layout; after that only the blocks whose content has changed are written
- *   again, and the control or the heading in them that had the focus gets it back. `heard` changes classes only.
+ * - A page is built once for its screen and its sizes; after that only the blocks whose content has changed are written
+ *   again, and the control or the heading in them that had the focus gets it back. So another choice of names changes
+ *   the names and nothing else. `heard` changes classes only.
  * - Nothing is announced (the sign's message line is the page's only live region), and there are no timers.
  *
  * Its style sheet is view-pages.css, every selector under `.part-pages`.
@@ -32,7 +36,7 @@
 
 import { boardFor, createBoard } from './view-board.js';
 import { iconSvg, STATUS_ICON, textHtml } from './view-glyphs.js';
-import { esc, leadOf, sentenceName, whereIsKey } from './view-text.js';
+import { esc, leadOf, NAMES_TITLE, namesEm, namesHtml, sentenceName, whereIsKey } from './view-text.js';
 import { INPUT_ABOUT, listOf, placeTitle } from './words.js';
 
 // ---------------------------------------------------------------- pure: how wide a text is
@@ -63,6 +67,7 @@ const BODY_EM = {
 };
 const BODY_EM_OTHER = 0.8; // whatever the table does not hold is taken to be wide
 const BODY_SLACK = 1.08;
+const REGULAR = 0.94; // a sentence in the regular weight is this much of its width in bold, or a little less
 
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
@@ -227,19 +232,26 @@ export function menuRoom({ width, page }) {
   return Math.max(64, page.band) + (width >= MENU_WORD ? Math.ceil(labelEm('Menu') * page.head * SUB_SHARE) + 10 : 0);
 }
 
+// The choice of the names in the band is as large as the word Menu, with this much space either side of each half and a
+// rule before it.
+const BAND_NAMES = { size: SUB_SHARE, pad: 14, rule: 3 };
+const bandNamesRoom = ({ page }) => Math.ceil(namesEm() * page.head * BAND_NAMES.size) + 4 * BAND_NAMES.pad + 2 * BAND_NAMES.rule;
+
 /**
  * How the band at the top of a page is set: the size of its heading, and whether the second label fits beside
  * it. The heading is set at `layout.page.head` when it fits there, and a sixth smaller at most to make room for the
  * second label; a long one (the name of a section in an imported song) is set smaller, down to 22 px, before it is cut.
- * @param {{ title: string, sub?: string, icon?: boolean, menu?: boolean }} band  `icon`: a mark stands before
- *   the heading; `menu`: the Menu button stands at the end
+ * @param {{ title: string, sub?: string, icon?: boolean, menu?: boolean, names?: '' | 'letters' | 'solfege' }} band  `icon`: a mark stands
+ *   before the heading; `menu`: the Menu button stands at the end; `names`: the choice of what the notes are called does,
+ *   and this is the one in force
  * @param {import('./view-layout.js').Layout} layout
  * @returns {{ size: number, sub: boolean, caption: boolean }} `size` px of the heading; `sub` whether the second
  *   label is shown; `caption` whether the Menu button has room for its word
  */
-export function bandPlan({ title, sub = '', icon = false, menu = false }, layout) {
+export function bandPlan({ title, sub = '', icon = false, menu = false, names = '' }, layout) {
   const { pad, head } = layout.page;
-  const room = layout.width - 2 * pad - (icon ? Math.round(head * 0.9) + 12 : 0) - (menu ? menuRoom(layout) + 12 : 0);
+  const room = layout.width - 2 * pad - (icon ? Math.round(head * 0.9) + 12 : 0) - (menu ? menuRoom(layout) + 12 : 0)
+    - (names ? bandNamesRoom(layout) + 12 : 0);
   const both = Math.min(head, Math.floor((room - 16) / (labelEm(title) + labelEm(sub) * SUB_SHARE)));
   const withSub = Boolean(sub) && both >= (head * 5) / 6;
   return { size: withSub ? both : labelSize(title, room, head), sub: withSub, caption: menu && layout.width >= MENU_WORD };
@@ -320,24 +332,28 @@ const MAIN_FORMS = {
  * its side), which has no height to set one under the other.
  *
  * @param {import('./view-layout.js').Layout} layout
- * @returns {{ beside: boolean, gap: number, lead: number, ways: number, room: number, brief: boolean }} px, whole
- *   numbers: `gap` the space between the two side by side, `lead` and `ways` the width of each (the whole width between
- *   the margins when they are not), `room` the height between the band and the footer; `brief`: there is so little of it
- *   that a way is a mark with its name and no sentence
+ * @returns {{ beside: boolean, gap: number, under: number, lead: number, ways: number, room: number, brief: boolean,
+ *   pick: number }} px, whole numbers: `gap` the space between the two side by side and `under` between the two one under
+ *   the other, `lead` and `ways` the width of each (the whole width between the margins when they are not side by side),
+ *   `room` the height between the band and the footer; `brief`: there is so little of it that a way is a mark with its name
+ *   and no sentence; `pick` the height of a line on which something is chosen: less than that of the big button, and enough
+ *   for a finger
  */
 export function waysPlan(layout) {
-  const { pad, low, columns, band, footer } = layout.page;
+  const { pad, low, columns, band, footer, button } = layout.page;
   const content = layout.width - 2 * pad;
   const room = layout.height - band - footer;
   const beside = columns === 2 || (low && layout.width >= 600);
   const gap = columns === 2 ? 56 : 32;
   const lead = beside ? Math.round((content - gap) * 0.55) : content;
-  return { beside, gap, lead, ways: beside ? content - gap - lead : content, room, brief: room < (beside ? 300 : 620) };
+  const brief = room < (beside ? 300 : 620);
+  const pick = Math.max(48, Math.round(button * 0.74));
+  return { beside, gap, under: brief ? 16 : 20, lead, ways: beside ? content - gap - lead : content, room, brief, pick };
 }
 
 /**
  * How the title of the song is set on the start page: on one line where that does not make it small, otherwise on as
- * many as it takes, three at most.
+ * many as it takes, three at most. A phone has better uses for its height than a second line.
  * @param {string} title
  * @param {import('./view-layout.js').Layout} layout
  * @returns {{ size: number, lines: string[] }} `size` px of the label
@@ -346,7 +362,8 @@ export function titlePlan(title, layout) {
   const { lead, brief } = waysPlan(layout);
   const liked = Math.round(layout.type.label * 1.3);
   const size = labelSize(title, lead, liked);
-  return size >= liked * (brief ? 0.65 : 0.8) ? { size, lines: [title] } : { size: liked, lines: wrapLabel(title, lead, liked) };
+  const fits = labelEm(title) * size <= lead && size >= liked * (brief || layout.width < 600 ? 0.6 : 0.8);
+  return fits ? { size, lines: [title] } : { size: liked, lines: wrapLabel(title, lead, liked) };
 }
 
 /**
@@ -362,6 +379,128 @@ export function firstRoom(layout, lines) {
   const left = Math.floor(layout.height - band - words);
   return left < 160 ? 0 : Math.min(left, 360);
 }
+
+const THREE_WAYS = 290; // px: in less than this a name (Microphone) is wider than a third
+
+// The other ways in as cards: how many of them stand side by side, and what is on each: with its sentence, or where there
+// is no room for that its name alone. `chosen` is the input there is already (settings.input): the microphone as a way on
+// from the microphone is another one.
+function waysCards(ways, chosen, plan, layout) {
+  const across = plan.brief || (!plan.beside && layout.width >= 720);
+  const cols = !across ? 1 : ways.length > 3 || plan.ways < THREE_WAYS ? 2 : ways.length;
+  const cards = ways.map((way) => {
+    const { icon, title, name, about = INPUT_ABOUT[way] } = way === 'mic' && way === chosen ? ANOTHER_MIC : WAYS[way];
+    return { way, icon, name: cols > 1 ? name : title, about: plan.brief ? '' : about };
+  });
+  return { cols, cards };
+}
+
+// px they take with their heading: an upper estimate, from the measures view-pages.css gives them.
+function waysHeight(ways, chosen, plan, layout) {
+  const { text } = layout.page;
+  const { cols, cards } = waysCards(ways, chosen, plan, layout);
+  const inner = (plan.ways - 8 * (cols - 1)) / cols - (plan.brief ? 14 : 70); // between its edges, and before the mark at its end
+  const tall = cards.map(({ name, about }) => {
+    const size = plan.brief ? Math.max(15, text * 0.84) : text * 1.08;
+    const named = linesOf(name, inner, size) * size * 1.15;
+    return plan.brief ? 52 + named : 23 + named + linesOf(about, inner / REGULAR, text * 0.86) * text * 0.86 * 1.2;
+  });
+  let height = layout.type.label * 0.9 + text * 0.4;
+  for (let i = 0; i < tall.length; i += cols) height += 8 + Math.max(66, ...tall.slice(i, i + cols));
+  return height;
+}
+
+const WHAT = 'This page listens to your piano.';
+const HOW = {
+  follow: 'It shows which keys to strike and moves on when they are right.',
+  along: 'It shows which keys to strike and marks what was in time.',
+};
+const PRIVATE = 'Nothing is recorded and nothing is sent anywhere.';
+const LIMITS = 'It hears well, not perfectly: strike a missed chord once more and let it ring.';
+// 'It' is the page, named in the sentence before. Behind the other ways in that sentence is out of sight.
+const onItsOwn = (said) => said.replace(/^It /, 'This page ');
+const CH = 0.556; // em: the width of a figure, in which view-pages.css says how long a line may be
+const BOARD_LEAST = 130; // px: a keyboard lower than this, with its flags, is no picture of a piano
+
+/**
+ * What the start page says beside its buttons, and where. The song with its key, what can be chosen, the place practice
+ * goes on from and the other ways in have to be in sight without scrolling. What the page says of itself has the room
+ * they leave: first its limits go, then what it does and what becomes of the sound share a paragraph, then what it does
+ * goes, and what becomes of the sound last, for that is what a person wants to know who is asked for a microphone. What has
+ * gone stands behind the other ways in. A keyboard at the foot of the page gives up a little of its height before a
+ * sentence goes, and more where that does not help: a page that has one is never scrolled.
+ * @param {import('./model.js').Model} model  `song`, `settings`, `input` and `start` are read
+ * @param {import('./view-layout.js').Layout} layout
+ * @param {number} [rows=1]  lines on which something is chosen
+ * @returns {{ title: { size: number, lines: string[] }, facts: string[], aside: boolean, how: string, notes: string[],
+ *   later: { how: string, notes: string[] }, board: number, spare: number }}
+ *   `title` as titlePlan has it; `facts` the lines under it: whose the song is, its key and tempo. `aside`: the choices
+ *   stand under the other ways in and not under the facts, in a window so low that they would push the place out of it.
+ *   `how` ('' for none) and `notes`: what is said in the lead, and in `later` what is said behind the other ways. `board`:
+ *   px for the keyboard, 0 for none. `spare`: px that stay free, less than 0 where the window is too low for all that has
+ *   to be in sight
+ */
+export function leadPlan(model, layout, rows = 1) {
+  const { song, settings } = model;
+  const { low, columns, band, footer, button, text } = layout.page;
+  const { label } = layout.type;
+  const plan = waysPlan(layout);
+  const { main, others, returning, setup } = startPlan(model);
+  const { lead: width, room } = plan;
+  const title = titlePlan(song.title, layout);
+  const music = [song.keyName, song.bpm ? `${song.bpm} BPM` : ''].filter(Boolean).join(' \u00b7 ');
+  const short = [song.artist, song.keyName].filter(Boolean).join(' \u00b7 ');
+  // A window as low as a small phone on its side has no line to spare: where one holds them, the tempo is left out for it.
+  const facts = room < 240 && linesOf(short, width, text) === 1 ? [short] : [song.artist, music].filter(Boolean);
+
+  // Every height with the space over it, as view-pages.css sets them.
+  const bold = (said, height) => linesOf(said, width, text) * text * height;
+  const plain = (said, wide) => linesOf(said, wide / REGULAR, text) * text * 1.3;
+  const saidHeight = ({ how, notes }, wide) => (how ? 5 + plain(how, Math.min(wide, 54 * CH * text)) : 0)
+    + (notes.length ? 3 + notes.reduce((sum, note) => sum + 8 + plain(note, Math.min(wide, 58 * CH * text) - 32), 0) : 0);
+  const named = title.size * (title.lines.length * 1.16 - 0.16)
+    + (facts.length ? 9 + facts.reduce((sum, fact) => sum + bold(fact, 1.25), 0) : 0);
+  const picks = (low ? 0 : 2) + rows * (plan.pick + 8);
+  const place = 14 + label * 0.8 + 25; // the box it stands in
+  const goes = setup.length ? (model.start.place ? place : 14) + bold(setup.join(' \u00b7 '), 1.3) : 0;
+  const what = returning ? 0 : 13 + whatSize(width, layout) * 1.16;
+  const side = waysHeight(others, main, plan, layout);
+
+  // Between the band and the footer, without the space at both ends.
+  const liked = firstRoom(layout, title.lines.length);
+  const height = layout.height - band - (columns === 2 ? 40 : footer + (liked ? 26 : low ? 12 : 18));
+  // In the same spot on every visit: a first one reckons with the place that a later one names.
+  const aside = low && plan.beside && named + picks + Math.max(goes + what, place + text * 1.3) > height && side + picks <= height;
+  const lead = named + (aside ? 0 : picks) + goes + what;
+
+  const how = returning ? '' : HOW[settings.mode] || HOW.follow;
+  const kept = returning && main !== 'mic' ? [] : [PRIVATE];
+  const limits = !returning && room >= 450 ? [LIMITS] : [];
+  const forms = [
+    { how, notes: [...kept, ...limits] }, { how, notes: kept }, { how: how && [how, ...kept].join(' '), notes: how ? [] : kept },
+    { how: '', notes: kept }, { how: '', notes: [] },
+  ].map((form) => {
+    const gone = [how, ...kept, ...limits].filter((said) => said && !form.how.includes(said) && !form.notes.includes(said));
+    const later = gone.includes(how)
+      ? { how: onItsOwn(how), notes: gone.filter((said) => said !== how) }
+      : { how: '', notes: gone.map(onItsOwn) };
+    const behind = gone.length ? 14 + saidHeight(later, plan.ways) : 0;
+    // What has gone need not be in sight; but a keyboard under it would be pushed out of the window with it.
+    const over = side + (liked ? behind : 0);
+    const first = lead + saidHeight(form, width) + (columns === 2 ? 20 + button : 0);
+    const need = plan.beside ? Math.max(first, columns === 2 ? over : 0) : first + plan.under + over;
+    return { ...form, later, spare: height - need };
+  });
+  // The keyboard gives a little before a sentence goes.
+  const most = Math.max(...forms.map((form) => form.spare));
+  const least = most < BOARD_LEAST ? 0 : Math.min(liked * 0.85, most);
+  const { spare, ...said } = forms.find((form) => form.spare >= least) || forms[forms.length - 1];
+  const board = least > 0 ? Math.min(liked, Math.floor(spare)) : 0;
+  return { title, facts, aside, ...said, board, spare: spare - board };
+}
+
+// px: the size of the first sentence of the page, which stands on one line.
+const whatSize = (width, layout) => Math.min(layout.type.text, Math.floor(width / captionEm(WHAT)));
 
 // ---------------------------------------------------------------- pure: sound check
 
@@ -442,24 +581,25 @@ export function checkPlan(layout, lines, found = 0) {
  * What the sound check says over its keyboard: which key to strike, and at the end how many were heard.
  * @param {import('./model.js').SoundCheck} check
  * @param {string} status  `model.input.status`
- * @param {string[]} names  how every key is called (Display.names)
+ * @param {string[]} called  how every key is called (Display.names)
+ * @param {'letters' | 'solfege'} [names='letters']  what the notes are called (`settings.names`)
  * @returns {string} 'Now: B♭, the third B♭ below middle C.' · 'Once more: …' · 'The microphone is starting.' ·
  *   '3 of 4 keys heard. Not heard: A♭.'
  */
-export function checkWords({ keys, finished }, status, names) {
+export function checkWords({ keys, finished }, status, called, names = 'letters') {
   if (finished) {
-    const lost = keys.filter((key) => key.state === 'missed').map((key) => sentenceName(names[key.midi]));
+    const lost = keys.filter((key) => key.state === 'missed').map((key) => sentenceName(called[key.midi]));
     const which = lost.length && lost.length < keys.length ? ` Not heard: ${listOf(lost)}.` : '';
     return `${keys.length - lost.length} of ${plural(keys.length, 'key', 'keys')} heard.${which}`;
   }
   if (status === 'starting') return 'The microphone is starting.';
   if (status === 'recovering') return 'The microphone is coming back.';
   const asked = keys.find((key) => key.state === 'now');
-  return asked ? askWords(asked, names) : '';
+  return asked ? askWords(asked, called, names) : '';
 }
 
-const askWords = ({ midi, tries }, names) => (
-  `${tries > 0 ? 'Once more' : 'Now'}: ${sentenceName(names[midi])}, ${whereIsKey(midi, names[midi])}.`
+const askWords = ({ midi, tries }, called, names) => (
+  `${tries > 0 ? 'Once more' : 'Now'}: ${sentenceName(called[midi])}, ${whereIsKey(midi, called[midi], names)}.`
 );
 
 const KEY_WORDS = { done: 'heard', now: 'asked for now', todo: 'still to come', missed: 'not heard' };
@@ -755,7 +895,8 @@ function bandHtml(band, layout) {
     `${band.icon ? iconSvg(band.icon, 'pg-mark') : ''}` +
     // The view gives the heading the focus when the page comes up, and put() again when it is written anew.
     `<h1 class="pg-title" data-id="title" tabindex="-1">${label(band.title, '', plan.size)}</h1>` +
-    `${plan.sub ? label(band.sub, 'pg-sub', Math.round(plan.size * SUB_SHARE)) : ''}${menu}`
+    `${plan.sub ? label(band.sub, 'pg-sub', Math.round(plan.size * SUB_SHARE)) : ''}${menu}` +
+    `${band.names ? namesHtml(band.names, 'pg-names') : ''}`
   );
 }
 
@@ -777,62 +918,63 @@ const footHtml = (buttons, layout) => (buttons.length ? buttonsHtml(buttons, lay
 // Every wording with its mark first, then without it.
 const forms = (texts, icon) => texts.flatMap((text) => [{ text, icon }, { text }]);
 
-const THREE_WAYS = 290; // px: in less than this a name (Microphone) is wider than a third
-
 // The other ways: a card each, with what it is in a sentence, or small ones side by side with a mark and a name; four of
-// them two by two. `chosen` is the input there is already (settings.input): the microphone as a way on from the microphone
-// is another one.
+// them two by two.
 function waysHtml(heading, ways, chosen, plan, layout) {
-  const across = plan.brief || (!plan.beside && layout.width >= 720);
-  const cols = !across ? 1 : ways.length > 3 || plan.ways < THREE_WAYS ? 2 : ways.length;
-  const card = (way) => {
-    const { icon, title, name, about = INPUT_ABOUT[way] } = way === 'mic' && way === chosen ? ANOTHER_MIC : WAYS[way];
+  const { cols, cards } = waysCards(ways, chosen, plan, layout);
+  const card = ({ way, icon, name, about }) => {
     const data = way === 'listen' ? 'data-act="listen"' : `data-act="start" data-input="${way}"`;
-    const words = `<b>${esc(cols > 1 ? name : title)}</b>${plan.brief ? '' : `<span>${esc(about)}</span>`}`;
+    const words = `<b>${esc(name)}</b>${about ? `<span>${esc(about)}</span>` : ''}`;
     return `<button type="button" class="btn alt" ${data} data-id="way-${way}">${words}${iconSvg(icon)}</button>`;
   };
   // The heading is of the size view-pages.css gives an h2, and smaller where its column is narrow.
   const size = labelSize(heading, plan.ways, layout.type.label * 0.9);
   return (
     `<h2>${label(heading, '', size)}</h2>` +
-    `<div class="alts${plan.brief ? ' brief' : ''}" style="--alts:${cols}">${ways.map(card).join('')}</div>`
+    `<div class="alts${plan.brief ? ' brief' : ''}" style="--alts:${cols}">${cards.map(card).join('')}</div>`
   );
 }
 
 // ---- start
 
-const WHAT = 'This page listens to your piano.';
-const PRIVATE = 'Nothing is recorded and nothing is sent anywhere.';
-const LIMITS = 'It hears well, not perfectly: strike a missed chord once more and let it ring.';
+// A line of choices: the size its names are drawn at, as a share of its height, and px: the space inside a button left and
+// right, and between the name of the choice and its buttons.
+const PICK_NAMES = 0.58;
+const PICK_PAD = 12;
+const PICK_GAP = 14;
 
-function startLead(model, start, plan, layout) {
-  const { song, settings } = model;
-  const { lead: width, room } = plan;
-  const title = titlePlan(song.title, layout);
-  // A window as low as a small phone on its side has no line to spare.
-  const tight = room < 240;
-  const music = [song.keyName, song.bpm ? `${song.bpm} BPM` : ''].filter(Boolean).join(' \u00b7 ');
-  const facts = [song.artist, tight ? '' : music].filter(Boolean).map((fact) => `<span>${textHtml(fact)}</span>`).join(' ');
+const songHtml = ({ title, facts }) => (
+  `<h2 class="st-song" style="--fs:${title.size}px">${title.lines.map((line) => label(line)).join(' ')}</h2>` +
+  `${facts.length ? `<p class="st-facts">${facts.map((fact) => `<span>${textHtml(fact)}</span>`).join(' ')}</p>` : ''}`
+);
+
+// What can be chosen before the first note is played, a line each: what it is about, and its values side by side.
+function picksHtml({ names }, { lead, ways, pick }, aside, layout) {
+  const { text } = layout.page;
+  const buttons = namesEm() * pick * PICK_NAMES + 4 * PICK_PAD + 3 * 3;
+  const size = Math.min(text, Math.floor(((aside ? ways : lead) - PICK_GAP - buttons) / captionEm(NAMES_TITLE)));
+  return (
+    `<div class="st-pick"><span aria-hidden="true"${size < text ? ` style="font-size:${size}px"` : ''}>${NAMES_TITLE}</span>` +
+    `${namesHtml(names, 'segs')}</div>`
+  );
+}
+
+const noteHtml = (note) => `<li>${iconSvg(note === PRIVATE ? 'mic' : 'ring')}<span>${note}</span></li>`;
+const saidHtml = ({ how, notes }) => (
+  (how ? `<p class="st-how">${how}</p>` : '') + (notes.length ? `<ul class="st-notes">${notes.map(noteHtml).join('')}</ul>` : '')
+);
+
+// Where and how practice begins, and what the page is to somebody who has not been here before.
+function aboutHtml(model, start, said, layout) {
   const { place } = model.start;
+  const { lead: width } = waysPlan(layout);
   const size = labelSize(place, width - 24, Math.round(layout.type.label * 0.8));
   const where = place ? `<span class="boxed">${label(place, '', size)}</span> ` : '';
   const setup = start.setup.length
     ? `<p class="st-setup"><span class="vh">It starts with: </span>${where}<b>${start.setup.join(' \u00b7 ')}</b></p>`
     : '';
-  const does = settings.mode === 'along' ? 'marks what was in time' : 'moves on when they are right';
-  const what = Math.min(layout.type.text, Math.floor(width / captionEm(WHAT)));
-  const how = start.returning
-    ? ''
-    : `<p class="txt st-what" style="font-size:${what}px">${WHAT}</p>` +
-      `<p class="st-how">It shows which keys to strike and ${does}.${tight ? ` ${PRIVATE}` : ''}</p>`;
-  const notes = [];
-  if (!tight && !(start.returning && start.main !== 'mic')) notes.push(['mic', PRIVATE]);
-  if (!start.returning && room >= 450) notes.push(['ring', LIMITS]);
-  return (
-    `<h2 class="st-song" style="--fs:${title.size}px">${title.lines.map((line) => label(line)).join(' ')}</h2>` +
-    `${facts ? `<p class="st-facts">${facts}</p>` : ''}${setup}${how}` +
-    `<ul class="st-notes">${notes.map(([icon, text]) => `<li>${iconSvg(icon)}<span>${text}</span></li>`).join('')}</ul>`
-  );
+  const what = start.returning ? '' : `<p class="txt st-what" style="font-size:${whatSize(width, layout)}px">${WHAT}</p>`;
+  return setup + what + saidHtml(said);
 }
 
 // What the browser is asking for, on top of everything while it does.
@@ -1009,6 +1151,10 @@ function partHtml(summary, chart, layout) {
 
 // ---------------------------------------------------------------- the part
 
+// What of a Layout the pages are made from. Another name for the notes or another mode makes another Layout, which is the
+// same in this.
+const sizesOf = ({ width, height, margin, page, type }) => JSON.stringify([width, height, margin, page, type]);
+
 /**
  * Makes the pages inside `root`: see the head of this file.
  * @param {HTMLElement} root
@@ -1021,6 +1167,7 @@ export function createPages(root, { onAction }) {
   const written = new WeakMap(); // element -> the markup it holds
   let page = '';
   let shownLayout = null;
+  let shownSizes = '';
   let slots = {};
   let partFor = null; // the summary and the chart the marked part was drawn for
   let board = null; // the keyboard of the page (view-board.js), where it has one
@@ -1042,7 +1189,6 @@ export function createPages(root, { onAction }) {
   function build(next, layout) {
     if (board) board.destroy();
     page = next;
-    shownLayout = layout;
     partFor = null;
     board = null;
     boardFrom = null;
@@ -1059,13 +1205,15 @@ export function createPages(root, { onAction }) {
     root.classList.toggle('pg-narrow', layout.width < 600);
     // The element that scrolls can be reached with Tab, so that the arrow keys scroll it.
     const region = ` tabindex="0" role="region" aria-label="${PAGE_NAMES[page]}"`;
-    const two = ` style="--ways-lead:${ways.lead}px;--ways-gap:${ways.gap}px"`;
+    const two = `--ways-lead:${ways.lead}px;--ways-gap:${ways.gap}px`;
     const slot = (name, tag = 'div', cls = '') => `<${tag}${cls ? ` class="${cls}"` : ''} data-slot="${name}"></${tag}>`;
     const picture = '<div class="pg-board" aria-hidden="true"></div>'; // of what the line before it says
     const bodies = {
       start:
-        `<div class="pg-in two"${two}>${slot('wait', 'div', 'st-top')}` +
-        `<section class="st-lead">${slot('lead')}${slot('go', 'div', 'st-go')}</section>${slot('ways', 'section')}</div>` +
+        `<div class="pg-in two" style="${two};--ways-under:${ways.under}px;--pick:${ways.pick}px">${slot('wait', 'div', 'st-top')}` +
+        `<section class="st-lead">${slot('song')}${slot('picks', 'div', 'st-picks')}${slot('about')}` +
+        `${slot('go', 'div', 'st-go')}</section><div class="st-side">${slot('ways', 'section')}` +
+        `${slot('aside', 'div', 'st-picks')}${slot('later', 'div', 'st-later')}</div></div>` +
         `<section class="st-first">${slot('first', 'p', 'vh')}${picture}</section>`,
       soundcheck:
         `${slot('now', 'p', 'txt sc-now')}${slot('keys', 'p', 'vh')}${picture}<div class="sc"><div class="sc-play">` +
@@ -1077,7 +1225,7 @@ export function createPages(root, { onAction }) {
         `${slot('mic', 'p', 'sc-in')}${slot('pick', 'div', 'sc-pick')}` +
         '<p class="sc-note">Nothing is recorded and nothing is sent anywhere.</p></section></div>',
       trouble:
-        `<div class="pg-in two"${two}>${slot('lead', 'section', 'tr-lead')}${slot('ways', 'section', 'tr-ways')}` +
+        `<div class="pg-in two" style="${two}">${slot('lead', 'section', 'tr-lead')}${slot('ways', 'section', 'tr-ways')}` +
         `${slot('detail', 'p', 'tr-detail')}</div>`,
       summary:
         `<div class="pg-in sm" style="--sm-gap:${sums.gap}px;--sm-side:${sums.side}px;--sm-left:${sums.left}px">` +
@@ -1119,38 +1267,49 @@ export function createPages(root, { onAction }) {
     const wide = layout.page.columns === 2;
     put(slots.band, bandHtml({ title: 'Piano practice', menu: true }, layout));
     put(slots.wait, waitingHtml(start.waiting));
-    put(slots.lead, startLead(model, start, plan, layout));
+    const said = leadPlan(model, layout);
+    const picks = picksHtml(model.settings, plan, said.aside, layout);
+    put(slots.song, songHtml(said));
+    put(slots.picks, said.aside ? '' : picks);
+    put(slots.about, aboutHtml(model, start, said, layout));
     put(slots.go, wide ? buttonsHtml([main], plan.lead, layout) : '');
     put(slots.ways, waysHtml(start.main === 'mic' ? 'Or start another way' : 'Other ways in', start.others, start.main, plan, layout));
+    put(slots.aside, said.aside ? picks : '');
+    put(slots.later, saidHtml(said.later));
     put(slots.foot, wide ? '' : footHtml([main], layout));
 
-    const height = firstRoom(layout, titlePlan(model.song.title, layout).lines.length);
-    slots.first.parentElement.hidden = !height;
-    if (!height) return;
+    slots.first.parentElement.hidden = !said.board;
+    if (!said.board) return;
     const step = display.steps[openingStep(model.start.place, model.chart)];
     const keys = (hand) => (step[hand] ? step[hand].keys : []);
     const say = (hand, name) => (keys(hand).length ? ` ${name} hand ${listOf(step[hand].names.map(sentenceName))}.` : '');
     put(slots.first, textHtml(`It begins with:${say('L', 'left')}${say('R', 'right')}`));
     const asks = [{ L: keys('L'), R: keys('R') }];
     const verdict = { kind: 'waiting', have: [], missing: [], wrong: [] };
-    drawBoard({ height, hands: model.settings.hands, asks, names: display.names }, { step: 0, verdict, input: model.input });
+    const hands = model.settings.hands;
+    drawBoard({ height: said.board, hands, asks, names: display.names }, { step: 0, verdict, input: model.input });
   }
 
   function drawCheck(model, layout, display) {
     const check = model.soundcheck;
     const { keys, finished } = check;
-    const { names } = display;
-    const words = checkWords(check, model.input.status, names);
-    const longest = finished ? [words] : keys.map((key) => askWords({ midi: key.midi, tries: 1 }, names));
+    const { names } = model.settings;
+    const called = display.names;
+    const words = checkWords(check, model.input.status, called, names);
+    const longest = finished ? [words] : keys.map((key) => askWords({ midi: key.midi, tries: 1 }, called, names));
     const lines = Math.max(...longest.map((text) => linesOf(text, layout.width - 2 * layout.page.pad, layout.type.text)));
     const plan = checkPlan(layout, lines, finished ? foundHeight(check.findings, layout) : 0);
     const heard = keys.filter((key) => key.state === 'done');
-    const band = (sub) => ({ title: 'Sound check', sub });
+    // Names are read here for the first time: the choice stands in the band wherever that holds it beside the heading and
+    // the count (a phone held upright has no room for it), and stays when the count goes.
+    const band = (sub, choice) => ({ title: 'Sound check', sub, names: choice ? names : '' });
+    const fits = (sub, choice) => bandPlan(band(sub, choice), layout).sub;
+    const choice = fits(`${keys.length} of ${keys.length}`, true);
     const counts = finished ? [] : [`${heard.length} of ${keys.length} heard`, `${heard.length} of ${keys.length}`];
-    put(slots.band, bandHtml(band(counts.find((count) => bandPlan(band(count), layout).sub)), layout));
+    put(slots.band, bandHtml(band(counts.find((count) => fits(count, choice)), choice), layout));
     put(slots.now, `<span>${textHtml(words)}</span>`);
     slots.now.style.height = `${plan.said}px`;
-    const states = keys.map((key) => `${whereIsKey(key.midi, names[key.midi])}: ${KEY_WORDS[key.state]}`);
+    const states = keys.map((key) => `${whereIsKey(key.midi, called[key.midi], names)}: ${KEY_WORDS[key.state]}`);
     put(slots.keys, finished ? '' : textHtml(states.join('. ')));
     put(slots.zones, zonesHtml(check.level));
     put(slots.found, findingsHtml(check));
@@ -1170,7 +1329,7 @@ export function createPages(root, { onAction }) {
         : midis.map((midi, at) => ({ L: [], R: midis.slice(0, at + 1), must: [midi] }));
       const step = finished ? 0 : keys.findIndex((key) => key.state === 'now');
       const verdict = { kind: 'unsure', have: of('done'), missing: lost, wrong: [] };
-      drawBoard({ height: plan.board, hands: 'right', asks, names }, { step, verdict, input: model.input });
+      drawBoard({ height: plan.board, hands: 'right', asks, names: called }, { step, verdict, input: model.input });
     }
 
     const buttons = finished
@@ -1214,7 +1373,7 @@ export function createPages(root, { onAction }) {
   function drawSummary(model, layout) {
     const { summary, chart } = model;
     put(slots.band, bandHtml({ title: summary.title, menu: true }, layout));
-    // The summary is a new object for every pass: what was drawn for this one, on this chart, stands.
+    // The summary is a new object for every pass and for other names: what was drawn for this one, on this chart, stands.
     if (!partFor || partFor.summary !== summary || partFor.chart !== chart) {
       partFor = { summary, chart };
       put(slots.counts, countsHtml(summary, layout));
@@ -1254,10 +1413,11 @@ export function createPages(root, { onAction }) {
   // ---- what the person does
 
   function onClick(event) {
-    const el = event.target.closest('button[data-act]');
+    const el = event.target.closest('button[data-act], button[data-set]');
     if (!el) return;
     const data = el.dataset;
-    if (data.act === 'start') onAction({ type: 'start', input: data.input });
+    if (data.set) onAction({ type: 'set', key: data.set, value: data.value });
+    else if (data.act === 'start') onAction({ type: 'start', input: data.input });
     else if (data.act === 'menu') onAction({ type: 'menu', open: true });
     else if (data.act === 'seek') onAction({ type: 'seek', step: Number(data.step) });
     else if (data.act === 'loop-spot') onAction({ type: 'loop-spot', from: Number(data.from), to: Number(data.to) });
@@ -1273,7 +1433,13 @@ export function createPages(root, { onAction }) {
 
   return {
     update({ model, layout, display }) {
-      if (model.screen !== page || layout !== shownLayout) build(model.screen, layout);
+      if (layout !== shownLayout) {
+        const sizes = sizesOf(layout);
+        if (sizes !== shownSizes) page = '';
+        shownLayout = layout;
+        shownSizes = sizes;
+      }
+      if (model.screen !== page) build(model.screen, layout);
       draw[page](model, layout, display);
     },
     heard(event) {

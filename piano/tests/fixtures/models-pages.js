@@ -6,16 +6,21 @@
 // here in the manner of the controller's (words.js, mic.js, soundcheck.js); none is a lyric of any song.
 
 const FLAT = '\u266d';
+const SYLLABLES = { C: 'Do', D: 'Re', E: 'Mi', F: 'Fa', G: 'Sol', A: 'La', B: 'Si' };
+// The keys of a hard spot as the summary writes them ('B\u266d+D\u266d F'), in Do Re Mi.
+const sung = (names) => names.replace(/[A-G]/g, (letter) => SYLLABLES[letter]);
 
 /** Every fixture of this file, in the order they are listed here. */
 export const PAGES_FIXTURE_NAMES = Object.freeze([
   'start-no-midi', 'start-asking', 'start-keys', 'start-changed', 'start-along', 'start-long-title',
+  'start-solfege', 'start-solfege-returning', 'start-solfege-sharps',
   'soundcheck-first', 'soundcheck-loud', 'soundcheck-restarting', 'soundcheck-two-keys', 'soundcheck-one-lost', 'soundcheck-transposed',
+  'soundcheck-solfege', 'soundcheck-solfege-finished',
   'trouble-unknown-code', 'trouble-two-ways', 'trouble-picked-mic',
   'summary-clean', 'summary-last-section', 'summary-mixed', 'summary-long-names', 'summary-one-wrong', 'summary-keys', 'summary-along-keys',
-  'summary-notice',
+  'summary-notice', 'summary-solfege',
   'menu-start', 'menu-summary', 'menu-failed', 'menu-keys', 'menu-busy', 'menu-along', 'menu-one-hand', 'menu-one-bar', 'menu-no-midi',
-  'menu-limits',
+  'menu-limits', 'menu-solfege',
 ]);
 
 /**
@@ -67,6 +72,24 @@ export function fixtures(tools) {
     builtIn: false,
   };
   all['start-long-title'] = { model: model({ screen: 'start', song: longSong, input: noInput }) };
+  // In Do Re Mi: a first visit, a later one, and one in a key with sharps (up a semitone).
+  all['start-solfege'] = { model: model({ screen: 'start', settings: { names: 'solfege' }, input: noInput }) };
+  all['start-solfege-returning'] = {
+    model: model({
+      screen: 'start',
+      settings: { names: 'solfege', hands: 'right', mode: 'along', tempo: 0.7 },
+      start: { returning: true, place: 'Verse 1 \u00b7 Bar 12' },
+      input: noInput,
+    }),
+  };
+  all['start-solfege-sharps'] = {
+    model: model({
+      screen: 'start',
+      settings: { names: 'solfege', transpose: 1 },
+      start: { returning: true, place: 'Chorus 1 \u00b7 Bar 6' },
+      input: noInput,
+    }),
+  };
 
   // ---- sound check
 
@@ -164,6 +187,36 @@ export function fixtures(tools) {
       }),
     }),
     heard: heard(-24),
+  };
+
+  // In Do Re Mi: a key with a sign in its name is asked for once more; and the end, with two that were not heard.
+  all['soundcheck-solfege'] = {
+    model: model({
+      screen: 'soundcheck',
+      settings: { names: 'solfege' },
+      soundcheck: check({
+        keys: [
+          { midi: 34, state: 'missed', tries: 3 }, { midi: 58, state: 'done', tries: 0 }, { midi: 73, state: 'now', tries: 1 },
+          { midi: 80, state: 'todo', tries: 0 },
+        ],
+        level: 'good',
+        findings: [{ label: 'Low notes', text: `Low Si${FLAT} was not heard. Move the device nearer the low keys.` }],
+      }),
+    }),
+    heard: heard(-27, 73),
+  };
+  all['soundcheck-solfege-finished'] = {
+    model: model({
+      screen: 'soundcheck',
+      settings: { names: 'solfege' },
+      soundcheck: check({
+        keys: [34, 58, 73, 80].map((midi) => ({ midi, state: [34, 80].includes(midi) ? 'missed' : 'done', tries: 0 })),
+        level: 'good',
+        findings: [{ label: 'Low notes', text: `Low Si${FLAT} was not heard. Move the device nearer the low keys.` }],
+        finished: true,
+      }),
+    }),
+    heard: heard(-31),
   };
 
   // ---- trouble
@@ -337,6 +390,22 @@ export function fixtures(tools) {
     }),
   };
 
+  // In Do Re Mi, up a semitone: hard spots with sharps in their names.
+  const sharp = tools.chart('both', 1);
+  const spotted = practice(sharp, {
+    step: chorusRange.to, finished: true, range: chorusRange, played: 'hit',
+    marks: {
+      [chorusRange.to]: 'hit', 12: 'unconfirmed', 13: 'skipped', 19: 'skipped', 39: { status: 'unconfirmed', wrong: 2 }, 47: 'skipped',
+    },
+  });
+  const counted = summary(sharp, spotted, { title: sharp.sections[0].name, next: { section: 1, name: sharp.sections[1].name } });
+  all['summary-solfege'] = {
+    model: model({
+      screen: 'summary', settings: { names: 'solfege', transpose: 1 }, practice: spotted,
+      summary: { ...counted, spots: counted.spots.map((spot) => ({ ...spot, names: sung(spot.names) })) },
+    }),
+  };
+
   // ---- menu
 
   const under = practice(both, { step: 10, state: 'paused', message: 'Paused. Nothing is counted.' });
@@ -453,6 +522,14 @@ export function fixtures(tools) {
     model: model({
       settings: { mode: 'listen', tempo: 0.4, transpose: 12, autoAdvance: 10 }, chart: raised, input: noInput, practice: listening,
       menu: menu(raised, listening),
+    }),
+  };
+
+  // In Do Re Mi, without the names of the chords, and with the letter rows, whose places the menu tells.
+  all['menu-solfege'] = {
+    model: model({
+      settings: { names: 'solfege', chordNames: false, input: 'keys' }, input: input('keys', 'listening'), practice: under,
+      menu: menu(both, under, { tuning: '' }),
     }),
   };
 

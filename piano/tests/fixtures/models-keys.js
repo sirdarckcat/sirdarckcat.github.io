@@ -13,7 +13,8 @@ import { layoutFor } from '../../view-layout.js';
 export const KEYS_FIXTURES = Object.freeze([
   'run-chord', 'run-both', 'run-long', 'run-end', 'hold-strike', 'four-keys', 'edge-tab', 'wrong-above', 'wrong-below', 'wrong-chord',
   'wrong-two', 'wrong-many', 'loop-end', 'over', 'paused-chord', 'lamps-beyond', 'context-chord', 'context-wrong', 'keys-down',
-  'keys-wrong',
+  'keys-wrong', 'solfege-run', 'solfege-six', 'solfege-heard', 'solfege-unsure', 'solfege-wrong', 'solfege-wrong-many',
+  'solfege-held', 'solfege-paused', 'solfege-context', 'solfege-keys',
 ]);
 
 /** The size of the window at which `edge-tab` shows its tab: the next step lies outside the window there. */
@@ -36,6 +37,7 @@ export function fixtures(tools) {
   const find = (list, test) => Math.max(0, list.findIndex(test));
   const again = (hand) => (hand ? hand.run.length - hand.run.index : 0);
   const size = (hand) => (hand ? hand.keys.length : 0);
+  const sixOf = (step) => [...(step.L ? step.L.keys : []), ...(step.R ? step.R.keys : [])];
   // The first step of the chart a test holds for, waited at.
   const first = (test, more = {}) => ({ model: model({ practice: practice(both, { step: find(steps, test), ...more }) }) });
   const all = {};
@@ -50,18 +52,20 @@ export function fixtures(tools) {
   all['run-long'] = first((step) => again(step.R) >= 10 || again(step.L) >= 10);
   // A chord near the right end of its keyboard (in a window of 390 by 844) that comes again: the count stands at its
   // left, and the flags over their keys.
-  const phone = layoutFor(390, 844, chartFacts(both));
-  const phoneViews = buildDisplay(both, phone);
-  const turned = (step, at) =>
-    phone.panels.some((panel, index) => {
-      const own = step[panel.hand];
-      if (size(own) < 3) return false;
-      const plan = phoneViews.windows[index];
-      const marks = keyMarks({ step, next: null, verdict: null, hands: [panel.hand], practised: ['L', 'R'] });
-      const row = { layout: phone, panel, low: plan.list[plan.at[at]].low, marks, names: phoneViews.names };
-      return planFlags({ ...row, counts: { [panel.hand]: again(own) } }).some((flag) => flag.countAt < 0);
-    });
-  all['run-end'] = first(turned);
+  const turnedIn = (names) => {
+    const phone = layoutFor(390, 844, { ...chartFacts(both), names });
+    const phoneViews = buildDisplay(both, phone, { names });
+    return (step, at) =>
+      phone.panels.some((panel, index) => {
+        const own = step[panel.hand];
+        if (size(own) < 3) return false;
+        const plan = phoneViews.windows[index];
+        const marks = keyMarks({ step, next: null, verdict: null, hands: [panel.hand], practised: ['L', 'R'] });
+        const row = { layout: phone, panel, low: plan.list[plan.at[at]].low, marks, names: phoneViews.names };
+        return planFlags({ ...row, counts: { [panel.hand]: again(own) } }).some((flag) => flag.countAt < 0);
+      });
+  };
+  all['run-end'] = first(turnedIn('letters'));
 
   // ---- many flags in a row
 
@@ -105,7 +109,7 @@ export function fixtures(tools) {
   };
   // A wrong key in a chord of six of which two are heard: the fullest row there is, and one flag more.
   const six = find(steps, (step) => size(step.R) + size(step.L) >= 6);
-  const sixKeys = [...(steps[six].L ? steps[six].L.keys : []), ...(steps[six].R ? steps[six].R.keys : [])];
+  const sixKeys = sixOf(steps[six]);
   all['wrong-chord'] = {
     model: model({
       practice: practice(both, {
@@ -198,6 +202,49 @@ export function fixtures(tools) {
       }),
     }),
     heard: heard(-20, 69),
+  };
+
+  // ---- Do Re Mi: every name wider, and the flags of a chord far beside their keys
+
+  const syllables = (options, ...keys) => ({
+    model: model({ settings: { names: 'solfege' }, practice: practice(both, options) }),
+    heard: heard(keys.length ? -22 : -60, ...keys),
+  });
+  // A chord near the right end of its keyboard that comes again: its count at its left, its flags higher for their pointers.
+  all['solfege-run'] = syllables({ step: find(steps, turnedIn('solfege')) });
+  // The widest six names of the song, three in each hand: one row of a phone on its side is full of them.
+  const wide = find(steps, (step) => String(sixOf(step).map((midi) => midi % 12)) === '3,6,0,3,6,10');
+  const wideKeys = sixOf(steps[wide]);
+  all['solfege-six'] = syllables({ step: wide });
+  all['solfege-heard'] = syllables({
+    step: wide, verdict: { kind: 'building', have: wideKeys.slice(1, 4), missing: [wideKeys[0], ...wideKeys.slice(4)] },
+    message: 'Three of six keys so far.',
+  }, ...wideKeys.slice(1, 4));
+  all['solfege-unsure'] = syllables({
+    step: wide, marks: { [wide]: { unclear: 1 } },
+    verdict: { kind: 'unsure', have: wideKeys.slice(1), missing: wideKeys.slice(0, 1), tries: 1 },
+    message: 'Low Mi\u266d not heard. Again?',
+  }, ...wideKeys.slice(1));
+  all['solfege-wrong'] = syllables({
+    step: wide, marks: { [wide]: { wrong: 1 } },
+    verdict: { kind: 'wrong', have: wideKeys.slice(0, 2), missing: wideKeys.slice(2), wrong: [wideKeys[2] - 1] },
+    message: 'That was Si. It is not in this chord.',
+  }, wideKeys[2] - 1, wideKeys[0], wideKeys[1]);
+  all['solfege-wrong-many'] = syllables({
+    step: over, marks: { [over]: { wrong: near.length } }, verdict: { kind: 'wrong', wrong: near }, message: 'Four wrong keys. Once more.',
+  }, ...near);
+  all['solfege-held'] = syllables({ step: find(steps, (step) => size(step.R) >= 2 && step.holds.L.length >= 2) });
+  all['solfege-paused'] = syllables({ step: wide, state: 'paused', message: 'Paused. Nothing is counted.' });
+  all['solfege-context'] = {
+    model: model({ settings: { hands: 'left', names: 'solfege' }, practice: all['context-chord'].model.practice }),
+  };
+  all['solfege-keys'] = {
+    model: model({
+      settings: { input: 'keys', names: 'solfege' },
+      input: input('keys', 'listening'),
+      practice: practice(both, { step: six, verdict: building, message: 'Two of six keys so far.' }),
+    }),
+    heard: heard(-20, sixKeys[0], sixKeys[1], 60),
   };
 
   return all;

@@ -1,12 +1,13 @@
-// Every word the controller puts on the screen: note names in the key of the song, the one line of the listening
-// sign, and the sentences of the summary, the sound check, the menu and the trouble screen.
+// Every word the controller puts on the screen: note names in the key of the song and in the names the person knows them
+// by, the one line of the listening sign, and the sentences of the summary, the sound check, the menu and the trouble
+// screen.
 //
 // Pure: text in, text out, nothing kept. Three rules run through all of it. The doubt is always the app's, never
 // the player's ("not heard", never "you missed"). Nothing is praised and nothing ends in an exclamation mark: the
 // sign is read in a glance from a music desk, with both hands busy. And no word here comes from a song: section
 // names and titles are passed through as the song file gives them, lyrics never reach this app at all.
 
-import { isBlackKey, keyPrefersFlats, noteName, pitchClass } from './theory.js';
+import { isBlackKey, nameIn, noteName, pitchClass } from './theory.js';
 
 const FLAT = '\u266d';
 const SHARP = '\u266f';
@@ -15,6 +16,13 @@ const NUMBER_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven
 const IN_TUNE_CENTS = 5;
 const MAX_SENTENCE = 240; // characters of a module's own message that are shown before it is cut
 const MAX_TITLE = 80;
+// The languages whose speakers learn the notes as Do Re Mi, each by the first part of its code. Two are here a second time,
+// under the older code that some browsers still give (iw for Hebrew, mo for Romanian); Breton and Basque for the countries
+// they are spoken in.
+const SAY_DO_RE_MI = new Set([
+  'es', 'ca', 'gl', 'pt', 'fr', 'it', 'ro', 'mo', 'el', 'ru', 'uk', 'be', 'bg', 'mk', 'sq', 'tr', 'ar', 'he', 'iw', 'fa', 'vi',
+  'oc', 'co', 'sc', 'fur', 'rm', 'lad', 'ast', 'an', 'wa', 'lij', 'scn', 'vec', 'br', 'eu',
+]);
 
 const capital = (text) => (text ? text[0].toUpperCase() + text.slice(1) : text);
 const numberWord = (n) => (Number.isInteger(n) && n >= 0 && n < NUMBER_WORDS.length ? NUMBER_WORDS[n] : String(n));
@@ -32,33 +40,45 @@ export const INPUT_ABOUT = Object.freeze({
 });
 
 /**
- * Whether note names in a key are written with flats.
- * @param {{ tonic: string, mode: string } | null} key  a song's key (chart.song.key), or null when it has none
- * @returns {boolean} true for flat keys, C major and no key; false for sharp keys and A minor (as theory.js has it)
+ * What decides how a key of the piano is called. Whoever names keys passes it on whole, so that no key has two names.
+ * @typedef {object} Naming
+ * @property {{ tonic: string, mode: string } | null} [key]  the key they are spelled in (chart.song.key); null when the song
+ *   has none
+ * @property {'letters' | 'solfege'} [names]  the setting: C D E or Do Re Mi; letters when left out
  */
-export function flatsFor(key) {
-  return keyPrefersFlats(key || null);
-}
 
 /**
- * The name of a key of the piano as it is shown: a letter and, for a black key, the flat or sharp sign itself.
- * @param {number} midi  MIDI key number
- * @param {boolean} [flats=true]  spell black keys as flats (see flatsFor)
- * @returns {string} 'B\u266d', 'F\u266f', 'C': never an octave number
+ * The names to begin with for somebody who has not chosen: Do Re Mi where the notes are learned as that, letters elsewhere.
+ * @param {*} language  a language as a browser names it ('pt-BR'); anything that names none gives letters
+ * @returns {'letters' | 'solfege'}
  */
-export function keyLabel(midi, flats = true) {
-  return noteName(midi, { flats, octave: false }).replace('b', FLAT).replace('#', SHARP);
+export function namesFor(language) {
+  const [code] = typeof language === 'string' ? language.trim().toLowerCase().split(/[-_]/) : [''];
+  return SAY_DO_RE_MI.has(code) ? 'solfege' : 'letters';
+}
+
+// A name of theory.js as it is shown: with the flat and the sharp sign themselves.
+const signed = (name) => name.replaceAll('b', FLAT).replaceAll('#', SHARP);
+
+/**
+ * The name of a key of the piano as it is shown.
+ * @param {number} midi  MIDI key number
+ * @param {Naming} [naming]
+ * @returns {string} 'B\u266d', 'F\u266f', 'C'; 'Si\u266d', 'Fa\u266f', 'Do': never an octave number
+ */
+export function keyLabel(midi, { key = null, names = 'letters' } = {}) {
+  return signed(noteName(midi, { key, names, octave: false }));
 }
 
 /**
  * What a song's key is called.
  * @param {{ tonic: string, mode: string } | null} key
- * @returns {string} 'B\u266d minor', 'F\u266f major'; '' when the song has no key
+ * @param {'letters' | 'solfege'} [names='letters']
+ * @returns {string} 'B\u266d minor', 'Si\u266d minor', 'F\u266f major'; '' when the song has no key
  */
-export function keyTitle(key) {
+export function keyTitle(key, names = 'letters') {
   if (!key || typeof key.tonic !== 'string' || !key.tonic) return '';
-  const tonic = key.tonic.replaceAll('b', FLAT).replaceAll('#', SHARP);
-  return `${tonic} ${key.mode === 'minor' ? 'minor' : 'major'}`;
+  return `${signed(nameIn(key.tonic, names))} ${key.mode === 'minor' ? 'minor' : 'major'}`;
 }
 
 /**
@@ -73,8 +93,8 @@ export function listOf(items) {
 
 // The name of one key of a step, told apart from the step's other keys where the bare name would not do: the
 // bottom of a chord is 'low', and of two keys with one name the upper is 'high'.
-function placedLabel(midi, stepKeys, flats) {
-  const name = keyLabel(midi, flats);
+function placedLabel(midi, stepKeys, naming) {
+  const name = keyLabel(midi, naming);
   const twins = stepKeys.filter((other) => other !== midi && pitchClass(other) === pitchClass(midi));
   const lowest = stepKeys.length > 0 && midi === Math.min(...stepKeys);
   if (twins.some((other) => other < midi)) return `high ${name}`;
@@ -101,12 +121,12 @@ export function waitingLine({ keys, first }) {
  * @param {number[]} facts.have  keys of the step that count so far
  * @param {number[]} facts.missing  keys of the step not heard yet
  * @param {number[]} facts.keys  all the keys of the step
- * @param {boolean} [facts.flats=true]
+ * @param {Naming} [facts.naming]
  * @returns {string} 'One more: low B\u266d.', 'Three of five keys so far.' or '' when nothing counts yet
  */
-export function buildingLine({ have, missing, keys, flats = true }) {
+export function buildingLine({ have, missing, keys, naming = {} }) {
   if (!have.length) return '';
-  if (missing.length === 1) return `One more: ${placedLabel(missing[0], keys, flats)}.`;
+  if (missing.length === 1) return `One more: ${placedLabel(missing[0], keys, naming)}.`;
   return `${capital(numberWord(have.length))} of ${numberWord(have.length + missing.length)} keys so far.`;
 }
 
@@ -127,15 +147,15 @@ function whereFrom(struck, wanted) {
  * @param {object} facts
  * @param {number[]} facts.wrong  the keys the source heard instead (may be empty: wrong, but not known which)
  * @param {number[]} facts.keys  the keys of the step
- * @param {boolean} [facts.flats=true]
+ * @param {Naming} [facts.naming]
  * @returns {string} such as 'That was A. Play A\u266d. It is the black key just to the left.'
  */
-export function wrongLine({ wrong, keys, flats = true }) {
+export function wrongLine({ wrong, keys, naming = {} }) {
   const heard = Array.isArray(wrong) ? wrong : [];
-  const names = keys.map((midi) => keyLabel(midi, flats));
-  const wanted = keys.length === 1 ? names[0] : keys.length <= 3 ? listOf(keys.map((midi) => placedLabel(midi, keys, flats))) : '';
+  const names = keys.map((midi) => keyLabel(midi, naming));
+  const wanted = keys.length === 1 ? names[0] : keys.length <= 3 ? listOf(keys.map((midi) => placedLabel(midi, keys, naming))) : '';
   if (heard.length === 0) return keys.length === 1 ? `That was not ${wanted}. Once more.` : 'That was not this chord. Once more.';
-  const heardNames = heard.map((midi) => keyLabel(midi, flats));
+  const heardNames = heard.map((midi) => keyLabel(midi, naming));
   if (heard.length > 2) return `${capital(numberWord(heard.length))} wrong keys. ${wanted ? `Play ${wanted}` : 'Once more'}.`;
   const was = heard.length === 1 ? `That was ${heardNames[0]}.` : `Those were ${listOf(heardNames)}.`;
   if (keys.length === 1 && heard.length === 1) {
@@ -155,15 +175,15 @@ export function wrongLine({ wrong, keys, flats = true }) {
  * @param {object} facts
  * @param {number[]} facts.missing  the keys of the step the source says it has not heard; empty when it did not say
  * @param {number[]} facts.keys  the keys of the step
- * @param {boolean} [facts.flats=true]
+ * @param {Naming} [facts.naming]
  * @returns {string} 'Low B\u266d not heard. Again?', or 'Not sure that was it. Again?' when nothing is known
  */
-export function unsureLine({ missing, keys, flats = true }) {
+export function unsureLine({ missing, keys, naming = {} }) {
   const gone = Array.isArray(missing) ? missing : [];
   if (gone.length === 0 || gone.length === keys.length) return 'Not sure that was it. Again?';
-  if (gone.length === 1) return `${capital(placedLabel(gone[0], keys, flats))} not heard. Again?`;
+  if (gone.length === 1) return `${capital(placedLabel(gone[0], keys, naming))} not heard. Again?`;
   const twin = (midi) => keys.some((other) => other !== midi && pitchClass(other) === pitchClass(midi));
-  const named = gone.length === 2 && !gone.some(twin) ? listOf(gone.map((midi) => keyLabel(midi, flats))) : '';
+  const named = gone.length === 2 && !gone.some(twin) ? listOf(gone.map((midi) => keyLabel(midi, naming))) : '';
   return `${named || `${capital(numberWord(gone.length))} keys`} not heard. Again?`;
 }
 
@@ -369,12 +389,12 @@ export function transposedFinding(semitones) {
  * @param {number} facts.midi  the lowest key that was asked for
  * @param {'done' | 'missed' | 'now' | 'todo'} facts.state  how it went
  * @param {number} facts.tries  unsure or wrong tries it took
- * @param {boolean} [facts.flats=true]
+ * @param {Naming} [facts.naming]
  * @returns {string} 'Low B\u266d was faint.', 'Low notes come through.' or '' while it has not been played
  */
-export function lowNotesFinding({ midi, state, tries, flats = true }) {
-  if (state === 'missed') return `Low ${keyLabel(midi, flats)} was not heard. Move the device nearer the low keys.`;
-  if (state === 'done') return tries > 0 ? `Low ${keyLabel(midi, flats)} was faint.` : 'Low notes come through.';
+export function lowNotesFinding({ midi, state, tries, naming = {} }) {
+  if (state === 'missed') return `Low ${keyLabel(midi, naming)} was not heard. Move the device nearer the low keys.`;
+  if (state === 'done') return tries > 0 ? `Low ${keyLabel(midi, naming)} was faint.` : 'Low notes come through.';
   return '';
 }
 

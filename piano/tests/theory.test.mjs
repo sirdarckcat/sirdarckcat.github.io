@@ -1,20 +1,28 @@
 // Unit tests for note names, keys and chord naming. Run with: node --test piano/tests/theory.test.mjs
+import fs from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { buildChart } from '../chart.js';
+import { decodeSong } from '../song.js';
 import {
   CHORD_QUALITIES,
+  NOTE_NAMES,
   chordFitter,
   chordSymbol,
   isBlackKey,
   keyFromSignature,
   keyPrefersFlats,
   midiToFreq,
+  nameIn,
   noteName,
   parseChord,
   pitchClass,
+  symbolIn,
   transposeKey,
   transposeSymbol,
 } from '../theory.js';
+
+const SONG = decodeSong(JSON.parse(fs.readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8')));
 
 const close = (actual, expected, tolerance, label) => {
   assert.ok(Math.abs(actual - expected) <= tolerance, `${label}: ${actual} is not within ${tolerance} of ${expected}`);
@@ -54,11 +62,20 @@ test('isBlackKey knows the keyboard', () => {
   assert.equal(isBlackKey(22), true);
 });
 
-test('noteName spells notes with flats or sharps, with or without the octave', () => {
+// ---------------------------------------------------------- note names
+
+const LETTERS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+const SIGNATURES = Array.from({ length: 15 }, (_, i) => i - 7); // seven flats to seven sharps
+const ALL_KEYS = SIGNATURES.flatMap((accidentals) => [false, true].map((minor) => keyFromSignature(accidentals, minor)));
+const PIANO = Array.from({ length: 128 }, (_, midi) => midi);
+const pitchOf = (name) => parseChord(name).root;
+// The twelve names of a key, from C up.
+const octaveIn = (key, names) => Array.from({ length: 12 }, (_, pc) => noteName(60 + pc, { key, names, octave: false })).join(' ');
+
+test('noteName names every key of the piano, with or without the octave', () => {
   assert.equal(noteName(70), 'Bb4');
-  assert.equal(noteName(70, { flats: false }), 'A#4');
+  assert.equal(noteName(66), 'F#4');
   assert.equal(noteName(70, { octave: false }), 'Bb');
-  assert.equal(noteName(70, { flats: false, octave: false }), 'A#');
   assert.equal(noteName(60), 'C4');
   assert.equal(noteName(21), 'A0');
   assert.equal(noteName(108), 'C8');
@@ -66,6 +83,160 @@ test('noteName spells notes with flats or sharps, with or without the octave', (
   assert.equal(noteName(127), 'G9');
   assert.equal(noteName(59), 'B3');
   assert.equal(noteName(10, { octave: false }), 'Bb', 'a pitch class works as well as a key');
+  assert.equal(noteName(59.6), 'C4', 'to the nearest key');
+});
+
+test('a note of the scale is written as the key signature writes it, any other as the degree it alters', () => {
+  const spelled = {
+    'C major': 'C C# D Eb E F F# G Ab A Bb B',
+    'G major': 'C C# D Eb E F F# G G# A Bb B',
+    'D major': 'C C# D D# E F F# G G# A Bb B',
+    'F major': 'C Db D Eb E F F# G Ab A Bb B',
+    'Bb major': 'C Db D Eb E F Gb G Ab A Bb B',
+    'Gb major': 'C Db D Eb E F Gb G Ab A Bb Cb',
+    'Cb major': 'C Db D Eb Fb F Gb G Ab A Bb Cb',
+    'F# major': 'C C# D D# E E# F# G G# A A# B',
+    'C# major': 'B# C# D D# E E# F# G G# A A# B',
+    'A minor': 'C C# D D# E F F# G G# A Bb B',
+    'E minor': 'C C# D D# E F F# G G# A A# B',
+    'F# minor': 'C C# D D# E F F# G G# A A# B',
+    'D minor': 'C C# D Eb E F F# G G# A Bb B',
+    'G minor': 'C C# D Eb E F F# G Ab A Bb B',
+    'C minor': 'C Db D Eb E F F# G Ab A Bb B',
+    'Bb minor': 'C Db D Eb E F Gb G Ab A Bb B',
+    'Eb minor': 'C Db D Eb E F Gb G Ab A Bb Cb',
+    'D# minor': 'C C# D D# E E# F# G G# A A# B',
+  };
+  for (const [title, names] of Object.entries(spelled)) {
+    const [tonic, mode] = title.split(' ');
+    assert.equal(octaveIn({ tonic, mode }), names, title);
+  }
+  // No key at all, and one that has no signature, are spelled as C major.
+  for (const none of [null, undefined, { tonic: 'Fb', mode: 'major' }, { tonic: 'H', mode: 'minor' }, {}]) {
+    assert.equal(octaveIn(none), spelled['C major']);
+  }
+});
+
+test('the same rule worked out from the key signature, in all thirty keys', () => {
+  const alter = { flat: { '#': '', '': 'b' }, sharp: { b: '', '': '#' } }; // a sign that is missing here would be a double one
+  for (const key of ALL_KEYS) {
+    const title = `${key.tonic} ${key.mode}`;
+    // The signature gives every letter its sign: flats come in the order B E A D G C F, sharps the other way round.
+    const order = key.accidentals < 0 ? 'BEADGCF' : 'FCGDAEB';
+    const signed = order.slice(0, Math.abs(key.accidentals));
+    const scale = LETTERS.map((letter) => letter + (signed.includes(letter) ? (key.accidentals < 0 ? 'b' : '#') : ''));
+    const wanted = new Map(scale.map((name) => [pitchOf(name), name]));
+    const from = LETTERS.indexOf(key.tonic[0]);
+    const degree = (number) => scale[(from + number - 1) % 7];
+    const altered = key.mode === 'major'
+      ? [[1, 'sharp'], [3, 'flat'], [4, 'sharp'], [6, 'flat'], [7, 'flat']]
+      : [[2, 'flat'], [3, 'sharp'], [4, 'sharp'], [6, 'sharp'], [7, 'sharp']];
+    for (const [number, way] of altered) {
+      const name = degree(number);
+      const pc = pitchClass(pitchOf(name) + (way === 'sharp' ? 1 : -1));
+      const sign = alter[way][name.slice(1)];
+      const white = LETTERS.find((letter) => pitchOf(letter) === pc);
+      wanted.set(pc, white || `${name[0]}${sign}`);
+    }
+    assert.equal(wanted.size, 12, title);
+    for (let pc = 0; pc < 12; pc++) assert.equal(noteName(pc, { key, octave: false }), wanted.get(pc), `${title}, ${pc}`);
+  }
+});
+
+test('in every key each key of the piano has one name, that name is its pitch, and nothing takes two signs', () => {
+  for (const key of [null, ...ALL_KEYS]) {
+    for (const midi of PIANO) {
+      const name = noteName(midi, { key, octave: false });
+      assert.match(name, /^[A-G][#b]?$/);
+      assert.equal(pitchOf(name), midi % 12);
+      assert.equal(name, noteName(midi % 12, { key, octave: false }), 'the same in every octave');
+      if (isBlackKey(midi)) assert.equal(name.length, 2, 'a black key has a sign');
+    }
+  }
+});
+
+test('the number of the octave goes with the letter', () => {
+  const gFlat = keyFromSignature(-6, false);
+  const cSharp = keyFromSignature(7, false);
+  assert.equal(noteName(59, { key: gFlat }), 'Cb4', 'the C flat below middle C');
+  assert.equal(noteName(60, { key: gFlat }), 'C4');
+  assert.equal(noteName(60, { key: cSharp }), 'B#3', 'middle C as a B sharp');
+  assert.equal(noteName(59, { key: cSharp }), 'B3');
+  assert.equal(noteName(61, { key: cSharp }), 'C#4');
+  assert.equal(noteName(11, { key: gFlat }), 'Cb0');
+  // Read back: the letter's octave, and the sign on top.
+  for (const key of ALL_KEYS) for (const midi of PIANO) {
+    const [, letter, sign, octave] = /^([A-G])([#b]?)(-?\d+)$/.exec(noteName(midi, { key }));
+    assert.equal(12 * (Number(octave) + 1) + pitchOf(letter) + (sign === '#' ? 1 : sign === 'b' ? -1 : 0), midi);
+  }
+});
+
+test('the app\'s own song keeps the names it has, and is spelled soundly in every transposition', () => {
+  const today = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+  for (const midi of PIANO) {
+    const name = noteName(midi, { key: SONG.key });
+    assert.equal(name, `${today[midi % 12]}${Math.floor(midi / 12) - 1}`);
+  }
+  for (let transpose = -12; transpose <= 12; transpose++) {
+    const { song: { key }, steps } = buildChart(SONG, { transpose });
+    const names = new Map();
+    for (const midi of PIANO) {
+      const name = noteName(midi, { key, octave: false });
+      assert.match(name, /^[A-G][#b]?$/, `transposed by ${transpose}: no double sign`);
+      if (!names.has(midi % 12)) names.set(midi % 12, name);
+      assert.equal(names.get(midi % 12), name, `transposed by ${transpose}: one name for a key`);
+    }
+    // The scale of the song is seven different letters: no two keys beside each other share one.
+    const minor = [0, 2, 3, 5, 7, 8, 10].map((above) => names.get((pitchOf(key.tonic) + above) % 12)[0]);
+    assert.equal(new Set(minor).size, 7, `transposed by ${transpose}`);
+    assert.ok(steps.every((step) => step.notes.every((note) => names.has(pitchClass(note.midi)))));
+  }
+});
+
+test('Do Re Mi: the same names in fixed do, wherever the key is', () => {
+  assert.deepEqual([...NOTE_NAMES], ['letters', 'solfege']);
+  assert.ok(Object.isFrozen(NOTE_NAMES));
+  const bFlatMinor = keyFromSignature(-5, true);
+  assert.equal(octaveIn(bFlatMinor, 'solfege'), 'Do Reb Re Mib Mi Fa Solb Sol Lab La Sib Si');
+  assert.equal(octaveIn(keyFromSignature(6, false), 'solfege'), 'Do Do# Re Re# Mi Mi# Fa# Sol Sol# La La# Si');
+  assert.equal(noteName(70, { key: bFlatMinor, names: 'solfege' }), 'Sib4');
+  assert.equal(noteName(59, { key: keyFromSignature(-6, false), names: 'solfege' }), 'Dob4');
+  assert.equal(noteName(0, { names: 'solfege' }), 'Do-1');
+  const syllables = { C: 'Do', D: 'Re', E: 'Mi', F: 'Fa', G: 'Sol', A: 'La', B: 'Si' };
+  for (const key of ALL_KEYS) for (const midi of PIANO) {
+    const inLetters = noteName(midi, { key });
+    const wanted = syllables[inLetters[0]] + inLetters.slice(1);
+    assert.equal(noteName(midi, { key, names: 'solfege' }), wanted);
+    assert.equal(nameIn(inLetters, 'solfege'), wanted);
+    assert.equal(noteName(midi, { key, names: 'letters' }), inLetters);
+  }
+  assert.equal(noteName(70, { names: 'doremi' }), 'Bb4', 'anything else is letters');
+});
+
+test('nameIn and symbolIn translate what is kept in letters, and leave everything else as it is', () => {
+  assert.equal(nameIn('Bb', 'solfege'), 'Sib');
+  assert.equal(nameIn('Bb', 'letters'), 'Bb');
+  assert.equal(nameIn('F#', 'solfege'), 'Fa#');
+  assert.equal(nameIn('G', 'solfege'), 'Sol');
+  assert.equal(nameIn('C-1', 'solfege'), 'Do-1');
+  for (const other of ['', 'H', 'c', 'Bbb', 'Bridge', 'A minor', 'Do']) assert.equal(nameIn(other, 'solfege'), other);
+  assert.equal(nameIn(undefined, 'solfege'), undefined);
+  const symbols = {
+    'Bbm7/F': 'Sibm7/Fa', 'Gb': 'Solb', 'C#m7b5': 'Do#m7b5', 'A7sus4/D': 'La7sus4/Re', 'Ebmaj9': 'Mibmaj9', 'Gdim/Bb': 'Soldim/Sib',
+    'Cadd9': 'Doadd9', 'Baug/D#': 'Siaug/Re#', 'F5': 'Fa5', 'E6': 'Mi6', 'N.C.': 'N.C.',
+  };
+  for (const [symbol, wanted] of Object.entries(symbols)) {
+    assert.equal(symbolIn(symbol, 'solfege'), wanted);
+    assert.equal(symbolIn(symbol, 'letters'), symbol);
+  }
+  for (const other of ['', 'Chorus', 'Cfoo', 'C/H', 'Do', 'Am / C', ' C']) assert.equal(symbolIn(other, 'solfege'), other);
+  assert.equal(symbolIn(null, 'solfege'), null);
+  // Every symbol there can be: the root and the bass, and nothing of the quality.
+  for (const quality of CHORD_QUALITIES) for (const root of LETTERS) for (const bass of ['', ...LETTERS]) {
+    const symbol = `${root}b${quality}${bass ? `/${bass}#` : ''}`;
+    const wanted = `${nameIn(root, 'solfege')}b${quality}${bass ? `/${nameIn(bass, 'solfege')}#` : ''}`;
+    assert.equal(symbolIn(symbol, 'solfege'), wanted);
+  }
 });
 
 // --------------------------------------------------------------- keys
@@ -153,10 +324,12 @@ test('parseChord reads root, quality and slash bass', () => {
 });
 
 test('parseChord reads every quality on every root in both spellings', () => {
+  const flat = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+  const sharp = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   for (let root = 0; root < 12; root++) {
-    for (const flats of [true, false]) {
+    for (const spelled of [flat, sharp]) {
       for (const quality of CHORD_QUALITIES) {
-        const symbol = `${noteName(root, { flats, octave: false })}${quality}`;
+        const symbol = `${spelled[root]}${quality}`;
         const chord = parseChord(symbol);
         assert.ok(chord, symbol);
         assert.equal(chord.root, root, symbol);

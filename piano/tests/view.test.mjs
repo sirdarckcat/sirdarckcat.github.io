@@ -296,6 +296,117 @@ test('the big button is not pressed twice when its meaning changes under the fin
   });
 });
 
+test('Pause and what takes its place: a double tap there does one thing, and a calm second tap the next', async () => {
+  for (const size of [[360, 640], [844, 390]]) {
+    await on('follow-chord', { size }, async (page) => {
+      const result = await page.evaluate(() => {
+        const { hand, go, fixture } = window;
+        const out = {};
+        // Two taps on one place, their presses so many ms apart: what they have sent.
+        const twice = (point, gap) => {
+          hand.wait(5000);
+          hand.sent();
+          hand.tap(...point);
+          hand.wait(gap - 30);
+          hand.tap(...point);
+          return hand.sent().join(' ');
+        };
+        go('practice');
+        const pause = hand.middle('.sg-pause');
+        const played = hand.middle('.sg-main');
+        const gaps = [90, 180, 340, 400];
+        const each = (state, point) => gaps.map((gap) => {
+          go('practice', { state });
+          return twice(point, gap);
+        });
+        out.pause = each('playing', pause);
+        // Both that come up when play goes on: Pause, and "I played it".
+        out.left = each('paused', pause);
+        out.right = each('paused', played);
+
+        // On a page that is slow to answer the second tap is not a calm one until there was something to read.
+        const { show } = fixture;
+        const slowly = (gap) => {
+          go('practice');
+          hand.wait(5000);
+          hand.sent();
+          let answer = null;
+          fixture.show = (model) => { answer = model; };
+          hand.tap(...pause);
+          fixture.show = show;
+          hand.wait(250);
+          show(answer);
+          hand.wait(gap);
+          hand.tap(...pause);
+          return hand.sent().join(' ');
+        };
+        out.slow = [slowly(120), slowly(160)];
+
+        // Whoever has paused may go back, or to the menu, as quickly as anybody can.
+        go('practice');
+        hand.wait(5000);
+        hand.tap(...pause);
+        hand.wait(40);
+        hand.tap(...hand.middle('.sg-back'));
+        out.back = hand.sent();
+        go('practice');
+        hand.wait(5000);
+        hand.tap(...pause);
+        hand.wait(40);
+        hand.tap(...hand.middle('.sg-menu'));
+        out.menu = hand.sent();
+        return out;
+      });
+      assert.deepEqual(result, {
+        pause: ['pause', 'pause', 'pause', 'pause main'],
+        left: ['main', 'main', 'main', 'main pause'],
+        right: ['main', 'main', 'main', 'main main'],
+        slow: ['pause', 'pause main'],
+        back: ['pause', 'back'],
+        menu: ['pause', 'menu open'],
+      }, size.join('x'));
+    });
+  }
+});
+
+test('play that stops by itself does not take a tap on "I played it", or on Pause, for Continue', async () => {
+  await on('follow-chord', {}, async (page) => {
+    const result = await page.evaluate(() => {
+      const { hand, go } = window;
+      const out = {};
+      go('practice');
+      const places = { pause: hand.middle('.sg-pause'), played: hand.middle('.sg-main') };
+      for (const [name, point] of Object.entries(places)) {
+        for (const gap of [0, 100, 390, 410]) {
+          go('practice');
+          hand.wait(5000);
+          hand.tap(...hand.middle('.sg-back')); // a finger is about
+          hand.wait(5000);
+          go('practice', { state: 'paused', message: 'The microphone was lost.' });
+          hand.wait(gap);
+          hand.sent();
+          hand.tap(...point);
+          out[`${name} after ${gap}`] = hand.sent().join(' ');
+        }
+        // The finger is on the glass already when it happens.
+        go('practice');
+        hand.wait(5000);
+        hand.press(...point);
+        hand.wait(60);
+        go('practice', { state: 'paused' });
+        hand.wait(700);
+        hand.lift(...point);
+        out[`${name} pressed`] = hand.sent().join(' ');
+      }
+      return out;
+    });
+    assert.deepEqual(result, {
+      'pause after 0': '', 'pause after 100': '', 'pause after 390': '', 'pause after 410': 'main', 'pause pressed': '',
+      'played after 0': '', 'played after 100': '', 'played after 390': '', 'played after 410': 'main', 'played pressed': '',
+    });
+  });
+});
+
 test('the keys of the piano are never held back, and a click that no pointer made is always taken', async () => {
   await on('screen-keys', {}, async (page) => {
     const result = await page.evaluate(() => {
@@ -352,6 +463,22 @@ test('a second finger taps a button while the first holds a key', async () => {
     await touch('touchEnd', []);
     await until(['key', false]);
     assert.deepEqual(await sent(page), ['key 60 down', 'main', 'key 60 up']);
+    // Pause among them: while one hand holds its key a finger of the other stops the song, and lets it go on.
+    await page.evaluate(() => { delete performance.now; }); // these fingers have the browser's own clock
+    const pause = await point('.sg-pause', 1);
+    await touch('touchStart', [key]);
+    await until(['key', true]);
+    for (const [action, state] of [['pause', 'paused'], ['main', 'playing']]) {
+      const from = await page.evaluate(() => performance.now());
+      await page.waitForFunction((at) => performance.now() > at + 500, from); // a calm finger
+      await touch('touchStart', [key, pause]);
+      await touch('touchEnd', [pause]);
+      await until([action, undefined]);
+      assert.equal(await page.evaluate(() => window.fixture.model.practice.state), state);
+    }
+    await touch('touchEnd', []);
+    await until(['key', false]);
+    assert.deepEqual(await sent(page), ['key 60 down', 'pause', 'main', 'key 60 up']);
   });
 });
 
@@ -415,8 +542,7 @@ test('on the summary the pedal goes on, or back to the start of the stretch', as
 
 test('Enter held down on a button presses it once', async () => {
   await on('follow-chord', { touch: false }, async (page) => {
-    await page.keyboard.press('Tab');
-    await page.keyboard.press('Tab');
+    for (let n = 0; n < 3; n += 1) await page.keyboard.press('Tab');
     assert.equal(await page.evaluate(() => document.activeElement.className.includes('sg-main')), true);
     for (let n = 0; n < 5; n += 1) await page.keyboard.down('Enter');
     await page.keyboard.up('Enter');
@@ -435,11 +561,11 @@ test('by keyboard alone: the controls come first, and what comes up has the focu
     });
     assert.deepEqual(await seen(), { title: 'Practice', focus: 'nothing' });
     const order = [];
-    for (let n = 0; n < 3; n += 1) {
+    for (let n = 0; n < 4; n += 1) {
       await page.keyboard.press('Tab');
       order.push(await page.evaluate(() => [...document.activeElement.classList].find((name) => name.startsWith('sg-'))));
     }
-    assert.deepEqual(order, ['sg-back', 'sg-main', 'sg-menu']);
+    assert.deepEqual(order, ['sg-back', 'sg-pause', 'sg-main', 'sg-menu']);
     // The summary comes up: its heading is read, and Tab goes on from there.
     await page.evaluate(() => window.go('summary'));
     const heading = await page.evaluate(() => document.querySelector('.part-pages h1').textContent.trim());
@@ -468,6 +594,136 @@ test('by keyboard alone: the controls come first, and what comes up has the focu
     // And the title is the page's own again once the view has gone.
     await page.evaluate(() => window.fixture.view.destroy());
     assert.equal(await page.title(), 'Piano practice: fixtures of the view');
+  });
+});
+
+test('by keyboard alone: the key that pauses is the key that goes on, for the focus stays with the place', async () => {
+  await on('follow-chord', { touch: false }, async (page) => {
+    const at = () => page.evaluate(() => {
+      const { model } = window.fixture;
+      return `${model.practice.state}: ${document.activeElement.getAttribute('aria-label') || document.activeElement.tagName}`;
+    });
+    const press = async (key) => {
+      await page.keyboard.press(key);
+      return at();
+    };
+    await page.keyboard.press('Tab');
+    assert.equal(await press('Tab'), 'playing: Pause');
+    for (const key of ['Enter', 'Space']) {
+      assert.equal(await press(key), 'paused: Continue', key);
+      assert.equal(await press(key), 'playing: Pause', key);
+    }
+    assert.deepEqual(await sent(page), ['pause', 'main', 'pause', 'main']);
+    // Held down it does it once.
+    for (let n = 0; n < 5; n += 1) await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    assert.equal(await at(), 'paused: Continue');
+    // Whoever has gone elsewhere meanwhile stays there.
+    assert.equal(await press('Tab'), 'paused: Menu');
+    await page.evaluate(() => window.go('practice', { state: 'playing' }));
+    assert.equal(await at(), 'playing: Menu');
+    // And who was on "I played it" when play stopped, and goes on, is there again.
+    await page.keyboard.press('Shift+Tab');
+    await page.evaluate(() => window.go('practice', { state: 'paused' }));
+    assert.equal(await at(), 'paused: Continue');
+    assert.equal(await press('Enter'), 'playing: I played it');
+    // Without a button in focus Space is Pause, as the pedal's keys are Back and forward.
+    await page.evaluate(() => {
+      window.hand.tap(200, 300);
+      window.hand.sent();
+    });
+    await page.keyboard.press('Space');
+    assert.deepEqual([await at(), ...await sent(page)], ['paused: BODY', 'pause']);
+  });
+});
+
+test('other names for the notes: everything has them with one render, and the scroll, the focus and the open menu stay', async () => {
+  await on('follow-chord', { touch: false, size: [844, 390] }, async (page) => {
+    await openMenu(page);
+    const seen = await page.evaluate(() => {
+      const { fixture } = window;
+      const { view, show } = fixture;
+      const turn = (some) => {
+        const { model } = fixture;
+        show({ ...model, settings: { ...model.settings, ...some } });
+      };
+      const scrolls = (el) => el.scrollHeight > el.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(el).overflowY);
+      const list = [...document.querySelectorAll('.part-menu, .part-menu *')].find(scrolls);
+      const button = [...list.querySelectorAll('button')].at(-3);
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      button.focus({ preventScroll: true });
+      list.scrollTop = 90;
+      const id = button.dataset.id;
+      const look = () => ({
+        names: view.layout().facts.names,
+        flag: document.querySelector('.part-keys .fg.strike .fb').getAttribute('aria-label'),
+        chords: document.querySelector('.part-strip .lbl.sym') !== null,
+        menu: Boolean(fixture.model.menu) && !document.querySelector('.view-menu').hidden,
+        top: list.isConnected ? list.scrollTop : -1,
+        focus: document.activeElement.dataset.id === id,
+      });
+      const layouts = [view.layout()];
+      const out = [look()];
+      for (const some of [{ names: 'solfege' }, { chordNames: false }, { names: 'letters' }, { chordNames: true }]) {
+        turn(some);
+        out.push(look());
+        layouts.push(view.layout());
+      }
+      // Only the names of the notes are something the Layout is made from.
+      const same = layouts.map((layout, i) => i > 0 && layout === layouts[i - 1]);
+      return { id, out, same, sent: fixture.actions.length };
+    });
+    assert.ok(seen.id, 'a control of the menu has the focus');
+    const [first, syllables, , letters] = seen.out;
+    assert.notEqual(first.flag, syllables.flag);
+    assert.match(syllables.flag, /^(Left|Right) hand: (Do|Re|Mi|Fa|Sol|La|Si)\b/);
+    assert.equal(letters.flag, first.flag);
+    assert.deepEqual(seen.out.map(({ names }) => names), ['letters', 'solfege', 'solfege', 'letters', 'letters']);
+    assert.deepEqual(seen.out.map(({ chords }) => chords), [true, true, false, false, true]);
+    for (const one of seen.out) assert.deepEqual([one.menu, one.top, one.focus], [true, 90, true], JSON.stringify(one));
+    assert.deepEqual(seen.same, [false, false, true, false, true]);
+    assert.equal(seen.sent, 0);
+  });
+});
+
+test('the Layout is told what the notes are called and whether Pause has a place, and is kept while neither changes', async () => {
+  await on('follow-chord', {}, async (page) => {
+    const seen = await page.evaluate(() => {
+      const { go, fixture } = window;
+      const { view } = fixture;
+      const out = [];
+      let was = null;
+      const look = (what) => {
+        const layout = view.layout();
+        const { names, pause } = layout.facts;
+        out.push([what, names, pause, layout.controls.pause !== null, layout === was]);
+        was = layout;
+      };
+      go('practice');
+      look('follow');
+      go('practice', { state: 'paused' });
+      look('paused');
+      go('practice', { step: 11 });
+      look('the next step');
+      go('practice', {}, { settings: { names: 'solfege' } });
+      look('syllables');
+      go('practice', {}, { settings: { names: 'solfege', chordNames: false } });
+      look('no chord names');
+      go('practice', {}, { settings: { mode: 'along' } });
+      look('along');
+      go('practice', {}, { settings: { mode: 'listen' } });
+      look('listen');
+      return out;
+    });
+    assert.deepEqual(seen, [
+      ['follow', 'letters', true, true, false],
+      ['paused', 'letters', true, true, true],
+      ['the next step', 'letters', true, true, true],
+      ['syllables', 'solfege', true, true, false],
+      ['no chord names', 'solfege', true, true, true],
+      ['along', 'letters', false, false, false],
+      ['listen', 'letters', false, false, true],
+    ]);
   });
 });
 

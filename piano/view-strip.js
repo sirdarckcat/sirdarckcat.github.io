@@ -39,7 +39,8 @@
  *   says less, never smaller: the harmony goes first, then the number; a rehearsal letter stays.
  */
 
-import { CAP_HEIGHT, chordHtml, iconSvg, NAME_HEIGHT, nameSvg, nameWidth, STATUS_ICON } from './view-glyphs.js';
+import { countLead, NAME_CLEAR, NAME_GAP, nameRows, rowsWidth } from './view-data.js';
+import { CAP_HEIGHT, chordHtml, chordText, iconSvg, NAME_HEIGHT, nameSvg, STATUS_ICON } from './view-glyphs.js';
 import { MIN_TEXT, STRIP_LANE_PAD } from './view-layout.js';
 
 const HANDS = ['R', 'L'];
@@ -51,7 +52,7 @@ const BAR_LINE = 3; // width of a bar line
 const NOW_HALF = 3; // half the width of the now-line
 const RING = 5; // what the block of the step that is due adds round its names: RING_FILL of colour and a keyline
 const RING_FILL = 3;
-const NEXT_CLEAR = 6; // what a tile leaves free before the next one: the keyline of its block and 4 px of air
+const FILL_LEAST = 2; // of the colour on the right of a syllable, whatever is behind it: a flat must not run into the keyline
 const LINE_CLEAR = 4; // air between a name and the bar line after it
 const TAG_CLEAR = 2; // the least air between the tag column and what stands behind the now-line, at rest
 const BEAT_BEFORE = 5; // a beat line stands this far before its beat, so that it never runs through a name
@@ -78,7 +79,6 @@ const CORNER_CROSS = 8; // a cross on the corner of a mark, and how far the row 
 const CORNER_OUT = 2; // both as in view-strip.css, .st-bad.over
 const FOOT = 4; // px under the lanes: the rule that closes the strip
 const WINDOW_SLOTS = 4; // slots built beyond the longest gap on each side of what is in sight
-const LEAD_SLOTS = 4; // while play is counted in, the first step waits this far after the now-line: a beat of a common bar
 const AWAY = 'translate3d(0,-9999px,0)'; // out of sight without a class change (frame may only set transforms)
 
 // The looks of a step, made once: stepLook() runs for every column in sight on every step.
@@ -136,7 +136,7 @@ export function stripSizes(strip) {
   const pin = Math.max(0, Math.min(Math.floor((past - strip.mark) / 2), Math.ceil((3 * cross + 2 - strip.mark) / 2) + TAG_CLEAR));
   const framed = Math.ceil(strip.label * CAP_HEIGHT) + RAIL_BOX_AIR;
   return {
-    gap: Math.round(strip.name * 0.28),
+    gap: Math.round(strip.name * NAME_GAP),
     hold: Math.max(5, Math.round(strip.name * 0.27)),
     dot: Math.max(6, Math.round(strip.name * 0.3)),
     cross,
@@ -223,18 +223,16 @@ export function tilePlan(view, lane, strip, room = Infinity) {
     return { kind: 'dot', rows: [], more: 0, pips: 0, pip: 0, tight: false, run: 0, big: false, w: dot, h: dot, block: dot };
   }
   const names = view.names;
-  const widthOf = (line) => line.reduce((sum, one) => sum + nameWidth(one) * name, (line.length - 1) * sizes.gap);
-  const fits = (width) => Math.ceil(width) + NEXT_CLEAR <= room;
-  const abreast = Math.ceil(names.length / lane.rows);
-  let rows = [];
-  for (let i = 0; i < names.length; i += abreast) rows.unshift(names.slice(i, i + abreast));
-  if (abreast > 1 && !fits(Math.max(...rows.map(widthOf)))) {
+  const widthOf = (line) => rowsWidth([line], name);
+  const fits = (width) => Math.ceil(width) + NAME_CLEAR <= room;
+  let rows = nameRows(names, lane.rows);
+  if (names.length > lane.rows && !fits(rowsWidth(rows, name))) {
     const ends = [names[0], names[names.length - 1]];
     const over = names.slice(names.length - lane.rows + 1).reverse();
     if (lane.rows > 1) rows = [...over.map((one) => [one]), [names[0]]];
-    else rows = [fits(widthOf(ends)) ? ends : [names[0]]];
+    else rows = [fits(widthOf(ends) + 1) ? ends : [names[0]]]; // a px more: their pips too must end before the next tile
   }
-  const widest = Math.ceil(Math.max(...rows.map(widthOf)));
+  const widest = Math.ceil(rowsWidth(rows, name));
   const more = names.length - rows.reduce((sum, line) => sum + line.length, 0);
   const pips = Math.min(more, PIPS_MOST);
   let pip = 0;
@@ -242,7 +240,7 @@ export function tilePlan(view, lane, strip, room = Infinity) {
   if (pips) {
     const lowest = widthOf(rows[rows.length - 1]) + PIP_GAP;
     const high = Math.floor((NAME_HEIGHT * name - PIP_ROW_GAP * (pips - 1)) / pips);
-    pip = Math.max(PIP_LEAST, Math.min(Math.round(name * 0.28), high, Math.floor(room - NEXT_CLEAR - lowest)));
+    pip = Math.max(PIP_LEAST, Math.min(Math.round(name * 0.28), high, Math.floor(room - NAME_CLEAR - lowest)));
     w = Math.max(widest, Math.ceil(lowest + pip));
   }
   const tight = w > widest && !fits(w);
@@ -329,8 +327,7 @@ export function labelWidth(label, strip) {
   if (label.letter) parts.push(boxed(label.letter));
   if (label.number) parts.push(boxed(String(label.number)));
   // The accidentals of the root and of the bass are drawn signs (view-glyphs.js chordHtml); the rest is text.
-  const sign = (_, lead, letter, accidental) => `${lead}${letter}${accidental === 'b' ? '\u266d' : '\u266f'}`;
-  if (label.chord) parts.push(labelEm(label.chord.replace(/(^|\/)([A-G])([b#])/g, sign)) * size);
+  if (label.chord) parts.push(labelEm(chordText(label.chord)) * size);
   if (!parts.length) return 0;
   return Math.ceil(parts.reduce((sum, part) => sum + part, 0) + RAIL_PART_GAP * (parts.length - 1));
 }
@@ -458,9 +455,9 @@ function placeLabels(labels, bars, lines, barOf, slot, strip) {
  *   - `tiles[i]`: step i. `px` the left edge of its names, `w` the width of its widest tile, `rolled` whether its
  *     chords are rolled, and for each hand that strikes there the tile of tilePlan() (given the room to the hand's
  *     next tile) placed by tilePlace(), with `cy`, its middle from the top of the strip; `over`, how far the colour
- *     of its block reaches beyond it on the right when it is due (3 px, less where the next tile is near); and
- *     `runBack`, how many px further left than its names its count begins, to end before the bar line after it (as
- *     few as will do: the block of the step before is close).
+ *     of its block reaches beyond it on the right when it is due (3 px, less where the next tile is near, but in
+ *     syllables no less than 2); and `runBack`, how many px further left than its names its count begins, to end
+ *     before the bar line after it (as few as will do: the block of the step before is close).
  *   - `barOf[i]`: the index into `lines` (and `display.bars`) of the bar step i is in.
  *   - `lines[k]`: the bar line that opens bar k of `display.bars`, and after the last bar one more, `final`, where
  *     the song ends. `px` its left edge: a little before the downbeat, moved right where the name before it
@@ -487,6 +484,9 @@ export function planStrip(display, strip) {
   const at = (x) => Math.round(x * slot);
   const spans = pitchSpans(display);
   const steps = display.steps;
+  // In letters the slots have a px or more to spare for the colour behind a name. In syllables the axis gives a wide name
+  // what it needs and no more, so the block takes its colour from the air that parts it from the next name.
+  const fillLeast = display.naming === 'solfege' ? FILL_LEAST : 0;
 
   // From the last step back, so that every tile knows how far the next one of its hand is.
   const tiles = new Array(steps.length);
@@ -501,7 +501,7 @@ export function planStrip(display, strip) {
       const room = next[hand] - tile.px;
       const plan = tilePlan(view, lane, strip, room);
       const place = tilePlace(plan, lane, strip, pitchHeight(view.keys, spans[step.section] && spans[step.section][hand]));
-      const over = Math.max(0, Math.min(RING_FILL, room - plan.block - NEXT_CLEAR));
+      const over = Math.max(fillLeast, Math.min(RING_FILL, room - plan.block - NAME_CLEAR));
       tile[hand] = { ...plan, ...place, cy: place.top + plan.h / 2, over, runBack: 0 };
       if (plan.w > tile.w) tile.w = plan.w;
       next[hand] = tile.px;
@@ -526,7 +526,11 @@ export function planStrip(display, strip) {
   const afterNames = last ? last.px + last.w + RING + 1 : 0; // clear of its block, too
   const end = Math.max(at(display.length) - nowGap - 2, afterNames, lastLine ? lastLine.px + BAR_LINE + LINE_CLEAR : 0);
   lines.push({ px: end, w: 0, x: display.length, step: Math.max(0, steps.length - 1), section: false, final: true });
-  for (let k = 0; k + 1 < lines.length; k++) lines[k].w = Math.max(0, lines[k + 1].px - lines[k].px);
+  // The line of an empty bar never lies behind the next one, however wide the names before the two are.
+  for (let k = lines.length - 2; k >= 0; k--) {
+    lines[k].px = Math.min(lines[k].px, lines[k + 1].px);
+    lines[k].w = lines[k + 1].px - lines[k].px;
+  }
   tiles.forEach((tile, i) => {
     for (const hand of HANDS) {
       if (!tile[hand] || !tile[hand].runAt) continue;
@@ -1323,7 +1327,7 @@ export function createStrip(root, { onAction }) {
     viewLeft = nowX + strip.nowGap;
     viewRight = w - viewLeft;
     margin = (strip.gapCap + WINDOW_SLOTS) * strip.slot;
-    lead = Math.round(Math.min(LEAD_SLOTS * strip.slot, strip.ahead / 3));
+    lead = countLead(strip);
   }
 
   function onClick(event) {

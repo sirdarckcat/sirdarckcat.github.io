@@ -35,8 +35,9 @@
  * With another input nothing is sent, and a key that is down when the input changes is let go without a word.
  *
  * WHAT IT DRAWS
- * - Each picture of a keyboard with middle C marked by a wedge, the octaves named where a key is wide enough, and in the
- *   locator (when the Layout has one) all 88 keys with the window framed, and the other hand's window dashed.
+ * - Each picture of a keyboard with middle C marked by a wedge, every C named where a key is wide enough ('C4', and in
+ *   Do Re Mi 'Do' alone: the number after it differs from country to country), and in the locator (when the Layout has
+ *   one) all 88 keys with the window framed, and the other hand's window dashed.
  * - The keys to strike now are the loudest thing in sight: filled in the hand's ink with the hand's shape on them (left
  *   square, right round) and named on a filled flag whose pointer runs into the key. Flags of one row keep the order of
  *   their keys, never overlap, and stand over their keys (planFlags). A flag is at its place at once; only the picture
@@ -74,9 +75,10 @@
 import { isBlackKey } from './theory.js';
 import { keyBox, PIANO, whiteIndex, whiteKey } from './view-data.js';
 import { CAP_HEIGHT, iconSvg, nameSvg, nameWidth, NAME_HEIGHT, spokenName } from './view-glyphs.js';
-import { FLAG, flagFloorFor, flagSizeFor, MIN_TEXT, rectIn } from './view-layout.js';
+import { FLAG, flagFloorFor, flagPadFor, flagSizeFor, MIN_TEXT, rectIn } from './view-layout.js';
 
 const STRIKE_KINDS = new Set(['strike', 'ok', 'miss']);
+const isBare = ({ kind }) => kind === 'hold' || kind === 'context'; // a flag that is a name without a block
 const KEY_TOP = 4; // px from the top of the keys' rectangle to the top of a key: the keyboard's edge lies over it
 // A flag that is a bare name: `padX` at each side of the name, and under it either the bar of a held key
 // (`bar` px in all) or the `pad` of a context name.
@@ -104,14 +106,17 @@ const CORNER = 5; // px of the row's end the pointer of a flag ends on when its 
 const TAIL = Object.freeze({ dip: 2, join: 3.2, over: 4 });
 const CONTEXT_TAIL = 7; // px: the names of the hand that is not practised stand just over their keys
 const BESIDE = 30; // px a key may lie beside its flag: the pointer that leads to it is still a broad one
+// Px a pointer may lean for each px it is tall: where the row has the height for it, and where the names have to give up size
+// for it (down to capitals of `cap` px).
+const LEAN = Object.freeze({ good: 3, most: 5, cap: 40 });
 const MARK_CLASS = Object.freeze({
   strike: 's-strike', ok: 's-ok', miss: 's-miss', hold: 's-hold', next: 's-next', wrong: 's-wrong', context: 's-ctx',
 });
 // How many dashes the dashed outline of a shape has: the angle one of them takes with its gap, by the shape's size.
 const dashAngle = (size) => (size < 11 ? 90 : size < 21 ? 45 : 30);
 // What is written on a key. A white key this wide, with a clear stretch under the black keys this tall, takes the cap
-// of a computer key (`cap` px high) over the hand's shape, and a black key this wide takes one too; the name of an
-// octave ('C4', 25 px) needs a wider key.
+// of a computer key (`cap` px high) over the hand's shape, and a black key this wide takes one too; the name of a C
+// ('C4' or 'Do', 25 px) needs a wider key.
 const LABEL = Object.freeze({ white: 22, zone: 37, black: 12.5, octave: 30, cap: 20 });
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
@@ -326,8 +331,10 @@ export function edgeSide(next, hands, low, count) {
  * @property {number} midi
  * @property {string} name  as view-data spells it ('Bb')
  * @property {number} size  of the drawn name, px
+ * @property {number} pad  the air at each side of the name of a key to strike, em (flagPadFor); 0 for the others, whose
+ *   blocks never differ
  * @property {number} left  x of the block's left edge, from the left edge of the row
- * @property {number} width  of the block: for a key to strike `(nameWidth + 2 * FLAG.padX) * size + 2 * FLAG.border`
+ * @property {number} width  of the block: for a key to strike `(nameWidth + 2 * pad) * size + 2 * FLAG.border`
  * @property {number} height  of the block: `(NAME_HEIGHT + 2 * FLAG.padY) * size + 2 * FLAG.border`; less for a
  *   bare name
  * @property {[number, number]} foot  the stretch of the row's bottom edge its pointer ends on: the top of its key
@@ -338,7 +345,26 @@ export function edgeSide(next, hands, low, count) {
  * @property {-1 | 0 | 1} countAt  the side of the block that number stands on (0: over it)
  * @property {number} countSize  its font size, px (0: none)
  * @property {-1 | 0 | 1} way  a wrong key: the side the arrow to the wanted key stands on (0: no arrow)
+ * @property {number} stand  how far the block stands above the keys, px: the height of its pointer
  */
+
+// The stretch of its block's foot a pointer leaves from, px from the block's left edge: between the corners (the cut ones of
+// a wrong flag), as near over the key as that allows, and wider than the pointer is at the key.
+function rootOf({ kind, size, left, width, foot }) {
+  const inset = 7 + (kind === 'wrong' ? WRONG.cut * size : 0);
+  const span = Math.max(8, Math.min(width - 2 * inset, Math.max(16, (foot[1] - foot[0]) * 2.4), 48));
+  const least = span / 2 + inset;
+  const most = width - span / 2 - inset;
+  const middle = least <= most ? clamp((foot[0] + foot[1]) / 2 - left, least, most) : width / 2;
+  return [middle - span / 2, middle + span / 2];
+}
+
+// How far a pointer leans on its way to the key, px.
+function leanOf(flag) {
+  if (isBare(flag)) return 0;
+  const [from, to] = rootOf(flag);
+  return Math.abs(flag.left + (from + to - flag.foot[0] - flag.foot[1]) / 2);
+}
 
 /**
  * Lays out the flags of one keyboard for one step. Pure arithmetic: the block of every flag is as the Layout
@@ -347,8 +373,8 @@ export function edgeSide(next, hands, low, count) {
  * Which marks get a flag: keys to strike, held keys and wrong keys of the hands the panel shows; on the
  * keyboard of a hand that is not practised only its context names, and only where the Layout gives that
  * keyboard a row a 25 px name stands in. The names of the keys to strike are set at
- * flagSizeFor(layout, panel, names), held names at `layout.flag.hold`, a wrong key at `layout.flag.wrong`;
- * a flag keeps its size whatever the verdict on its key is. While a wrong key has a flag the held names are left
+ * flagSizeFor(layout, panel, names) with the air of flagPadFor, held names at `layout.flag.hold`, a wrong key at
+ * `layout.flag.wrong`; a flag keeps its size whatever the verdict on its key is. While a wrong key has a flag the held names are left
  * out: their keys are hatched, and one more row of pointers would only cross the red ones.
  *
  * A flag belongs over its key. Where the row holds a chord but its flags would stand beside their keys (at the end of
@@ -361,6 +387,10 @@ export function edgeSide(next, hands, low, count) {
  * (left out only in a row lower than any on a phone). For the last of them the names of the keys to strike shrink too, by
  * a quarter at the most, and in a row that is too full as far as the Layout's promise (flagFloorFor); where that is not
  * enough the wrong key goes without a flag (it is still red, crossed and lit).
+ *
+ * A chord in syllables is often much wider than the keys it is struck on: its outer flags stand far beside theirs, and their
+ * pointers lie flat. Then the flags of the row stand higher, as far as its height allows, and where that is not enough the
+ * names of the chord give up size once more, down to capitals of LEAN.cap px.
  *
  * @param {object} input
  * @param {import('./view-layout.js').Layout} input.layout
@@ -394,8 +424,10 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
   const wrongs = items.filter((item) => item.kind === 'wrong');
   // The Layout's sizes are taken as they are (its promise is kept to the hair); only a size that had to give way
   // is cut to a tenth of a px.
+  const chord = strikes.map((item) => item.name);
+  const pad = flagPadFor(layout, panel, chord);
   const sizes = {
-    strike: flagSizeFor(layout, panel, strikes.map((item) => item.name)),
+    strike: flagSizeFor(layout, panel, chord),
     wrong: Math.min(layout.flag.wrong, wrongSize),
     hold: layout.flag.hold,
     context: floor1(Math.min(layout.flag.hold, (panel.flags.h - layout.flag.tail - BARE.pad - 1) / NAME_HEIGHT)),
@@ -415,6 +447,7 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
     item.rank = rank;
   });
 
+  const syllables = layout.facts.names === 'solfege' && !panel.context;
   // `sides`: on which side of its chord the count of a hand stands; `wrongs`: how many wrong keys are named.
   const options = { counts: true, sides: { L: 1, R: 1 }, holds: !wrongs.length, arrows: true, wrongs: 0 };
   const countSize = (size) => clamp(Math.round(size * COUNT.scale), MIN_TEXT, COUNT.max);
@@ -424,15 +457,16 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
       if ((item.kind === 'hold' && !options.holds) || (item.kind === 'wrong' && item.rank >= options.wrongs)) continue;
       const nameW = nameWidth(item.name);
       const at = item.side < 0 ? 0 : item.side > 0 ? rowW : item.centre;
-      const block = { item, size: 0, width: 0, height: 0, before: 0, after: 0, count: 0, countAt: 1, countSize: 0, way: 0, at };
-      if (item.kind === 'hold' || item.kind === 'context') {
+      const block = { item, size: 0, pad: 0, width: 0, height: 0, before: 0, after: 0, count: 0, countAt: 1, countSize: 0, way: 0, at };
+      if (isBare(item)) {
         block.size = item.kind === 'hold' ? sizes.hold : sizes.context;
         block.width = nameW * block.size + 2 * BARE.padX;
         block.height = NAME_HEIGHT * block.size + (item.kind === 'hold' ? BARE.bar : BARE.pad);
       } else {
         const wrong = item.kind === 'wrong';
         block.size = wrong ? sizes.wrong : sizes.strike;
-        const em = wrong ? WRONG.mark + WRONG.gap + nameW + 2 * WRONG.padX : nameW + 2 * FLAG.padX;
+        block.pad = wrong ? 0 : pad;
+        const em = wrong ? WRONG.mark + WRONG.gap + nameW + 2 * WRONG.padX : nameW + 2 * pad;
         block.width = em * block.size + 2 * FLAG.border;
         block.height = (NAME_HEIGHT + 2 * FLAG.padY) * block.size + 2 * FLAG.border;
         if (wrong && item.way && options.arrows) {
@@ -477,11 +511,55 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
       STRIKE_KINDS.has(item.kind) && !item.side ? Math.max(most, lefts[i] - at, at - lefts[i] - width) : most
     ), 0);
   };
+  // The flags as they stand in the row at the sizes of the moment.
+  const stand = () => {
+    const blocks = build();
+    const lefts = placeInRow(blocks, row);
+    const seen = {};
+    const flags = blocks.map((block, i) => {
+      const { item } = block;
+      const group = `${item.hand}${STRIKE_KINDS.has(item.kind) ? 's' : item.kind[0]}`;
+      seen[group] = (seen[group] || 0) + 1;
+      const top = keyTop(item.midi, low, keyW);
+      // A key beyond the window: the pointer ends at that end of the row (beside the tab, where one stands there).
+      let foot = [top[0] + nudge, top[1] + nudge];
+      if (item.side < 0) foot = [row.from, row.from + CORNER];
+      else if (item.side > 0) foot = [row.to - CORNER, row.to];
+      return {
+        slot: `${group}${seen[group]}`,
+        kind: item.kind,
+        hand: item.hand,
+        midi: item.midi,
+        name: item.name,
+        size: block.size,
+        pad: block.pad,
+        left: lefts[i],
+        width: block.width,
+        height: block.height,
+        foot,
+        beyond: item.side,
+        count: block.count,
+        countAt: block.countAt,
+        countSize: block.countSize,
+        way: block.way,
+        stand: panel.context ? CONTEXT_TAIL : layout.flag.tail,
+      };
+    });
+    if (syllables) {
+      // Over a block there is the badge of a key that is heard, or the number of the wrong keys without a flag.
+      const over = ({ kind, count, countSize: size }) => (kind === 'wrong' ? count && COUNT.gap + CAP_HEIGHT * size : FLAG.badge);
+      const most = Math.floor(panel.flags.h - Math.max(...flags.map((flag) => flag.height + over(flag))));
+      const good = Math.ceil(Math.max(...flags.map(leanOf)) / LEAN.good);
+      for (const flag of flags) flag.stand = Math.max(flag.stand, Math.min(most, good));
+    }
+    return flags;
+  };
   // Where there is a fault: sets the largest size (to a tenth of a px) at which it is gone, or the least that is allowed.
   const shrink = (key, least, fault = over) => {
     if (!fault()) return;
     let top = sizes[key];
-    let bottom = Math.min(top, least);
+    const low = Math.min(top, least);
+    let bottom = low;
     sizes[key] = bottom;
     if (top <= bottom || fault()) return;
     for (let i = 0; i < 9; i++) {
@@ -489,7 +567,7 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
       if (fault()) top = sizes[key];
       else bottom = sizes[key];
     }
-    sizes[key] = floor1(bottom);
+    sizes[key] = Math.max(low, floor1(bottom));
   };
 
   if (over()) options.counts = false;
@@ -503,6 +581,9 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
       if (beside() >= right) options.sides[hand] = 1;
     }
     shrink('strike', CHORD_CAP / CAP_HEIGHT, () => beside() > BESIDE);
+  }
+  if (syllables && strikes.length > 1) {
+    shrink('strike', LEAN.cap / CAP_HEIGHT, () => stand().some((flag) => leanOf(flag) > LEAN.most * (flag.stand + TAIL.dip)));
   }
 
   if (wrongs.length) {
@@ -534,36 +615,7 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
     }
   }
 
-  const blocks = build();
-  const lefts = placeInRow(blocks, row);
-  const seen = {};
-  return blocks.map((block, i) => {
-    const { item } = block;
-    const group = `${item.hand}${STRIKE_KINDS.has(item.kind) ? 's' : item.kind[0]}`;
-    seen[group] = (seen[group] || 0) + 1;
-    const top = keyTop(item.midi, low, keyW);
-    // A key beyond the window: the pointer ends at that end of the row (beside the tab, where one stands there).
-    let foot = [top[0] + nudge, top[1] + nudge];
-    if (item.side < 0) foot = [row.from, row.from + CORNER];
-    else if (item.side > 0) foot = [row.to - CORNER, row.to];
-    return {
-      slot: `${group}${seen[group]}`,
-      kind: item.kind,
-      hand: item.hand,
-      midi: item.midi,
-      name: item.name,
-      size: block.size,
-      left: lefts[i],
-      width: block.width,
-      height: block.height,
-      foot,
-      beyond: item.side,
-      count: block.count,
-      countAt: block.countAt,
-      countSize: block.countSize,
-      way: block.way,
-    };
-  });
+  return stand();
 }
 
 /**
@@ -587,26 +639,15 @@ export function flagLabel(flag) {
  * sides (and its end, where the key lies beyond the window and the shape stops at the edge of the keyboard); for a
  * bare name, the line from the middle of the name to the key.
  * @param {FlagPlan} flag
- * @param {number} tail  how far the block stands above the keys, px
  * @returns {{ fill: string, edge: string, stem: [number, number, number, number] | null }} `fill` and `edge` are
  *   SVG point lists ('' for a bare name); `stem` is x1, y1, x2, y2 (null for a block)
  */
-export function tailPoints(flag, tail) {
-  const reach = tail + TAIL.dip;
+export function tailPoints(flag) {
+  const reach = flag.stand + TAIL.dip;
   const from = flag.foot[0] - flag.left;
   const to = flag.foot[1] - flag.left;
-  if (flag.kind === 'hold' || flag.kind === 'context') {
-    return { fill: '', edge: '', stem: [round1(flag.width / 2), 0, round1((from + to) / 2), reach + 3] };
-  }
-  // The pointer leaves the block between its corners (the cut ones of a wrong flag), as near over the key as
-  // that allows, and is wider at the block than at the key.
-  const inset = flag.kind === 'wrong' ? WRONG.cut * flag.size : 0;
-  const span = Math.max(8, Math.min(flag.width - 14 - 2 * inset, Math.max(16, (to - from) * 2.4), 48));
-  const least = span / 2 + 7 + inset;
-  const most = flag.width - span / 2 - 7 - inset;
-  const middle = least <= most ? clamp((from + to) / 2, least, most) : flag.width / 2;
-  const left = middle - span / 2;
-  const right = middle + span / 2;
+  if (isBare(flag)) return { fill: '', edge: '', stem: [round1(flag.width / 2), 0, round1((from + to) / 2), reach + 3] };
+  const [left, right] = rootOf(flag);
   const share = TAIL.join / (reach + TAIL.join); // how far down its side the foot of the block is
   const at = (x, y) => `${round1(x)},${round1(y)}`;
   const leftStart = at(left + (from - left) * share, 0);
@@ -745,12 +786,15 @@ export function createKeys(root, { onAction }) {
     const lettersW = lettered && keyW >= LABEL.white && zone >= LABEL.zone;
     const lettersB = lettersW && black.w >= LABEL.black && black.h >= markAtB + markB / 2 + LABEL.cap + 10;
     const octaves = !lettered && keyW >= LABEL.octave && zone >= LABEL.zone;
+    // What the keys are called shows in their names: D is called D in every key a song can have.
+    const nameOfC = display.names[62] === 'Re'
+      ? () => '<b class="lbl sym">Do</b>'
+      : (midi) => `<b class="lbl">C${midi / 12 - 1}</b>`;
     if (lettersW) {
       // The cap stands above the hand's shape, and both in the stretch the black keys leave clear.
       markW = Math.min(markW, zone - LABEL.cap - 9);
       markAtW = markW / 2 + 4;
     }
-    const tail = panel.context ? CONTEXT_TAIL : layout.flag.tail;
     const feltGap = panel.lamps.h >= 10 ? 2 : 1;
     const feltH = Math.max(0, panel.lamps.h - feltGap);
     const lampFull = Math.max(1, feltH - 2);
@@ -759,7 +803,7 @@ export function createKeys(root, { onAction }) {
       '--mw': px(markW), '--mb': px(markB), '--myw': px(markAtW), '--myb': px(markAtB),
       '--daw': `${dashAngle(markW)}deg`, '--dab': `${dashAngle(markB)}deg`,
       '--lw': px(lettersW ? markAtW + markW / 2 + 3 + LABEL.cap / 2 : markAtW), '--lb': px(markAtB + markB / 2 + 3 + LABEL.cap / 2),
-      '--felt-y': px(panel.keys.h + feltGap), '--felt-h': px(feltH), '--flag-tail': px(tail),
+      '--felt-y': px(panel.keys.h + feltGap), '--felt-h': px(feltH),
     };
     for (const [name, value] of Object.entries(vars)) el.style.setProperty(name, value);
 
@@ -799,7 +843,7 @@ export function createKeys(root, { onAction }) {
         lamps += `<i class="lamp b" data-lamp="${midi}" style="left:${px(box.x)};width:${px(box.w)}"></i>`;
       } else {
         // A white key reaches one px under its neighbour, so that the line between two keys is one line.
-        const octave = octaves && midi % 12 === 0 ? `<span class="kt oct"><b class="lbl">C${midi / 12 - 1}</b></span>` : '';
+        const octave = octaves && midi % 12 === 0 ? `<span class="kt oct">${nameOfC(midi)}</span>` : '';
         const width = px(box.w + (midi === last ? 0 : 1));
         const cls = midi === 60 ? 'k w mc' : 'k w';
         whites += `<div class="${cls}" data-midi="${midi}" style="left:${px(box.x)};width:${width}">${octave}</div>`;
@@ -817,7 +861,7 @@ export function createKeys(root, { onAction }) {
     for (const lamp of slide.querySelectorAll('.lamp')) lampOf.set(Number(lamp.dataset.lamp), { el: lamp, cls: lamp.className, state: '' });
 
     const built = {
-      panel, hands, practised, plan, from, keyW, keyH, tail, lampFull, lettersW, lettersB,
+      panel, hands, practised, plan, from, keyW, keyH, lampFull, lettersW, lettersB,
       slide, keys, lamps: lampOf, edgeLamps, edgeLit: { l: false, r: false }, lit: new Map(),
       low: NaN, shift: 0, nudge: 0, marked: new Map(), asked: new Set(), wrong: new Set(), letterEls: [],
       flagsEl: null, flags: new Map(), edgeEl: null, edge: null, locator: null,
@@ -889,7 +933,7 @@ export function createKeys(root, { onAction }) {
     el.innerHTML = FLAG_HTML;
     p.flagsEl.append(el);
     const node = {
-      el, cls: 'fg', off: true, size: 0, name: '', names: new Map(), label: '', x: '', tail: '', count: 0, countSize: 0,
+      el, cls: 'fg', off: true, size: 0, pad: 0, name: '', names: new Map(), label: '', x: '', stand: 0, tail: '', count: 0, countSize: 0,
       block: el.querySelector('.fb'), nameEl: el.querySelector('.fn'),
       countEl: el.querySelector('.fx'), countText: el.querySelector('.fx .lbl'),
       fill: el.querySelector('.tf'), edge: el.querySelector('.ts'), stem: el.querySelector('.tl'),
@@ -980,7 +1024,7 @@ export function createKeys(root, { onAction }) {
     p.marked = next;
   }
 
-  function drawFlag(node, flag, stand) {
+  function drawFlag(node, flag) {
     const counted = flag.count ? ` count-${flag.countAt < 0 ? 'l' : flag.countAt > 0 ? 'r' : 'o'}` : '';
     const cls = `fg ${flag.kind} hand-${flag.hand}${counted}${flag.way ? (flag.way < 0 ? ' way-l' : ' way-r') : ''}`;
     if (node.cls !== cls || node.off) {
@@ -991,6 +1035,10 @@ export function createKeys(root, { onAction }) {
     if (node.size !== flag.size) {
       node.size = flag.size;
       node.el.style.fontSize = `${flag.size}px`;
+    }
+    if (node.pad !== flag.pad) {
+      node.pad = flag.pad;
+      node.block.style.setProperty('--pad', `${flag.pad}em`);
     }
     if (node.name !== flag.name) {
       node.name = flag.name;
@@ -1014,7 +1062,11 @@ export function createKeys(root, { onAction }) {
       node.x = x;
       node.el.style.transform = x;
     }
-    const tail = tailPoints(flag, stand);
+    if (node.stand !== flag.stand) {
+      node.stand = flag.stand;
+      node.el.style.setProperty('--stand', px(flag.stand));
+    }
+    const tail = tailPoints(flag);
     const key = tail.stem ? tail.stem.join(' ') : `${tail.fill}|${tail.edge}`;
     if (node.tail !== key) {
       node.tail = key;
@@ -1039,7 +1091,7 @@ export function createKeys(root, { onAction }) {
     const used = new Set();
     for (const flag of flags) {
       used.add(flag.slot);
-      drawFlag(p.flags.get(flag.slot) || makeFlag(p, flag.slot), flag, p.tail);
+      drawFlag(p.flags.get(flag.slot) || makeFlag(p, flag.slot), flag);
     }
     // A flag that is not wanted keeps what it showed and is only hidden: showing it again costs one class.
     for (const [slot, node] of p.flags) {

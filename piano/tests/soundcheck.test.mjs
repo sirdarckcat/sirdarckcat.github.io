@@ -458,17 +458,21 @@ describe('the sound check as the Model shows it', () => {
     const done = soundCheckView(check.state, { tuningCents: null });
     assert.equal(done.finished, true);
     assert.deepEqual(done.findings, [{ label: 'Low notes', text: 'Low notes come through.' }]);
-    // Loud, and the low key given up, in a sharp key.
+    // Loud, and the low key given up, in a sharp key, and as Do Re Mi.
     const hard = createSoundCheck({ keys: [34, 58] });
     for (let i = 1; i <= 3; i++) {
       hard.handle(hear(-60, i));
       hard.handle(hear(-4, i));
       hard.handle({ type: 'unclear', id: hard.target().id, time: i, onsetTime: i, notes: [] });
     }
-    assert.deepEqual(soundCheckView(hard.state, { flats: false }).findings, [
+    const called = (naming, name) => assert.deepEqual(soundCheckView(hard.state, { naming }).findings, [
       { label: 'Level', text: 'The piano arrives very loud. Move the device a little away.' },
-      { label: 'Low notes', text: 'Low A\u266f was not heard. Move the device nearer the low keys.' },
+      { label: 'Low notes', text: `Low ${name} was not heard. Move the device nearer the low keys.` },
     ]);
+    called({ key: { tonic: 'E', mode: 'minor' } }, 'A\u266f');
+    called({ key: { tonic: 'E', mode: 'minor' }, names: 'solfege' }, 'La\u266f');
+    called({ key: { tonic: 'Bb', mode: 'minor' }, names: 'solfege' }, 'Si\u266d');
+    called({ key: null }, 'B\u266d');
   });
 
   test('a transposed piano is said in place of its tuning and of the low key, which was not heard for that reason', () => {
@@ -509,8 +513,8 @@ describe('the sound check as the Model shows it', () => {
         for (let i = 0; i < 4; i++) {
           check.handle(hear(level));
           check.handle({ type: i % 2 ? 'match' : 'unclear', id: check.target().id, time: 1, onsetTime: 1, notes: [] });
-          for (const flats of [true, false]) {
-            const shown = soundCheckView(check.state, { tuningCents: cents, flats });
+          for (const names of ['letters', 'solfege']) {
+            const shown = soundCheckView(check.state, { tuningCents: cents, naming: { key: { tonic: 'Bb', mode: 'minor' }, names } });
             texts.push(...shown.findings.map((finding) => finding.text));
           }
         }

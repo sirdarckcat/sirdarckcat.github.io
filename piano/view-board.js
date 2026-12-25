@@ -118,7 +118,7 @@ export function boardFor({ height, hands, asks, names, view }) {
       width: view.width,
       height: view.height,
       type: view.type,
-      facts: { chordRight: most('R'), chordLeft: most('L') },
+      facts: { chordRight: most('R'), chordLeft: most('L'), names: view.facts.names },
       flag: { single: size, chord: size, hold: MIN_TEXT, wrong: size, min: MIN_TEXT, tail: tailOf(size), row: flags },
       hands: rect(0, total),
       panels: [{

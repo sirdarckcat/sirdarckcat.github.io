@@ -2,10 +2,11 @@
 // strip, the bar and beat lines, which names are written out and which are "the same again", which keys a
 // finger still holds, and which stretch of the keyboard each panel shows at every step.
 //
-// Everything here is pure: no DOM, no clock. buildDisplay(chart, layout) is called by the view when the
-// chart or the layout changes, never on a step; the parts then only look things up by step index.
+// Everything here is pure: no DOM, no clock. buildDisplay(chart, layout, { names, chordNames }) is called by the
+// view when the chart, the layout or the naming changes, never on a step; the parts then only look things up by step
+// index. Charts are kept in letters: here is where what is shown gets the names the reader has chosen.
 
-import { isBlackKey, keyPrefersFlats, noteName } from './theory.js';
+import { isBlackKey, noteName, symbolIn } from './theory.js';
 import { nameWidth } from './view-glyphs.js';
 
 /** The lowest and highest key of a piano (A0 and C8) and how many white keys lie between them. */
@@ -20,6 +21,16 @@ const BLACK_HEIGHT = 0.62;
 const BEAT_SLOTS = 4; // a slot is a sixteenth note: gaps up to a beat keep their length on the axis
 const LONG_GAP_RATE = 0.25; // every sixteenth beyond a beat adds this much of a slot
 const SAME_AGAIN_BEATS = 2; // "the same again" is only said of strikes this close together
+const LINE_CLEAR = 12; // px from a name in the strip to the first one behind a bar line: the line passes there, with air
+const LEAD_SLOTS = 4; // while play is counted in, the first step waits this far after the now-line: a beat of a common bar
+const HAIR = 1e-6; // slots: places are rounded to whole px, and what fits to the px must not fall on the wrong side of it
+const GIVES_WAY = 1 / 3; // the most a hand's next strike moves over for the names of a chord, as a share of the way to it
+
+/** px a name in the strip leaves free before the next one of its hand: the keyline of its block and 4 px of air. */
+export const NAME_CLEAR = 6;
+
+/** Between two names side by side in the strip, as a share of their size. */
+export const NAME_GAP = 0.28;
 
 const pitchClass = (midi) => ((Math.round(midi) % 12) + 12) % 12;
 
@@ -158,7 +169,8 @@ export function chartFacts(chart) {
  * What one hand strikes at a step.
  * @typedef {object} HandView
  * @property {number[]} keys  midi, ascending
- * @property {string[]} names  their names in the spelling of the song's key ('Bb', 'F#'), same order
+ * @property {string[]} names  their names in the spelling of the song's key ('Bb', 'F#'; 'Sib', 'Fa#' in solfège), same
+ *   order
  * @property {boolean} same  the strip writes a slash instead of the names: the same keys as this hand's
  *   strike before, in the same bar, no more than two beats after it
  * @property {{ index: number, length: number }} run  the run of strikes of the very same keys this one belongs
@@ -176,7 +188,8 @@ export function chartFacts(chart) {
  * @property {number} width  width of its widest name, in em of the size names are set at
  * @property {number} bar  bar number, as in the chart
  * @property {number} section  index into the sections
- * @property {string} chord  the harmony in force ('' before the first)
+ * @property {string} chord  the harmony in force ('Bbm7/F', or 'Sibm7/Fa' in solfège; '' before the first, and everywhere
+ *   when chord names are not shown)
  * @property {HandView | null} R  what the right hand strikes; null when it strikes nothing here
  * @property {HandView | null} L  the same for the left hand
  * @property {{ R: number[], L: number[] }} holds  keys a finger of a practised hand is still on: struck at an
@@ -198,7 +211,8 @@ export function chartFacts(chart) {
  * Everything the parts draw from, for one chart and one layout.
  * @typedef {object} Display
  * @property {import('./chart.js').Chart} chart
- * @property {string[]} names  the name of every key, by midi number, spelled as the song's key asks
+ * @property {'letters' | 'solfege'} naming  what the notes and the roots of the chords are called in it
+ * @property {string[]} names  the name of every key, by midi number, spelled as the song's key asks, in those names
  * @property {StepView[]} steps  one for every step of the chart
  * @property {Float64Array} x  the position of every step on the axis in slots (the same as steps[i].x)
  * @property {number} length  the axis position of the end of the song
@@ -215,22 +229,20 @@ export function chartFacts(chart) {
  * @property {WindowPlan[]} windows  one for every panel of the layout, in the same order
  */
 
-// ---- the score: everything that does not depend on the layout, made once per chart
+// ---- the score: everything that does not depend on the layout, made once per chart and naming
 
-const scores = new WeakMap();
+const scores = new WeakMap(); // chart -> { letters: score, solfege: score }, each once it was asked for
 
-function scoreOf(chart) {
-  let score = scores.get(chart);
-  if (!score) {
-    score = buildScore(chart);
-    scores.set(chart, score);
-  }
-  return score;
+function scoreOf(chart, naming) {
+  let made = scores.get(chart);
+  if (!made) scores.set(chart, made = {});
+  if (!made[naming]) made[naming] = buildScore(chart, naming);
+  return made[naming];
 }
 
-function buildScore(chart) {
+function buildScore(chart, naming) {
   const ppq = chart.song.ppq;
-  const spelling = { flats: keyPrefersFlats(chart.song.key ?? null), octave: false };
+  const spelling = { key: chart.song.key ?? null, names: naming, octave: false };
   const names = Array.from({ length: 128 }, (_, midi) => noteName(midi, spelling));
   const stillDown = ppq / 8; // a 32nd note: a key written to end sooner than this after a step is not held at it
   const sameWithin = SAME_AGAIN_BEATS * ppq;
@@ -240,7 +252,7 @@ function buildScore(chart) {
   const last = { R: null, L: null }; // each hand's strike before: { step, tick, keys, bar, section, view }
   let chord = '';
   for (const step of chart.steps) {
-    if (step.chord) chord = step.chord;
+    if (step.chord) chord = symbolIn(step.chord, naming);
     const struck = new Set(step.notes.map((note) => note.midi));
     const holds = { R: [], L: [] };
     for (let i = active.length - 1; i >= 0; i--) {
@@ -256,6 +268,7 @@ function buildScore(chart) {
       const notes = step.notes.filter((note) => note.hand === hand);
       if (!notes.length) continue;
       const keys = notes.map((note) => note.midi);
+      const named = keys.map((key) => names[key]);
       const end = Math.max(...notes.map((note) => note.tick + note.dur));
       const before = last[hand];
       const again =
@@ -268,7 +281,8 @@ function buildScore(chart) {
       const shared = again ? before.view.shared : { length: 0 };
       const handView = {
         keys,
-        names: keys.map((key) => names[key]),
+        names: named,
+        width: Math.max(...named.map((name) => nameWidth(name))),
         same: again && before.bar === step.bar,
         run: { index: shared.length, length: 0 },
         shared,
@@ -281,7 +295,7 @@ function buildScore(chart) {
       view[hand] = handView;
       last[hand] = { tick: step.tick, keys, bar: step.bar, section: step.section, view: handView };
       for (const note of notes) active.push({ midi: note.midi, hand, end: note.tick + note.dur });
-      view.width = Math.max(view.width, ...handView.names.map((name) => nameWidth(name)));
+      view.width = Math.max(view.width, handView.width);
     }
     views.push(view);
   }
@@ -341,26 +355,108 @@ function buildScore(chart) {
     const barFrom = barAt.get(section.firstBar) ?? 0;
     return { ...section, letter: rehearsalLetter(index), barFrom, barTo: barAt.get(section.lastBar) ?? barFrom - 1 };
   });
-  return { names, views, contextStrikes, sections, bars };
+  return { naming, names, views, contextStrikes, sections, bars };
 }
 
 // ---- the axis
 
+/**
+ * The rows the names of a strike stand in, in a lane of the strip: one to a row where the lane has the rows for it; the
+ * names of a larger chord several to a row, low to high, the lowest row filled first.
+ * @param {string[]} names  low to high
+ * @param {number} rows  how many the lane has, 1 or more
+ * @returns {string[][]} from the top down
+ */
+export function nameRows(names, rows) {
+  const abreast = Math.ceil(names.length / rows);
+  const out = [];
+  for (let i = 0; i < names.length; i += abreast) out.unshift(names.slice(i, i + abreast));
+  return out;
+}
+
+/**
+ * How wide such rows are.
+ * @param {string[][]} rows  from nameRows
+ * @param {number} size  of the names, px
+ * @returns {number} px, not rounded: the widest row, with NAME_GAP between the names in it
+ */
+export function rowsWidth(rows, size) {
+  const gap = Math.round(size * NAME_GAP);
+  return Math.max(0, ...rows.map((row) => row.reduce((sum, name) => sum + nameWidth(name) * size, (row.length - 1) * gap)));
+}
+
+/**
+ * How far after the now-line the first step waits while play is counted in to it.
+ * @param {{ slot: number, ahead: number }} strip  the strip of a Layout
+ * @returns {number} px
+ */
+export function countLead(strip) {
+  return Math.round(Math.min(LEAD_SLOTS * strip.slot, strip.ahead / 3));
+}
+
 // How many slots a gap of `sixteenths` takes: its own length up to a beat, a quarter of the rest beyond.
 const gapSlots = (sixteenths) => (sixteenths <= BEAT_SLOTS ? sixteenths : BEAT_SLOTS + (sixteenths - BEAT_SLOTS) * LONG_GAP_RATE);
 
-function buildAxis(chart, gapCap) {
+function buildAxis(chart, { naming, views }, strip) {
   const steps = chart.steps;
   const sixteenth = chart.song.ppq / 4;
-  const x = new Float64Array(steps.length);
+  const slots = (px) => px / strip.slot;
+  // The px a hand's names take at a step: one to a row, or all of them, a larger chord's side by side.
+  const wide = (hand, i, abreast) => {
+    const view = views[i][hand];
+    const rows = (hand === 'R' ? strip.laneR : strip.laneL).rows;
+    if (!view || rows < 1) return 0; // a lane without room for names shows a mark
+    if (abreast) return Math.ceil(rowsWidth(nameRows(view.names, rows), strip.name));
+    // One to a row, a chord with more keys than rows has pips beside a name: they too must end before the next one.
+    return Math.ceil(view.width * strip.name) + (naming !== 'letters' && view.names.length > rows ? 1 : 0);
+  };
+  const aside = (px) => (px > strip.slot ? slots(px) + HAIR : 0); // what fits into a slot asks for nothing
+  const lead = slots(countLead(strip));
+  const gaps = new Float64Array(steps.length); // from the step before, in slots
+  const least = new Float64Array(steps.length); // what a gap cannot do without
+  const struck = { R: -1, L: -1 }; // each hand's strike before
+  // Syllables need more air than single letters: a quarter of their size, or a run of them reads as one band from the stool.
+  const clearOf = naming === 'letters' ? NAME_CLEAR : Math.max(NAME_CLEAR, Math.round(strip.name / 4));
   for (let i = 1; i < steps.length; i++) {
-    const gap = (steps[i].tick - steps[i - 1].tick) / sixteenth;
-    // Two steps never share a slot, and a step after a bar line leaves room for the line.
-    const least = steps[i].bar !== steps[i - 1].bar ? 1.5 : 1;
-    x[i] = x[i - 1] + Math.min(gapCap, Math.max(least, gapSlots(gap)));
+    const [R, L] = [wide('R', i - 1, false), wide('L', i - 1, false)];
+    // Two steps never share a slot, and a step after a bar line leaves room for the line. In letters every name fits into
+    // its slot; some syllables are wider (Sol and a flat most of all), and those alone push what follows aside.
+    least[i] = Math.max(
+      steps[i].bar !== steps[i - 1].bar ? Math.max(1.5, aside(Math.max(R, L) + LINE_CLEAR)) : 1,
+      views[i].R ? aside(R + clearOf) : 0,
+      views[i].L ? aside(L + clearOf) : 0,
+    );
+    gaps[i] = Math.max(least[i], Math.min(strip.gapCap, gapSlots((steps[i].tick - steps[i - 1].tick) / sixteenth)));
+    // The longest gap (gapCap) leaves room for a second step of two names side by side in letters. A chord in syllables may
+    // be twice as wide: the two gaps that lead to it give way, the longer first; and the last one by itself, so that the
+    // chord is in sight too while play is counted in to the step before it.
+    if (naming === 'letters') continue;
+    const room = slots(strip.ahead - Math.max(wide('R', i, true), wide('L', i, true))) - HAIR;
+    gaps[i] = Math.max(least[i], Math.min(gaps[i], room - lead));
+    if (i > 1 && gaps[i - 1] + gaps[i] > room) {
+      gaps[i - 1] = Math.max(least[i - 1], Math.min(gaps[i - 1], Math.max(room / 2, room - gaps[i])));
+      gaps[i] = Math.max(least[i], Math.min(gaps[i], room - gaps[i - 1]));
+    }
+    // The names of a chord that stand side by side would often reach a little too far, and the strip would have to leave some
+    // out. So the next strike of that hand makes way for them (within bounds, see GIVES_WAY), and so does the bar line,
+    // which must not run through a name whichever hand is next. As far as the chord that is to come stays in sight.
+    const line = steps[i].bar !== steps[i - 1].bar;
+    for (const hand of ['R', 'L']) {
+      const from = struck[hand];
+      if (views[i][hand]) struck[hand] = i;
+      if (from < 0 || !(views[i][hand] || line)) continue;
+      let way = 0;
+      for (let k = from + 1; k <= i; k++) way += gaps[k];
+      const clear = steps[i].bar !== steps[from].bar ? LINE_CLEAR : clearOf;
+      const lack = slots(wide(hand, from, true) + clear) + HAIR - way;
+      const most = Math.min(room - lead, room - gaps[i - 1], line ? Infinity : gaps[i] + way * GIVES_WAY);
+      if (lack > 0 && gaps[i] + lack <= most) gaps[i] += lack;
+    }
   }
+  const x = new Float64Array(steps.length);
+  for (let i = 1; i < steps.length; i++) x[i] = x[i - 1] + gaps[i];
   const ticks = steps.map((step) => step.tick);
-  const outside = (sixteenths) => Math.min(gapCap, gapSlots(sixteenths));
+  const outside = (sixteenths) => Math.min(strip.gapCap, gapSlots(sixteenths));
   const xAtTick = (tick) => {
     const n = ticks.length;
     if (n === 0) return tick / sixteenth;
@@ -375,7 +471,9 @@ function buildAxis(chart, gapCap) {
     }
     return x[low] + ((tick - ticks[low]) / (ticks[high] - ticks[low])) * (x[high] - x[low]);
   };
-  return { x, xAtTick };
+  const last = steps.length - 1;
+  const end = last < 0 ? 0 : x[last] + slots(Math.max(wide('R', last, false), wide('L', last, false)) + LINE_CLEAR);
+  return { x, xAtTick, end };
 }
 
 // ---- the key windows
@@ -548,14 +646,21 @@ function panelNeeds(chart, score, panel) {
 }
 
 /**
- * Works out what the parts draw for a chart in a layout. Call it when either changes; it does not look at
- * anything else, and the same chart and layout always give the same result.
+ * Works out what the parts draw for a chart in a layout, in the names that were chosen. Call it when one of them changes;
+ * it does not look at anything else, and the same chart, layout and options always give the same result.
  *
  * The axis. Steps stand on a time axis measured in slots (a slot is a sixteenth note; the Layout says how
  * many px a slot is). A gap between two steps takes its own length up to a beat; every sixteenth beyond a
  * beat adds a quarter of a slot; no gap takes more than `layout.strip.gapCap` slots, which is how a narrow
  * strip always has the second step ahead in sight; and no gap takes less than one slot (one and a half
- * across a bar line).
+ * across a bar line). In letters that is all.
+ *
+ * Syllables are wider, and what follows them makes way, so that the sixteenths of a run keep the length they have in
+ * letters wherever their names allow it. A name wider than a slot pushes the next strike of its hand as far aside as it
+ * needs ('Solb' is a slot and a quarter wide, 'Re' is not one); a chord whose names stand side by side does so where a
+ * third more of the way to that strike is enough for it; and a bar line waits for all the names before it. On the other
+ * side the gaps before a wide chord are shorter where it would not be whole in sight from two steps before, or from the
+ * step before while play is counted in to that one.
  *
  * The windows. Every panel of the layout shows `panel.white` white keys. A window holds for a whole section
  * wherever the section fits in it, and for as many sections in a row as fit together. A section that is too
@@ -564,13 +669,16 @@ function panelNeeds(chart, score, panel) {
  * hand has nothing left to show in the old place.
  *
  * @param {import('./chart.js').Chart} chart
- * @param {import('./view-layout.js').Layout} layout  only `strip.gapCap` and the `hand` and `white` of its
- *   panels are read
+ * @param {import('./view-layout.js').Layout} layout  only the `gapCap`, `ahead`, `name` and `slot` of its strip, the `rows`
+ *   of the lanes, and the `hand` and `white` of its panels are read
+ * @param {{ names?: 'letters' | 'solfege', chordNames?: boolean }} [options]  `names` ('letters'): what the notes and the
+ *   roots of the chords are called; the layout should have been made for the same. `chordNames` (true): whether the
+ *   harmony is shown; without it `chord` is '' at every step
  * @returns {Display}
  */
-export function buildDisplay(chart, layout) {
-  const score = scoreOf(chart);
-  const { x, xAtTick } = buildAxis(chart, layout.strip.gapCap);
+export function buildDisplay(chart, layout, { names = 'letters', chordNames = true } = {}) {
+  const score = scoreOf(chart, names === 'solfege' ? 'solfege' : 'letters');
+  const { x, xAtTick, end } = buildAxis(chart, score, layout.strip);
   const steps = score.views.map((view, i) => {
     const tick = chart.steps[i].tick;
     const hand = (handView) => {
@@ -580,7 +688,7 @@ export function buildDisplay(chart, layout) {
       return { keys: handView.keys, names: handView.names, same: handView.same, run: handView.run, holdTo };
     };
     return {
-      index: view.index, x: x[i], width: view.width, bar: view.bar, section: view.section, chord: view.chord,
+      index: view.index, x: x[i], width: view.width, bar: view.bar, section: view.section, chord: chordNames ? view.chord : '',
       R: hand(view.R), L: hand(view.L), holds: view.holds, context: view.context,
     };
   });
@@ -601,10 +709,11 @@ export function buildDisplay(chart, layout) {
   const lastTick = chart.steps.length ? chart.timeToTick(chart.duration) : 0;
   return {
     chart,
+    naming: score.naming,
     names: score.names,
     steps,
     x,
-    length: chart.steps.length ? xAtTick(lastTick) : 0,
+    length: chart.steps.length ? Math.max(xAtTick(lastTick), end) : 0,
     xAt: (time) => xAtTick(chart.timeToTick(time)),
     bars,
     beats,
@@ -616,12 +725,14 @@ export function buildDisplay(chart, layout) {
 
 /**
  * What decides whether a Display made for one layout is still right for another: the view compares these
- * keys and calls buildDisplay again only when they differ.
+ * keys and calls buildDisplay again only when they differ. (The chart and the options are the caller's to compare.)
  * @param {import('./view-layout.js').Layout} layout
  * @returns {string}
  */
 export function displayKey(layout) {
-  return `${layout.strip.gapCap}|${layout.panels.map((panel) => `${panel.hand}${panel.white}`).join(',')}`;
+  const { gapCap, ahead, name, slot, laneR, laneL } = layout.strip;
+  const panels = layout.panels.map((panel) => `${panel.hand}${panel.white}`);
+  return [gapCap, ahead, name, slot, laneR.rows, laneL.rows, ...panels].join('|');
 }
 
 // ---------------------------------------------------------------- the letter rows of a computer keyboard

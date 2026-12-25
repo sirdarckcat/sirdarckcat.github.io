@@ -1,7 +1,8 @@
 // The controller in a real browser: startApp() with the fake view of tests/fixtures and the real modules round it
 // (the song file fetched, localStorage, one AudioContext made in a click, synth.js, midi-in.js, mic.js with its
 // worklet and worker). Three ways in: the screen keys through the first section, a stand-in for a MIDI keyboard,
-// and the microphone, which is Chromium's fake one playing clicks to the stub engine of tests/fixtures.
+// and the microphone, which is Chromium's fake one playing clicks to the stub engine of tests/fixtures. And a browser
+// in another language, which says what the notes are called.
 // Run: node --test piano/tests/app-flow.test.mjs      (about twenty seconds; one browser, closed at the end)
 //
 // Nothing here depends on how well anything hears: the stub engine takes every click for the key it was told to
@@ -202,12 +203,12 @@ after(async () => {
 });
 
 /**
- * Runs `body(page, visit)` on a fresh page in a context of its own (its own localStorage) and closes it. Whatever
- * the test did, at the end no Model may have been unsound, nothing may have thrown on the page, and the page may
- * have asked the network for nothing but its own files.
+ * Runs `body(page, visit)` on a fresh page in a context of its own (its own localStorage; `options` are for the context)
+ * and closes it. Whatever the test did, at the end no Model may have been unsound, nothing may have thrown on the page,
+ * and the page may have asked the network for nothing but its own files.
  */
-async function withPage(body) {
-  const context = await browser.newContext();
+async function withPage(body, options = {}) {
+  const context = await browser.newContext(options);
   const page = await context.newPage();
   const log = [];
   const requests = [];
@@ -345,6 +346,30 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       );
       assert.equal(model.menu.storage, '', 'storage works here, so nothing is said about it');
     });
+  });
+
+  test('a browser in Spanish: the notes are Do Re Mi, until the person says otherwise in the middle of play', SLOW, async () => {
+    await withPage(async (page, open) => {
+      const called = async () => {
+        const { settings, song, practice } = await look(page);
+        return [settings.names, song.keyName, practice && practice.message];
+      };
+      await page.evaluate(() => T.boot());
+      assert.deepEqual(await called(), ['solfege', 'Si\u266d minor', null]);
+      await page.click('#start-keys');
+      await page.waitForFunction(() => T.view.last.screen === 'practice' && T.view.last.input.status === 'listening', null, WAIT);
+      assert.deepEqual(await page.evaluate(() => T.play(2, T.screenKey)), ['hit', 'hit']);
+      await page.evaluate(() => T.strike([69], T.screenKey));
+      const line = (struck, asked) => `That was ${struck}. Play ${asked}. It is the black key just to the right.`;
+      assert.deepEqual(await called(), ['solfege', 'Si\u266d minor', line('La', 'Si\u266d')]);
+      await page.evaluate(() => T.view.send({ type: 'set', key: 'names', value: 'letters' }));
+      assert.deepEqual(await called(), ['letters', 'B\u266d minor', line('A', 'B\u266d')]);
+      assert.deepEqual(await page.evaluate(() => T.play(2, T.screenKey)), ['hit', 'hit'], 'play goes on where it was');
+      await page.evaluate(() => T.app.destroy());
+      await open();
+      await page.evaluate(() => T.boot());
+      assert.deepEqual(await called(), ['letters', 'B\u266d minor', null]);
+    }, { locale: 'es-ES' });
   });
 
   test('a MIDI keyboard (a stand-in for Web MIDI): asked for in the click, and its keys move the session', SLOW, async () => {

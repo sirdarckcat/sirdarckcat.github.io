@@ -32,6 +32,49 @@ const LETTERS = {
       'M52 37V25A25 25 0 0 0 27 0H25A25 25 0 0 0 0 25V75A25 25 0 0 0 25 100H27A25 25 0 0 0 52 75V48H27V63H34V76A8 8 0 0 1 26 83.5A8 8 0 ' +
       '0 1 18 76V24A8 8 0 0 1 26 16.5A8 8 0 0 1 34 24V37Z',
   },
+  L: { w: 38, d: 'M0 0H18V84H38V100H0Z' },
+  M: { w: 68, d: 'M0 0H20.5L34 49L47.5 0H68V100H51V42L39.5 81H28.5L17 42V100H0Z' },
+  R: {
+    w: 52,
+    d:
+      'M0 0H28C42 0 50 8 50 23V34C50 44 46 51 38.5 54.5L52 100H33.5L22.5 58H18V100H0ZM18 16H26C30 16 32 19 32 24V34C32 39 30 42 26 ' +
+      '42H18Z',
+  },
+  S: {
+    w: 50,
+    d:
+      'M50 36V25A25 25 0 0 0 0 25V29C0 42 7.4 49 17 55L25 60C29.8 63 32 66 32 70.5V76A7 7.5 0 0 1 18 76V64H0V75A25 25 0 0 0 50 75V70' +
+      'C50 57 42.6 50 33 44L25 39C20.2 36 18 33 18 28.5V24A7 7.5 0 0 1 32 24V36Z',
+  },
+  // The F of Fa: its arms are shorter, so that the a can stand under them.
+  f: { w: 42, d: 'M0 0H42V16H18V42H34V58H18V100H0Z' },
+  // The small letters stand 74 high on stems of 17.
+  a: {
+    w: 46,
+    d:
+      'M46 100V49A23 23 0 0 0 .09 47H17A6 6.5 0 0 1 29 47V56H21C7 56 0 63.5 0 77V79C0 92 7 100 17 100C22.5 100 26.5 97.5 29 93V100Z' +
+      'M29 67.5V78.5C29 83.5 27 86 23 86C19 86 17 83.5 17 78.5V75C17 70 19.5 67.5 25 67.5Z',
+  },
+  e: {
+    w: 47,
+    d:
+      'M47 66.5V49.5A23.5 23.5 0 0 0 0 49.5V76.5A23.5 23.5 0 0 0 46.98 77.5H30V79A6.5 6.5 0 0 1 17 79V66.5ZM17 55.5V47A6.5 6.5 0 0 1 ' +
+      '30 47V55.5Z',
+  },
+  i: { w: 17, d: 'M0 26H17V100H0ZM0 0H17V16H0Z' },
+  l: { w: 17, d: 'M0 -4H17V100H0Z' },
+  o: { w: 47, d: 'M0 49.5A23.5 23.5 0 0 1 47 49.5V76.5A23.5 23.5 0 0 1 0 76.5ZM17 47V79A6.5 6.5 0 0 0 30 79V47A6.5 6.5 0 0 0 17 47Z' },
+};
+// The names in syllables: the drawing of each letter, and how many units it stands from the one before it. Less than
+// anywhere else where a capital leaves a hole (F and a), most between two stems (M and i).
+const SYLLABLES = {
+  Do: ['D', 6, 'o'],
+  Re: ['R', 2, 'e'],
+  Mi: ['M', 10, 'i'],
+  Fa: ['f', -2, 'a'],
+  Sol: ['S', 6, 'o', 7, 'l'],
+  La: ['L', 4, 'a'],
+  Si: ['S', 7, 'i'],
 };
 const ACCIDENTALS = {
   flat: {
@@ -58,8 +101,27 @@ const ACCIDENTALS = {
 const ACCIDENTAL_OF = { b: 'flat', '♭': 'flat', '#': 'sharp', '♯': 'sharp', '♮': 'natural' };
 const BOX_TOP = -8;
 const BOX_HEIGHT = 108;
-const GAP_FLAT = 4; // units between a letter and its flat, as the mock-up sets them
-const GAP_OTHER = 6; // a sharp or a natural starts with a bar that would touch the letter otherwise
+// Units between a name and its flat. The flat begins with a tall stem: after a small letter, and most of all after an l,
+// it keeps a little farther off, or the two stems are read as one sign.
+const GAP_FLAT = { capital: 4, o: 6, e: 6, a: 7, i: 8, l: 9 };
+// A sharp or a natural starts with a bar that would touch the letter otherwise.
+const GAP_OTHER = { capital: 6, o: 7, e: 7, a: 8, i: 8, l: 8 };
+
+// Every name without its accidental, set in its letters: { w, last, letters: [{ x, d }] }, `last` the key of its last
+// letter in the two tables above.
+const SET = Object.fromEntries([...'ABCDEFG', ...Object.keys(SYLLABLES)].map((name) => {
+  let w = 0;
+  const letters = [];
+  for (const part of SYLLABLES[name] ?? [name]) {
+    if (typeof part === 'number') {
+      w += part;
+    } else {
+      letters.push({ x: w, d: LETTERS[part].d });
+      w += LETTERS[part].w;
+    }
+  }
+  return [name, { w, last: name.length > 1 ? name[name.length - 1] : 'capital', letters }];
+}));
 
 /**
  * How the drawn letters are sized: a name set at `size` px has capitals `CAP_HEIGHT * size` px high,
@@ -137,25 +199,36 @@ export const ICONS = Object.freeze({
  */
 export const STATUS_ICON = Object.freeze({ hit: 'tick', early: 'early', late: 'late', miss: 'miss', skipped: 'skip', unconfirmed: 'ring' });
 
+// The accidentals of a chord symbol: of its root, and of the bass after the slash. The 'b' of 'm7b5' is neither.
+const CHORD_SIGNS = /(^|\/)(Do|Re|Mi|Fa|Sol|La|Si|[A-G])([b#])/g;
+
 const escapeHtml = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
-// The parts of a note name: { letter, accidental } with accidental a key of ACCIDENTALS or null; null
-// when the text is not a note name.
+// The parts of a note name: { root, accidental } with root a key of SET (a letter or a syllable) and accidental a key
+// of ACCIDENTALS or null; null when the text is not a note name.
 function readName(name) {
-  const match = /^([A-G])([b#♭♯♮]?)$/.exec(String(name));
-  return match ? { letter: match[1], accidental: ACCIDENTAL_OF[match[2]] ?? null } : null;
+  const match = /^([A-G]|Do|Re|Mi|Fa|Sol|La|Si)([b#♭♯♮]?)$/.exec(String(name));
+  return match ? { root: match[1], accidental: ACCIDENTAL_OF[match[2]] ?? null } : null;
+}
+
+// Where the accidental of a name begins, and the width of it all, in units.
+function setName({ root, accidental }) {
+  const { w, last } = SET[root];
+  if (!accidental) return { x: w, w };
+  const x = w + (accidental === 'flat' ? GAP_FLAT : GAP_OTHER)[last];
+  return { x, w: x + ACCIDENTALS[accidental].w };
 }
 
 /**
- * How a note name is spoken: 'B flat' for 'Bb', 'F sharp' for 'F#'. Anything that is not a note name
+ * How a note name is spoken: 'B flat' for 'Bb', 'Fa sharp' for 'Fa#'. Anything that is not a note name
  * comes back as it is.
- * @param {string} name  a letter A to G with at most one accidental: b or ♭, # or ♯, ♮
+ * @param {string} name  a letter A to G, or Do Re Mi Fa Sol La Si, with at most one accidental: b or ♭, # or ♯, ♮
  * @returns {string}
  */
 export function spokenName(name) {
   const read = readName(name);
   if (!read) return String(name);
-  return read.accidental ? `${read.letter} ${ACCIDENTALS[read.accidental].say}` : read.letter;
+  return read.accidental ? `${read.root} ${ACCIDENTALS[read.accidental].say}` : read.root;
 }
 
 /**
@@ -166,10 +239,7 @@ export function spokenName(name) {
  */
 export function nameWidth(name) {
   const read = readName(name);
-  if (!read) return 0;
-  const letter = LETTERS[read.letter].w;
-  if (!read.accidental) return letter * UNIT;
-  return (letter + (read.accidental === 'flat' ? GAP_FLAT : GAP_OTHER) + ACCIDENTALS[read.accidental].w) * UNIT;
+  return read ? setName(read).w * UNIT : 0;
 }
 
 /**
@@ -188,15 +258,10 @@ export function nameWidth(name) {
 export function nameSvg(name, { size, label, cls = '' } = {}) {
   const read = readName(name);
   if (!read) return '';
-  const letter = LETTERS[read.letter];
-  let width = letter.w;
-  let paths = `<path fill-rule="evenodd" d="${letter.d}"/>`;
-  if (read.accidental) {
-    const sign = ACCIDENTALS[read.accidental];
-    const x = letter.w + (read.accidental === 'flat' ? GAP_FLAT : GAP_OTHER);
-    paths += `<path fill-rule="${sign.rule}" transform="translate(${x})" d="${sign.d}"/>`;
-    width = x + sign.w;
-  }
+  const { x: after, w: width } = setName(read);
+  const drawn = (rule, x, d) => `<path fill-rule="${rule}"${x ? ` transform="translate(${x})"` : ''} d="${d}"/>`;
+  let paths = SET[read.root].letters.map(({ x, d }) => drawn('evenodd', x, d)).join('');
+  if (read.accidental) paths += drawn(ACCIDENTALS[read.accidental].rule, after, ACCIDENTALS[read.accidental].d);
   const style = size ? ` style="font-size:${+size}px"` : '';
   const spoken = label === null ? ' aria-hidden="true"' : ` role="img" aria-label="${escapeHtml(label ?? spokenName(name))}"`;
   const classes = cls ? `nm ${escapeHtml(cls)}` : 'nm';
@@ -239,17 +304,23 @@ export function textHtml(text) {
 }
 
 /**
- * A chord symbol as the chart writes them ('Bbm', 'F/A', 'F#m7b5', 'N.C.') for the label face: the
+ * A chord symbol ('Bbm', 'F/A', 'F#m7b5', 'N.C.'; 'Sibm', 'Fa/La' in syllables) for the label face: the
  * accidentals of the root and of the bass become drawn signs, everything else stays text. Put it in an
  * element with the classes `lbl sym` (the label face without the capitals).
  * @param {string} symbol
  * @returns {string} markup
  */
 export function chordHtml(symbol) {
-  return escapeHtml(symbol).replace(
-    /(^|\/)([A-G])([b#])/g,
-    (_, lead, letter, sign) => `${lead}${letter}${accidentalSvg(ACCIDENTAL_OF[sign])}`,
-  );
+  return escapeHtml(symbol).replace(CHORD_SIGNS, (_, lead, root, sign) => `${lead}${root}${accidentalSvg(ACCIDENTAL_OF[sign])}`);
+}
+
+/**
+ * The same as plain text, with ♭ and ♯ for the signs: 'Si♭m7/Fa'. For telling how wide it gets, without markup.
+ * @param {string} symbol
+ * @returns {string}
+ */
+export function chordText(symbol) {
+  return String(symbol).replace(CHORD_SIGNS, (_, lead, root, sign) => `${lead}${root}${sign === 'b' ? '♭' : '♯'}`);
 }
 
 /**

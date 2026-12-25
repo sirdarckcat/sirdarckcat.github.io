@@ -1,6 +1,6 @@
 /**
- * view-menu.js: THE MENU. The sheet that opens over any screen: what to do and with which hands, tempo and loop, the
- * song map, the input, the sound of the app, the songs and the opening of a MIDI file.
+ * view-menu.js: THE MENU. The sheet that opens over any screen: what to do and with which hands, tempo and loop, what the
+ * notes are called, the song map, the input, the sound of the app, the songs and the opening of a MIDI file.
  *
  * WHAT IT IS GIVEN
  * - `root`: the sheet, an element of the view (view.js) which places it, makes it a dialog, shows and hides it, moves the
@@ -29,9 +29,9 @@
  * Its style sheet is view-pages.css, every selector under `.part-menu`.
  */
 
-import { noteName } from './theory.js';
+import { noteName, symbolIn } from './theory.js';
 import { iconSvg, textHtml } from './view-glyphs.js';
-import { esc, leadOf, whereIsKey } from './view-text.js';
+import { esc, leadOf, namesHtml, segment, sentenceName, whereIsKey } from './view-text.js';
 import { barsTitle, INPUT_ABOUT } from './words.js';
 
 // ---------------------------------------------------------------- pure: numbers and words
@@ -118,11 +118,13 @@ export function inputWords(way, input) {
  * @param {{ low: number, high: number } | null} letters  view-data.js letterKeys: the lowest and the highest key
  *   the rows reach
  * @param {{ names: string[] } | null} display  the Display: it spells the keys
+ * @param {'letters' | 'solfege'} [names='letters']  what the notes are called (`settings.names`)
  * @returns {string} '' without letters
  */
-export function lettersWords(letters, display) {
+export function lettersWords(letters, display, names = 'letters') {
   if (!letters) return '';
-  const place = (midi) => whereIsKey(midi, (display && display.names && display.names[midi]) || noteName(midi, { octave: false }));
+  const called = (midi) => (display && display.names && display.names[midi]) || noteName(midi, { names, octave: false });
+  const place = (midi) => whereIsKey(midi, called(midi), names);
   return (
     'On a computer keyboard the bottom and the top letter row play the white keys where this section is played, and the ' +
     `row above each its black keys. The lowest is ${place(letters.low)}, the highest ${place(letters.high)}. The two keys ` +
@@ -170,7 +172,7 @@ export function loopPlan(model) {
 
 // ---------------------------------------------------------------- markup
 
-const BOOLEANS = new Set(['through', 'loop', 'octaves', 'accompany', 'headphones', 'clicks', 'keySounds']);
+const BOOLEANS = new Set(['through', 'loop', 'chordNames', 'octaves', 'accompany', 'headphones', 'clicks', 'keySounds']);
 
 const lab = (text, cls = '') => `<span class="lbl${cls ? ` ${cls}` : ''}">${textHtml(text)}</span>`;
 const head = (text) => `<h3 class="mn-h">${lab(text)}</h3>`;
@@ -196,15 +198,6 @@ function choice(key, value, on, title, sub) {
     title: esc(title),
     sub: textHtml(sub),
   });
-}
-
-// One of several with a short name: side by side.
-function segment(key, value, on, title, say, cannot = false) {
-  const name = say ? ` aria-label="${esc(say)}"` : '';
-  return (
-    `<button type="button" class="btn mn-pick" data-id="${key}-${value}" data-set="${key}" data-value="${value}" ` +
-    `aria-pressed="${on}"${cannot ? ' aria-disabled="true"' : ''}${name}>${lab(title)}</button>`
-  );
 }
 
 function toggle(key, on, title, sub) {
@@ -251,10 +244,21 @@ const HANDS = [['both', 'Both', 'Both hands'], ['right', 'Right', 'Right hand'],
 function handsBlock({ model }) {
   const hands = model.settings.hands;
   const missing = model.menu.noHand;
-  const picks = HANDS.map(([value, title, say]) => segment('hands', value, hands === value, title, say, value === missing)).join('');
+  const picks = HANDS.map(([value, title, say]) => (
+    segment('hands', value, hands === value, lab(title), { say, cannot: value === missing })
+  ));
   return (
-    `${head('Hands')}<div class="mn-seg" role="group" aria-label="Hands">${picks}</div>` +
+    `${head('Hands')}<div class="mn-seg" role="group" aria-label="Hands">${picks.join('')}</div>` +
     `${note(missing ? `This song has no ${missing} hand.` : '')}`
+  );
+}
+
+function notesBlock({ model }) {
+  const { names, chordNames } = model.settings;
+  const chord = sentenceName(symbolIn('Bbm', names));
+  return (
+    `${head('Notes')}${namesHtml(names, 'mn-seg')}` +
+    `<div class="mn-list">${toggle('chordNames', Boolean(chordNames), 'Chord names', `Over the bars of the part, such as ${chord}.`)}</div>`
   );
 }
 
@@ -328,7 +332,7 @@ function inputBlock({ model, display, letters }) {
     `${head('Input')}<div class="mn-list" role="group" aria-label="Input">` +
     `${ways.map(([way, title]) => choice('input', way, chosen === way, title, inputWords(way, input))).join('')}</div>` +
     `${input.midiAvailable ? '' : note('This browser has no MIDI here, so a MIDI keyboard is not offered.')}${warnings}` +
-    `${note(silent)}${note(lettersWords(model.practice ? letters : null, display), 'mn-letters')}`
+    `${note(silent)}${note(lettersWords(model.practice ? letters : null, display, model.settings.names), 'mn-letters')}`
   );
 }
 
@@ -361,11 +365,13 @@ function soundBlock({ model }) {
 function transposeBlock({ model }) {
   const by = model.settings.transpose;
   const words = transposeWords(by);
+  const keyName = model.song ? model.song.keyName : '';
   return (
     `${head('Transpose')}${stepper('transpose', by, {
       name: 'Transpose', text: words.text, sub: words.sub, less: 'Down a semitone', more: 'Up a semitone',
     })}` +
-    `${note(model.song && model.song.keyName ? `The song is written in ${model.song.keyName}.` : '')}`
+    // The key named is the one it is in now: where it was moved to, once it was moved.
+    `${note(keyName ? `The song is ${by ? 'now' : 'written'} in ${keyName}.` : '')}`
   );
 }
 
@@ -373,8 +379,8 @@ function themeBlock({ model }) {
   const theme = model.settings.theme;
   return (
     `${head('Theme')}<div class="mn-seg" role="group" aria-label="Theme">` +
-    `${segment('theme', 'auto', theme === 'auto', 'Auto', 'Auto: as the device')}` +
-    `${segment('theme', 'light', theme === 'light', 'Light', '')}${segment('theme', 'dark', theme === 'dark', 'Dark', '')}</div>`
+    `${segment('theme', 'auto', theme === 'auto', lab('Auto'), { say: 'Auto: as the device' })}` +
+    `${segment('theme', 'light', theme === 'light', lab('Light'))}${segment('theme', 'dark', theme === 'dark', lab('Dark'))}</div>`
   );
 }
 
@@ -439,6 +445,7 @@ const BLOCKS = {
   hands: handsBlock,
   tempo: tempoBlock,
   loop: loopBlock,
+  notes: notesBlock,
   map: mapBlock,
   input: inputBlock,
   listening: listeningBlock,

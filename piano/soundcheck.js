@@ -241,14 +241,14 @@ export function createSoundCheck({ keys, firstId = SOUND_CHECK_FIRST_ID }) {
  * @param {number | null} [facts.tuningCents]  from the engine's profile; null or left out when not measured
  * @param {Array<{ code: string, message: string }>} [facts.warnings]  the input's warnings, already worded
  * @param {Array<{ id: string, label: string, selected: boolean }>} [facts.devices]  microphones to choose from
- * @param {boolean} [facts.flats=true]  how black keys are named
+ * @param {import('./words.js').Naming} [facts.naming]  how keys are called
  * @returns {{ keys: object[], level: string, findings: Array<{ label: string, text: string }>, devices: object[],
  *   finished: boolean }}  a new object that shares nothing with `state`. The findings, in order: the level when it is
  *   not good, the tuning once it is measured, the low key once it was played or given up, and one for every warning
  *   that has a message. Where the keys sound away from where they are, that is said in place of the tuning and of the
  *   low key.
  */
-export function soundCheckView(state, { tuningCents = null, warnings = [], devices = [], flats = true } = {}) {
+export function soundCheckView(state, { tuningCents = null, warnings = [], devices = [], naming = {} } = {}) {
   const findings = [];
   if (state.level === 'quiet' || state.level === 'loud') findings.push({ label: 'Level', text: levelFinding(state.level) });
   if (state.shift) {
@@ -256,7 +256,7 @@ export function soundCheckView(state, { tuningCents = null, warnings = [], devic
   } else {
     if (Number.isFinite(tuningCents)) findings.push({ label: 'Tuning', text: tuningFinding(tuningCents) });
     const low = state.keys[0];
-    const lowText = low ? lowNotesFinding({ midi: low.midi, state: low.state, tries: low.tries, flats }) : '';
+    const lowText = low ? lowNotesFinding({ midi: low.midi, state: low.state, tries: low.tries, naming }) : '';
     if (lowText) findings.push({ label: 'Low notes', text: lowText });
   }
   for (const warning of warnings) {

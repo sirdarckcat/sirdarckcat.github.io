@@ -96,14 +96,15 @@ after(async () => {
  * @param {object} options
  * @param {{ width: number, height: number }} options.size
  * @param {'light' | 'dark'} [options.scheme]  the theme of the system
+ * @param {string} [options.locale]  the language of the browser
  * @param {string} [options.at]  what is opened, from the root of the site
  * @param {Function} [options.init]  run in the page before anything of its own
  * @param {boolean} [options.stub]  the stub engine in place of engine.js
  * @param {RegExp} [options.expected]  lines of the console that belong to what is tested
  * @param {(hand: object) => Promise<void>} body  `hand` is what handOn returns
  */
-async function withPage({ size, scheme = 'light', at = 'piano/', init, stub = false, expected }, body) {
-  const context = await browser.newContext({ viewport: size, colorScheme: scheme, hasTouch: true });
+async function withPage({ size, scheme = 'light', locale = 'en-GB', at = 'piano/', init, stub = false, expected }, body) {
+  const context = await browser.newContext({ viewport: size, colorScheme: scheme, locale, hasTouch: true });
   const problems = [];
   const page = await context.newPage();
   page.on('pageerror', (error) => problems.push(`script error: ${error.stack || error.message}`));
@@ -161,7 +162,7 @@ async function handOn(page, frame, context) {
       bar: text('.sg-bar'),
       word: text('.sg-word'),
       message: text('.sg-msg'),
-      button: text('.sg-main'),
+      button: [...document.querySelectorAll('.sg-main .lbl')].filter(seen).map((el) => el.textContent.trim()).join(' '), // a line each
       count: text('.sg-count .lbl'),
       notice: document.querySelector('.view-notice.on') ? text('.view-notice') : '',
       strike: keys('.k.s-strike'),
@@ -270,8 +271,10 @@ function findFaults(least) {
     check('the message', line, { text: line });
     if (line.scrollWidth > line.clientWidth) faults.push(`the message is cut: ${line.textContent}`);
   }
-  for (const [name, selector] of [['back', '.sg-back'], ['the big button', '.sg-main'], ['menu', '.sg-menu']]) {
-    check(name, document.querySelector(selector), { tall: least.BUTTON, wide: least.BUTTON });
+  for (const [name, selector] of [['back', '.sg-back'], ['pause', '.sg-pause'], ['the big button', '.sg-main'], ['menu', '.sg-menu']]) {
+    const el = document.querySelector(selector);
+    if (name === 'pause' && !seen(el)) continue; // only Follow has one beside the big button
+    check(name, el, { tall: least.BUTTON, wide: least.BUTTON });
   }
   all.remove();
   return faults;
@@ -292,7 +295,7 @@ describe('the page', () => {
       assert.match(first.title, /Where Is My Husband!/i);
       assert.match(first.words, /WHERE IS MY HUSBAND!/i);
       assert.match(first.words, /nothing is sent anywhere/i, 'what becomes of the sound is said before the microphone is asked for');
-      assert.deepEqual(first.buttons, ['menu', 'way-midi', 'way-keys', 'way-listen', 'main']);
+      assert.deepEqual(first.buttons, ['menu', 'names-letters', 'names-solfege', 'way-midi', 'way-keys', 'way-listen', 'main']);
 
       await tap('way-keys');
       let now = await look();
@@ -410,7 +413,7 @@ describe('the page', () => {
       const up = stepWith(higher, now.strike, at);
       assert.ok(up >= at, 'the same place, two keys higher');
       const written = (name) => name.replace(/^Right hand: |, .*$/g, '').replace(' flat', '\u266d').replace(' sharp', '\u266f');
-      assert.deepEqual(now.flags.map(written), keysOf(higher, up).map((midi) => noteName(midi, { octave: false })));
+      assert.deepEqual(now.flags.map(written), keysOf(higher, up).map((midi) => noteName(midi, { key: higher.song.key, octave: false })));
       await play(higher, up, up + 3);
 
       // Dark, whatever the system says, up to the browser's own bar.
@@ -459,6 +462,117 @@ describe('the page', () => {
         ['practice', `Round 1: ${steps} of ${steps} confirmed.`, keysOf(higher, loop.firstStep)],
       );
     });
+  });
+
+  test('the names of the notes: chosen before the first key, everywhere the same, at once, and kept; chords can go', LIMIT, async () => {
+    // What names a note on the screen: the key of the song, the flags, the Cs on the keys, the chords over the part.
+    const read = () => {
+      const seen = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+      const all = (selector) => [...document.querySelectorAll(selector)].filter(seen);
+      const texts = (selector) => all(selector).map((el) => el.textContent.replace(/\s+/g, ' ').trim());
+      return {
+        facts: texts('.st-facts').join(),
+        chosen: all('[data-set="names"][aria-pressed="true"]').map((el) => el.dataset.value),
+        flags: all('.part-keys .fg:not(.off) .fb').map((el) => el.getAttribute('aria-label').replace(/^.*?: |, .*$/g, '')),
+        cs: texts('.part-keys .k .oct'),
+        chords: texts('.part-strip .lbl.sym'),
+        bars: texts('.part-strip .st-no'),
+      };
+    };
+    const LETTERS = /^[A-G]( flat| sharp)?$/;
+    const SUNG = /^(Do|Re|Mi|Fa|Sol|La|Si)( flat| sharp)?$/;
+    await withPage({ size: DESK }, async (hand) => {
+      const { page, look, tap, strike, play } = hand;
+      let named = await page.evaluate(read);
+      assert.match(named.facts, /B flat minor/);
+      assert.deepEqual([named.chosen, new Set(named.flags)], [['letters'], new Set(['F', 'A', 'C'])]);
+      assert.ok(named.cs.length > 3 && named.cs.every((name) => /^C\d$/.test(name)), named.cs.join(' '));
+      await tap('names-solfege');
+      named = await page.evaluate(read);
+      assert.match(named.facts, /Si flat minor/);
+      assert.deepEqual([named.chosen, new Set(named.flags)], [['solfege'], new Set(['Fa', 'La', 'Do'])]);
+      assert.deepEqual(new Set(named.cs), new Set(['Do']));
+
+      await tap('way-keys');
+      await play(CHART, 0, 2);
+      await strike(86);
+      let now = await look();
+      assert.deepEqual([now.word, now.message], ['Wrong key', 'That was Re. Play Re flat. It is the black key just to the left.']);
+      named = await page.evaluate(read);
+      assert.ok(named.flags.length > 0 && named.flags.every((name) => SUNG.test(name)), named.flags.join(', '));
+      const roots = (chords) => chords.map((name) => name.replace(/ ?(maj|m|7|dim|sus|aug|\/).*$/, ''));
+      assert.ok(named.chords.length > 1 && roots(named.chords).every((name) => SUNG.test(name)), named.chords.join(', '));
+
+      // Another choice in the middle of a bar, in the menu: other names, and the same place.
+      const { strike: wanted } = now;
+      await page.locator('.sg-menu').tap();
+      await tap('names-letters');
+      assert.equal((await look()).menu, true, 'the menu stays');
+      named = await page.evaluate(read);
+      assert.deepEqual(named.chosen, ['letters']);
+      assert.ok(named.flags.every((name) => LETTERS.test(name)), `behind the menu already: ${named.flags}`);
+      assert.ok(roots(named.chords).every((name) => LETTERS.test(name)), named.chords.join(', '));
+      await tap('close');
+      now = await look();
+      assert.deepEqual([now.menu, now.bar, now.strike], [false, 'Bar 1', wanted]);
+      await strike(86);
+      assert.equal((await look()).message, 'That was D. Play D flat. It is the black key just to the left.');
+      await play(CHART, 3, 5);
+
+      // Without the names of the chords the part keeps the numbers of its bars.
+      await page.locator('.sg-menu').tap();
+      await tap('names-solfege');
+      await tap('sw-chordNames');
+      await tap('close');
+      named = await page.evaluate(read);
+      assert.deepEqual([named.chords, named.bars.includes('2')], [[], true], named.bars.join(' '));
+      await play(CHART, 6, 7);
+
+      // Another day it is all as it was left.
+      await page.reload();
+      await hand.ready();
+      named = await page.evaluate(read);
+      assert.deepEqual([named.chosen, /Si flat minor/.test(named.facts)], [['solfege'], true]);
+      await tap('main');
+      named = await page.evaluate(read);
+      assert.ok(named.flags.every((name) => SUNG.test(name)), named.flags.join(', '));
+      assert.deepEqual(named.chords, []);
+    });
+
+    // Where the notes are learned as Do Re Mi it begins with that; a choice stays, whatever the browser says.
+    await withPage({ size: PHONE, locale: 'it-IT' }, async (hand) => {
+      const { page, tap } = hand;
+      assert.deepEqual((await page.evaluate(read)).chosen, ['solfege']);
+      await tap('names-letters');
+      const named = await page.evaluate(read);
+      assert.deepEqual([named.chosen, / B flat minor/.test(named.facts)], [['letters'], true]);
+      await page.reload();
+      await hand.ready();
+      assert.deepEqual((await page.evaluate(read)).chosen, ['letters']);
+    });
+  });
+
+  test('Follow has a Pause button: nothing is counted while it holds, and a tap on the same place goes on', LIMIT, async () => {
+    for (const size of [{ width: 360, height: 640 }, { width: 844, height: 390 }, DESK]) {
+      await withPage({ size }, async ({ page, look, tap, strike, play, settled, faults }) => {
+        await tap('way-keys');
+        await play(CHART, 0, 2);
+        const box = await page.locator('.sg-pause').boundingBox();
+        const middle = [box.x + box.width / 2, box.y + box.height / 2];
+        assert.deepEqual(await faults(), []);
+        await page.touchscreen.tap(...middle);
+        let now = await look();
+        assert.deepEqual([now.word, now.message, now.button], ['Paused', 'Paused. Nothing is counted.', 'Continue']);
+        assert.equal(await page.locator('.sg-pause').isVisible(), false, 'the big button has its place too');
+        await strike(...keysOf(CHART, 3));
+        assert.deepEqual((await look()).strike, keysOf(CHART, 3));
+        await settled();
+        await page.touchscreen.tap(...middle);
+        now = await look();
+        assert.deepEqual([now.word, now.strike, now.button], ['Screen keys', keysOf(CHART, 3), 'I played it']);
+        await play(CHART, 3, 4);
+      });
+    }
   });
 
   test('at a desk: the letter rows play, Space pauses, the arrows turn, Tab stays in the menu', LIMIT, async () => {
@@ -702,9 +816,10 @@ describe('the page', () => {
   });
 
   test('every window, both themes: turned and resized in the middle of a bar, nothing is cut, covered or small', LIMIT, async () => {
-    const sizes = [[360, 640], [390, 664], [390, 844], [640, 360], [844, 390], [768, 1024], [1024, 768], [1440, 900]];
-    for (const scheme of ['light', 'dark']) {
-      await withPage({ size: { width: 360, height: 640 }, scheme }, async ({ page, look, tap, strike, play, faults }) => {
+    const sizes = [[360, 640], [390, 664], [390, 844], [640, 360], [844, 390], [768, 1024], [1024, 768], [1200, 608], [1440, 900]];
+    // And in Do Re Mi, whose names are half as wide again.
+    for (const [scheme, locale] of [['light', 'en-GB'], ['dark', 'en-GB'], ['light', 'it-IT']]) {
+      await withPage({ size: { width: 360, height: 640 }, scheme, locale }, async ({ page, look, tap, strike, play, faults }) => {
         await tap('way-keys');
         await play(CHART, 0, 11);
         const found = [];
@@ -715,10 +830,10 @@ describe('the page', () => {
             return stage.clientWidth === w && stage.clientHeight === h;
           }, [width, height], WAIT);
           assert.deepEqual((await look()).strike, keysOf(CHART, 12), `${width}x${height}: the place is kept`);
-          for (const fault of await faults()) found.push(`${width}x${height} ${scheme}: ${fault}`);
+          for (const fault of await faults()) found.push(`${width}x${height} ${scheme} ${locale}: ${fault}`);
           await strike(keysOf(CHART, 12).at(-1) + 4); // no neighbour: a finger that near a wanted key means that one
           assert.equal((await look()).word, 'Wrong key');
-          for (const fault of await faults()) found.push(`${width}x${height} ${scheme}, a wrong key: ${fault}`);
+          for (const fault of await faults()) found.push(`${width}x${height} ${scheme} ${locale}, a wrong key: ${fault}`);
         }
         assert.deepEqual(found, []);
         // Where the system forces its own few colours, the key to strike must still differ from its neighbours.

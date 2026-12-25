@@ -28,7 +28,8 @@ export const MIN_TEXT = 25;
  * How a name flag is built, so that the layout and the part that draws flags agree on its size: the block
  * round a name set at `size` px is `(nameWidth(name) + 2 * padX) * size + 2 * border` wide and
  * `(NAME_HEIGHT + 2 * padY) * size + 2 * border` high; flags in a row keep `gap` px between them; a badge
- * (tick, question mark, cross, repeat count) may stand `badge` px above the block.
+ * (tick, question mark, cross, repeat count) may stand `badge` px above the block. The names of a chord in
+ * syllables may have to do with less air than `padX`: flagPadFor says how much they get.
  * @type {Readonly<{ padX: number, padY: number, border: number, gap: number, badge: number }>}
  */
 export const FLAG = Object.freeze({ padX: 0.11, padY: 0.1, border: 3, gap: 5, badge: 12 });
@@ -52,10 +53,22 @@ const SINGLE_CAP = 44;
 const SINGLE_FLOOR = Math.ceil((SINGLE_CAP / CAP_HEIGHT) * 10) / 10;
 const CHORD_FLOOR = Math.ceil((CHORD_CAP / CAP_HEIGHT) * 10) / 10;
 
-// The widest chords the flags are sized for, as em of names plus px of borders and gaps: four keys of one
-// hand with three flats among them (B♭ D♭ F A♭), and seven keys of both hands on one keyboard.
-const HAND_CHORD = { em: 0.698 + 0.698 + 0.331 + 0.727 + 4 * 2 * FLAG.padX, px: 4 * 2 * FLAG.border + 3 * FLAG.gap };
-const BOTH_CHORD = { em: HAND_CHORD.em + 0.698 + 0.698 + 0.331 + 3 * 2 * FLAG.padX, px: 7 * 2 * FLAG.border + 6 * FLAG.gap };
+// What a chord takes in a row of flags: em of names and the air beside them, plus px of borders and gaps.
+const chordOf = (names, pad = FLAG.padX) => ({
+  em: names.reduce((all, name) => all + nameWidth(name) + 2 * pad, 0),
+  px: names.length * 2 * FLAG.border + (names.length - 1) * FLAG.gap,
+});
+// The widest chords the flags are sized for. In letters: four keys of one hand with three flats among them (B♭ D♭ F A♭),
+// and seven keys of both hands on one keyboard. Syllables are half as wide again, so there it is what the song has: the
+// same four keys, and six of both hands. Transposed, it has wider ones; they are set smaller (flagSizeFor), but not under
+// CHORD_CAP on any phone.
+const HAND = { em: 0.698 + 0.698 + 0.331 + 0.727 + 4 * 2 * FLAG.padX, px: 4 * 2 * FLAG.border + 3 * FLAG.gap };
+const HAND_CHORD = { letters: HAND, solfege: chordOf(['Sib', 'Reb', 'Fa', 'Lab']) };
+const BOTH_CHORD = {
+  letters: { em: HAND.em + 0.698 + 0.698 + 0.331 + 3 * 2 * FLAG.padX, px: 7 * 2 * FLAG.border + 6 * FLAG.gap },
+  solfege: chordOf(['Mib', 'Solb', 'Do', 'Mib', 'Solb', 'Sib']),
+};
+const TIGHT_PAD = 0.05; // the least air beside the names of a chord, em (flagPadFor): 3 px on a phone, and the keyline
 // The largest size (to a tenth of a px) at which a chord fits a row of this width.
 const chordFit = (width, chord) => Math.floor(((width - chord.px) / chord.em) * 10) / 10;
 
@@ -67,6 +80,15 @@ const KEY_MARGIN = 2; // white keys shown beyond what the music needs, one at ea
 const SIDE_MIN_CONTENT = 340; // with the controls in a column at the side, the rest keeps at least this width
 const SIGN_LINE_WIDTH = 480; // from this width the sign fits on one line
 const BESIDE_WIDTH = 860; // from this width the sign and the controls share the bottom row
+const BESIDE_SIGN = 380; // Back, Pause and Menu are as narrow as they may be there while the sign has less than this
+const PLAYED_IT = 200; // and in a row of their own while "I played it" has less than its mark and one line need
+const SIGN_NAMES = 17; // the width, in sizes of its words, in which the sign names the keys it heard of nine chords in ten
+const PLAYED_EM = 4.9; // "I played it" on one line, in sizes of its label
+const PLAYED_MOST = 246; // what is held for it there: in a tall window a label larger than 37 px has a smaller mark beside it
+const PLAYED_BY = 1.4; // it is by far the largest: at least so many times as wide as each of the others beside the sign
+const SIDE_LEAST = 68; // Back, Pause and Menu beside the sign, while they give way for those names
+const SIDE_WORDED = 150; // and where they carry their words
+const MAX_CONTROL = 84; // the buttons of a row are never higher than this
 const WIDE_SHEET = 720; // from this width the menu is a sheet at the side, not the whole window
 const LOW_WINDOW = 520; // under this height a page keeps a one-line footer and scrolls the rest
 const NAME_CAP = 44; // names in the strip are never larger than this: beyond it, more of the part is shown instead
@@ -126,16 +148,21 @@ const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
  * @property {number} nowGap  px between the now-line and the left edge of the names of the step that is due
  * @property {number} ahead  px from that left edge to the right end of the strip
  * @property {number} gapCap  the most slots the axis gives to the gap between two steps, so that the second
- *   step ahead always fits whole in `ahead` (view-data's buildDisplay takes it from here)
+ *   step ahead always fits whole in `ahead` (view-data's buildDisplay takes it from here, and gives less before a chord
+ *   whose names are wider than those of any in letters)
  */
 
 /**
  * @typedef {object} ControlsLayout
  * @property {'row' | 'column'} direction
- * @property {Rect} back  the three buttons, from the top left corner of the view like every rectangle
- * @property {Rect} main
+ * @property {Rect} back  the buttons, from the top left corner of the view like every rectangle
+ * @property {Rect | null} pause  Pause, a button of its own beside the big one (in a column: over it), where the facts ask
+ *   for it; null otherwise
+ * @property {Rect} main  the big button while Pause stands beside it: "I played it"
+ * @property {Rect} whole  the big button in every other state: the room of `pause` and `main` together, so that whoever
+ *   has paused goes on with a tap on the same place. Without `pause` the same as `main`
  * @property {Rect} menu
- * @property {boolean} captions  whether Back and Menu have room for a word beside their mark
+ * @property {boolean} captions  whether Back, Pause and Menu have room for a word beside their mark
  * @property {number} label  size of the label on the main button
  */
 
@@ -162,13 +189,13 @@ const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
  *   the place line and of the sign, the count-in and a row of controls all begin and end there
  * @property {'stack' | 'one'} arrangement  'stack': a keyboard for each hand, the right hand's above the left
  *   hand's; 'one': one keyboard for both hands
- * @property {'row' | 'side'} controlsAt  the three controls in a row along the bottom, or in a column down the
+ * @property {'row' | 'side'} controlsAt  the controls in a row along the bottom, or in a column down the
  *   right-hand side (a phone on its side)
  * @property {'row' | 'beside'} signAt  the sign has a row of its own, or stands beside the controls in the
  *   bottom row
  * @property {{ hands: 'both' | 'right' | 'left', whiteRight: number, whiteLeft: number, whiteBoth: number,
- *   chordRight: number, chordLeft: number, alone: boolean, screenKeys: boolean }} facts  the facts it was made for, with every
- *   one filled in
+ *   chordRight: number, chordLeft: number, alone: boolean, screenKeys: boolean, names: 'letters' | 'solfege',
+ *   pause: boolean }} facts  the facts it was made for, with every one filled in
  * @property {{ label: number, text: number, small: number }} type  font sizes: `label` for the condensed
  *   capitals (section, bar, state word, buttons), `text` for the message line and other running text read
  *   while playing, `small` for text that is read with the hands free (never used in the practice view)
@@ -203,7 +230,8 @@ const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
  * The capital height the name flags of a practised hand are guaranteed in a window of this size, in px:
  * 40 on any phone from 360 x 560 upright and from 640 x 340 on its side, and wherever a window is larger
  * than those (for a chord of up to four keys in a hand; a key that stands alone gets 44 or more). In smaller
- * windows the guarantee is only that no name is set under 25 px (capitals of 18).
+ * windows the guarantee is only that no name is set under 25 px (capitals of 18). In syllables, whose widths differ more,
+ * it is given for every chord of the built-in song in every key it can be moved to; most others are narrower.
  * @param {number} width
  * @param {number} height
  * @returns {number}
@@ -486,9 +514,10 @@ function candidates(W, H, facts, scale) {
   }
   // One keyboard is preferred where its keys are wide enough and its one row of flags can hold the names of
   // both hands at their floor, but not in a window held upright: its keys would be drawn out to fill the height.
+  const chord = BOTH_CHORD[facts.names];
   const wide = (column) =>
     column && H < UPRIGHT * W && column.keysW / column.whiteFor('B') >= ONE_KEYBOARD_KEY_WIDTH
-    && chordFit(column.keysW, BOTH_CHORD) >= CHORD_FLOOR;
+    && chordFit(column.keysW, chord) >= CHORD_FLOOR;
   const order = [];
   if (wide(options.row1)) order.push(options.row1);
   if (wide(options.side1)) order.push(options.side1);
@@ -510,6 +539,8 @@ function knownFacts(facts) {
     chordLeft: count(facts?.chordLeft, FACT_DEFAULTS.chordLeft, 1, 10),
     alone: Boolean(facts?.alone),
     screenKeys: Boolean(facts?.screenKeys),
+    names: facts?.names === 'solfege' ? 'solfege' : 'letters',
+    pause: Boolean(facts?.pause),
   };
 }
 
@@ -530,13 +561,15 @@ const sizeOf = (value) => Math.max(MIN_SIDE, Math.round(Number(value)) || 0);
  * @param {number} width  of the view, CSS px
  * @param {number} height
  * @param {{ hands?: 'both' | 'right' | 'left', whiteRight?: number, whiteLeft?: number, whiteBoth?: number,
- *   chordRight?: number, chordLeft?: number, alone?: boolean, screenKeys?: boolean }} [facts]  what the layout must know
- *   about the music and the settings, all of it optional (view-data's chartFacts gives all but the last). `hands`: which
- *   hands are practised ('both'). `whiteRight`, `whiteLeft`, `whiteBoth`: how many white keys a keyboard needs
- *   to show the right hand, the left hand, or both, in the section that needs most (18, 20, 36). `chordRight`,
+ *   chordRight?: number, chordLeft?: number, alone?: boolean, screenKeys?: boolean, names?: 'letters' | 'solfege',
+ *   pause?: boolean }} [facts]  what the layout must know about the music and the settings, all of it optional
+ *   (view-data's chartFacts gives all but the last three). `hands`: which hands are practised ('both').
+ *   `whiteRight`, `whiteLeft`, `whiteBoth`: how many white keys a keyboard needs to show the right hand, the left
+ *   hand, or both, in the section that needs most (18, 20, 36). `chordRight`,
  *   `chordLeft`: the most keys each hand strikes at once (4 and 3), which is how many names the lanes of the
  *   strip stack. `alone`: the other hand has not one note in the song, so it gets no keyboard and no names.
- *   `screenKeys`: the keyboards are played on (input 'keys'), so the keys are made taller.
+ *   `screenKeys`: the keyboards are played on (input 'keys'), so the keys are made taller. `names`: what the notes are
+ *   called ('letters'); Do Re Mi is wider. `pause`: Pause stands beside the big button (false; in Follow it does).
  * @returns {Layout}
  */
 export function layoutFor(width, height, facts = {}) {
@@ -614,7 +647,8 @@ function arranged(W, H, known, scale, column) {
   const practised = panels.filter((panel) => !panel.context);
   const row = Math.min(...practised.map((panel) => panel.flags.h));
   const single = Math.max(MIN_TEXT, flagSizeIn(row));
-  const chord = clamp(chordFit(column.keysW, column.boards === 2 || known.alone ? HAND_CHORD : BOTH_CHORD), MIN_TEXT, single);
+  const widest = (column.boards === 2 || known.alone ? HAND_CHORD : BOTH_CHORD)[known.names];
+  const chord = clamp(chordFit(column.keysW, widest), MIN_TEXT, single);
   const flag = {
     single,
     chord,
@@ -630,19 +664,36 @@ function arranged(W, H, known, scale, column) {
   let controls;
   if (column.signAt === 'beside') {
     const h = sized.bottom;
-    const button = clamp(h - 16, MIN_CONTROL, 84);
+    const button = clamp(h - 16, MIN_CONTROL, MAX_CONTROL);
     const by = top.bottom + Math.floor((h - button) / 2);
     const captions = contentW >= 1200;
-    const sideButton = captions ? Math.round(button * 2.1) : button;
-    const mainW = clamp(Math.round(contentW * 0.24), 240, 340);
+    let sideButton = captions ? Math.round(button * 2.1) : button;
+    let mainW = clamp(Math.round(contentW * 0.24), 240, 340);
+    let gap = 24;
+    // Pause takes its room from the sign and from the other buttons. While the sign has less than it takes to name the keys
+    // it heard of a chord (after a strike it is not sure of), the buttons are no wider than their marks and words must have.
+    // "I played it" gives way first: it has the most to spare, and stays the largest.
+    if (known.pause) {
+      gap = 20;
+      const apart = 24 + 2 * gap + margin;
+      const [narrow, wide] = captions ? [SIDE_WORDED, Math.max(SIDE_WORDED, Math.round(button * 1.9))] : [SIDE_LEAST, button];
+      const shared = contentW - apart - Math.round(SIGN_NAMES * scale.label);
+      const played = clamp(Math.ceil(PLAYED_EM * scale.label) + 64, PLAYED_BY * narrow, PLAYED_MOST);
+      mainW = clamp(shared - 3 * wide, played, Math.max(played, clamp(Math.round(contentW * 0.22), 240, 320)));
+      const least = captions ? narrow : clamp(Math.floor((contentW - apart - mainW - BESIDE_SIGN) / 3), MIN_CONTROL, narrow);
+      sideButton = clamp(Math.floor((shared - mainW) / 3), least, Math.min(wide, Math.floor(mainW / PLAYED_BY)));
+    }
     const menuX = contentW - margin - sideButton;
     const mainX = menuX - 12 - mainW;
-    const backX = mainX - 24 - sideButton;
+    const wholeX = known.pause ? mainX - gap - sideButton : mainX;
+    const backX = wholeX - gap - sideButton;
     controls = {
       ...rect(backX - 12, top.bottom, contentW - backX + 12, h),
       direction: 'row',
       back: rect(backX, by, sideButton, button),
+      pause: known.pause ? rect(wholeX, by, sideButton, button) : null,
       main: rect(mainX, by, mainW, button),
+      whole: rect(wholeX, by, menuX - 12 - wholeX, button),
       menu: rect(menuX, by, sideButton, button),
       captions,
       label: scale.label,
@@ -652,30 +703,41 @@ function arranged(W, H, known, scale, column) {
     sign = { ...rect(0, top.sign, contentW, sized.sign), lines: column.signLines, label: scale.label, text: scale.text };
     if (column.controlsAt === 'row') {
       const h = sized.controls;
-      const button = clamp(h - 12, MIN_CONTROL, 84);
+      const button = clamp(h - 12, MIN_CONTROL, MAX_CONTROL);
       const by = top.controls + Math.floor((h - button) / 2);
-      // Back keeps well clear of the main button: a thumb that misses "I played it" must not go back a bar.
-      const mainX = margin + button + Math.max(16, Math.round(contentW * 0.05));
-      const menuX = contentW - margin - button;
+      // Back keeps well clear of the main button: a thumb that misses "I played it" must not go back a bar. Pause stands
+      // between the two and keeps as clear of both: neither may be struck for it. On a phone the three small buttons are
+      // no wider than they must be, "I played it" gets what that leaves.
+      const gap = known.pause ? clamp(Math.round(contentW * 0.04), 12, 24) : Math.max(16, Math.round(contentW * 0.05));
+      const spare = Math.floor((contentW - 2 * margin - 2 * gap - 10 - PLAYED_IT) / 3);
+      const small = known.pause ? clamp(spare, MIN_CONTROL, button) : button;
+      const wholeX = margin + small + gap;
+      const mainX = known.pause ? wholeX + small + gap : wholeX;
+      const menuX = contentW - margin - small;
       controls = {
         ...rect(0, top.controls, contentW, h),
         direction: 'row',
-        back: rect(margin, by, button, button),
+        back: rect(margin, by, small, button),
+        pause: known.pause ? rect(wholeX, by, small, button) : null,
         main: rect(mainX, by, menuX - 10 - mainX, button),
-        menu: rect(menuX, by, button, button),
+        whole: rect(wholeX, by, menuX - 10 - wholeX, button),
+        menu: rect(menuX, by, small, button),
         captions: false,
         label: scale.label,
       };
     } else {
       const inner = side - 16;
-      const button = clamp(Math.floor((H - 46) / 3.4), MIN_CONTROL, 76);
-      const mainY = 8 + 2 * button + 8 + 14;
+      const button = known.pause ? clamp(Math.floor((H - 52) / 5), MIN_CONTROL, 76) : clamp(Math.floor((H - 46) / 3.4), MIN_CONTROL, 76);
+      const wholeY = 8 + 2 * button + 8 + 14;
+      const mainY = known.pause ? wholeY + button + 14 : wholeY;
       controls = {
         ...rect(contentW, 0, side, H),
         direction: 'column',
         back: rect(contentW + 8, 8, inner, button),
         menu: rect(contentW + 8, 8 + button + 8, inner, button),
+        pause: known.pause ? rect(contentW + 8, wholeY, inner, button) : null,
         main: rect(contentW + 8, mainY, inner, H - 8 - mainY),
+        whole: rect(contentW + 8, wholeY, inner, H - 8 - wholeY),
         captions: false,
         label: Math.min(scale.label, 30),
       };
@@ -743,28 +805,42 @@ function arranged(W, H, known, scale, column) {
 }
 
 /**
- * The size to set the flags of one row at, so that the part that draws them and the layout agree: `single`
- * for one name, `chord` for several, and less than that (never under `flag.min`) for a chord with more or
- * wider names than the layout was sized for, so that the row still holds them side by side.
+ * The air at each side of the names on the flags of one row, as a share of their size: FLAG.padX. In syllables a chord may
+ * be too wide for that: with three sharps among its four names it would have to be set smaller than flagFloorFor says on
+ * the narrowest phones. Its flags give up air before size, no more than it takes.
  * @param {Layout} layout
  * @param {PanelLayout} panel  the panel whose flags row they stand in
- * @param {string[]} names  the names on the flags, as view-data spells them ('Bb', 'F#')
+ * @param {string[]} names  the names on the flags, as view-data spells them
+ * @returns {number} em
+ */
+export function flagPadFor(layout, panel, names) {
+  if (layout.facts.names !== 'solfege' || names.length <= 1) return FLAG.padX;
+  const { em, px } = chordOf(names, 0);
+  const least = flagFloorFor(layout.width, layout.height) / CAP_HEIGHT + 0.1; // sizes are cut to a tenth of a px
+  return clamp(((panel.flags.w - px) / least - em) / (2 * names.length), TIGHT_PAD, FLAG.padX);
+}
+
+/**
+ * The size to set the flags of one row at, so that the part that draws them and the layout agree: `single`
+ * for one name, `chord` for several, and less than that (never under `flag.min`) for a chord with more or
+ * wider names than the layout was sized for, so that the row still holds them side by side (with the air flagPadFor
+ * gives them).
+ * @param {Layout} layout
+ * @param {PanelLayout} panel  the panel whose flags row they stand in
+ * @param {string[]} names  the names on the flags, as view-data spells them ('Bb', 'F#'; 'Sib', 'Fa#')
  * @returns {number} size of the drawn names, px
  */
 export function flagSizeFor(layout, panel, names) {
   if (names.length <= 1) return layout.flag.single;
-  const em = names.reduce((all, name) => all + nameWidth(name) + 2 * FLAG.padX, 0);
-  const px = names.length * 2 * FLAG.border + (names.length - 1) * FLAG.gap;
-  return clamp(chordFit(panel.flags.w, { em, px }), layout.flag.min, layout.flag.chord);
+  return clamp(chordFit(panel.flags.w, chordOf(names, flagPadFor(layout, panel, names))), layout.flag.min, layout.flag.chord);
 }
 
 /**
  * The custom properties the view sets on its root element from a Layout: the sizes the style sheets of the
  * parts read, all lengths in px. A size that only a script needs is not here: it is read from the Layout.
  *
- * `--label`, `--text`, `--small` (type sizes) · `--flag-tail` · `--strip-name`, `--strip-row`, `--strip-label`,
- * `--strip-rail`, `--strip-tag` · `--page-pad`, `--page-head`, `--page-band`, `--page-button`, `--page-footer`,
- * `--page-text`.
+ * `--label`, `--text`, `--small` (type sizes) · `--strip-name`, `--strip-row`, `--strip-label`, `--strip-rail`,
+ * `--strip-tag` · `--page-pad`, `--page-head`, `--page-band`, `--page-button`, `--page-footer`, `--page-text`.
  * @param {Layout} layout
  * @returns {Record<string, string>} property name to value
  */
@@ -774,7 +850,6 @@ export function layoutProperties(layout) {
     '--label': px(layout.type.label),
     '--text': px(layout.type.text),
     '--small': px(layout.type.small),
-    '--flag-tail': px(layout.flag.tail),
     '--strip-name': px(layout.strip.name),
     '--strip-row': px(layout.strip.row),
     '--strip-label': px(layout.strip.label),

@@ -3,6 +3,17 @@
    properties the view sets from the Layout, and what depends on the shape of the window from the classes view-pages.js
    puts on its root from the same Layout (pg-low, pg-cols2, pg-beside, pg-narrow). */
 
+/* ---------------------------------------------------------------- what the notes are called */
+
+/* The first three names of each way to call them, as the flags and the part have them (view-text.js namesHtml). The space
+   under them brings the capitals to the middle: a drawn name keeps room over them for its flat. */
+.part-pages .ns,
+.part-menu .ns {
+  display: inline-flex;
+  gap: 0.3em;
+  padding-bottom: 0.058em;
+}
+
 /* ---------------------------------------------------------------- the pages: frame */
 
 .part-pages {
@@ -93,6 +104,33 @@
   background: var(--band);
   color: var(--band-ink);
   --fs: calc(var(--page-head) * 0.7);
+}
+
+/* The choice of the names in the band: two cells at its end, the one in force in the colours of the page. */
+.part-pages .pg-names {
+  flex: none;
+  align-self: stretch;
+  display: flex;
+  margin-right: calc(-1 * var(--page-pad));
+}
+
+.part-pages .pg-names .pick {
+  min-width: 0;
+  min-height: 0;
+  padding: 0 14px;
+  border: 0;
+  border-left: 3px solid var(--band-ink);
+  background: var(--band);
+  color: var(--band-ink);
+}
+
+.part-pages .pg-names .pick[aria-pressed="true"] {
+  background: var(--band-ink);
+  color: var(--band);
+}
+
+.part-pages .pg-names .ns {
+  font-size: calc(var(--page-head) * 0.7);
 }
 
 /* What scrolls is also what the hidden texts in it are placed by (.vh): placed by the page, they would make the page
@@ -222,7 +260,7 @@
 /* The two blocks of the start page and of the trouble page. The widths are view-pages.js waysPlan's. */
 .part-pages .two {
   display: grid;
-  gap: 20px var(--ways-gap);
+  gap: var(--ways-under, 20px) var(--ways-gap);
   align-content: start;
 }
 
@@ -291,6 +329,13 @@
   position: relative;
 }
 
+/* A verdict hangs over the corner of its flag, and past the end of the keyboard where the flag stands there. The margin has
+   the room for it, so nothing is cut off at this edge; the keys are, at that of their own picture. */
+.part-pages .pg-board .part {
+  overflow: visible;
+  contain: size layout style;
+}
+
 /* ---------------------------------------------------------------- start */
 
 .part-pages .st-top {
@@ -298,7 +343,9 @@
 }
 
 .part-pages .st-top:empty,
-.part-pages .st-go:empty {
+.part-pages .st-go:empty,
+.part-pages .st-picks:empty,
+.part-pages .st-later:empty {
   display: none;
 }
 
@@ -331,6 +378,46 @@
   display: block;
 }
 
+/* What can be chosen before the first note is played: a line each, what it is about in the voice of the facts over it, and
+   its values side by side as the two halves of one switch. */
+.part-pages .st-picks {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.part-pages.pg-low .st-picks {
+  margin-top: 8px;
+}
+
+.part-pages .st-pick {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.part-pages .segs {
+  flex: none;
+  display: flex;
+}
+
+.part-pages .segs .pick {
+  min-width: 0;
+  min-height: 0;
+  height: var(--pick);
+  padding: 0 12px;
+}
+
+.part-pages .segs .pick + .pick {
+  margin-left: -3px;
+}
+
+.part-pages .segs .ns {
+  font-size: calc(var(--pick) * 0.58);
+}
+
 /* Where practice goes on, in the box of a rehearsal mark, and under it how. */
 .part-pages .st-setup {
   margin-top: 14px;
@@ -359,10 +446,6 @@
   max-width: 58ch;
 }
 
-.part-pages .st-notes:empty {
-  display: none;
-}
-
 .part-pages .st-notes li {
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr);
@@ -374,6 +457,15 @@
   width: 22px;
   height: 22px;
   margin-top: 1px;
+}
+
+/* What had to give way to the rest: behind the other ways in. */
+.part-pages .st-later {
+  margin-top: 14px;
+}
+
+.part-pages .st-later > :first-child {
+  margin-top: 0;
 }
 
 .part-pages .st-go {
@@ -1158,6 +1250,11 @@
   color: var(--ink-2);
 }
 
+/* The sign in the name of a chord has a letter after it, and not the space or the stop that style.css (.fl) reckons with. */
+.part-menu [data-set="chordNames"] .fl {
+  margin-right: 0.09em;
+}
+
 /* On a row that is on, and on one that cannot be used, the second line takes the colour of the first. */
 .part-menu .btn[aria-pressed="true"] .mn-t > span,
 .part-menu .btn[aria-checked="true"] .mn-t > span,
@@ -1169,14 +1266,23 @@
 /* Short choices side by side. */
 .part-menu .mn-seg {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
-.part-menu .mn-pick {
+.part-menu .mn-seg + .mn-list {
+  margin-top: 8px;
+}
+
+.part-menu .pick {
   min-width: 0;
   padding: 0 6px;
   --fs: calc(var(--label) * 0.72);
+}
+
+.part-menu .ns {
+  font-size: calc(var(--label) * 0.84);
 }
 
 /* A switch: its state as a word in a tab, dashed while it is off. */
@@ -1378,6 +1484,8 @@
 /* Where the system forces its own colours on the page our fills go. Those that say something (a chosen button, a meter,
    the level and the word for it) take the system's colours for what is selected. */
 @media (forced-colors: active) {
+  .part-pages .pick[aria-pressed="true"],
+  .part-pages .pg-names .pick[aria-pressed="true"],
   .part-menu .btn[aria-pressed="true"],
   .part-menu .btn[aria-checked="true"],
   .part-menu .btn[aria-current="true"],

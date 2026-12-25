@@ -6,18 +6,21 @@
 //
 // What is done here and nowhere else:
 // - the theme (the data-theme attribute of the document element, and the colour of the browser's own bar);
-// - the Layout (view-layout.js layoutFor, from the size of the root element and the facts of the chart) and the
-//   Display (view-data.js buildDisplay), each made once and handed on until what it was made from changes;
+// - the Layout (view-layout.js layoutFor, from the size of the root element, the facts of the chart, the names of the
+//   notes and the mode) and the Display (view-data.js buildDisplay), each made once and handed on until what it was made
+//   from changes;
 // - the place of every part: each part's root element is put at its rectangle of the Layout, and the Layout's
 //   sizes are set as custom properties for the CSS to read (no layout by media query anywhere);
-// - which screen shows, its name in the title of the document, and the focus of someone who works by keyboard;
+// - which screen shows, its name in the title of the document, and the focus of someone who works by keyboard, which
+//   goes with the place where Pause and the big button take turns;
 // - the menu over it: the scrim, the focus going in and coming back, Tab kept inside, Escape and the system's Back, the
 //   rest of the page made inert;
 // - the keyboard: Space, the arrows and page keys (a page-turner pedal sends those), Escape, and the letter rows
 //   that play the piano while the screen keys are the input;
 // - focus given back to the page after a tap, so that Space never presses the button that was tapped last;
-// - taps: those that were meant for what stood under the finger a moment ago are dropped, and a second finger's tap on a
-//   button, of which browsers make no click, is given its click;
+// - taps: those that were meant for what stood under the finger a moment ago are dropped, among them the second half of a
+//   double tap on Pause (a calm second tap goes on), and a second finger's tap on a button, of which browsers make no
+//   click, is given its click;
 // - the passing notice.
 //
 // The parts (view-strip.js, view-keys.js, view-sign.js, view-pages.js, view-menu.js) draw everything else, each
@@ -39,6 +42,8 @@ const LETTER_SHIFTS = { Minus: -1, Equal: 1 }; // the two keys right of the 0 mo
 const STILL_PLAYING = 500; // ms after the practice screen is left in which a tap was meant for a key, or for "I played it"
 const SETTLE = 400; // ms after other controls have come up in which a tap was still meant for those before
 const SAME_PLACE = 48; // px: the two taps of a double tap lie nearer together than this
+const SECOND_TAP = 350; // ms after its first press in which a double tap brings its second; a calm next tap comes later
+const UNSEEN = 150; // ms after a button has come to say something else in which nobody can have read it
 const LONGEST_TAP = 2000; // ms: the browser makes no click of a finger that stays on the glass longer than this
 const SUMMARY_KEYS = 1000; // ms the summary has to show before a key or a pedal leaves it
 const FIELDS = 'input, select, textarea, [contenteditable=""], [contenteditable="true"]';
@@ -48,10 +53,11 @@ const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabi
  * What every part's `update` is handed, a new object on every render.
  * @typedef {object} PartState
  * @property {import('./model.js').Model} model  exactly as the controller made it; never changed here
- * @property {import('./view-layout.js').Layout} layout  the same object until the size of the view or the
- *   facts of the chart change (compare by identity)
- * @property {object | null} display  view-data.js buildDisplay(model.chart, layout): the same object until the
- *   chart or the key windows change; null while there is no chart ('loading', 'failed')
+ * @property {import('./view-layout.js').Layout} layout  the same object until the size of the view, the facts of the
+ *   chart, what the notes are called or the mode change (compare by identity)
+ * @property {object | null} display  view-data.js buildDisplay(model.chart, layout, { names, chordNames }), both as in
+ *   `model.settings`: the same object until the chart, the key windows or one of the two change; null while there is no
+ *   chart ('loading', 'failed')
  * @property {{ shift: number, low: number, high: number, byCode: Map<string, number>, byMidi: Map<number, string> } | null} letters
  *   view-data.js letterKeys while the screen keys are the input (`model.input.source === 'keys'`) and once a key of
  *   the letter rows has been pressed, so that the keys can carry the letters that play them; null before that and with
@@ -151,6 +157,8 @@ export function createView(root, { onAction }) {
     pages: createPages(pagesEl, { onAction: send }),
     menu: createMenu(sheetEl, { onAction: send }),
   };
+  const pauseButton = controlsEl.querySelector('.sg-pause');
+  const mainButtonEl = controlsEl.querySelector('.sg-main');
   // A part that fails must not take the rest of the screen with it: what it threw is reported once, and the
   // other parts are still drawn. A method a part does not have (frame, heard) is simply not called.
   const reported = new Set();
@@ -190,8 +198,9 @@ export function createView(root, { onAction }) {
   let press = null; // the last press of a finger or the mouse, until something else is used: { at, x, y, onKeys }
   let second = null; // a button another finger went down on while the first was still on the glass: { id, button }
   let change = null; // when other controls last came up under the fingers: { at, until, by } (changed)
-  let turn = null; // the same for the big button, which means now this and now that
+  let turn = null; // the same for the big button, which means now this and now that, and for Pause beside it
   let meaning = ''; // what it says
+  let lent = false; // it has the focus that was Pause's (passFocus)
   let noticeId = null;
   let unseen = null; // what was heard last while the practice screen was not showing
   let rows = null; // where the letter rows lie: { chart, section, starts }
@@ -333,6 +342,19 @@ export function createView(root, { onAction }) {
     }
   }
 
+  // Pressed, Pause gives its place to the big button, and gets it back when play goes on. The focus goes with the place:
+  // the same key pauses and goes on, as the same finger does. `focused`: what had it before the two were drawn.
+  function passFocus(focused) {
+    if (pauseButton.hidden) {
+      if (focused !== pauseButton) return;
+      mainButtonEl.focus({ preventScroll: true });
+      lent = true;
+    } else {
+      if (lent && focused === mainButtonEl) pauseButton.focus({ preventScroll: true });
+      lent = false;
+    }
+  }
+
   // ---------------------------------------------------------------- drawing
 
   // 'auto' leaves the theme to the system (no attribute), as style.css is written. The page names a colour for the
@@ -372,17 +394,19 @@ export function createView(root, { onAction }) {
       facts = chartFacts(chart);
     }
     const screenKeys = model.input.source === 'keys';
-    const key = `${size.w}x${size.h}@${size.k}|${Object.values(facts).join('|')}|${screenKeys}`;
+    const { mode, names, chordNames } = model.settings;
+    const known = { ...facts, screenKeys, names, pause: mode === 'follow' };
+    const key = `${size.w}x${size.h}@${size.k}|${Object.values(known).join('|')}`;
     if (key !== layoutKey) {
       layoutKey = key;
-      layout = layoutFor(size.w, size.h, { ...facts, screenKeys });
+      layout = layoutFor(size.w, size.h, known);
       applyLayout();
     }
-    const wanted = chart ? displayKey(layout) : '';
+    const wanted = chart ? `${displayKey(layout)}|${names}|${chordNames}` : '';
     if (chart !== displayChart || wanted !== displayFor) {
       displayChart = chart;
       displayFor = wanted;
-      display = chart ? buildDisplay(chart, layout) : null;
+      display = chart ? buildDisplay(chart, layout, { names, chordNames }) : null;
     }
     if (!screenKeys) releaseLetters();
 
@@ -407,9 +431,11 @@ export function createView(root, { onAction }) {
     const state = { model, layout, display, letters: screenKeys && lettersUsed ? letterRows() : null };
     if (onPractice) {
       const { label } = mainButton(model);
-      if (meaning && label !== meaning) turn = changed();
+      if (meaning && label !== meaning) turn = turned();
       meaning = label;
+      const focused = byKeyboard ? doc.activeElement : null;
       call('sign', 'update', state);
+      passFocus(focused);
       call('strip', 'update', state);
       call('keys', 'update', state);
       // A key let go on the summary must not come back lit: keys and a MIDI keyboard report a change only once.
@@ -559,12 +585,20 @@ export function createView(root, { onAction }) {
     return { at, until: at + SETTLE, by: !press.onKeys && at - press.at < LONGEST_TAP ? press : null };
   }
 
+  // The same for the big button and Pause, which stand in one place: whoever has paused may go on with the very next tap
+  // there. After the person's own tap only the second half of a double tap is taken to be meant for what was there.
+  function turned() {
+    const one = changed();
+    if (one && one.by) one.until = Math.max(one.by.at + SECOND_TAP, one.at + UNSEEN);
+    return one;
+  }
+
   // Whether the last press was meant for what stood there before: it began before the change, or right after it, where
   // nobody can have read yet what has come up. Whoever brings something up with a tap expects it: then only a press on
   // the same place is dropped, the second half of a double tap, and not a quick one elsewhere.
   const again = (one) => Math.hypot(press.x - one.by.x, press.y - one.by.y) <= SAME_PLACE;
   const late = (one) => Boolean(one) && (press.at < one.at || (press.at < one.until && (!one.by || again(one))));
-  const isLate = (target) => Boolean(press) && (late(change) || (late(turn) && Boolean(target.closest('.sg-main'))));
+  const isLate = (target) => Boolean(press) && (late(change) || (late(turn) && Boolean(target.closest('.sg-main, .sg-pause'))));
 
   function onPointerDown(event) {
     byKeyboard = false;

@@ -1,10 +1,16 @@
 // Note names, keys and chord naming. Pure functions over MIDI note numbers (middle C = 60,
 // A4 = 69) and pitch classes (C = 0 ... B = 11). All names are ASCII: 'b' for flat, '#' for sharp.
+//
+// Keys, songs and chord symbols are kept in letters, C D E F G A B. Somebody who learned the notes as
+// Do Re Mi Fa Sol La Si reads those instead: noteName takes `names`, and nameIn and symbolIn translate
+// a name or a symbol that is kept in letters, as the last thing that is done to it.
 
 const FLAT_NAMES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
 const SHARP_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const LETTERS = 'CDEFGAB';
 const LETTER_PITCH = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+// The same seven notes as fixed do has them, written as an English page writes them.
+const SYLLABLES = { C: 'Do', D: 'Re', E: 'Mi', F: 'Fa', G: 'Sol', A: 'La', B: 'Si' };
 const BLACK_KEYS = [false, true, false, true, false, false, true, false, true, false, true, false];
 // How many letters above the root of a chord a note is written, by its distance from the root in
 // semitones: seconds, thirds, a fourth, a fifth, sixths and sevenths. Six semitones are an
@@ -14,9 +20,17 @@ const LETTERS_ABOVE_ROOT = [0, 1, 1, 2, 2, 3, null, 4, 5, 5, 6, 6];
 // Tonics by key signature, seven flats to seven sharps.
 const MAJOR_TONICS = ['Cb', 'Gb', 'Db', 'Ab', 'Eb', 'Bb', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F#', 'C#'];
 const MINOR_TONICS = ['Ab', 'Eb', 'Bb', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F#', 'C#', 'G#', 'D#', 'A#'];
-// The letters a key signature flattens, in the order it adds them; it sharpens them from the
-// other end.
-const FLAT_ORDER = 'BEADGCF';
+// The degrees of a key: `scale`, how many semitones above the tonic each of the seven lies, and
+// `letters`, how many letters above the tonic's a note is written, by its distance in semitones. The
+// five notes between the degrees are the degree they alter in use: a third, a sixth or a seventh is
+// lowered in a major key and raised in a minor one (the two sevenths of a minor key are its leading
+// notes), a fourth is raised in both. So the two lists differ in one place only, between the first
+// degree and the second: a major key raises the first, a minor one lowers the second.
+const DEGREES = {
+  major: { scale: [0, 2, 4, 5, 7, 9, 11], letters: [0, 0, 1, 2, 2, 3, 3, 4, 5, 5, 6, 6] },
+  minor: { scale: [0, 2, 3, 5, 7, 8, 10], letters: [0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 6, 6] },
+};
+const NO_KEY = { tonic: 'C', mode: 'major' }; // what a song without a key is spelled as
 
 const NO_CHORD = 'N.C.';
 
@@ -50,6 +64,13 @@ const QUALITY_BY_SUFFIX = new Map(QUALITIES.map((quality) => [quality.suffix, qu
 
 const UNEXPLAINED = 1; // a sounding note the chord does not contain counts against it as much as one it does counts for it
 const ROOT_IN_BASS = 0.15; // bonus for the reading whose root is the bass: C6 over C rather than Am7 over C
+
+/**
+ * What the notes can be called: 'letters' is C D E F G A B, 'solfege' is fixed do, Do Re Mi Fa Sol La
+ * Si. Wherever a function takes `names`, it takes one of these, and anything else means letters.
+ * @type {ReadonlyArray<'letters' | 'solfege'>}
+ */
+export const NOTE_NAMES = Object.freeze(['letters', 'solfege']);
 
 /**
  * Every chord quality this module can name, as the suffix that follows the root in a symbol,
@@ -89,15 +110,43 @@ export function isBlackKey(midi) {
 
 /**
  * Name of a MIDI note number, such as 'Bb4' for 70. Octaves follow scientific pitch notation:
- * middle C (60) is C4, A0 is 21.
+ * middle C (60) is C4, A0 is 21, and the number goes with the letter, so that the C flat below
+ * middle C is 'Cb4'.
+ *
+ * The key says how a note is spelled, and every key of the piano has one name in it: a note of the
+ * scale is written as the key signature writes it (B is 'Cb' in G flat major), any other as the
+ * degree it alters: the raised first and fourth and the lowered third, sixth and seventh of a major
+ * key, the lowered second and the raised third, fourth, sixth and seventh of a minor one. The
+ * leading note of D minor is thus C sharp, though its signature has a flat. Outside the scale a
+ * white key keeps its plain name: it is never called E sharp or C flat there, and nothing ever takes
+ * two signs.
  * @param {number} midi
- * @param {{ flats?: boolean, octave?: boolean }} [options]  `flats` (default true) spells black
- *   keys as flats rather than sharps; `octave` (default true) appends the octave number
- * @returns {string}
+ * @param {{ key?: { tonic: string, mode: 'major' | 'minor' } | null, names?: 'letters' | 'solfege', octave?: boolean }} [options]
+ *   `key` (default null): the key the note is read in; without one, and for one that has no signature,
+ *   notes are spelled as in C major. `names` (default 'letters'): one of NOTE_NAMES. `octave`
+ *   (default true) appends the octave number
+ * @returns {string} 'Bb4', or 'Sib4' with `names: 'solfege'`
  */
-export function noteName(midi, { flats = true, octave = true } = {}) {
-  const name = (flats ? FLAT_NAMES : SHARP_NAMES)[pitchClass(midi)];
-  return octave ? `${name}${Math.floor(Math.round(midi) / 12) - 1}` : name;
+export function noteName(midi, { key = null, names = 'letters', octave = true } = {}) {
+  const spelling = (key && spellingOf(key)) || spellingOf(NO_KEY);
+  const name = spelling.names[pitchClass(midi)];
+  const shown = nameIn(name, names);
+  if (!octave) return shown;
+  // A flat or a sharp moves a note away from the letter it is written with, and C flat and B sharp
+  // into the neighbouring octave: the number is the letter's.
+  const letter = Math.round(midi) - (name[1] === '#' ? 1 : name[1] === 'b' ? -1 : 0);
+  return `${shown}${Math.floor(letter / 12) - 1}`;
+}
+
+/**
+ * A note name kept in letters, as `names` has it.
+ * @param {string} name  'Bb', 'F#', 'C'; an octave number after it stays
+ * @param {'letters' | 'solfege'} names  one of NOTE_NAMES
+ * @returns {string} 'Sib', 'Fa#', 'Do'; what came in for 'letters', and for a text that is no note name
+ */
+export function nameIn(name, names) {
+  if (names !== 'solfege' || !/^[A-G][#b]?(-?\d+)?$/.test(name)) return name;
+  return `${SYLLABLES[name[0]]}${name.slice(1)}`;
 }
 
 /**
@@ -170,6 +219,20 @@ export function parseChord(symbol) {
   const pitchClasses = quality.intervals.map((interval) => (root + interval) % 12);
   if (bass !== null && !pitchClasses.includes(bass)) pitchClasses.push(bass);
   return { symbol: match[0], root, quality: quality.suffix, intervals: [...quality.intervals], bass, pitchClasses };
+}
+
+/**
+ * A chord symbol kept in letters, as `names` has it: the root and a slash bass are translated, the
+ * quality is the same in both.
+ * @param {string} symbol  a chord symbol as parseChord reads them
+ * @param {'letters' | 'solfege'} names  one of NOTE_NAMES
+ * @returns {string} 'Sibm7/Fa' for 'Bbm7/F'; what came in for 'letters', for 'N.C.' and for a text that
+ *   is not a chord symbol
+ */
+export function symbolIn(symbol, names) {
+  const chord = names === 'solfege' ? parseChord(symbol) : null;
+  if (!chord || chord.root === null) return symbol;
+  return chord.symbol.replace(/(^|\/)([A-G])/g, (_, slash, letter) => `${slash}${SYLLABLES[letter]}`);
 }
 
 /**
@@ -286,25 +349,47 @@ export function transposeSymbol(symbol, semitones, { flats = true, key = null } 
 export function chordSymbol(root, quality, { bass = null, flats = true, key = null } = {}) {
   const template = QUALITY_BY_SUFFIX.get(quality);
   if (!template) throw new RangeError(`Unknown chord quality "${quality}".`);
-  const fromList = { flats: key ? keyPrefersFlats(key) : flats, octave: false };
-  const rootName = (key ? scaleName(key, root) : null) ?? noteName(root, fromList);
+  const list = (key ? keyPrefersFlats(key) : flats) ? FLAT_NAMES : SHARP_NAMES;
+  const rootName = (key ? scaleName(key, root) : null) ?? list[pitchClass(root)];
   if (bass === null) return `${rootName}${quality}`;
   const letters = lettersAbove(template.intervals, pitchClass(bass - root));
-  const spelled = letters === null ? null : spelledAs(LETTERS[(LETTERS.indexOf(rootName[0]) + letters) % LETTERS.length], bass);
-  return `${rootName}${quality}/${spelled ?? noteName(bass, fromList)}`;
+  const spelled = letters === null ? null : spelledAs(letterAbove(rootName, letters), bass);
+  return `${rootName}${quality}/${spelled ?? list[pitchClass(bass)]}`;
+}
+
+// How each key spells the twelve pitch classes: `names`, and `inScale` for those of its scale. Worked
+// out once for a key: names are asked for with every key that sounds. A song has one of thirty keys.
+const spellings = new Map();
+
+// The spelling of a key, or null for one that has no signature (F flat major).
+function spellingOf({ tonic, mode }) {
+  const minor = mode === 'minor';
+  if (!(minor ? MINOR_TONICS : MAJOR_TONICS).includes(tonic)) return null;
+  const id = `${tonic}${minor ? 'm' : ''}`;
+  let spelling = spellings.get(id);
+  if (!spelling) {
+    const { scale, letters } = DEGREES[minor ? 'minor' : 'major'];
+    const root = parsePitchName(tonic);
+    const inScale = FLAT_NAMES.map((_, pc) => scale.includes((pc - root + 12) % 12));
+    const names = FLAT_NAMES.map((plain, pc) => (
+      inScale[pc] || isBlackKey(pc) ? spelledAs(letterAbove(tonic, letters[(pc - root + 12) % 12]), pc) : plain
+    ));
+    spelling = { names, inScale };
+    spellings.set(id, spelling);
+  }
+  return spelling;
 }
 
 // The name a key gives a note of its scale, as its signature writes it ('Cb' for B in a key of
 // six flats), or null for a note outside the scale and for a key that has no signature.
 function scaleName(key, midi) {
-  const signature = (key.mode === 'minor' ? MINOR_TONICS : MAJOR_TONICS).indexOf(key.tonic) - 7;
-  if (signature < -7) return null;
-  const altered = signature < 0 ? FLAT_ORDER.slice(0, -signature) : FLAT_ORDER.slice(FLAT_ORDER.length - signature);
-  for (const letter of LETTERS) {
-    const name = altered.includes(letter) ? `${letter}${signature < 0 ? 'b' : '#'}` : letter;
-    if (parsePitchName(name) === pitchClass(midi)) return name;
-  }
-  return null;
+  const spelling = spellingOf(key);
+  return spelling && spelling.inScale[pitchClass(midi)] ? spelling.names[pitchClass(midi)] : null;
+}
+
+// The letter so many letters above the one a name is written with: two above 'Bb' is 'D'.
+function letterAbove(name, letters) {
+  return LETTERS[(LETTERS.indexOf(name[0]) + letters) % LETTERS.length];
 }
 
 // How many letters above the root of a chord with these `intervals` a note `semitones` above it

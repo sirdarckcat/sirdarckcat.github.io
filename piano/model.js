@@ -49,7 +49,8 @@
  * @property {string} id
  * @property {string} title
  * @property {string} artist  a whole line: 'RAYE, arranged for piano', 'From your MIDI file'
- * @property {string} keyName  'B\u266d minor'; '' when the song neither names a key nor fits one
+ * @property {string} keyName  'B\u266d minor', or 'Si\u266d minor' as `settings.names` has it; '' when the song neither names a
+ *   key nor fits one
  * @property {number} bpm  the tempo it begins at, rounded
  * @property {boolean} builtIn  the app's own song and not an imported one
  */
@@ -74,6 +75,9 @@
  *   most sound by themselves) and for the screen keys (on): this is the value for the input chosen, and setting it
  *   changes that one
  * @property {number} transpose  semitones, -12 to 12
+ * @property {'letters' | 'solfege'} names  what the notes are called, wherever one is named: C D E or Do Re Mi. Until the
+ *   person has chosen, the language of the browser decides (words.js namesFor)
+ * @property {boolean} chordNames  the names of the chords stand over the bars of the part
  * @property {'auto' | 'light' | 'dark'} theme
  */
 
@@ -122,8 +126,9 @@
  *   whole song. Listen mode has the whole song unless `settings.loop` is on
  * @property {number} section  the section of the step; of the last step of the stretch once 'finished'
  * @property {'ready' | 'countin' | 'playing' | 'paused' | 'finished'} state  'ready' waits for the big button, or for an
- *   input that is starting. 'finished' once play has run to the end of the stretch: `step` is then behind the last step
- *   of the chart, and what shows a place takes it from `range.to`
+ *   input that is starting. 'paused': nothing that is played moves anything or counts, whatever the input, and a chord half
+ *   built is asked for from its beginning when play goes on. 'finished' once play has run to the end of the stretch: `step`
+ *   is then behind the last step of the chart, and what shows a place takes it from `range.to`
  * @property {{ beat: number, of: number, barBeat: number } | null} countIn  not null exactly in 'countin'. `beat` of the
  *   `of` beats counted has fallen, on beat `barBeat` of the bar; 0 before the first
  * @property {Verdict} verdict
@@ -184,7 +189,7 @@
  * @typedef {object} Spot  one hard bar, or two that are neighbours
  * @property {number} step  its first step that cost something
  * @property {number} bar  the bar of that step
- * @property {string} names  its hard steps by their keys, 'A\u266d G A\u266d+C'
+ * @property {string} names  its hard steps by their keys, 'A\u266d G A\u266d+C', in the names chosen
  * @property {string} text  what happened, '4 moved on \u00b7 1 not confirmed'
  * @property {number} from  the steps to loop
  * @property {number} to
@@ -235,7 +240,8 @@
  *
  * @typedef {{ type: 'main' }} MainAction  the big button. Follow: "I played it". Play-along and listen: start, pause,
  *   continue. Paused: continue. On the summary: the next stretch, or this one again
- * @typedef {{ type: 'pause' }} PauseAction  Space: pauses, and otherwise does what the big button does
+ * @typedef {{ type: 'pause' }} PauseAction  Space, and in follow a button of its own: pauses, and otherwise does what the big
+ *   button does. A pause of the player's lasts until the player ends it: the menu, opened and closed, does not
  * @typedef {{ type: 'forward' }} ForwardAction  right arrow, pedal. Follow: as 'main'. Otherwise one bar on
  * @typedef {{ type: 'back' }} BackAction  left arrow, pedal: to the start of the bar, or of the one before
  * @typedef {{ type: 'seek', step: number }} SeekAction
@@ -245,7 +251,8 @@
  * @typedef {{ type: 'again' } | { type: 'next' }} SummaryAction
  *
  * @typedef {{ type: 'menu', open: boolean }} MenuAction  on every screen; opening it pauses play
- * @typedef {{ type: 'set', key: string, value: * }} SetAction  a key of Settings and its new value
+ * @typedef {{ type: 'set', key: string, value: * }} SetAction  a key of Settings and its new value, on every screen. 'names',
+ *   'chordNames' and 'theme' change what is seen and leave play alone
  * @typedef {{ type: 'import', file: File }} ImportAction
  * @typedef {{ type: 'song', id: string }} SongAction  the app's own song or the imported one
  * @typedef {{ type: 'forget-song', id: string }} ForgetSongAction

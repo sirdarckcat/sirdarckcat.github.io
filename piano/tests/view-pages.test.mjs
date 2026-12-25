@@ -1,14 +1,14 @@
 // The pages (view-pages.js), the keyboard on them (view-board.js), the menu (view-menu.js) and index.html.
 //
 // First what is pure, in Node: how wide a text is reckoned to be, which wording a footer takes, what the start page
-// offers, how the sound check shares out its height, the counts and the marked part of a summary, the numbers and words
-// of the menu. Then the parts in a real browser (Chromium through Playwright), on the fixture page tests/views.html:
-// every fixture of a page or of the menu (those of tests/fixtures/models.js and those of tests/fixtures/models-pages.js)
-// at eight sizes and in both themes: no script errors, no request outside the page's own files, nothing outside its
-// rectangle or over a neighbour, every control a real one of 48 px or more, contrast from computed colours, and what is
-// marked exactly what the fixture says. Then what the parts do when they are used: the actions they send, the focus and
-// the place they keep, and that nothing is written again that did not change. Last, how the page loads, and what it says
-// when it cannot.
+// offers and what of it gives way in a low window, how the sound check shares out its height, the counts and the marked
+// part of a summary, the numbers and words of the menu, and the sentences that name a note, in letters and in Do Re Mi.
+// Then the parts in a real browser (Chromium through Playwright), on the fixture page tests/views.html: every fixture of a
+// page or of the menu (those of tests/fixtures/models.js and those of tests/fixtures/models-pages.js) at nine sizes and in
+// both themes: no script errors, no request outside the page's own files, nothing outside its rectangle or over a
+// neighbour, every control a real one of 48 px or more, contrast from computed colours, and what is marked exactly what
+// the fixture says. Then what the parts do when they are used: the actions they send, the focus and the place they keep,
+// and that nothing is written again that did not change. Last, how the page loads, and what it says when it cannot.
 //
 // Run with: node --test piano/tests/view-pages.test.mjs
 import { after, before, describe, test } from 'node:test';
@@ -18,18 +18,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { boardFor, boardWindows } from '../view-board.js';
+import { NOTE_NAMES } from '../theory.js';
 import { buildDisplay, letterKeys, letterStarts, PIANO, whiteIndex } from '../view-data.js';
-import { ICONS, STATUS_ICON } from '../view-glyphs.js';
+import { ICONS, nameSvg, nameWidth, STATUS_ICON } from '../view-glyphs.js';
 import { layoutFor, MIN_TEXT } from '../view-layout.js';
 import {
   advanceWords, canCheck, inputWords, lettersWords, loopPlan, STEPPERS, stepValue, tempoWords, transposeWords,
 } from '../view-menu.js';
 import {
   bandPlan, barWords, captionEm, checkPlan, checkWords, chordsHtml, firstRoom, followStrike, footerPlan, foundHeight, LADDER, labelEm,
-  labelSize, ladderLit, linesOf, openingStep, partPlan, startPlan, summaryPlan, tallyOf, tallyPlan, tallyWords, titlePlan, troubleHeading,
-  waysPlan, wrapLabel,
+  labelSize, ladderLit, leadPlan, linesOf, menuRoom, openingStep, partPlan, startPlan, summaryPlan, tallyOf, tallyPlan, tallyWords,
+  titlePlan, troubleHeading, waysPlan, wrapLabel,
 } from '../view-pages.js';
-import { leadOf, sentenceName, whereIsKey } from '../view-text.js';
+import { leadOf, namesEm, namesHtml, segment, sentenceName, whereIsKey } from '../view-text.js';
 import { barsTitle, INPUT_ABOUT } from '../words.js';
 import { fixtures as givenFixtures, fixtureTools, MIC_ERROR_CODES } from './fixtures/models.js';
 import { fixtures as ownFixtures, PAGES_FIXTURE_NAMES } from './fixtures/models-pages.js';
@@ -39,7 +40,7 @@ import { startServer } from './serve.mjs';
 const pianoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Phones upright and on their side, tablets, a laptop.
-const SIZES = [[360, 640], [390, 664], [390, 844], [844, 390], [640, 360], [768, 1024], [1024, 768], [1440, 900]];
+const SIZES = [[360, 640], [390, 664], [390, 844], [844, 390], [640, 360], [768, 1024], [1024, 768], [1200, 608], [1440, 900]];
 // The same, and the smallest windows a phone leaves between the bars of its browser. (One of 750 x 319 is drawn as this,
 // a little smaller: view-layout.js MIN_SIDE.)
 const CHECK_SIZES = [[375, 553], [750, 320], ...SIZES];
@@ -57,7 +58,9 @@ const FIXTURES = new Map([
   ...Object.entries(given).filter(([, fixture]) => isMine(fixture)),
   ...Object.entries(own).map(([name, fixture]) => [`pages:${name}`, fixture]),
 ]);
-const layoutAt = (width, height, model = given.start.model) => layoutFor(width, height, { screenKeys: model.input.source === 'keys' });
+const layoutAt = (width, height, model = given.start.model) => (
+  layoutFor(width, height, { screenKeys: model.input.source === 'keys', names: model.settings.names })
+);
 
 // ====================================================================================== pure: view-pages.js
 
@@ -187,6 +190,21 @@ test('bandPlan: the heading at its size, a second label only where there is room
   assert.deepEqual([long.size, long.sub], [22, false], 'a heading far too long is set at the least size and cut by the style sheet');
 });
 
+test('bandPlan: the choice of the names has a place in the band beside the heading and the count, on no phone held upright', () => {
+  const band = (names) => ({ title: 'Sound check', sub: '4 of 4', names });
+  const fits = (width, height) => bandPlan(band('letters'), layoutAt(width, height)).sub;
+  for (const [width, height] of CHECK_SIZES) assert.equal(fits(width, height), width >= 640, `${width}x${height}`);
+  // It takes its width from the heading, the same in whichever names are in force.
+  const layout = layoutAt(640, 360);
+  assert.deepEqual(bandPlan(band('solfege'), layout), bandPlan(band('letters'), layout));
+  assert.ok(bandPlan(band('letters'), layout).size <= bandPlan(band(''), layout).size);
+  const { page } = layout;
+  const used = 2 * page.pad + (labelEm('Sound check') + 0.7 * labelEm('4 of 4')) * bandPlan(band('letters'), layout).size + 16
+    + namesEm() * page.head * 0.7 + 4 * 14 + 2 * 3;
+  assert.ok(used <= 640, `${used} px in 640`);
+  assert.ok(menuRoom(layout) > 64, 'the band of the other pages is as it was: Menu at its end');
+});
+
 test('startPlan: the way in chosen last is the big button; a first visit gets the microphone and the long page', () => {
   const first = startPlan(given.start.model);
   assert.deepEqual(first, { main: 'mic', others: ['midi', 'keys', 'listen'], returning: false, setup: [], waiting: '' });
@@ -232,11 +250,17 @@ test('openingStep: the first step of the bar that the start page names', () => {
 test('titlePlan and firstRoom: a long title takes lines, and the keyboard of the start page gives way to them', () => {
   const desk = layoutAt(1440, 900);
   assert.deepEqual(titlePlan('WHERE IS MY HUSBAND!', desk).lines, ['WHERE IS MY HUSBAND!']);
-  const phone = titlePlan('WHERE IS MY HUSBAND!', layoutAt(390, 844));
-  assert.deepEqual(phone.lines, ['WHERE IS MY', 'HUSBAND!'], 'large on two lines rather than small on one');
-  assert.equal(titlePlan('WHERE IS MY HUSBAND!', layoutAt(360, 640)).lines.length, 1, 'but where a line is dear, on one');
+  // On a phone a line is dear: one line, a third smaller at most.
+  for (const [width, height] of [[360, 640], [390, 844], [430, 932]]) {
+    const layout = layoutAt(width, height);
+    const phone = titlePlan('WHERE IS MY HUSBAND!', layout);
+    assert.deepEqual([phone.lines.length, phone.size >= 28], [1, true], `${width}x${height}: ${JSON.stringify(phone)}`);
+    const longer = titlePlan('WHERE IS MY HUSBAND TODAY? (TAKE 2)', layout);
+    assert.ok(longer.lines.length > 1 && longer.size >= 38, `large on two lines rather than small on one: ${JSON.stringify(longer)}`);
+  }
+  assert.ok(titlePlan('WHERE IS MY HUSBAND TODAY? (TAKE 2)', layoutAt(768, 1024)).lines.length > 1);
   const { title } = own['start-long-title'].model.song;
-  assert.equal(titlePlan(title, layoutAt(768, 1024)).lines.length, 3);
+  for (const [width, height] of CHECK_SIZES) assert.equal(titlePlan(title, layoutAt(width, height)).lines.length, 3, `${width}x${height}`);
 
   for (const [width, height] of [[375, 553], [390, 844], [844, 390], [640, 360]]) {
     assert.equal(firstRoom(layoutAt(width, height), 1), 0, `none at ${width}x${height}`);
@@ -264,6 +288,100 @@ test('waysPlan: the other ways in stand beside the lead where the page has two c
     [at(375, 553).brief, at(360, 640).brief, at(390, 664).brief], [true, true, true],
     'three small ones in a line where the height is short',
   );
+  // A line on which something is chosen: high enough for a finger, and quieter than the big button.
+  for (const [width, height] of CHECK_SIZES) {
+    const layout = layoutAt(width, height);
+    const { pick } = waysPlan(layout);
+    assert.ok(pick >= 48 && pick <= layout.page.button * 0.8, `${width}x${height}: ${pick} beside a button of ${layout.page.button}`);
+  }
+});
+
+// What the start page says of itself: what it does, what becomes of the sound, and how far its ear can be trusted.
+const SAID = {
+  how: /(It|This page) shows which keys to strike/,
+  private: /Nothing is recorded and nothing is sent anywhere\./,
+  limits: /(It|This page) hears well, not perfectly/,
+};
+const saidIn = ({ how, notes }) => Object.keys(SAID).filter((one) => [how, ...notes].some((text) => SAID[one].test(text))).join(' ');
+
+test('leadPlan: the choice, the place and the other ways in are in sight on every visit, with room for one more choice', () => {
+  const visits = { first: given.start.model, later: given['start-returning'].model, inSharps: own['start-solfege-sharps'].model };
+  // A setting changed on the first visit, with a place gone to; the ways in with their longest names.
+  const others = { changed: own['start-changed'].model, keys: own['start-keys'].model };
+  for (const [visit, model] of Object.entries({ ...visits, ...others })) {
+    for (const [width, height] of SIZES.filter(([, high]) => high !== 360)) {
+      for (const rows of visit in visits ? [1, 2] : [1]) {
+        const { spare, board } = leadPlan(model, layoutAt(width, height, model), rows);
+        assert.ok(spare >= 0, `${visit} ${width}x${height}, ${rows} line(s) of choices: ${-spare} px too few`);
+        assert.ok(board === 0 || board >= 130, `${visit} ${width}x${height}: a keyboard of ${board} px`);
+      }
+    }
+  }
+});
+
+test('leadPlan: what the page says of itself gives way to that, its limits first and what becomes of the sound last', () => {
+  const { model } = given.start;
+  const at = (width, height, one = model) => {
+    const plan = leadPlan(one, layoutAt(width, height, one));
+    return { lead: saidIn(plan), later: saidIn(plan.later), marks: plan.notes.length };
+  };
+  assert.deepEqual(at(1440, 900), { lead: 'how private limits', later: '', marks: 2 }, 'all of it where there is room');
+  assert.deepEqual(at(390, 844), { lead: 'how private', later: 'limits', marks: 1 });
+  assert.deepEqual(at(750, 320), { lead: 'how private', later: '', marks: 0 }, 'as one paragraph; so low a window tells no limits');
+  assert.deepEqual(at(375, 553), { lead: 'private', later: 'how', marks: 1 });
+  assert.deepEqual(at(320, 568), { lead: '', later: 'how private', marks: 0 }, 'and in the smallest window none of it');
+  // Whatever goes is said behind the other ways in, and nothing twice.
+  for (const [width, height] of [[320, 568], ...CHECK_SIZES]) {
+    const { lead, later } = at(width, height);
+    const all = `${lead} ${later}`.split(' ').filter(Boolean);
+    assert.equal(new Set(all).size, all.length, `${width}x${height}: ${all}`);
+    assert.ok(all.includes('how') && all.includes('private'), `${width}x${height}: ${all}`);
+    // "It" is the page the lead names. What stands behind the other ways names it again, once.
+    const plan = leadPlan(model, layoutAt(width, height, model));
+    const [first, ...rest] = [plan.later.how, ...plan.later.notes].filter((said) => said && !SAID.private.test(said));
+    assert.ok(!first || /^This page (shows|hears) /.test(first), `${width}x${height}: ${first}`);
+    for (const said of [plan.how, ...plan.notes, ...rest]) assert.doesNotMatch(said, /This page/, `${width}x${height}`);
+  }
+  // Who has been here before is told only what becomes of the sound, and that only before the microphone is asked for.
+  const back = given['start-returning'].model;
+  assert.deepEqual(at(390, 844, back), { lead: '', later: '', marks: 0 }, 'a MIDI keyboard');
+  const byEar = { ...back, settings: { ...back.settings, input: 'mic' } };
+  assert.deepEqual(at(390, 844, byEar), { lead: 'private', later: '', marks: 1 });
+});
+
+test('leadPlan: the key always stands over the choice; in a very low window the tempo goes, and the choice may stand aside', () => {
+  const { model } = given.start;
+  const facts = (width, height, one = model) => leadPlan(one, layoutAt(width, height, one)).facts;
+  assert.deepEqual(facts(390, 844), ['RAYE, arranged for piano', 'B\u266d minor \u00b7 116 BPM']);
+  assert.deepEqual(facts(640, 360), ['RAYE, arranged for piano \u00b7 B\u266d minor']);
+  assert.deepEqual(facts(640, 360, own['start-solfege'].model), ['RAYE, arranged for piano \u00b7 Si\u266d minor']);
+  const crowd = { ...model, song: { ...model.song, artist: 'A choir, a band and two pianos, arranged for one' } };
+  assert.deepEqual(facts(640, 360, crowd), [crowd.song.artist, 'B\u266d minor \u00b7 116 BPM'], 'nothing is gained where it takes two');
+  assert.deepEqual(facts(390, 844, { ...model, song: { ...model.song, artist: '', keyName: '', bpm: 0 } }), []);
+
+  // Under the other ways in, on every visit alike, only where it would push the place out of the window.
+  for (const [width, height] of CHECK_SIZES) {
+    const asides = [model, given['start-returning'].model].map((one) => leadPlan(one, layoutAt(width, height, one)).aside);
+    assert.deepEqual(asides, Array(2).fill(height === 320), `${width}x${height}`);
+  }
+});
+
+test('leadPlan: a keyboard at the foot of the page gives a little of its height before a sentence goes', () => {
+  const at = (name, width, height) => {
+    const { model } = given[name] || own[name];
+    const layout = layoutAt(width, height, model);
+    const plan = leadPlan(model, layout);
+    return { board: plan.board, room: firstRoom(layout, plan.title.lines.length), said: saidIn(plan) };
+  };
+  const later = at('start-returning', 1440, 900);
+  assert.deepEqual([later.board, later.room], [360, 360], 'all of its room where nothing else wants it');
+  const first = at('start', 1024, 768);
+  assert.ok(first.board < first.room && first.board >= first.room * 0.85 && first.said === 'how private', JSON.stringify(first));
+  const changed = at('start-changed', 768, 1024);
+  assert.ok(changed.board >= 130 && changed.board < changed.room * 0.85, `more before it leaves the window: ${JSON.stringify(changed)}`);
+  for (const [width, height] of [[360, 640], [390, 844], [844, 390]]) {
+    assert.equal(at('start', width, height).board, 0, `none at ${width}x${height}`);
+  }
 });
 
 test('the ladder: thirteen steps of 5 dB whose zones are the sound check\'s own (quiet below -45 dBFS, loud above -10)', () => {
@@ -352,6 +470,17 @@ test('checkWords: the key asked for in one sentence, and at the end how many wer
   assert.equal(over('done', 'done', 'missed', 'missed'), '2 of 4 keys heard. Not heard: D\u266d and A\u266d.');
   assert.equal(over('missed', 'missed', 'missed', 'missed'), '0 of 4 keys heard.', 'none heard: naming them all says nothing');
   assert.equal(over('done'), '1 of 1 key heard.');
+
+  // In Do Re Mi the key and middle C are both called by these names.
+  const { model } = own['soundcheck-solfege'];
+  const sung = buildDisplay(model.chart, layoutAt(390, 844, model), { names: 'solfege' }).names;
+  const asked = (midi, tries) => checkWords({ keys: [{ midi, state: 'now', tries }] }, 'listening', sung, 'solfege');
+  assert.equal(asked(34, 1), 'Once more: Si\u266d, the third Si\u266d below middle Do.');
+  assert.equal(asked(60, 0), 'Now: Do, middle Do.');
+  const lost = [58, 73, 80].map((midi, i) => ({ midi, state: i ? 'missed' : 'done', tries: 0 }));
+  assert.equal(
+    checkWords({ keys: lost, finished: true }, 'listening', sung, 'solfege'), '1 of 3 keys heard. Not heard: Re\u266d and La\u266d.',
+  );
 });
 
 test('whereIsKey, sentenceName and leadOf: what the pages and the menu do to a text', () => {
@@ -365,6 +494,10 @@ test('whereIsKey, sentenceName and leadOf: what the pages and the menu do to a t
   assert.equal(whereIsKey(21, 'A'), 'the fourth A below middle C');
   assert.equal(whereIsKey(108, 'C'), 'the fourth C above middle C');
   assert.deepEqual(['Bb', 'F#', 'C', 'B\u266d'].map(sentenceName), ['B\u266d', 'F\u266f', 'C', 'B\u266d']);
+  assert.equal(whereIsKey(60, 'Do', 'solfege'), 'middle Do');
+  assert.equal(whereIsKey(58, 'Sib', 'solfege'), 'the first Si\u266d below middle Do');
+  assert.equal(whereIsKey(72, 'Do', 'solfege'), 'the first Do above middle Do');
+  assert.deepEqual(['Sib', 'Fa#', 'Sol', 'Sibm', 'Bbm'].map(sentenceName), ['Si\u266d', 'Fa\u266f', 'Sol', 'Si\u266dm', 'B\u266dm']);
 
   assert.deepEqual(leadOf('18 cents flat. I have tuned my ear to it.'), ['18 cents flat.', 'I have tuned my ear to it.']);
   assert.deepEqual(leadOf('Low notes come through.'), ['Low notes come through.', '']);
@@ -374,6 +507,27 @@ test('whereIsKey, sentenceName and leadOf: what the pages and the menu do to a t
     'a full stop inside a word ends nothing',
   );
   assert.deepEqual(leadOf(''), ['', '']);
+});
+
+test('segment and namesHtml: one of a few values, pressed when it is in force; the names are drawn as the flags have them', () => {
+  assert.equal(
+    segment('hands', 'left', true, '<b>L</b>', { say: 'The "left" hand', cannot: true }),
+    '<button type="button" class="btn pick" data-id="hands-left" data-set="hands" data-value="left" aria-pressed="true" '
+      + 'aria-disabled="true" aria-label="The &quot;left&quot; hand"><b>L</b></button>',
+  );
+  assert.doesNotMatch(segment('theme', 'dark', false, 'Dark'), /aria-label|aria-disabled/);
+  for (const names of NOTE_NAMES) {
+    const html = namesHtml(names, 'segs');
+    assert.ok(html.startsWith('<div class="segs" role="group" aria-label="Note names">'), html.slice(0, 80));
+    const buttons = [
+      ...html.matchAll(/data-set="names" data-value="(\w+)" aria-pressed="(\w+)" aria-label="([^"]+)"/g),
+    ].map(([, ...one]) => one);
+    assert.deepEqual(buttons, [['letters', String(names === 'letters'), 'C D E'], ['solfege', String(names === 'solfege'), 'Do Re Mi']]);
+    const drawn = ['C', 'D', 'E', 'Do', 'Re', 'Mi'].map((name) => nameSvg(name, { label: null }));
+    assert.deepEqual(html.match(/<svg[\s\S]*?<\/svg>/g), drawn, 'hidden from a screen reader, which has the names of the buttons');
+  }
+  const widths = ['C', 'D', 'E', 'Do', 'Re', 'Mi'].reduce((sum, name) => sum + nameWidth(name), 0);
+  assert.ok(Math.abs(namesEm() - widths - 4 * 0.3) < 1e-9, `${namesEm()} em`);
 });
 
 test('troubleHeading: every error code of mic.js and of the MIDI keyboard has a heading of its own kind', () => {
@@ -819,6 +973,15 @@ test('lettersWords: where the letter rows of a computer keyboard play, and no le
   );
   const sharp = names.map((name) => (name === 'Bb' ? 'A#' : name));
   assert.match(lettersWords({ low: 46, high: 79 }, { names: sharp }), /the second A\u266f below middle C/);
+  const { model } = own['menu-solfege'];
+  const sung = buildDisplay(model.chart, layoutAt(390, 844, model), { names: 'solfege' });
+  assert.match(
+    lettersWords({ low: 46, high: 79 }, sung, 'solfege'),
+    /The lowest is the second Si\u266d below middle Do, the highest the second Sol above middle Do\./,
+  );
+  assert.match(
+    lettersWords({ low: 48, high: 81 }, null, 'solfege'), /the first Do below middle Do, the highest the second La above middle Do/,
+  );
   // On a German keyboard Y and Z change places, on a French one A and Q: what is said of the rows holds for all.
   for (const said of [words, INPUT_ABOUT.keys]) assert.ok(!/\b[A-Z] to |\bQWERTY\b|[\[\]=]|\bletter [A-Z]\b/.test(said), said);
 });
@@ -912,7 +1075,7 @@ test('the sources: no live region, no media query, no window or document at impo
 
 test('view-pages.css: every class it styles is one the parts write', () => {
   const css = read('view-pages.css').replace(/\/\*[\s\S]*?\*\//g, '');
-  const source = ['view-pages.js', 'view-board.js', 'view-menu.js', 'view-glyphs.js', 'view.js'].map(read).join('\n');
+  const source = ['view-pages.js', 'view-board.js', 'view-menu.js', 'view-text.js', 'view-glyphs.js', 'view.js'].map(read).join('\n');
   const names = new Set([...css.matchAll(/\.([a-z][\w-]*)/gi)].map((match) => match[1]).filter((name) => !/^\d/.test(name)));
   const unused = [...names].filter((name) => !new RegExp(`(?<![\\w-])${name}(?![\\w-])`).test(source));
   assert.deepEqual(unused, []);
@@ -1288,7 +1451,7 @@ function inspect() {
     if (closeBox.w < 64 - 0.5 || closeBox.h < 48 - 0.5 || closeBox.r > want.x + want.w + TOL) {
       bad('the Close button is too small or leaves the sheet');
     }
-    for (const el of all(root, '.mn-row, .mn-card, .mn-pick, .mn-nudge, .mn-forget').filter(shown)) {
+    for (const el of all(root, '.mn-row, .mn-card, .pick, .mn-nudge, .mn-forget').filter(shown)) {
       if (box(el).h < 64 - 0.5) {
         bad(`${name(el)} of the menu is ${box(el).h} px high: under 64`);
       }
@@ -1322,15 +1485,18 @@ function inspect() {
       act: el.dataset.act, input: el.dataset.input || null, text: text(el), brass: el.matches('.brass'), main: el.matches('.main'),
       foot: Boolean(el.closest('.pg-foot')), fill: hex(parse(getComputedStyle(el).backgroundColor)),
     }));
+    marked.names = all(root, '[data-set="names"]')
+      .map((el) => [el.dataset.value, el.getAttribute('aria-pressed'), el.getAttribute('aria-label')]);
     marked.ways = all(root, '.alts button').map((el) => (el.dataset.act === 'listen' ? 'listen' : el.dataset.input));
     marked.wayNames = all(root, '.alts button b').map(text);
     marked.words = text(root.querySelector('.pg-body'));
     marked.tokens = Object.fromEntries(
       ['sheet', 'ink', 'bad'].map((one) => [one, getComputedStyle(stage).getPropertyValue(`--${one}`).trim().toLowerCase()]),
     );
-    // Where the parts of the page end that must be in sight before anything is scrolled.
+    // Where the parts of the page end that must be in sight before anything is scrolled. (What the sound check found has a
+    // box as high as the microphone's beside it: its last line counts.)
     marked.bottoms = Object.fromEntries(
-      ['.alts', '.sc-now', '.pg-board', '.sc-level', '.sc-report', '.spot', '.st-go']
+      ['.alts', '.sc-now', '.pg-board', '.sc-level', '.sc-report > :last-child', '.spot', '.st-go']
         .map((selector) => [selector, root.querySelector(selector)])
         .filter(([, el]) => el && shown(el))
         .map(([selector, el]) => [selector, box(el).b]),
@@ -1346,6 +1512,13 @@ function inspect() {
         keys: Object.fromEntries(all(board, '.k.on').filter(inPicture).map((el) => [el.dataset.midi, kindOf(el, 's-')])),
         middleC: all(board, '.k.mc').filter(inPicture).length,
         lit: all(board, '.lamp.on').map((el) => Number(el.dataset.lamp)),
+        // The verdicts at the corners of flags that reach out of a box which cuts off what does.
+        cut: all(board, '.fg:not(.off) .fq').filter(shown).filter((el) => {
+          let at = el.parentElement;
+          const cuts = ({ overflowX, contain }) => overflowX !== 'visible' || /paint|strict|content/.test(contain);
+          while (at !== root && !cuts(getComputedStyle(at))) at = at.parentElement;
+          return box(el).x < box(at).x - 0.5 || box(el).r > box(at).r + 0.5;
+        }).length,
       };
     }
     if (marked.page === 'start') {
@@ -1355,6 +1528,7 @@ function inspect() {
         waiting: text(root.querySelector('.st-wait')),
         what: text(root.querySelector('.st-what')),
         how: text(root.querySelector('.st-how')),
+        later: Boolean(root.querySelector('.st-later .st-how')),
         place: text(root.querySelector('.st-setup .boxed')),
         setup: text(root.querySelector('.st-setup b')),
         notes: all(root, '.st-notes li').map(text),
@@ -1470,9 +1644,13 @@ function inspect() {
         text: text(root.querySelector('.mn-close')),
       },
       heads: all(root, '.mn-h').map(text),
-      pressed: { mode: pressed('mode'), hands: pressed('hands'), input: pressed('input'), theme: pressed('theme') },
-      offered: { mode: offered('mode'), hands: offered('hands'), input: offered('input'), theme: offered('theme') },
-      cannot: all(root, '.mn-pick[aria-disabled="true"]').map((el) => el.dataset.value),
+      pressed: {
+        mode: pressed('mode'), hands: pressed('hands'), names: pressed('names'), input: pressed('input'), theme: pressed('theme'),
+      },
+      offered: {
+        mode: offered('mode'), hands: offered('hands'), names: offered('names'), input: offered('input'), theme: offered('theme'),
+      },
+      cannot: all(root, '.pick[aria-disabled="true"]').map((el) => el.dataset.value),
       hands: sectionOf('Hands'),
       switches: Object.fromEntries(
         all(root, '[role="switch"]').map((el) => [
@@ -1553,7 +1731,12 @@ function checkPage(seen, fixture, where) {
   );
   // A second button is as white as the sheet: a grey one reads as one that cannot be used.
   for (const button of marked.buttons) if (!button.brass && !button.main) assert.equal(button.fill, sheet, `${where}: ${button.act}`);
+  // What the notes are called can be chosen on the start page, and in the band of the sound check from 640 px.
   const { height } = layout;
+  const called = model.settings.names;
+  const choice = [['letters', String(called === 'letters'), 'C D E'], ['solfege', String(called === 'solfege'), 'Do Re Mi']];
+  const chosen = page === 'start' || (page === 'soundcheck' && layout.width >= 640);
+  assert.deepEqual(marked.names, chosen ? choice : [], `${where}: the choice of the names`);
   const inSight = (...selectors) => {
     for (const selector of selectors) {
       assert.ok(
@@ -1573,12 +1756,10 @@ function checkPage(seen, fixture, where) {
     assert.deepEqual(marked.ways, plan.others, `${where}: the other ways in`);
     assert.equal(s.song, model.song.title);
     assert.ok(!model.song.artist || s.facts.includes(model.song.artist), where);
+    // The key says what the choice under it does; the tempo gives way in the lowest windows.
+    assert.ok(s.facts.includes(spoken(model.song.keyName)), `${where}: ${s.facts}`);
     const tight = height - layout.page.band - layout.page.footer < 240;
-    if (!tight) {
-      for (const fact of [model.song.keyName, `${model.song.bpm} BPM`]) {
-        assert.ok(s.facts.includes(spoken(fact)), `${where}: ${fact}`);
-      }
-    }
+    if (!tight) assert.ok(s.facts.includes(`${model.song.bpm} BPM`), `${where}: ${s.facts}`);
     assert.equal(
       s.waiting, plan.waiting === 'mic' ? 'The browser is asking. Choose Allow when it asks for the microphone.' : null,
       `${where}: the browser is asking`,
@@ -1590,7 +1771,8 @@ function checkPage(seen, fixture, where) {
     } else {
       assert.equal(s.what, 'This page listens to your piano.');
       const does = model.settings.mode === 'along' ? 'marks what was in time' : 'moves on when they are right';
-      assert.ok(s.how.startsWith(`It shows which keys to strike and ${does}.`), `${where}: what the app does`);
+      const it = s.later ? 'This page' : 'It'; // behind the other ways in it stands on its own
+      assert.ok(s.how.startsWith(`${it} shows which keys to strike and ${does}.`), `${where}: what the app does`);
       assert.match(marked.words, /Nothing is recorded and nothing is sent anywhere\./, `${where}: said before the microphone is asked for`);
     }
     assert.equal(
@@ -1624,12 +1806,12 @@ function checkPage(seen, fixture, where) {
     if (count) assert.ok([count, `${count} heard`].includes(marked.band.sub), `${where}: ${marked.band.sub}`);
     else assert.equal(marked.band.sub, null, where);
     assert.equal((marked.words.match(/\d of \d/g) || []).length, check.finished ? 1 : 0, where);
-    assert.equal(c.now, spoken(checkWords(check, model.input.status, names)), `${where}: the sentence`);
+    assert.equal(c.now, spoken(checkWords(check, model.input.status, names, called)), `${where}: the sentence`);
     // The sentence and what it speaks of are in sight without a hand on the page; so are the level, and the result.
     inSight('.sc-now');
     if (check.finished) {
       assert.ok(marked.bottoms['.sc-level'] === undefined, `${where}: what helped to play it is gone`);
-      if (check.findings.length <= 2) inSight('.sc-report');
+      if (check.findings.length <= 2) inSight('.sc-report > :last-child');
     } else {
       inSight('.pg-board', '.sc-level');
     }
@@ -1647,6 +1829,7 @@ function checkPage(seen, fixture, where) {
       const flagOf = (key) => `Right hand: ${spokenKey(names[key.midi])}${{ done: ', heard', missed: ', not heard', now: '' }[key.state]}`;
       const inPicture = wanted.filter((key) => board.keys[key.midi]);
       assert.deepEqual(board.flags, inPicture.map((key) => [KIND[key.state], flagOf(key)]), `${where}: the flags`);
+      assert.equal(board.cut, 0, `${where}: a verdict cut off at the end of the keyboard`);
       const near = asked && Math.abs(whiteIndex(asked.midi) - whiteIndex(60)) < Math.floor(layout.width / 30) - 1;
       if (near) assert.equal(board.middleC, 1, `${where}: middle C`);
     }
@@ -1657,7 +1840,7 @@ function checkPage(seen, fixture, where) {
           check.keys
             .map((key) => {
               const said = { done: 'heard', now: 'asked for now', todo: 'still to come', missed: 'not heard' };
-              return `${whereIsKey(key.midi, names[key.midi])}: ${said[key.state]}`;
+              return `${whereIsKey(key.midi, names[key.midi], called)}: ${said[key.state]}`;
             })
             .join('. '),
         ),
@@ -1799,8 +1982,8 @@ function checkPage(seen, fixture, where) {
 }
 
 const HEADS = [
-  'What to do', 'Hands', 'Tempo', 'Loop or play on', 'Song map', 'Input', 'Listening', 'Sound of the app', 'Transpose', 'Theme', 'Songs',
-  'Your piano', 'This device',
+  'What to do', 'Hands', 'Tempo', 'Loop or play on', 'Notes', 'Song map', 'Input', 'Listening', 'Sound of the app', 'Transpose', 'Theme',
+  'Songs', 'Your piano', 'This device',
 ];
 
 /** Holds what the menu shows against the Model. */
@@ -1816,19 +1999,20 @@ function checkMenu(seen, fixture, where) {
   // The choices: all offered, exactly one pressed.
   assert.deepEqual(m.offered.mode, ['follow', 'along', 'listen']);
   assert.deepEqual(m.offered.hands, ['both', 'right', 'left']);
+  assert.deepEqual(m.offered.names, ['letters', 'solfege']);
   assert.deepEqual(
     m.offered.input, model.input.midiAvailable ? ['mic', 'midi', 'keys'] : ['mic', 'keys'],
     `${where}: a MIDI keyboard only where the browser has one`,
   );
   assert.deepEqual(m.offered.theme, ['auto', 'light', 'dark']);
-  for (const key of ['mode', 'hands', 'theme']) assert.deepEqual(m.pressed[key], [settings[key]], `${where}: ${key}`);
+  for (const key of ['mode', 'hands', 'names', 'theme']) assert.deepEqual(m.pressed[key], [settings[key]], `${where}: ${key}`);
   assert.deepEqual(m.pressed.input, m.offered.input.includes(settings.input) ? [settings.input] : [], `${where}: input`);
   // A hand the song does not have cannot be chosen, and it is said why.
   assert.deepEqual(m.cannot, menu.noHand ? [menu.noHand] : [], where);
   assert.equal(m.hands.includes('This song has no'), Boolean(menu.noHand));
   if (menu.noHand) assert.ok(m.hands.endsWith(`This song has no ${menu.noHand} hand.`), where);
   // The switches: the state as a word, and the press that would turn it.
-  const switches = ['loop', 'through', 'octaves', 'accompany', 'keySounds', 'clicks', 'headphones'];
+  const switches = ['loop', 'through', 'chordNames', 'octaves', 'accompany', 'keySounds', 'clicks', 'headphones'];
   assert.deepEqual(Object.keys(m.switches), switches);
   for (const key of switches) {
     assert.deepEqual(
@@ -1845,6 +2029,9 @@ function checkMenu(seen, fixture, where) {
     m.loopBar, loop.bar ? { from: loop.bar.from, to: loop.bar.to, text: `Loop this bar${loop.bar.title}, where you are.` } : null, where,
   );
   assert.ok(m.switches.through[3].startsWith('For Follow and Play along.'), `${where}: Listen plays on whatever this says`);
+  const chord = { letters: /such as B flat ?m\.$/, solfege: /such as Si flat ?m\.$/ }[settings.names];
+  assert.match(m.switches.chordNames[3], /^Over the bars of the part, /);
+  assert.match(m.switches.chordNames[3], chord, `${where}: an example in the names chosen`);
   // The numbers: the value, and where each press leads.
   for (const key of ['tempo', 'transpose', 'autoAdvance']) {
     const stepper = m.steppers[key];
@@ -1860,6 +2047,9 @@ function checkMenu(seen, fixture, where) {
   assert.equal(m.steppers.tempo.text, `${tempo.text}${tempo.sub}`);
   const transpose = transposeWords(settings.transpose);
   assert.equal(m.steppers.transpose.text, `${transpose.text}${transpose.sub}`);
+  const { keyName } = model.song;
+  assert.equal(m.words.includes(`The song is written in ${spoken(keyName)}.`), Boolean(keyName) && !settings.transpose, where);
+  assert.equal(m.words.includes(`The song is now in ${spoken(keyName)}.`), Boolean(keyName) && Boolean(settings.transpose), where);
   assert.equal(m.steppers.autoAdvance.text, advanceWords(settings.autoAdvance));
   // The song map: two cards to a row at every width, and one sentence that names the place.
   assert.deepEqual(
@@ -1895,7 +2085,7 @@ function checkMenu(seen, fixture, where) {
   assert.deepEqual(m.warnings, model.input.warnings.map((warning) => spoken(warning.message)), `${where}: the warnings of the input`);
   const letters = model.input.source === 'keys' && model.practice ? letterKeys(0, letterStarts(chart, model.practice.section)) : null;
   assert.equal(
-    m.notes['mn-letters'], letters ? spoken(lettersWords(letters, { names: seen.names })) : null,
+    m.notes['mn-letters'], letters ? spoken(lettersWords(letters, { names: seen.names }, settings.names)) : null,
     `${where}: the letter rows are explained where they play`,
   );
   assert.equal(
@@ -2096,6 +2286,116 @@ describe('in the browser', { concurrency: false }, () => {
     }
   });
 
+  test('start: what the notes are called is chosen in sight of every window, on a first visit and on later ones', async () => {
+    const group = '.part-pages [role="group"][aria-label="Note names"]';
+    for (const size of [...CHECK_SIZES, [750, 319]]) {
+      for (const name of ['start', 'start-returning', 'pages:start-solfege', 'pages:start-changed']) {
+        await open(name, size);
+        // As the labels are drawn here, and at their full size, as on a device that has a condensed face.
+        for (const full of [false, true]) {
+          const where = `${name} ${size.join('x')}${full ? ', full labels' : ''}`;
+          const seen = await page.evaluate(([selector, whole]) => {
+            if (whole) document.documentElement.classList.remove('faux');
+            const box = (el) => {
+              const { left, right, top, bottom, height } = el.getBoundingClientRect();
+              return { left, right, top, bottom, height };
+            };
+            const find = (one) => document.querySelector(`.part-pages ${one}`);
+            const choice = document.querySelector(selector);
+            const halves = [...choice.children];
+            const middles = halves.map((el) => {
+              const at = box(el);
+              return document.elementFromPoint((at.left + at.right) / 2, (at.top + at.bottom) / 2);
+            });
+            const word = choice.previousElementSibling;
+            const foot = find('.pg-foot');
+            return {
+              halves: halves.map(box),
+              reached: halves.every((el, i) => el.contains(middles[i])),
+              word: { ...box(word), text: word.textContent, size: parseFloat(getComputedStyle(word).fontSize) },
+              names: halves.map((el) => box(el.querySelector('.ns')).right - box(el.querySelector('.ns')).left)
+                .reduce((sum, width) => sum + width, 0) / parseFloat(getComputedStyle(choice.querySelector('.ns')).fontSize),
+              ends: [find('.st-facts'), choice, find('.st-setup'), find('.alts')].filter(Boolean).map((el) => box(el).bottom),
+              main: box(find('[data-id="main"]')),
+              floor: foot.getClientRects().length ? box(foot).top : window.innerHeight,
+            };
+          }, [group, full]);
+          const [left, right] = seen.halves;
+          assert.ok(seen.reached, `${where}: something lies over the choice`);
+          // (A window of 750 x 319 is drawn a little smaller.)
+          assert.ok(left.height >= 47.5 && left.top === right.top, `${where}: ${JSON.stringify(seen.halves)}`);
+          assert.ok(Math.abs(left.right - right.left) <= 3.5, `${where}: ${JSON.stringify(seen.halves)}`);
+          assert.ok(left.height < seen.main.height * 0.85, `${where}: as loud as the big button`);
+          assert.ok(Math.abs(seen.names - namesEm()) < 0.05, `${where}: the names take ${seen.names} em, reckoned with ${namesEm()}`);
+          // Its name beside it, in reading size.
+          assert.deepEqual([seen.word.text, seen.word.size >= 13], ['Note names', true], `${where}: ${JSON.stringify(seen.word)}`);
+          const beside = seen.word.right < left.left && seen.word.top < left.bottom && seen.word.bottom > left.top;
+          assert.ok(beside, `${where}: ${JSON.stringify(seen)}`);
+          // The key, the choice, the place and the other ways in: all above the footer. (On the smallest phones a first
+          // visit on which a place was gone to leaves the last ones a little under it.)
+          const least = [[375, 553], [640, 360]].some((one) => one.join() === size.join());
+          const last = least && name === 'pages:start-changed' ? 24 : 0;
+          assert.ok(Math.max(...seen.ends) <= seen.floor + last + 0.5, `${where}: ${JSON.stringify(seen)}`);
+          assert.equal(await scrollTop(), 0, where);
+        }
+      }
+    }
+  });
+
+  test('start: another choice of names changes the names, and nothing else on the page', async () => {
+    await open('start', [1440, 900]);
+    const read = () => page.evaluate(() => {
+      const all = (selector) => [...document.querySelectorAll(`.part-pages ${selector}`)];
+      return {
+        pressed: all('[data-set="names"][aria-pressed="true"]').map((el) => el.dataset.value),
+        flags: all('.pg-board .fg:not(.off) .fb').map((el) => el.getAttribute('aria-label')),
+        said: all('.st-first .vh')[0].textContent,
+      };
+    });
+    const letters = await read();
+    assert.deepEqual([letters.pressed, letters.said], [['letters'], 'It begins with: left hand F. right hand F, A, C and F.']);
+    await page.evaluate(() => {
+      for (const el of document.querySelectorAll('.part-pages *')) el.stays = true;
+    });
+    assert.deepEqual(await tap('.part-pages [data-id="names-solfege"]'), [{ type: 'set', key: 'names', value: 'solfege' }]);
+    const sung = await read();
+    assert.deepEqual([sung.pressed, sung.said], [['solfege'], 'It begins with: left hand Fa. right hand Fa, La, Do and Fa.']);
+    assert.deepEqual(sung.flags, letters.flags.map((flag) => flag.replace(/[ACF]$/, (name) => ({ A: 'La', C: 'Do', F: 'Fa' })[name])));
+    // The Layout is another one, for the flags are wider; the page is the same, and so is all of it that names no note.
+    const fresh = () => page.evaluate(() => [
+      ...new Set(
+        [...document.querySelectorAll('.part-pages *')]
+          .filter((el) => !el.stays && !el.closest('.pg-board'))
+          .map((el) => el.closest('[data-slot]').dataset.slot),
+      ),
+    ]);
+    assert.deepEqual(await fresh(), ['picks']);
+    // Chosen with the keyboard, it keeps the focus; and a page that was scrolled stays where it is.
+    await open('start', [360, 640]);
+    for (const id of ['menu', 'region', 'names-letters', 'names-solfege']) {
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.id || document.activeElement.getAttribute('role')), id);
+    }
+    await page.evaluate(() => {
+      document.querySelector('.part-pages .pg-body').scrollTop = 40;
+    });
+    await clear();
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await actions(), [{ type: 'set', key: 'names', value: 'solfege' }]);
+    assert.deepEqual(
+      await page.evaluate(() => [document.activeElement.dataset.id, document.activeElement.getAttribute('aria-pressed')]),
+      ['names-solfege', 'true'],
+    );
+    assert.equal(await scrollTop(), 40);
+    // Play along, chosen in the menu over the page, changes its words and not its place.
+    await page.evaluate(() => {
+      const fx = window.fixture;
+      fx.show({ ...fx.model, settings: { ...fx.model.settings, mode: 'along' } });
+    });
+    assert.equal(await scrollTop(), 40);
+    assert.deepEqual(mine(await page.evaluate(() => window.fixture.errors)), []);
+  });
+
   test('sound check: skip, check again, start playing, and the microphone picked', async () => {
     await open('soundcheck');
     assert.deepEqual(await tap('.part-pages .pg-foot button'), [{ type: 'soundcheck-skip' }]);
@@ -2153,6 +2453,42 @@ describe('in the browser', { concurrency: false }, () => {
       });
       assert.ok(lines[0] && lines[1] <= 36, `${size.join('x')}: ${lines}`);
     }
+  });
+
+  test('sound check: the names can be chosen in the band where that has the room, at the first key as at the end', async () => {
+    const choice = '.part-pages .pg-band .pg-names';
+    for (const size of CHECK_SIZES) {
+      for (const name of ['soundcheck', 'soundcheck-finished']) {
+        await open(name, size);
+        const where = `${name} ${size.join('x')}`;
+        const at = await places(
+          choice, `${choice} button:first-child`, `${choice} button:last-child`, '.part-pages .pg-band', '.part-pages .pg-title',
+        );
+        const [whole, first, last, band, title] = Object.values(at);
+        assert.equal(Boolean(whole), size[0] >= 640, where);
+        if (!whole) continue;
+        // Two cells at its end, as high as it is.
+        for (const cell of [first, last]) {
+          assert.ok(Math.abs(cell.top - band.top) < 1 && Math.abs(cell.bottom - band.bottom) < 1, `${where}: ${JSON.stringify(at)}`);
+          assert.ok(cell.right - cell.left >= 64, `${where}: ${JSON.stringify(at)}`);
+        }
+        const inLine = title.right < first.left && Math.abs(first.right - last.left) < 1 && Math.abs(last.right - size[0]) < 1;
+        assert.ok(inLine, `${where}: ${JSON.stringify(at)}`);
+      }
+    }
+    await open('pages:soundcheck-first', [1024, 768]);
+    const said = async () => (await page.locator('.part-pages .sc-now').textContent()).trim();
+    assert.equal(await said(), 'Now: B flat, the third B flat below middle C.');
+    await page.evaluate(() => {
+      document.querySelector('.part-pages .sc').stays = true;
+    });
+    assert.deepEqual(await tap(`${choice} [data-value="solfege"]`), [{ type: 'set', key: 'names', value: 'solfege' }]);
+    assert.equal(await said(), 'Now: Si flat, the third Si flat below middle Do.');
+    assert.equal(await page.locator('.part-pages .pg-board .fg:not(.off) .fb').getAttribute('aria-label'), 'Right hand: Si flat');
+    assert.equal(await page.locator(`${choice} [data-value="solfege"]`).getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.evaluate(() => document.querySelector('.part-pages .sc').stays), true, 'the page is not made anew');
+    assert.deepEqual(await tap(`${choice} [data-value="letters"]`), [{ type: 'set', key: 'names', value: 'letters' }]);
+    assert.equal(await said(), 'Now: B flat, the third B flat below middle C.');
   });
 
   test('sound check: every key stays flagged once it was heard, and the next one is planted beside it', async () => {
@@ -2247,6 +2583,10 @@ describe('in the browser', { concurrency: false }, () => {
     const menu = '.part-menu';
     assert.deepEqual(await tap(`${menu} [data-id="mode-along"]`), [{ type: 'set', key: 'mode', value: 'along' }]);
     assert.deepEqual(await tap(`${menu} [data-id="hands-left"]`), [{ type: 'set', key: 'hands', value: 'left' }]);
+    assert.deepEqual(await tap(`${menu} [data-id="names-solfege"]`), [{ type: 'set', key: 'names', value: 'solfege' }]);
+    assert.deepEqual(await tap(`${menu} [data-id="names-letters"]`), [{ type: 'set', key: 'names', value: 'letters' }]);
+    assert.deepEqual(await tap(`${menu} [data-id="sw-chordNames"]`), [{ type: 'set', key: 'chordNames', value: false }]);
+    assert.deepEqual(await tap(`${menu} [data-id="sw-chordNames"]`), [{ type: 'set', key: 'chordNames', value: true }]);
     assert.deepEqual(await tap(`${menu} [data-id="input-keys"]`), [{ type: 'set', key: 'input', value: 'keys' }]);
     assert.deepEqual(await tap(`${menu} [data-id="sw-loop"]`), [{ type: 'set', key: 'loop', value: true }]);
     assert.deepEqual(await tap(`${menu} [data-id="sw-through"]`), [{ type: 'set', key: 'through', value: true }]);
@@ -2297,11 +2637,13 @@ describe('in the browser', { concurrency: false }, () => {
       await open('menu', size);
       const at = await places(
         '.part-menu [data-id="mode-follow"]', '.part-menu [data-id="hands-both"]', '.part-menu .mn-step', '.part-menu [data-id="sw-loop"]',
-        '.part-menu .mn-map',
+        '.part-menu [data-id="names-letters"]', '.part-menu [data-id="sw-chordNames"]', '.part-menu .mn-map',
       );
-      const [mode, hands, tempo, loop, map] = Object.values(at).map((one) => one.top);
-      assert.ok(mode < hands && hands < tempo && tempo < loop && loop < map, JSON.stringify(at));
+      const tops = Object.values(at).map((one) => one.top);
+      assert.deepEqual([...tops].sort((a, b) => a - b), tops, JSON.stringify(at));
       const { bottom } = at['.part-menu [data-id="sw-loop"]'];
+      // What the notes are called is chosen once: a window further down, before the map.
+      assert.ok(at['.part-menu [data-id="names-letters"]'].bottom <= 2 * size[1], `${size.join('x')}: ${JSON.stringify(at)}`);
       assert.ok(at['.part-menu .mn-step'].bottom <= size[1], `${size.join('x')}: ${JSON.stringify(at)}`);
       assert.ok(bottom - size[1] < size[1] / 2, `${size.join('x')}: the loop is ${bottom - size[1]} px under the edge`);
     }
@@ -2346,6 +2688,51 @@ describe('in the browser', { concurrency: false }, () => {
       return [at > 100, document.querySelector('.part-menu .mn-body').scrollTop];
     });
     assert.deepEqual(again, [true, 0]);
+  });
+
+  test('the menu: other names change under it at once, and leave the menu, its place and the focus alone', async () => {
+    for (const [name, size] of [['menu', [390, 664]], ['pages:menu-start', [1024, 768]], ['pages:menu-keys', [1440, 900]]]) {
+      await open(name, size);
+      const seen = await page.evaluate(() => {
+        const root = document.querySelector('.part-menu');
+        const body = root.querySelector('.mn-body');
+        const find = (id) => root.querySelector(`[data-id="${id}"]`);
+        // The space between the sign of the chord and the letter after it, in em.
+        const apart = (line) => {
+          const letter = document.createRange();
+          letter.selectNodeContents(line.querySelector('.nb').lastChild);
+          const space = letter.getBoundingClientRect().left - line.querySelector('.fl').getBoundingClientRect().right;
+          return space / parseFloat(getComputedStyle(line).fontSize);
+        };
+        const read = () => ({
+          pressed: [...root.querySelectorAll('[data-set="names"][aria-pressed="true"]')].map((el) => el.dataset.value).join(),
+          chord: find('sw-chordNames').querySelector('.mn-t > span').textContent,
+          apart: apart(find('sw-chordNames').querySelector('.mn-t > span')),
+          letters: (root.querySelector('.mn-letters') || { textContent: '' }).textContent,
+        });
+        for (const el of root.querySelectorAll('*')) el.stays = true;
+        find('names-solfege').scrollIntoView({ block: 'center' });
+        const before_ = { ...read(), top: find('names-solfege').getBoundingClientRect().top, scroll: body.scrollTop };
+        find('names-solfege').focus();
+        find('names-solfege').click();
+        const after_ = { ...read(), top: find('names-solfege').getBoundingClientRect().top, scroll: body.scrollTop };
+        const fresh = [...root.querySelectorAll('*')].filter((el) => !el.stays).map((el) => el.closest('[data-slot]').dataset.slot);
+        return {
+          before: before_, after: after_, open: !document.querySelector('.view-menu').hidden, focus: document.activeElement.dataset.id,
+          fresh: [...new Set(fresh)],
+        };
+      });
+      const { before: was, after: is } = seen;
+      assert.deepEqual([was.pressed, is.pressed], ['letters', 'solfege'], name);
+      assert.match(was.chord, /such as B.*m\.$/);
+      assert.match(is.chord, /such as Si.*m\.$/);
+      assert.ok(Math.min(was.apart, is.apart) > 0.06, `${name}: the flat runs into the m: ${was.apart} and ${is.apart} em`);
+      assert.deepEqual([is.top, is.scroll, seen.open, seen.focus], [was.top, was.scroll, true, 'names-solfege'], name);
+      // The letter rows are told by the keys they play: that place changes its names too.
+      const keys = name.endsWith('menu-keys');
+      assert.deepEqual(seen.fresh, keys ? ['notes', 'input'] : ['notes'], name);
+      if (keys) assert.ok(/middle C\b/.test(was.letters) && /middle Do\b/.test(is.letters) && !/middle C\b/.test(is.letters), is.letters);
+    }
   });
 
   test('the menu: a MIDI file is handed over as it is, and the same file can be chosen twice', async () => {
@@ -2473,11 +2860,12 @@ describe('in the browser', { concurrency: false }, () => {
       return count;
     }, pictures.map((picture) => picture.toString('base64')));
     const shown = [
-      ['start', 'light'], ['pages:soundcheck-loud', 'light'], ['pages:summary-mixed', 'light'], ['pages:summary-mixed', 'dark'],
+      ['start', 'light'], ['pages:soundcheck-loud', 'light'], ['pages:soundcheck-solfege', 'light', [844, 390]],
+      ['pages:soundcheck-solfege', 'dark', [844, 390]], ['pages:summary-mixed', 'light'], ['pages:summary-mixed', 'dark'],
       ['menu', 'light'],
     ];
-    for (const [name, theme] of shown) {
-      await open(name, [390, 844], theme);
+    for (const [name, theme, size = [390, 844]] of shown) {
+      await open(name, size, theme);
       await page.keyboard.press('Tab');
       const controls = await page.$$(`${name === 'menu' ? '.part-menu' : '.part-pages'} :is(button, select, input, [tabindex="0"])`);
       assert.ok(controls.length >= 3, name);
@@ -2727,6 +3115,12 @@ describe('in the browser', { concurrency: false }, () => {
     const fillOf = (...selectors) =>
       page.evaluate((all) => all.map((selector) => getComputedStyle(document.querySelector(selector)).backgroundColor), selectors);
     assert.equal((await fillOf('.part-menu .mn-meter i'))[0], forced[1], 'the meter of a section');
+    // Of the names the pair in force is filled, on the start page and in the band of the sound check.
+    for (const name of ['start', 'soundcheck']) {
+      await open(name, [1024, 768]);
+      const [chosen, not] = await fillOf('.part-pages [data-value="letters"]', '.part-pages [data-value="solfege"]');
+      assert.ok(chosen === forced[1] && not !== chosen, `${name}: ${chosen} and ${not}`);
+    }
     await open('soundcheck');
     const [lit, unlit, word, other] = await fillOf('.ladder i.on', '.ladder i:not(.on)', '.zone.on .lbl', '.zone:not(.on) .lbl');
     assert.deepEqual([lit, word], [forced[1], forced[1]], 'the level and the word for it');

@@ -21,7 +21,7 @@
 import { buildChart } from '../../chart.js';
 import { describeError } from '../../mic.js';
 import { decodeSong } from '../../song.js';
-import { keyPrefersFlats, noteName } from '../../theory.js';
+import { nameIn, noteName } from '../../theory.js';
 import { rehearsalLetter } from '../../view-data.js';
 import { chordHtml, iconSvg, ICONS, nameSvg, STATUS_ICON, textHtml } from '../../view-glyphs.js';
 
@@ -35,6 +35,8 @@ export const MIC_ERROR_CODES = Object.freeze([
 export const FIXTURE_NAMES = Object.freeze([
   'follow-chord', 'follow-melody', 'building', 'wrong', 'unsure', 'moved-on', 'paused', 'count-in', 'along', 'listen',
   'right-hand-only', 'left-hand-only', 'bridge', 'last-step', 'finished', 'screen-keys', 'sharps', 'notice',
+  'solfege-chord', 'solfege-melody', 'solfege-widest', 'solfege-wrong', 'solfege-paused', 'solfege-along', 'solfege-sharps',
+  'no-chord-names', 'solfege-no-chord-names',
   'start', 'start-returning', 'soundcheck', 'soundcheck-finished',
   ...MIC_ERROR_CODES.map((code) => `trouble-${code}`),
   'trouble-engine-failed-stopped', 'trouble-device-lost-ended', 'trouble-no-midi', 'trouble-midi-refused', 'trouble-midi-unsupported',
@@ -43,7 +45,7 @@ export const FIXTURE_NAMES = Object.freeze([
 
 const SETTINGS = Object.freeze({
   mode: 'follow', hands: 'both', input: 'mic', tempo: 1, through: false, loop: false, octaves: false, autoAdvance: 3, accompany: false,
-  headphones: false, clicks: true, keySounds: true, transpose: 0, theme: 'auto',
+  headphones: false, clicks: true, keySounds: true, transpose: 0, theme: 'auto', names: 'letters', chordNames: true,
 });
 const NO_SONG = Object.freeze({ id: '', title: '', artist: '', keyName: '', bpm: 0, builtIn: true });
 const NOT_RETRYABLE = ['insecure-context', 'unsupported', 'blocked-by-embedder', 'midi-unsupported'];
@@ -62,10 +64,11 @@ const SHARP = '\u266f';
  *   - `chart(hands = 'both', transpose = 0)`: the Chart (chart.js buildChart), the same object for the same
  *     arguments, so that Models share it as the controller's do.
  *   - `stepIn(chart, bar, nth = 0)`: the index of the nth step of a bar.
- *   - `keyLabel(chart, midi)`: 'B♭', as the controller writes a key in a sentence.
+ *   - `keyLabel(chart, midi, names = 'letters')`: 'B♭' or 'Si♭', as the controller writes a key in a sentence.
  *   - `model(overrides)`: a whole Model. Without overrides: the practice screen, microphone listening, default
  *     settings, nothing else. `overrides.settings` is merged into the defaults and decides the chart (hands,
- *     transpose) unless `overrides.chart` is given; `theme` follows `settings.theme`.
+ *     transpose) unless `overrides.chart` is given; `theme` follows `settings.theme`. With `settings.names` 'solfege' the
+ *     view draws Do Re Mi; the sentences (`practice.message`) are the caller's to write in the same names.
  *   - `practice(chart, options)`: a Practice. `options.step` (required); `state` ('playing'); `range` (the step's
  *     section); `played` ('hit': the status of every step of the stretch before `step`; 'pending' for none);
  *     `marks` ({ [step]: status | { status, offset, wrong, unclear } }: what differs); `verdict` (merged over
@@ -86,15 +89,15 @@ export function fixtureTools(songJson) {
     if (!charts.has(key)) charts.set(key, buildChart(song, { hands, transpose }));
     return charts.get(key);
   };
-  const flatsOf = (one) => keyPrefersFlats(one.song.key || null);
-  const keyLabel = (one, midi) => noteName(midi, { flats: flatsOf(one), octave: false }).replace('b', FLAT).replace('#', SHARP);
-  const songInfo = (one) => {
+  const signed = (name) => name.replaceAll('b', FLAT).replaceAll('#', SHARP);
+  const keyLabel = (one, midi, names = 'letters') => signed(noteName(midi, { key: one.song.key || null, names, octave: false }));
+  const songInfo = (one, names) => {
     const key = one.song.key;
     return {
       id: song.id,
       title: song.title,
       artist: `${song.artist}, arranged for piano`,
-      keyName: key ? `${key.tonic.replaceAll('b', FLAT).replaceAll('#', SHARP)} ${key.mode === 'minor' ? 'minor' : 'major'}` : '',
+      keyName: key ? `${signed(nameIn(key.tonic, names))} ${key.mode === 'minor' ? 'minor' : 'major'}` : '',
       bpm: Math.round(one.song.tempo && one.song.tempo[0] ? one.song.tempo[0].bpm : 120),
       builtIn: true,
     };
@@ -110,7 +113,7 @@ export function fixtureTools(songJson) {
     return {
       screen: 'practice',
       theme: settings.theme,
-      song: one ? songInfo(one) : NO_SONG,
+      song: one ? songInfo(one, settings.names) : NO_SONG,
       chart: one,
       input: input(),
       start: overrides.screen === 'start' ? { returning: false, place: '' } : null,
@@ -400,6 +403,51 @@ export function fixtures(tools) {
     }),
   };
 
+  // ---- Do Re Mi: the same screen with wider names, in Follow with its Pause button, paused, and by the clock
+
+  const solfege = { names: 'solfege' };
+  all['solfege-chord'] = { model: model({ settings: solfege, practice: practice(both, { step: 10 }) }), heard: heard(-34, 82) };
+  all['solfege-melody'] = { model: model({ settings: solfege, practice: practice(both, { step: 14 }) }), heard: heard(-30, 82, 49) };
+  // The widest chord of the right hand: Si flat, Re flat, Fa, La flat.
+  const rightOf = (step) => step.notes.filter((note) => note.hand === 'R').map((note) => note.midi % 12).join();
+  const widest = both.steps.findIndex((step) => rightOf(step) === '10,1,5,8');
+  all['solfege-widest'] = { model: model({ settings: solfege, practice: practice(both, { step: widest }) }), heard: heard(-30) };
+  all['solfege-wrong'] = {
+    model: model({
+      settings: solfege,
+      practice: practice(both, {
+        step: 11,
+        marks: { 11: { wrong: 1 } },
+        verdict: { kind: 'wrong', wrong: [69] },
+        message: `That was La. Play La${FLAT}. It is the black key just to the left.`,
+      }),
+    }),
+    heard: heard(-22, 69),
+  };
+  all['solfege-paused'] = {
+    model: model({ settings: solfege, practice: practice(both, { step: 25, state: 'paused', message: 'Paused. Nothing is counted.' }) }),
+    heard: heard(-58),
+  };
+  all['solfege-along'] = {
+    model: model({ settings: { ...solfege, mode: 'along', tempo: 0.8 }, practice: practice(both, { step: 46 }) }),
+    songTime: both.steps[46].time - 0.4 * beat,
+    heard: heard(-33, 70),
+  };
+  // Three semitones up the song is in C sharp minor, which has the widest names of all.
+  all['solfege-sharps'] = {
+    model: model({ settings: { ...solfege, transpose: 3 }, practice: practice(chart('both', 3), { step: widest }) }),
+    heard: heard(-33),
+  };
+  // Without the names of the chords the rail keeps the numbers of the bars and the letters of the sections.
+  all['no-chord-names'] = {
+    model: model({ settings: { chordNames: false }, practice: practice(both, { step: 10 }) }),
+    heard: heard(-34, 82),
+  };
+  all['solfege-no-chord-names'] = {
+    model: model({ settings: { ...solfege, chordNames: false }, practice: practice(both, { step: 10 }) }),
+    heard: heard(-34, 82),
+  };
+
   // ---- the pages
 
   all.start = { model: model({ screen: 'start', input: noInput }) };
@@ -603,13 +651,16 @@ function drawGlyphs(root) {
   const label = (text, size) => `<span class="lbl" style="--fs:${size}px">${text}</span>`;
   const button = (text, cls = '', more = '') => `<button class="btn ${cls}" type="button" ${more}>${label(text, 28)}</button>`;
   let html = '';
+  const signs = ['', FLAT, SHARP, '\u266e'];
   for (const size of SPECIMEN_SIZES) {
-    const names = ['', FLAT, SHARP, '\u266e'].flatMap((sign) => [...'ABCDEFG'].map((letter) => letter + sign));
-    html += section(`Drawn note names at ${size} px (capitals ${Math.round(size * 0.72)} px): letters, flats, sharps, naturals`,
-      each(names, (name) => cell(nameSvg(name, { size }), `font-size:${size}px`)));
+    for (const [what, roots] of [['letters', [...'ABCDEFG']], ['syllables', ['Do', 'Re', 'Mi', 'Fa', 'Sol', 'La', 'Si']]]) {
+      const names = signs.flatMap((sign) => roots.map((root) => root + sign));
+      html += section(`Drawn note names at ${size} px (capitals ${Math.round(size * 0.72)} px): ${what}, flats, sharps, naturals`,
+        each(names, (name) => cell(nameSvg(name, { size }), `font-size:${size}px`)));
+    }
   }
   html += section('Chord symbols in the rail (chordHtml) and names in a sentence (textHtml)',
-    `<span class="lbl sym" style="--fs:32px">${[`B${FLAT}m`, `G${FLAT}/B${FLAT}`, `C${SHARP}7`].map(chordHtml).join(' &nbsp; ')}</span>`
+    `<span class="lbl sym" style="--fs:32px">${['Bbm', 'Gb/Bb', 'C#7', 'Sibm', 'Solb/Sib', 'Do#7'].map(chordHtml).join(' &nbsp; ')}</span>`
       + `<span class="txt">${textHtml(`That was A. Play A${FLAT}. Then F${SHARP}, and C\u266e again.`)}</span>`);
   const sizes = [25, 32, 48];
   html += section('The label face at 25, 32 and 48 px', each(sizes, (size) => label('Chorus 1 · Bar 12 · Listening', size)));
