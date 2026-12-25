@@ -277,6 +277,23 @@ test('markers that would make more than a thousand sections are not taken for se
   assert.deepEqual(songFromMidi(parsedFile({ tracks, markers: repeated })).sections, most.sections);
 });
 
+test('a long song without sections of its own has parts, and no more than a thousand of them', () => {
+  // A key in every bar, and the bars are a beat long.
+  const parts = (bars, markers = []) => {
+    const notes = Array.from({ length: bars }, (_, bar) => [bar * BEAT, BEAT / 2, 60]);
+    return songFromMidi(parsedFile({ tracks: [{ notes }], timeSignatures: [{ tick: 0, num: 1, den: 4 }], markers })).sections;
+  };
+  const eight = parts(8000);
+  assert.equal(eight.length, 1000);
+  assert.deepEqual(eight[999], { label: 'Bars 7993\u20138000', tick: 7992 * BEAT });
+  const sixteen = parts(8001);
+  assert.equal(sixteen.length, 500);
+  assert.deepEqual(sixteen[499], { label: 'Bars 7985\u20138001', tick: 7984 * BEAT });
+  assert.equal(parts(49000).length, 766, 'parts of 64 bars');
+  const crowd = Array.from({ length: 8000 }, (_, i) => ({ tick: BEAT * i, text: `bar ${i + 1}` }));
+  assert.deepEqual(parts(8000, crowd), eight, 'markers by the thousand are not in the way');
+});
+
 test('of the markers at one tick the last with a label is the section, however many there are', () => {
   const tracks = [{ notes: [[0, 8 * BEAT, 60]] }];
   const sections = (markers) => songFromMidi(parsedFile({ tracks, markers })).sections;

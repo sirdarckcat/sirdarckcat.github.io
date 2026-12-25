@@ -1,5 +1,5 @@
 // A view that draws nothing. It keeps every Model the controller hands it, checks each one against the shapes of
-// ui-build.md 1.2 (checkModel, the one checker), and lets a test send actions as a person would cause them.
+// model.js (checkModel, the one checker), and lets a test send actions as a person would cause them.
 //
 // Plain ES module without imports, so that the same file serves the Node tests and the page of the browser test.
 
@@ -20,14 +20,14 @@ const SETTING_KEYS = [
   'mode', 'hands', 'input', 'tempo', 'through', 'loop', 'octaves', 'autoAdvance', 'accompany', 'headphones', 'clicks', 'keySounds',
   'transpose', 'theme',
 ];
-const STAT_KEYS = ['hits', 'early', 'late', 'misses', 'skipped', 'unconfirmed', 'wrong', 'streak', 'bestStreak', 'accuracy'];
 const MODEL_KEYS = [
   'screen', 'theme', 'song', 'chart', 'settings', 'input', 'start', 'practice', 'soundcheck', 'summary', 'trouble', 'failed', 'menu',
   'notice',
 ];
-const PRACTICE_KEYS = ['revision', 'step', 'results', 'range', 'section', 'state', 'countIn', 'verdict', 'lastAdvance', 'message', 'stats'];
+const PRACTICE_KEYS = ['revision', 'step', 'results', 'range', 'section', 'state', 'countIn', 'verdict', 'lastAdvance', 'message'];
 const SUMMARY_KEYS = [
-  'title', 'steps', 'confirmed', 'unconfirmed', 'moved', 'missed', 'early', 'late', 'wrong', 'timed', 'bars', 'spots', 'next', 'best',
+  'title', 'input', 'steps', 'confirmed', 'unconfirmed', 'moved', 'missed', 'early', 'late', 'wrong', 'timed', 'bars', 'spots', 'next',
+  'best',
 ];
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -39,7 +39,7 @@ const isFlag = (value) => typeof value === 'boolean';
 const sameKeys = (object, keys) => isObject(object) && Object.keys(object).sort().join() === keys.slice().sort().join();
 const listOf = (value) => (Array.isArray(value) ? value : []);
 
-// The small records of the Model, each as ui-build.md 1.2 has it.
+// The small records of the Model, each as model.js has it.
 const isWarning = (w) => isObject(w) && isText(w.code) && isFilled(w.message);
 const isOffset = (value) => value === null || Number.isFinite(value);
 const isResult = (r) => isObject(r) && RESULTS.includes(r.status) && isOffset(r.offset) && isCount(r.wrong) && isCount(r.unclear);
@@ -60,7 +60,7 @@ const isMapEntry = (section, i) => {
 };
 
 /**
- * Checks a Model against ui-build.md 1.2: every field present, every value of its kind, and the things that have
+ * Checks a Model against model.js: every field present, every value of its kind, and the things that have
  * to agree with one another agreeing (the step inside its stretch, the summary's counts with its marks, exactly
  * the screen's own part filled in). It never throws, whatever it is handed.
  *
@@ -171,7 +171,8 @@ export function checkModel(model) {
     }
     const countIn = practice.countIn;
     const counts = isObject(countIn) && [countIn.beat, countIn.of, countIn.barBeat].every(isCount);
-    const counting = counts && countIn.beat <= countIn.of && countIn.barBeat <= countIn.beat && (countIn.barBeat > 0) === (countIn.beat > 0);
+    const fallen = counts && (countIn.barBeat > 0) === (countIn.beat > 0);
+    const counting = fallen && countIn.beat <= countIn.of && countIn.barBeat <= countIn.beat;
     need(countIn === null || counting, 'practice.countIn must be { beat, of, barBeat } or null');
     need((countIn !== null) === (practice.state === 'countin'), 'practice.countIn is there exactly during a count-in');
     const verdict = practice.verdict;
@@ -194,9 +195,6 @@ export function checkModel(model) {
     const ended = isObject(last) && isCount(last.step) && last.step < count && RESULTS.includes(last.status) && last.status !== 'pending';
     need(last === null || ended, 'practice.lastAdvance must be { step, status } or null');
     worded(practice.message, 'practice.message');
-    const stats = practice.stats;
-    const numbered = isObject(stats) && STAT_KEYS.every((key) => Number.isFinite(stats[key]));
-    need(numbered, 'practice.stats must hold the numbers of session.state.stats');
   }
 
   const check = model.soundcheck;
@@ -223,6 +221,7 @@ export function checkModel(model) {
   if (summary !== null && need(isObject(summary), 'summary must be an object') && hasChart) {
     need(sameKeys(summary, SUMMARY_KEYS), `summary must have exactly ${SUMMARY_KEYS.join(', ')}`);
     need(isFilled(summary.title), 'summary.title must be text');
+    need(INPUTS.includes(summary.input), 'summary.input must be the input the pass was judged by');
     const counts = ['steps', 'confirmed', 'unconfirmed', 'moved', 'missed', 'early', 'late', 'wrong'];
     if (need(counts.every((key) => isCount(summary[key])) && summary.steps > 0, 'the summary counts must be counts')) {
       const ended = summary.confirmed + summary.unconfirmed + summary.moved + summary.missed;
@@ -285,7 +284,7 @@ export function checkModel(model) {
   }
 
   const menu = model.menu;
-  const menuKeys = ['sections', 'importError', 'importBusy', 'songs', 'tuning', 'version', 'storage'];
+  const menuKeys = ['sections', 'noHand', 'importError', 'importBusy', 'songs', 'tuning', 'version', 'storage', 'screenNote'];
   if (menu !== null && need(sameKeys(menu, menuKeys), `menu must have ${menuKeys.join(', ')}`)) {
     if (need(Array.isArray(menu.sections), 'menu.sections must be a list')) {
       need(menu.sections.length === sections.length, 'menu.sections must list the sections of the chart');
@@ -311,6 +310,8 @@ export function checkModel(model) {
     }
     worded(menu.tuning, 'menu.tuning');
     worded(menu.storage, 'menu.storage');
+    worded(menu.screenNote, 'menu.screenNote');
+    need(['', 'left', 'right'].includes(menu.noHand), 'menu.noHand must name a hand or be empty');
     need(isFilled(menu.version), 'menu.version must be text');
   }
 
@@ -330,7 +331,7 @@ export function checkModel(model) {
  *   models: object[], frames: number[], heard: object[], problems: string[], last: object | null,
  *   root: *, destroyed: boolean, layouts: number,
  *   assertSound: () => void }}
- *   `createView` is ui-build.md 1.1's: its `render` records the Model and checks it. `send(action)` hands an
+ *   `createView` makes the View of model.js: its `render` records the Model and checks it. `send(action)` hands an
  *   action to the controller, as the real view does from a tap or a key. `models` is every Model rendered, in
  *   order, and `last` the latest; `frames` the song times of every frame() call; `heard` what heard() was given.
  *   `problems` is everything checkModel found in any Model, each with the number of the render it was found in;

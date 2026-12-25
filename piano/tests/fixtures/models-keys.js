@@ -6,13 +6,14 @@
 // state when the chart changes; tests/view-keys.test.mjs checks that each of them does.
 
 import { buildDisplay, chartFacts } from '../../view-data.js';
-import { edgeSide } from '../../view-keys.js';
+import { edgeSide, keyMarks, planFlags } from '../../view-keys.js';
 import { layoutFor } from '../../view-layout.js';
 
 /** The fixtures of this file, in the order they are worth looking at. */
 export const KEYS_FIXTURES = Object.freeze([
-  'run-chord', 'run-both', 'run-long', 'hold-strike', 'four-keys', 'edge-tab', 'wrong-above', 'wrong-below', 'wrong-chord', 'wrong-two',
-  'loop-end', 'lamps-beyond', 'context-chord', 'context-wrong', 'keys-down', 'keys-wrong',
+  'run-chord', 'run-both', 'run-long', 'run-end', 'hold-strike', 'four-keys', 'edge-tab', 'wrong-above', 'wrong-below', 'wrong-chord',
+  'wrong-two', 'wrong-many', 'loop-end', 'over', 'paused-chord', 'lamps-beyond', 'context-chord', 'context-wrong', 'keys-down',
+  'keys-wrong',
 ]);
 
 /** The size of the window at which `edge-tab` shows its tab: the next step lies outside the window there. */
@@ -35,25 +36,39 @@ export function fixtures(tools) {
   const find = (list, test) => Math.max(0, list.findIndex(test));
   const again = (hand) => (hand ? hand.run.length - hand.run.index : 0);
   const size = (hand) => (hand ? hand.keys.length : 0);
+  // The first step of the chart a test holds for, waited at.
+  const first = (test, more = {}) => ({ model: model({ practice: practice(both, { step: find(steps, test), ...more }) }) });
   const all = {};
 
   // ---- the count of a run
 
   // A chord of three that comes again and again, over a chord that is held.
-  all['run-chord'] = { model: model({ practice: practice(both, { step: find(steps, (step) => size(step.R) >= 3 && again(step.R) >= 2) }) }) };
+  all['run-chord'] = first((step) => size(step.R) >= 3 && again(step.R) >= 2);
   // Both hands repeat: two counts on one keyboard.
-  all['run-both'] = { model: model({ practice: practice(both, { step: find(steps, (step) => again(step.R) >= 2 && again(step.L) >= 2) }) }) };
+  all['run-both'] = first((step) => again(step.R) >= 2 && again(step.L) >= 2);
   // The longest run of the song: a count of two digits.
-  all['run-long'] = { model: model({ practice: practice(both, { step: find(steps, (step) => again(step.R) >= 10 || again(step.L) >= 10) }) }) };
+  all['run-long'] = first((step) => again(step.R) >= 10 || again(step.L) >= 10);
+  // A chord near the right end of its keyboard (in a window of 390 by 844) that comes again: the count stands at its
+  // left, and the flags over their keys.
+  const phone = layoutFor(390, 844, chartFacts(both));
+  const phoneViews = buildDisplay(both, phone);
+  const turned = (step, at) =>
+    phone.panels.some((panel, index) => {
+      const own = step[panel.hand];
+      if (size(own) < 3) return false;
+      const plan = phoneViews.windows[index];
+      const marks = keyMarks({ step, next: null, verdict: null, hands: [panel.hand], practised: ['L', 'R'] });
+      const row = { layout: phone, panel, low: plan.list[plan.at[at]].low, marks, names: phoneViews.names };
+      return planFlags({ ...row, counts: { [panel.hand]: again(own) } }).some((flag) => flag.countAt < 0);
+    });
+  all['run-end'] = first(turned);
 
   // ---- many flags in a row
 
   // One hand strikes a key while it still holds another.
-  all['hold-strike'] = {
-    model: model({ practice: practice(both, { step: find(steps, (step) => (step.R && step.holds.R.length > 0) || (step.L && step.holds.L.length > 0)) }) }),
-  };
+  all['hold-strike'] = first((step) => (step.R && step.holds.R.length > 0) || (step.L && step.holds.L.length > 0));
   // Four keys in one hand, and the other hand's key.
-  all['four-keys'] = { model: model({ practice: practice(both, { step: find(steps, (step) => size(step.R) >= 4 || size(step.L) >= 4), lastAdvance: null }) }) };
+  all['four-keys'] = first((step) => size(step.R) >= 4 || size(step.L) >= 4, { lastAdvance: null });
 
   // ---- the window
 
@@ -74,7 +89,9 @@ export function fixtures(tools) {
   // A wrong key above everything the keyboards show, and one below.
   all['wrong-above'] = {
     model: model({
-      practice: practice(both, { step: 10, marks: { 10: { wrong: 1 } }, verdict: { kind: 'wrong', wrong: [96] }, message: 'That was C. Play B\u266d.' }),
+      practice: practice(both, {
+        step: 10, marks: { 10: { wrong: 1 } }, verdict: { kind: 'wrong', wrong: [96] }, message: 'That was C. Play B\u266d.',
+      }),
     }),
     heard: heard(-24, 96),
   };
@@ -103,16 +120,35 @@ export function fixtures(tools) {
   // Two wrong keys at once.
   all['wrong-two'] = {
     model: model({
-      practice: practice(both, { step: 11, marks: { 11: { wrong: 2 } }, verdict: { kind: 'wrong', wrong: [69, 71] }, message: 'Two keys were wrong.' }),
+      practice: practice(both, {
+        step: 11, marks: { 11: { wrong: 2 } }, verdict: { kind: 'wrong', wrong: [69, 71] }, message: 'Two keys were wrong.',
+      }),
     }),
     heard: heard(-22, 69, 71),
+  };
+
+  // Four wrong keys at once, over keys that are held: more than there is room to name.
+  const over = find(steps, (step) => size(step.R) >= 2 && step.holds.L.length >= 3);
+  const near = [...steps[over].R.keys.slice(0, 2).map((key) => key - 1), ...steps[over].holds.L.slice(-2).map((key) => key + 1)];
+  all['wrong-many'] = {
+    model: model({
+      practice: practice(both, {
+        step: over, marks: { [over]: { wrong: near.length } }, verdict: { kind: 'wrong', wrong: near }, message: 'Four keys were wrong.',
+      }),
+    }),
+    heard: heard(-22, ...near),
   };
 
   // ---- the step after
 
   // The last step of a stretch that is played round and round: the step after it is the first again.
-  const first = sectionOf(both, 0);
-  all['loop-end'] = { model: model({ settings: { loop: true }, practice: practice(both, { step: first.to, range: first }) }) };
+  const range = sectionOf(both, 0);
+  all['loop-end'] = { model: model({ settings: { loop: true }, practice: practice(both, { step: range.to, range }) }) };
+  // The stretch has been played to its end: nothing is asked, and the keyboards stay where its last step left them.
+  all.over = { model: model({ practice: practice(both, { step: range.to + 1, range, state: 'finished', verdict: { kind: 'none' } }) }) };
+  // Paused in the middle of a chord.
+  const building = { kind: 'building', have: sixKeys.slice(0, 2), missing: sixKeys.slice(2) };
+  all['paused-chord'] = { model: model({ practice: practice(both, { step: six, state: 'paused', verdict: building }) }) };
 
   // ---- lamps
 
@@ -124,7 +160,10 @@ export function fixtures(tools) {
   // The left hand practised, a chord in each hand: the right hand's keys are context.
   const leftSteps = viewsOf(left).steps;
   all['context-chord'] = {
-    model: model({ settings: { hands: 'left' }, practice: practice(left, { step: find(leftSteps, (step) => step.context.length >= 3 && size(step.L) >= 3) }) }),
+    model: model({
+      settings: { hands: 'left' },
+      practice: practice(left, { step: find(leftSteps, (step) => step.context.length >= 3 && size(step.L) >= 3) }),
+    }),
   };
   // The right hand practised, and a wrong key down among the left hand's keys.
   all['context-wrong'] = {
@@ -145,9 +184,7 @@ export function fixtures(tools) {
     model: model({
       settings: { input: 'keys' },
       input: input('keys', 'listening'),
-      practice: practice(both, {
-        step: six, verdict: { kind: 'building', have: sixKeys.slice(0, 2), missing: sixKeys.slice(2) }, message: 'Two of six keys so far.',
-      }),
+      practice: practice(both, { step: six, verdict: building, message: 'Two of six keys so far.' }),
     }),
     heard: heard(-20, sixKeys[0], sixKeys[1], 60),
   };
@@ -156,7 +193,9 @@ export function fixtures(tools) {
     model: model({
       settings: { input: 'keys' },
       input: input('keys', 'listening'),
-      practice: practice(both, { step: 11, marks: { 11: { wrong: 1 } }, verdict: { kind: 'wrong', wrong: [69] }, message: 'That was A. Play A\u266d.' }),
+      practice: practice(both, {
+        step: 11, marks: { 11: { wrong: 1 } }, verdict: { kind: 'wrong', wrong: [69] }, message: 'That was A. Play A\u266d.',
+      }),
     }),
     heard: heard(-20, 69),
   };

@@ -14,10 +14,14 @@ const C_MAJOR = [C4, E4, G4];
 
 // ------------------------------------------------------------- helpers
 
-// A target as the protocol has it; `also` only when it is given, as targets had none at first.
-const target = (id, notes, { held = [], then = [], also } = {}) => ({ id, notes, held, then, ...(also === undefined ? {} : { also }) });
+// A target as the protocol has it; what is given of `also` and `timed`, which may be left out.
+const target = (id, notes, { held = [], then = [], ...more } = {}) => ({ id, notes, held, then, ...more });
 const match = (id, time) => ({ type: 'match', id, time, onsetTime: time, confidence: 1 });
+// A match for a step of the queue the player has moved on to, with the ids of the targets passed over.
+const movedOnTo = (id, time, skipped) => ({ ...match(id, time), skipped });
 const wrong = (id, time, key) => ({ type: 'wrong', id, time, onsetTime: time, notes: [key] });
+// A key that is not what the target waits for, and may be the player going on with the song.
+const goesOn = (id, time, key) => ({ ...wrong(id, time, key), counted: false });
 const progress = (id, have, missing) => ({ type: 'progress', id, have, missing });
 const types = (events) => events.map((e) => e.type);
 
@@ -99,16 +103,29 @@ test('a chord built one key at a time while holding matches, however slowly', ()
   assert.deepEqual(matcher.noteOn(G4, 9), [match(0, 9)]);
 });
 
-test('a chord tapped staccato matches when the taps fall within the window', () => {
-  const matcher = waitingFor(target(0, C_MAJOR));
+test('a chord is found key by key, with one finger and in any time: a key once struck counts until the step is done', () => {
+  const matcher = waitingFor(target(0, C_MAJOR, { then: [target(1, C_MAJOR)] }));
+  assert.deepEqual(tap(matcher, G4, 1), [progress(0, [G4], [C4, E4])], 'let go again, it says nothing more');
+  assert.deepEqual(tap(matcher, D4, 9), [wrong(0, 9, D4)], 'a slip on the way undoes nothing');
+  assert.deepEqual(tap(matcher, C4, 20, 3), [progress(0, [C4, G4], [E4])]);
+  assert.deepEqual(tap(matcher, C4, 40), [], 'nor does striking a key of it once more');
+  assert.deepEqual(matcher.noteOn(E4, 300), [match(0, 300)]);
+  matcher.noteOff(E4, 300.1);
+  // and the next step wants strikes of its own, whatever it asks for
+  assert.deepEqual(tap(matcher, E4, 302), [progress(1, [E4], [C4, G4])]);
+  assert.deepEqual([...tap(matcher, C4, 304), ...matcher.noteOn(G4, 306)], [progress(1, [C4, E4], [G4]), match(1, 306)]);
+});
+
+test('timed: a chord tapped staccato matches when the taps fall within the window', () => {
+  const matcher = waitingFor(target(0, C_MAJOR, { timed: true }));
   assert.deepEqual(tap(matcher, C4, 1.0), [progress(0, [C4], [E4, G4])]);
   assert.deepEqual(tap(matcher, E4, 1.15), [progress(0, [C4, E4], [G4])]);
   // nothing is down any more, yet all three were struck within 0.4 s
   assert.deepEqual(matcher.noteOn(G4, 1.4), [match(0, 1.4)]);
 });
 
-test('staccato taps spread wider than the window do not add up', () => {
-  const matcher = waitingFor(target(0, C_MAJOR));
+test('timed: staccato taps spread wider than the window do not add up', () => {
+  const matcher = waitingFor(target(0, C_MAJOR, { timed: true }));
   assert.deepEqual(tap(matcher, C4, 1.0), [progress(0, [C4], [E4, G4])]);
   assert.deepEqual(tap(matcher, E4, 1.3), [progress(0, [C4, E4], [G4])]);
   // 0.6 s after the C: it no longer counts, and the progress says which key has gone
@@ -118,33 +135,53 @@ test('staccato taps spread wider than the window do not add up', () => {
   assert.deepEqual(types(strike(matcher, [E4, G4, C4], 4)), ['progress', 'progress', 'match']);
 });
 
-test('the window is measured from strike to strike, not from release', () => {
-  const late = waitingFor(target(0, [C4, E4]));
+test('timed: the window is measured from strike to strike, not from release', () => {
+  const late = waitingFor(target(0, [C4, E4], { timed: true }));
   late.noteOn(C4, 1.0);
   late.noteOff(C4, 1.39);
   assert.deepEqual(late.noteOn(E4, 1.41), [progress(0, [E4], [C4])], '0.41 s after the strike of the C, 0.02 s after its release');
-  const inTime = waitingFor(target(0, [C4, E4]));
+  const inTime = waitingFor(target(0, [C4, E4], { timed: true }));
   inTime.noteOn(C4, 1.0);
   inTime.noteOff(C4, 1.01);
   assert.deepEqual(inTime.noteOn(E4, 1.39), [match(0, 1.39)], '0.39 s after the strike, long after the release');
 });
 
-test('a strike that has stopped counting does not come back', () => {
-  const matcher = waitingFor(target(0, C_MAJOR));
+test('timed: a strike that has stopped counting does not come back', () => {
+  const matcher = waitingFor(target(0, C_MAJOR, { timed: true }));
   tap(matcher, C4, 1.0);
   // 0.402 s later the C has gone; the next key-down is stamped 4 ms earlier than that
   assert.deepEqual(matcher.noteOn(E4, 1.402), [progress(0, [E4], [C4, G4])]);
   assert.deepEqual(matcher.noteOn(G4, 1.398), [progress(0, [E4, G4], [C4])], 'not a match: the C stays gone');
 });
 
-test('a key let go after the window stops counting at once; one let go sooner, when the window has passed', () => {
-  const matcher = waitingFor(target(0, C_MAJOR));
+test('timed: a key let go after the window stops counting at once; one let go sooner, when the window has passed', () => {
+  const matcher = waitingFor(target(0, C_MAJOR, { timed: true }));
   matcher.noteOn(C4, 0);
   matcher.noteOn(E4, 0.1);
   assert.deepEqual(matcher.noteOff(C4, 1.0), [progress(0, [E4], [C4, G4])], 'held for a second, then gone');
   assert.deepEqual(matcher.noteOn(C4, 2.0), [progress(0, [C4, E4], [G4])]);
   assert.deepEqual(matcher.noteOff(C4, 2.1), [], 'a short tap goes on counting for the rest of the window');
   assert.deepEqual(matcher.noteOn(G4, 2.6), [progress(0, [E4, G4], [C4])], 'which has passed by the time the G lands');
+});
+
+test('a queue is timed as the target it stands behind is, and setTarget says which it is from then on', () => {
+  const matcher = waitingFor(target(0, [D4], { timed: true, then: [target(1, [C4, E4]), target(2, [C4, E4], { timed: false })] }));
+  matcher.noteOn(D4, 0);
+  tap(matcher, C4, 1);
+  assert.deepEqual(tap(matcher, E4, 1.5), [progress(1, [E4], [C4])], 'the first target of the queue');
+  assert.deepEqual(tap(matcher, C4, 1.6), [match(1, 1.6)]);
+  tap(matcher, C4, 2);
+  assert.deepEqual(tap(matcher, E4, 2.5), [progress(2, [E4], [C4])], 'and the second, whatever it says of itself');
+  matcher.setTarget(target(2, [C4, E4]));
+  assert.deepEqual(matcher.noteOn(C4, 9), [match(2, 9)], 'from there on nothing hurries');
+  // 1 or 'yes' are not true: a target is timed only when it says so.
+  for (const timed of [1, 'yes', {}, null, undefined, false]) {
+    matcher.setTarget(null);
+    matcher.setTarget({ ...target(3, [C4, E4]), timed });
+    tap(matcher, C4, 20);
+    assert.deepEqual(matcher.noteOn(E4, 30), [match(3, 30)], `timed: ${String(timed)}`);
+    matcher.noteOff(E4, 30.5);
+  }
 });
 
 test('keys still held and keys just tapped add up to the chord', () => {
@@ -238,29 +275,29 @@ test('keys of a chord that land after it is complete are the rest of that strike
 
 test('the rest of a strike is only what lands within 50 ms of the match, with a key of the match still down', () => {
   const chord = [C4, E4, G4];
-  const queue = [target(1, [D4]), target(2, [E4])];
-  // later than that, a key of the chord is a strike like any other
+  const queue = [target(1, [D4, G4])];
+  // later than that, a key of the chord is a strike like any other, and counts for the next target
   const late = waitingFor(target(0, chord, { then: queue }));
   tap(late, E4, 1, 0.03);
   tap(late, G4, 1, 0.03);
   assert.deepEqual(late.noteOn(C4, 1.2), [match(0, 1.2)]);
-  assert.deepEqual(late.noteOn(G4, 1.26), [wrong(1, 1.26, G4)]);
+  assert.deepEqual(late.noteOn(G4, 1.26), [progress(1, [G4], [D4])]);
   // with the matching key up again there is no strike left to belong to
   const lifted = waitingFor(target(0, chord, { then: queue }));
   tap(lifted, E4, 1, 0.03);
   tap(lifted, G4, 1, 0.03);
   assert.deepEqual(tap(lifted, C4, 1.2, 0.01), [match(0, 1.2)]);
-  assert.deepEqual(lifted.noteOn(G4, 1.22), [wrong(1, 1.22, G4)]);
+  assert.deepEqual(lifted.noteOn(G4, 1.22), [progress(1, [G4], [D4])]);
   // and a key that was not asked for is wrong however close it lands
   const stray = waitingFor(target(0, chord, { then: queue }));
   strike(stray, chord, 1, 0.003);
   assert.deepEqual(stray.noteOn(F4, 1.008), [wrong(1, 1.008, F4)]);
-  assert.deepEqual(stray.noteOn(D4, 1.01), [match(1, 1.01)], 'while the next target can be struck at once');
+  assert.deepEqual(stray.noteOn(D4, 1.01), [progress(1, [D4], [G4])], 'while the next target can be struck at once');
 });
 
 test('the rest of a strike may follow key by key, as long as one key of the chord is down', () => {
   const chord = [53, 65, 69, 72, 77];
-  const matcher = waitingFor(target(0, chord, { then: [target(1, [70])] }));
+  const matcher = waitingFor(target(0, chord, { then: [target(1, [70, 72])] }));
   for (const key of chord.slice(1)) tap(matcher, key, 1, 0.03);
   assert.deepEqual(matcher.noteOn(53, 1.2), [match(0, 1.2)]);
   assert.deepEqual(matcher.noteOn(77, 1.203), []);
@@ -268,7 +305,7 @@ test('the rest of a strike may follow key by key, as long as one key of the chor
   assert.deepEqual(matcher.noteOn(65, 1.21), [], 'but the top key, which followed it, is down');
   assert.deepEqual(matcher.noteOff(77, 1.215), []);
   assert.deepEqual(matcher.noteOff(65, 1.22), []);
-  assert.deepEqual(matcher.noteOn(72, 1.225), [wrong(1, 1.225, 72)], 'with every key of the chord up, a strike stands for itself');
+  assert.deepEqual(matcher.noteOn(72, 1.225), [progress(1, [72], [70])], 'with every key of the chord up, a strike stands for itself');
 });
 
 test('a key that was down when the match fell is a strike of its own once it is struck again, however soon', () => {
@@ -282,7 +319,7 @@ test('a key that was down when the match fell is a strike of its own once it is 
 });
 
 test('the 50 ms run from the time the match carries, whatever order the keys were reported in', () => {
-  const matcher = waitingFor(target(0, C_MAJOR, { then: [target(1, [D4])] }));
+  const matcher = waitingFor(target(0, C_MAJOR, { then: [target(1, [D4, E4])] }));
   tap(matcher, E4, 1, 0.03);
   tap(matcher, G4, 1, 0.03);
   // the second try: the G is reported first, the C that completes the chord is stamped 3 ms before it
@@ -290,16 +327,45 @@ test('the 50 ms run from the time the match carries, whatever order the keys wer
   assert.deepEqual(matcher.noteOn(C4, 1.2), [match(0, 1.203)]);
   assert.deepEqual(matcher.noteOn(E4, 1.252), [], '49 ms after the match');
   assert.deepEqual(matcher.noteOff(E4, 1.3), []);
-  assert.deepEqual(matcher.noteOn(E4, 1.254), [wrong(1, 1.254, E4)], '51 ms after it');
+  assert.deepEqual(matcher.noteOn(E4, 1.254), [progress(1, [E4], [D4])], '51 ms after it');
 });
 
 test('a key reported after the match but stamped more than 50 ms before it is no part of that strike', () => {
-  const matcher = waitingFor(target(0, C_MAJOR, { then: [target(1, [D4])] }));
+  const matcher = waitingFor(target(0, C_MAJOR, { then: [target(1, [D4, G4])] }));
   tap(matcher, E4, 1, 0.03);
   tap(matcher, G4, 1, 0.03);
   assert.deepEqual(matcher.noteOn(C4, 1.2), [match(0, 1.2)]);
   assert.deepEqual(matcher.noteOn(E4, 1.152), [], 'stamped 48 ms before the match: the rest of it');
-  assert.deepEqual(matcher.noteOn(G4, 1.148), [wrong(1, 1.148, G4)], 'stamped 52 ms before it');
+  assert.deepEqual(matcher.noteOn(G4, 1.148), [progress(1, [G4], [D4])], 'stamped 52 ms before it');
+});
+
+test('the keys of a step struck once more within a second of it are no mistake', () => {
+  for (const timed of [false, true]) {
+    const matcher = waitingFor(target(0, [C4, E4], { timed, then: [target(1, [F4]), target(2, [E4])] }));
+    strike(matcher, [C4, E4], 1);
+    release(matcher, [C4, E4], 1.2);
+    // the match fell at 1.01; the next step does not ask for these keys, and nothing is said of them
+    assert.deepEqual(strike(matcher, [C4, E4], 1.5), []);
+    release(matcher, [C4, E4], 1.7);
+    assert.deepEqual(tap(matcher, D4, 1.8), [wrong(1, 1.8, D4)], 'another key is as wrong as ever');
+    assert.deepEqual(tap(matcher, C4, 2.005), []);
+    assert.deepEqual(tap(matcher, C4, 2.02), [wrong(1, 2.02, C4)], 'and so are they, a second after the step');
+    // struck once more, a key the next step does ask for counts for it
+    assert.deepEqual(matcher.noteOn(F4, 3), [match(1, 3)]);
+    assert.deepEqual(matcher.noteOn(E4, 3.2), [match(2, 3.2)]);
+  }
+  // with octave tolerance they go by note name, as everything does
+  const tolerant = waitingFor(target(0, [C4], { then: [target(1, [F4])] }), { octaveTolerant: true });
+  tap(tolerant, C4, 1);
+  assert.deepEqual(tap(tolerant, C4 + 12, 1.5), []);
+  assert.deepEqual(tap(tolerant, C4 - 12, 2.5), [wrong(1, 2.5, C4 - 12)]);
+  // nothing has been matched on a target the app has gone to by itself, nor since a reset
+  const fresh = waitingFor(target(0, [C4]));
+  assert.deepEqual(tap(fresh, D4, 0.1), [wrong(0, 0.1, D4)]);
+  fresh.noteOn(C4, 1);
+  fresh.reset();
+  fresh.setTarget(target(1, [F4]));
+  assert.deepEqual(fresh.noteOn(C4, 1.1), [wrong(1, 1.1, C4)]);
 });
 
 // ------------------------------------------------------------- the queue
@@ -333,7 +399,7 @@ test('each queued target brings its own keys and held keys', () => {
   assert.deepEqual(matcher.noteOn(C4, 1), [match(0, 1)]);
   assert.deepEqual(matcher.noteOff(C4, 1.1), []);
   assert.deepEqual(matcher.noteOn(C4, 1.2), [], 'now a held key: neither wrong nor progress');
-  assert.deepEqual(matcher.noteOn(D4, 1.3), [wrong(1, 1.3, D4)], 'the key of the target after next is still wrong');
+  assert.deepEqual(matcher.noteOn(D4, 1.3), [goesOn(1, 1.3, D4)], 'the key of the target after next is not what is waited for');
   assert.deepEqual(matcher.noteOff(D4, 1.35), []);
   assert.deepEqual(strike(matcher, [E4, G4], 1.4), [progress(1, [E4], [G4]), match(1, 1.41)]);
   assert.deepEqual(matcher.noteOn(C4 + 1, 1.5), [wrong(2, 1.5, C4 + 1)], 'the held key list of the earlier target is gone');
@@ -349,6 +415,149 @@ test('a looped single step is matched once per strike', () => {
   matcher.setTarget(step([step([])]));
   assert.deepEqual(release(matcher, [C4, E4], 1.2), []);
   assert.deepEqual(strike(matcher, [C4, E4], 1.5), [progress(5, [C4], [E4]), match(5, 1.51)]);
+});
+
+// ------------------------------------------------------------- moving on
+
+// Eight steps that have no key in common, waited for one after the other from id 0.
+const SCALE = [60, 62, 64, 65, 67, 69, 71, 72];
+const inARow = (steps, options) => {
+  const [first, ...then] = steps.map((notes, id) => target(id, [].concat(notes)));
+  return { ...first, then, ...options };
+};
+
+test('a player who slips and plays on is followed after two steps in a row', () => {
+  const matcher = waitingFor(inARow(SCALE));
+  assert.deepEqual(tap(matcher, 61, 1), [wrong(0, 1, 61)], 'the slip');
+  assert.deepEqual(tap(matcher, 62, 1.5), [goesOn(0, 1.5, 62)], 'the step after it: nothing is held against the player');
+  assert.deepEqual(tap(matcher, 64, 2), [movedOnTo(2, 2, [0])], 'and the one after that: step 1 was struck, step 0 never was');
+  assert.deepEqual(tap(matcher, 65, 2.5), [match(3, 2.5)], 'from there on all is as it was');
+  // The strikes that led there count for nothing any more.
+  assert.deepEqual(tap(matcher, 64, 9), [wrong(4, 9, 64)]);
+  assert.deepEqual(tap(matcher, 67, 10), [match(4, 10)]);
+});
+
+test('the step after the current one may be tried, or struck again and again, and play stays', () => {
+  const matcher = waitingFor(inARow([60, 62, 62, 64, 65]));
+  for (const time of [1, 2, 3, 4]) assert.deepEqual(tap(matcher, 62, time), [goesOn(0, time, 62)], 'two steps ask for it: one key');
+  assert.deepEqual(tap(matcher, 60, 5), [match(0, 5)], 'the step itself is what was waited for');
+  // The strikes made before that step belong to it: the next two steps need strikes of their own.
+  assert.deepEqual(tap(matcher, 62, 6), [match(1, 6)]);
+  assert.deepEqual(tap(matcher, 64, 7), [goesOn(2, 7, 64)]);
+  assert.deepEqual(tap(matcher, 65, 8), [movedOnTo(4, 8, [2])]);
+});
+
+test('two tries at the next step are not two steps, though the step after it asks for a part of its keys', () => {
+  const matcher = waitingFor(inARow([60, [62, 65], 65, [62, 65], 64]));
+  for (const time of [1, 2, 3]) {
+    assert.deepEqual(strike(matcher, [62, 65], time), [goesOn(0, time, 62), goesOn(0, time + 0.01, 65)]);
+    release(matcher, [62, 65], time + 0.2);
+  }
+  assert.deepEqual(matcher.noteOn(64, 4), [movedOnTo(4, 4, [0])], 'and one key more tells');
+  // With octave tolerance two steps may ask for one note name.
+  const tolerant = waitingFor(inARow([60, 62, 74, [50, 62], 65]), { octaveTolerant: true });
+  for (const time of [1, 2, 3, 4]) assert.deepEqual(tap(tolerant, 62, time), [goesOn(0, time, 62)]);
+  assert.deepEqual(tolerant.noteOn(65, 5), [movedOnTo(4, 5, [0])]);
+});
+
+test('further on in the queue it takes three steps in a row', () => {
+  const matcher = waitingFor(inARow(SCALE));
+  assert.deepEqual(tap(matcher, 64, 1), [wrong(0, 1, 64)], 'out of the blue, a step further on is a wrong key');
+  assert.deepEqual(tap(matcher, 65, 1.5), [goesOn(0, 1.5, 65)]);
+  assert.deepEqual(tap(matcher, 67, 2), [movedOnTo(4, 2, [0, 1])], 'the steps left out are the current one and those before the run');
+  // The farthest there is: the last three of the queue.
+  const far = waitingFor(inARow(SCALE));
+  assert.deepEqual(strike(far, [69, 71], 1, 0.5), [wrong(0, 1, 69), goesOn(0, 1.5, 71)]);
+  assert.deepEqual(far.noteOn(72, 2), [movedOnTo(7, 2, [0, 1, 2, 3, 4])]);
+  assert.deepEqual(far.noteOn(60, 3), [], 'and nothing is left to wait for');
+});
+
+test('a run is broken by a key that belongs to none of its steps, and by one struck twice', () => {
+  const slip = waitingFor(inARow(SCALE));
+  strike(slip, [62, 61], 1, 0.5);
+  assert.deepEqual(slip.noteOn(64, 2), [wrong(0, 2, 64)], 'the run would have to begin again');
+  assert.deepEqual(slip.noteOn(65, 2.5), [goesOn(0, 2.5, 65)]);
+  assert.deepEqual(slip.noteOn(67, 3), [movedOnTo(4, 3, [0, 1])]);
+  const twice = waitingFor(inARow([60, [62, 64], 65, 67]));
+  for (const [i, key] of [62, 64, 64].entries()) assert.deepEqual(tap(twice, key, 1 + i / 5), [goesOn(0, 1 + i / 5, key)]);
+  assert.deepEqual(twice.noteOn(65, 1.6), [wrong(0, 1.6, 65)], 'the chord with a key too many is not the step');
+});
+
+test('the keys of a step of a run may come in any order, with those the step may be struck with in between', () => {
+  const steps = [target(1, [62, 65], { held: [40], also: [45, 47] }), target(2, [64, 67, 71], { also: [48] }), target(3, [72])];
+  const matcher = waitingFor(target(0, [60], { then: steps }));
+  assert.deepEqual(strike(matcher, [65, 45, 62, 47], 1), [65, 45, 62, 47].map((key, i) => goesOn(0, 1 + i * 0.01, key)));
+  assert.deepEqual(strike(matcher, [71, 48, 64], 2), [71, 48, 64].map((key, i) => goesOn(0, 2 + i * 0.01, key)));
+  assert.deepEqual(matcher.noteOn(67, 2.03), [movedOnTo(2, 2.03, [0])]);
+  assert.deepEqual(matcher.noteOn(72, 2.5), [match(3, 2.5)]);
+  // Of the last step all keys are needed as well: two steps are two whole steps.
+  const half = waitingFor(target(0, [60], { then: steps }));
+  strike(half, [62, 65, 64, 67], 1);
+  assert.deepEqual(half.noteOn(72, 2), [wrong(0, 2, 72)]);
+});
+
+test('steps whose keys all belong to the current one say nothing of a player who has moved on', () => {
+  // A chord built slowly, whose keys are the next steps: whoever builds it from the top is not carried off.
+  const matcher = waitingFor(inARow([[60, 64, 67], 67, 64, 62]));
+  assert.deepEqual(tap(matcher, 67, 1), [progress(0, [67], [60, 64])]);
+  assert.deepEqual(tap(matcher, 64, 2), [progress(0, [64, 67], [60])]);
+  assert.deepEqual(tap(matcher, 60, 3), [match(0, 3)]);
+  // They are part of the run all the same: with two others behind them it is long enough.
+  const run = waitingFor(inARow([[60, 64, 67], 67, 64, 62, 65]));
+  strike(run, [67, 64], 1, 0.5);
+  assert.deepEqual(run.noteOn(62, 2), [goesOn(0, 2, 62)]);
+  assert.deepEqual(run.noteOn(65, 2.5), [movedOnTo(4, 2.5, [0])]);
+  // So it is with the keys of the other hand and those that are ringing.
+  const both = waitingFor(target(0, [60], { held: [50], also: [52], then: [target(1, [50]), target(2, [52]), target(3, [54])] }));
+  assert.deepEqual(strike(both, [50, 52], 1, 0.5), []);
+  assert.deepEqual(both.noteOn(54, 2), [goesOn(0, 2, 54)]);
+});
+
+test('a strike that completes the current target matches that, whatever else it would fit', () => {
+  const matcher = waitingFor(inARow([[60, 64], 62, 64]));
+  assert.deepEqual(tap(matcher, 60, 1), [progress(0, [60], [64])]);
+  assert.deepEqual(tap(matcher, 62, 1.5), [goesOn(0, 1.5, 62)]);
+  assert.deepEqual(tap(matcher, 64, 2), [match(0, 2)]);
+  assert.deepEqual(tap(matcher, 62, 2.5), [match(1, 2.5)]);
+});
+
+test('timed: the clock moves play on, and nobody who has moved on is followed', () => {
+  const matcher = waitingFor(inARow(SCALE, { timed: true }));
+  for (const [i, key] of SCALE.slice(1).entries()) assert.deepEqual(tap(matcher, key, 1 + i / 2), [wrong(0, 1 + i / 2, key)]);
+  assert.deepEqual(tap(matcher, 60, 9), [match(0, 9)]);
+});
+
+test('with octave tolerance a run goes by note name', () => {
+  const matcher = waitingFor(inARow([[48, 60], [50, 62], [52, 64], 65]), { octaveTolerant: true });
+  assert.deepEqual(tap(matcher, 74, 1), [goesOn(0, 1, 74)], 'one D stands for both');
+  assert.deepEqual(matcher.noteOn(76, 1.5), [movedOnTo(2, 1.5, [0])]);
+  assert.deepEqual(matcher.noteOn(64, 1.52), [], 'the octave of the note just matched is the same strike');
+  assert.deepEqual(matcher.noteOn(77, 2), [match(3, 2)]);
+});
+
+test('what was struck before the target was set, changed or forgotten says nothing of a player who has moved on', () => {
+  const steps = inARow(SCALE);
+  const [next, ...rest] = steps.then;
+  const between = {
+    'another target': (matcher) => matcher.setTarget({ ...next, id: 9, notes: [59], then: rest }),
+    'a pause': (matcher) => {
+      matcher.setTarget(null);
+      matcher.setTarget(steps);
+    },
+    'a reset': (matcher) => matcher.reset(),
+    'a change of options': (matcher) => matcher.setOptions({ octaveTolerant: true }),
+  };
+  for (const [what, change] of Object.entries(between)) {
+    const matcher = waitingFor(steps);
+    tap(matcher, 62, 1);
+    change(matcher);
+    assert.equal(types(tap(matcher, 64, 1.5)).join(), 'wrong', what);
+  }
+  // The same step told again, with the queue it has now, is no change.
+  const matcher = waitingFor({ ...steps, then: [] });
+  assert.deepEqual(tap(matcher, 62, 1), [wrong(0, 1, 62)]);
+  matcher.setTarget(steps);
+  assert.deepEqual(tap(matcher, 64, 1.5), [movedOnTo(2, 1.5, [0])]);
 });
 
 // ------------------------------------------------------------- setTarget
@@ -516,7 +725,7 @@ test('a target that names no keys of the other hand is judged as before', () => 
 test('each queued target brings its own keys of the other hand', () => {
   const queue = [target(1, [D4], { also: [48] }), target(2, [E4], { also: [50] }), target(3, [F4])];
   const matcher = waitingFor(target(0, [C4], { also: [45], then: queue }));
-  assert.deepEqual(matcher.noteOn(48, 0.9), [wrong(0, 0.9, 48)], 'the list of a target further on does not count yet');
+  assert.deepEqual(matcher.noteOn(48, 0.9), [goesOn(0, 0.9, 48)], 'the list of a target further on does not count yet');
   assert.deepEqual(matcher.noteOn(45, 0.95), []);
   assert.deepEqual(matcher.noteOn(C4, 1), [match(0, 1)]);
   assert.deepEqual(release(matcher, [45, 48], 1.1), []);
@@ -662,8 +871,8 @@ test('with octave tolerance, reset and a change of options forget what was heard
 });
 
 test('with octave tolerance, a key struck again with its release lost, and taken for the other hand by then, stops counting', () => {
-  const lost = () => {
-    const matcher = waitingFor(target(1, [E4, G4], { also: [LOW_F, LOW_E] }), { octaveTolerant: true });
+  const lost = (timed = true) => {
+    const matcher = waitingFor(target(1, [E4, G4], { also: [LOW_F, LOW_E], timed }), { octaveTolerant: true });
     assert.deepEqual(matcher.noteOn(LOW_E, 1), [progress(1, [E4], [G4])], 'nothing is known of the other hand yet');
     assert.deepEqual(tap(matcher, LOW_F, 1.1), [], 'now it is');
     return matcher;
@@ -677,6 +886,10 @@ test('with octave tolerance, a key struck again with its release lost, and taken
   const soon = lost();
   assert.deepEqual(soon.noteOn(LOW_E, 1.2), []);
   assert.deepEqual(soon.noteOn(G4, 1.3), [match(1, 1.3)]);
+  // Where nothing is timed there is no window, for this key as for any other.
+  const untimed = lost(false);
+  assert.deepEqual(untimed.noteOn(LOW_E, 2), []);
+  assert.deepEqual(untimed.noteOn(G4, 9), [match(1, 9)]);
 });
 
 test('with octave tolerance, whatever was struck before, the note of the step struck three times is the step', () => {
@@ -761,10 +974,10 @@ test('times that arrive slightly out of order still add up', () => {
   matcher.noteOff(F4, 2.1);
 
   // a release stamped before its own strike: the order of the calls says the key is up
-  assert.deepEqual(matcher.noteOn(F4, 3.0), [wrong(2, 3.0, F4)]);
-  assert.deepEqual(matcher.noteOff(F4, 2.999), []);
-  assert.deepEqual(matcher.noteOn(F4, 3.2), [wrong(2, 3.2, F4)], 'so this is a new strike, not an echo');
-  assert.deepEqual(matcher.noteOn(C4, 3.3), [match(2, 3.3)]);
+  assert.deepEqual(matcher.noteOn(F4, 4.0), [wrong(2, 4.0, F4)]);
+  assert.deepEqual(matcher.noteOff(F4, 3.999), []);
+  assert.deepEqual(matcher.noteOn(F4, 4.04), [wrong(2, 4.04, F4)], 'so this is a new strike, not an echo');
+  assert.deepEqual(matcher.noteOn(C4, 4.3), [match(2, 4.3)]);
 });
 
 test('a time that is not a number is taken to be the latest time seen', () => {
@@ -782,8 +995,9 @@ test('a time that is not a number is taken to be the latest time seen', () => {
 
 // ------------------------------------------------------------- options
 
-test('the chord window can be set, and nonsense falls back to 0.4 s', () => {
-  const tight = waitingFor(target(0, [C4, E4]), { chordWindow: 0.1 });
+test('timed: the chord window can be set, and nonsense falls back to 0.4 s', () => {
+  const pair = (id) => target(id, [C4, E4], { timed: true });
+  const tight = waitingFor(pair(0), { chordWindow: 0.1 });
   tap(tight, C4, 1.0, 0.02);
   assert.deepEqual(tight.noteOn(E4, 1.15), [progress(0, [E4], [C4])]);
   tight.noteOff(E4, 1.17);
@@ -791,22 +1005,22 @@ test('the chord window can be set, and nonsense falls back to 0.4 s', () => {
   assert.deepEqual(tight.noteOn(E4, 2.08), [match(0, 2.08)]);
 
   // exactly the window apart still counts (times chosen to subtract without rounding)
-  const half = waitingFor(target(0, [C4, E4]), { chordWindow: 0.5 });
+  const half = waitingFor(pair(0), { chordWindow: 0.5 });
   tap(half, C4, 1.0);
   assert.deepEqual(half.noteOn(E4, 1.5), [match(0, 1.5)]);
 
   // no window at all: only keys down together make a chord
-  const none = waitingFor(target(0, [C4, E4]), { chordWindow: 0 });
+  const none = waitingFor(pair(0), { chordWindow: 0 });
   tap(none, C4, 1.0, 0.02);
   assert.deepEqual(none.noteOn(E4, 1.03), [progress(0, [E4], [C4])]);
   assert.deepEqual(none.noteOn(C4, 1.5), [match(0, 1.5)], 'the E is still down');
 
   for (const bad of [NaN, -1, Infinity, '0.1', null]) {
-    const matcher = waitingFor(target(0, [C4, E4]), { chordWindow: bad });
+    const matcher = waitingFor(pair(0), { chordWindow: bad });
     tap(matcher, C4, 1.0);
     assert.deepEqual(matcher.noteOn(E4, 1.39), [match(0, 1.39)], `chordWindow ${String(bad)}: 0.39 s apart matches`);
     matcher.noteOff(E4, 1.4);
-    matcher.setTarget(target(1, [C4, E4]));
+    matcher.setTarget(pair(1));
     tap(matcher, C4, 2.0);
     assert.deepEqual(types(matcher.noteOn(E4, 2.41)), ['progress'], `chordWindow ${String(bad)}: 0.41 s apart does not`);
   }
@@ -930,18 +1144,54 @@ test('an octave tolerance that is not true or false counts by its truth', () => 
 
 // ------------------------------------------------------------- against a slow reading of the rules
 
+// What the keys struck since the last match, `played`, say of a player who may have moved on from the
+// target `now` to its `queue`, worked out by trying every way to share them out among its steps.
+function slowRun(played, now, queue) {
+  const allowed = (step) => [...step.notes, ...step.held, ...(step.also ?? [])];
+  // Whether strikes are (part of) a step: keys it allows, each of its own once at most.
+  const isPart = (strikes, step) => strikes.every((key) => allowed(step).includes(key))
+    && step.notes.every((note) => strikes.filter((key) => key === note).length < 2);
+  // Whether they are all of it, beginning with one of its own.
+  const isStep = (strikes, step) => isPart(strikes, step) && step.notes.includes(strikes[0])
+    && step.notes.every((note) => strikes.includes(note));
+  const isRun = (strikes, steps) => (steps.length === 0 ? strikes.length === 0
+    : strikes.some((_, i) => isStep(strikes.slice(0, i + 1), steps[0]) && isRun(strikes.slice(i + 1), steps.slice(1))));
+  const endsWith = (strikes, steps) => strikes.some((_, start) => isRun(strikes.slice(start), steps));
+  let place = null; // { from, to } in the queue: where the player is
+  for (let to = 0; to < queue.length && !place; to++) {
+    // The longest run that ends here decides.
+    const from = queue.findIndex((_, i) => i <= to && endsWith(played, queue.slice(i, to + 1)));
+    if (from < 0) continue;
+    const telling = queue.slice(from, to + 1).filter((step) => step.notes.some((note) => !allowed(now).includes(note)));
+    const asked = telling.flatMap((step) => step.notes);
+    if (telling.some((step) => asked.every((note) => step.notes.includes(note)))) continue;
+    if (telling.length >= (from === 0 ? 2 : 3)) place = { from, to };
+  }
+  // The key struck last may be the player going on: one of the next step, or one that follows on a whole step.
+  const key = played[played.length - 1];
+  const goingOn = queue.some((step, at) => (at === 0 ? allowed(step).includes(key)
+    : played.some((_, cut) => isPart(played.slice(cut), step) && endsWith(played.slice(0, cut), [queue[at - 1]]))));
+  return { place, goingOn };
+}
+
 // The rules read off a full history of the events, with no state carried along: slow and
 // plain. Exact keys only, and for streams in which a key goes down only when it is up and
 // comes up only when it is down. A target may name keys of the other hand in `also`: striking
-// one of those is nothing at all.
+// one of those is nothing at all. With a `window` the targets are timed; with none (Infinity)
+// a player who has moved on is followed.
 function slowReading(targets, events, window) {
   const out = [];
   let current = 0;
   let since = 0; // the first event that can count for the current target
   let reported = '';
-  let last = null; // the latest match: its time, the keys of its target and the event that completed it
+  let last = null; // the latest match: its time, the keys of its target, the keys struck for it and the event that completed it
   const rest = new Set(); // the strikes taken for the rest of a matched strike
-  let ownStrikes = 0; // the strikes that would have been, had their key not been down at the match
+  const seen = { restOfStrikes: 0, ownStrikes: 0, again: 0, movedOn: 0, goingOn: 0 };
+  const moveOnTo = (step, i) => {
+    current = step;
+    since = i + 1;
+    reported = '';
+  };
   events.forEach((event, i) => {
     const emitted = [];
     out.push(emitted);
@@ -953,9 +1203,10 @@ function slowReading(targets, events, window) {
     if (event.on && justMatched && last.notes.some((other) => other !== event.midi && isDown(other))) {
       if (!isDown(event.midi, last.index + 1)) {
         rest.add(i);
+        seen.restOfStrikes++;
         return;
       }
-      ownStrikes++;
+      seen.ownStrikes++; // the strikes that would have been, had their key not been down at the match
     }
     const strikeOf = (note) => {
       let found = -1;
@@ -969,20 +1220,38 @@ function slowReading(targets, events, window) {
       return !released || event.time - events[found].time <= window;
     };
     const inTarget = now.notes.includes(event.midi);
-    if (event.on && !inTarget && !(now.also ?? []).includes(event.midi)) emitted.push(wrong(now.id, event.time, event.midi));
     const have = now.notes.filter(counts);
     if (event.on && inTarget && have.length === now.notes.length) {
       last = { time: Math.max(...now.notes.map((note) => events[strikeOf(note)].time)), notes: now.notes, index: i };
       emitted.push(match(now.id, last.time));
-      current++;
-      since = i + 1;
-      reported = '';
-    } else if (have.join(',') !== reported) {
+      moveOnTo(current + 1, i);
+      return;
+    }
+    if (event.on) {
+      const played = events.slice(since, i + 1).filter((e, j) => e.on && !rest.has(since + j)).map((e) => e.midi);
+      const queue = targets.slice(current + 1);
+      const { place, goingOn } = window === Infinity ? slowRun(played, now, queue) : { place: null, goingOn: false };
+      if (place) {
+        const { id, notes } = queue[place.to];
+        last = { time: event.time, notes, index: i };
+        emitted.push(movedOnTo(id, event.time, [now, ...queue.slice(0, place.from)].map((step) => step.id)));
+        moveOnTo(current + 1 + place.to + 1, i);
+        seen.movedOn++;
+        return;
+      }
+      const again = last && last.notes.includes(event.midi) && Math.abs(event.time - last.time) < 1;
+      if (!inTarget && !(now.also ?? []).includes(event.midi)) {
+        if (again) seen.again++;
+        else emitted.push((goingOn ? goesOn : wrong)(now.id, event.time, event.midi));
+        if (goingOn && !again) seen.goingOn++;
+      }
+    }
+    if (have.join(',') !== reported) {
       reported = have.join(',');
       emitted.push(progress(now.id, have, now.notes.filter((note) => !have.includes(note))));
     }
   });
-  return { events: out, restOfStrikes: rest.size, ownStrikes };
+  return { events: out, seen };
 }
 
 // A stream of key events such as untidy playing gives: keys going down and up at random, taps,
@@ -1029,10 +1298,9 @@ test('random playing gives exactly what a slow reading of the rules gives', () =
   const pool = [60, 61, 62, 63, 64, 65];
   let matches = 0;
   let wrongs = 0;
-  let restOfStrikes = 0;
-  let ownStrikes = 0;
-  for (let round = 0; round < 300; round++) {
-    const window = pick([0.4, 0.4, 0.1, 0]);
+  const seen = { restOfStrikes: 0, ownStrikes: 0, again: 0, movedOn: 0, goingOn: 0 };
+  for (let round = 0; round < 500; round++) {
+    const window = pick([0.4, 0.1, 0, Infinity, Infinity]);
     const targets = Array.from({ length: 12 }, (_, id) => {
       const size = pick([1, 1, 2, 3]);
       const notes = new Set();
@@ -1041,12 +1309,11 @@ test('random playing gives exactly what a slow reading of the rules gives', () =
     });
     const events = untidyPlaying(random, targets, pool, 120);
     const [first, ...rest] = targets;
-    const matcher = waitingFor({ ...first, then: rest }, { chordWindow: window });
+    const matcher = waitingFor({ ...first, then: rest, timed: window < Infinity }, { chordWindow: window });
     const got = events.map((e) => (e.on ? matcher.noteOn(e.midi, e.time) : matcher.noteOff(e.midi, e.time)));
     const want = slowReading(targets, events, window);
     assert.deepEqual(got, want.events, `round ${round}`);
-    restOfStrikes += want.restOfStrikes;
-    ownStrikes += want.ownStrikes;
+    for (const what of Object.keys(seen)) seen[what] += want.seen[what];
     for (const e of got.flat()) {
       if (e.type === 'match') matches++;
       if (e.type === 'wrong') wrongs++;
@@ -1055,8 +1322,9 @@ test('random playing gives exactly what a slow reading of the rules gives', () =
   // the comparison is only worth something if the streams exercised the rules
   assert.ok(matches > 500, `only ${matches} matches`);
   assert.ok(wrongs > 500, `only ${wrongs} wrong keys`);
-  assert.ok(restOfStrikes > 20, `only ${restOfStrikes} keys that were the rest of a strike`);
-  assert.ok(ownStrikes > 15, `only ${ownStrikes} keys struck again right after a match they were down for`);
+  assert.ok(seen.restOfStrikes > 20, `only ${seen.restOfStrikes} keys that were the rest of a strike`);
+  assert.ok(seen.ownStrikes > 15, `only ${seen.ownStrikes} keys struck again right after a match they were down for`);
+  assert.ok(seen.again > 500 && seen.movedOn > 30 && seen.goingOn > 1000, JSON.stringify(seen));
 });
 
 test('random playing with keys of the other hand named gives what a slow reading gives', () => {
@@ -1066,8 +1334,9 @@ test('random playing with keys of the other hand named gives what a slow reading
   let matches = 0;
   let wrongs = 0;
   let excused = 0;
-  for (let round = 0; round < 300; round++) {
-    const window = pick([0.4, 0.4, 0.1, 0]);
+  let movedOn = 0;
+  for (let round = 0; round < 500; round++) {
+    const window = pick([0.4, 0.1, 0, Infinity, Infinity]);
     const targets = Array.from({ length: 12 }, (_, id) => {
       const size = pick([1, 1, 2, 3]);
       const notes = new Set();
@@ -1078,20 +1347,24 @@ test('random playing with keys of the other hand named gives what a slow reading
     });
     const events = untidyPlaying(random, targets, pool, 120);
     const [first, ...rest] = targets;
-    const matcher = waitingFor({ ...first, then: rest }, { chordWindow: window });
+    const matcher = waitingFor({ ...first, then: rest, timed: window < Infinity }, { chordWindow: window });
     let current = 0;
     const got = events.map((e) => {
       const at = targets[current];
       const said = e.on ? matcher.noteOn(e.midi, e.time) : matcher.noteOff(e.midi, e.time);
-      if (e.on && at && at.also.includes(e.midi)) {
+      const [matched] = said.filter((one) => one.type === 'match');
+      if (e.on && at && at.also.includes(e.midi) && !(matched && matched.skipped)) {
         excused++;
         // All it can bring is word that strikes made earlier have stopped counting meanwhile.
-        assert.ok(said.every((one) => one.type === 'progress' && !one.have.includes(e.midi)), `round ${round}: a key of the other hand was judged`);
+        const nothing = said.every((one) => one.type === 'progress' && !one.have.includes(e.midi));
+        assert.ok(nothing, `round ${round}: a key of the other hand was judged`);
       }
-      current += said.filter((one) => one.type === 'match').length;
+      if (matched) current = matched.id + 1;
       return said;
     });
-    assert.deepEqual(got, slowReading(targets, events, window).events, `round ${round}`);
+    const want = slowReading(targets, events, window);
+    assert.deepEqual(got, want.events, `round ${round}`);
+    movedOn += want.seen.movedOn;
     for (const e of got.flat()) {
       if (e.type === 'match') matches++;
       if (e.type === 'wrong') wrongs++;
@@ -1100,11 +1373,13 @@ test('random playing with keys of the other hand named gives what a slow reading
   assert.ok(matches > 500, `only ${matches} matches`);
   assert.ok(wrongs > 500, `only ${wrongs} wrong keys`);
   assert.ok(excused > 500, `only ${excused} strikes of keys of the other hand`);
+  assert.ok(movedOn > 30, `only ${movedOn} players who had moved on`);
 });
 
 // A second slow reading, for what the first leaves out: octave tolerance with the keys of the other hand, releases that were
 // lost, and targets, options and resets that come in the middle. It keeps every strike there has been and what each said
-// of who is playing, and works everything else out from that again at every event.
+// of who is playing, and works everything else out from that again at every event. It follows nobody who has moved on: with
+// a `window` of Infinity, for targets that are not timed, the queue is to be one step at most.
 function slowMatcher(tolerant, window) {
   let strikes = []; // { key, time, up, counts, step }, oldest first
   let said = []; // what told the hands apart, oldest first: 'other hand', 'the step', 'new step', or a key that was passed over
@@ -1115,6 +1390,7 @@ function slowMatcher(tolerant, window) {
   let reported = '';
   const seen = { passedOver: 0, insisted: 0, lostReleases: 0 };
   const named = (key, keys) => keys.some((other) => (tolerant ? other % 12 === key % 12 : other === key));
+  const allowed = (key, wanted) => named(key, [...wanted.held, ...wanted.also]);
   const isDown = (key) => strikes.some((s) => s.key === key && !s.up);
   const comeUp = (key) => strikes.filter((s) => s.key === key).forEach((s) => { s.up = true; });
   const begin = (next, then = []) => {
@@ -1176,7 +1452,11 @@ function slowMatcher(tolerant, window) {
       const strike = { key, time, up: false, counts: false, step };
       strikes.push(strike);
       if (!now || restOfMatch) return [];
-      if (!counts(key)) return [...(named(key, [...now.held, ...now.also]) ? [] : [wrong(now.id, time, key)]), ...report(time)];
+      if (!counts(key)) {
+        const again = last && Math.abs(time - last.time) < 1 && named(key, last.notes);
+        const next = window === Infinity && queue[0] && (named(key, queue[0].notes) || allowed(key, queue[0]));
+        return [...(allowed(key, now) || again ? [] : [(next ? goesOn : wrong)(now.id, time, key)]), ...report(time)];
+      }
       for (const s of strikes) if (s.key === key) s.counts = s === strike; // a key counts for its latest strike
       const mine = counting(time);
       if (!now.notes.every((note) => named(note, mine.map((s) => s.key)))) return report(time);
@@ -1204,7 +1484,9 @@ test('random playing with octave tolerance, lost releases and changes in the mid
     const some = (most) => [...new Set(Array.from({ length: Math.floor(random() * (most + 1)) }, () => pick(pool)))].sort((a, b) => a - b);
     let ids = 0;
     const invent = () => target(ids++, [...new Set([pick(pool), ...some(2)])].sort((a, b) => a - b), { held: some(1), also: some(4) });
-    const [tolerant, window] = [random() < 0.8, pick([0.4, 0.4, 0.1, 0])];
+    const [tolerant, window] = [random() < 0.8, pick([0.4, 0.1, 0, Infinity, Infinity])];
+    const timed = window < Infinity;
+    const queue = () => Array.from({ length: timed ? pick([0, 1, 4]) : pick([0, 1]) }, invent);
     const fast = createNoteMatcher({ octaveTolerant: tolerant, chordWindow: window });
     const slow = slowMatcher(tolerant, window);
     let current = null;
@@ -1213,7 +1495,7 @@ test('random playing with octave tolerance, lost releases and changes in the mid
       time += pick([0, 0.001, 0.01, 0.03, 0.06, 0.2, 0.45, 1]);
       const roll = random();
       let call = null;
-      if (i === 0 || roll < 0.05) call = ['setTarget', (current = { ...invent(), then: Array.from({ length: pick([0, 1, 4]) }, invent) })];
+      if (i === 0 || roll < 0.05) call = ['setTarget', (current = { ...invent(), then: queue(), timed })];
       else if (roll < 0.09) call = ['setTarget', { ...current, held: some(1), also: some(4) }]; // the same step told again, or gone back to
       else if (roll < 0.11) call = ['setOptions', { octaveTolerant: random() < 0.7 }];
       else if (roll < 0.12) call = ['reset'];

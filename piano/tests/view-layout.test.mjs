@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { buildChart } from '../chart.js';
 import { decodeSong } from '../song.js';
 import { chartFacts } from '../view-data.js';
-import { CAP_HEIGHT, nameWidth } from '../view-glyphs.js';
+import { CAP_HEIGHT, NAME_HEIGHT, nameWidth } from '../view-glyphs.js';
 import {
   FLAG,
   MIN_CONTROL,
@@ -21,12 +21,10 @@ import {
   ONE_KEYBOARD_KEY_WIDTH,
   STRIP_LANE_PAD,
   flagFloorFor,
-  flagRowHeight,
   flagSizeFor,
   layoutFor,
   layoutProperties,
   rectIn,
-  stackFits,
 } from '../view-layout.js';
 
 const pianoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -34,7 +32,7 @@ const song = decodeSong(JSON.parse(readFileSync(path.join(pianoDir, 'songs', 'wh
 const HANDS = ['both', 'right', 'left'];
 const FACTS = Object.fromEntries(HANDS.map((hands) => [hands, chartFacts(buildChart(song, { hands }))]));
 
-// The windows the brief asks the numbers for.
+// The windows people really use, or nearly: phones both ways, with and without the browser's bars, tablets, laptops.
 const NAMED = [
   [360, 560],
   [360, 640],
@@ -60,6 +58,8 @@ const bottom = (rect) => rect.y + rect.h;
 const overlap = (a, b) => a.x < right(b) && b.x < right(a) && a.y < bottom(b) && b.y < bottom(a);
 const inside = (inner, outer) => inner.x >= outer.x && inner.y >= outer.y && right(inner) <= right(outer) && bottom(inner) <= bottom(outer);
 const whole = (rect) => [rect.x, rect.y, rect.w, rect.h].every(Number.isInteger);
+// The height a single flag needs: its block, the pointer under it and the badge over it.
+const flagNeeds = ({ flag }) => Math.ceil(flag.single * (NAME_HEIGHT + 2 * FLAG.padY) + 2 * FLAG.border + flag.tail + FLAG.badge);
 
 // Checks one layout against everything layoutFor promises. Returns a description of the first thing that
 // is wrong, or '' when nothing is: an assertion per window would make the run take minutes.
@@ -93,21 +93,35 @@ function fault(layout, width, height, facts) {
   }
   if (!inside(layout.menu, view) || !inside(layout.notice, view)) return 'the menu or the notice leaves the view';
   const lanesTop = layout.strip.y + layout.strip.rail;
-  if (!inside(layout.place, layout.notice) || layout.notice.y + layout.notice.h > lanesTop) return 'the notice covers more than the place and the rail';
-
-  // The count-in numeral has a square of 57 px or more: in the sign where the sign has two lines, else over
-  // the far end of the strip's lanes, where it leaves two thirds of what lies ahead in sight.
-  const count = layout.count;
-  if (!whole(count) || count.w !== count.h || count.w < 57) return `the count-in square is ${count.w} x ${count.h}`;
-  if (count.inSign !== (layout.sign.lines === 2)) return 'the count-in square is in the wrong block';
-  if (count.inSign) {
-    if (!inside(count, layout.sign)) return 'the count-in square leaves the sign';
-  } else {
-    const lanes = { x: layout.strip.x, y: layout.strip.y + layout.strip.rail, w: layout.strip.w, h: layout.strip.h - layout.strip.rail };
-    if (!inside(count, lanes)) return 'the count-in square leaves the lanes of the strip';
-    const clear = count.x - (layout.strip.x + layout.strip.nowX + layout.strip.nowGap);
-    if (clear < 0.66 * layout.strip.ahead) return `the count-in square leaves ${clear} px of ${layout.strip.ahead} ahead in sight`;
+  if (!inside(layout.place, layout.notice) || layout.notice.y + layout.notice.h > lanesTop) {
+    return 'the notice covers more than the place and the rail';
   }
+
+  // One margin for whatever begins and ends in line: the keys, a row of controls, the count-in.
+  const { margin, count, controls } = layout;
+  if (margin < 8 || margin > 16) return `a margin of ${margin} px`;
+  for (const panel of layout.panels) {
+    if (right(panel.keys) !== right(panel.rect) - margin) return 'the keys do not end on the margin';
+    if (!panel.band && panel.keys.x !== panel.rect.x + margin) return 'the keys do not begin on the margin';
+  }
+  if (controls.direction === 'row') {
+    if (right(controls.menu) !== right(controls) - margin) return 'the controls do not end on the margin';
+    if (layout.signAt === 'row' && controls.back.x !== controls.x + margin) return 'the controls do not begin on the margin';
+  }
+
+  // The count-in stands where the sign does, and what it covers above it is no strip, no flag and no key. It is about as
+  // high as the name on a flag, or higher.
+  if (!whole(count) || count.x !== layout.sign.x + margin || right(count) !== right(layout.sign) - margin) {
+    return 'the count-in is not between the margins';
+  }
+  if (bottom(count) >= bottom(layout.sign) || bottom(count) < bottom(layout.sign) - 8) {
+    return 'the count-in is not in the place of the sign';
+  }
+  if (overlap(count, layout.strip) || overlap(count, controls)) return 'the count-in covers the strip or a control';
+  for (const panel of layout.panels) {
+    if (overlap(count, panel.keys) || overlap(count, panel.flags)) return 'the count-in covers a key or a flag';
+  }
+  if (count.h < 0.85 * layout.flag.single * CAP_HEIGHT) return `a count-in ${count.h} px high`;
 
   // The place line is there at every height, and can hold its lettering.
   if (layout.place.h < layout.place.label + 2 || layout.place.row < layout.place.label + 2) return 'the place line cannot hold its label';
@@ -136,25 +150,38 @@ function fault(layout, width, height, facts) {
 
   // Flags: at or above their floor, and their row holds them.
   const floor = flagFloorFor(width, height);
-  if (layout.flag.chord * CAP_HEIGHT < floor - 1e-9) return `chord flags have capitals of ${(layout.flag.chord * CAP_HEIGHT).toFixed(1)} px, floor ${floor}`;
-  if (floor >= 40 && layout.flag.single * CAP_HEIGHT < 44) return `single flags have capitals of ${(layout.flag.single * CAP_HEIGHT).toFixed(1)} px`;
+  if (layout.flag.chord * CAP_HEIGHT < floor - 1e-9) {
+    return `chord flags have capitals of ${(layout.flag.chord * CAP_HEIGHT).toFixed(1)} px, floor ${floor}`;
+  }
+  if (floor >= 40 && layout.flag.single * CAP_HEIGHT < 44) {
+    return `single flags have capitals of ${(layout.flag.single * CAP_HEIGHT).toFixed(1)} px`;
+  }
   if (layout.flag.single < layout.flag.chord) return 'a single flag is smaller than a chord flag';
   if (layout.flag.wrong > layout.flag.single || layout.flag.hold > layout.flag.single) return 'a wrong or hold name is larger than a flag';
   const practised = layout.panels.filter((panel) => !panel.context);
   if (practised.length === 0) return 'no panel is practised';
   for (const panel of practised) {
-    if (flagRowHeight(layout.flag.single) > panel.flags.h) return 'the flags row cannot hold a single flag';
+    if (flagNeeds(layout) > panel.flags.h) return 'the flags row cannot hold a single flag';
     if (panel.flags.h !== layout.flag.row) return 'flag.row is not the height of the flags row';
   }
   // The widest chord of one hand (four keys, three of them flats) fits its row at the chord size.
   const chordWidth = (count, em) => em * layout.flag.chord + count * 2 * FLAG.border + (count - 1) * FLAG.gap;
-  const widest = layout.arrangement === 'stack' ? chordWidth(4, 0.698 + 0.698 + 0.331 + 0.727 + 8 * FLAG.padX) : chordWidth(7, 2 * (0.698 + 0.698 + 0.331) + 0.727 + 14 * FLAG.padX);
-  if (layout.flag.chord > MIN_TEXT && widest > practised[0].flags.w + 1e-6) return `the widest chord is ${widest.toFixed(0)} px in a row of ${practised[0].flags.w}`;
+  const widest =
+    layout.arrangement === 'stack'
+      ? chordWidth(4, 0.698 + 0.698 + 0.331 + 0.727 + 8 * FLAG.padX)
+      : chordWidth(7, 2 * (0.698 + 0.698 + 0.331) + 0.727 + 14 * FLAG.padX);
+  if (layout.flag.chord > MIN_TEXT && widest > practised[0].flags.w + 1e-6) {
+    return `the widest chord is ${widest.toFixed(0)} px in a row of ${practised[0].flags.w}`;
+  }
 
   // Panels: the hands share the height evenly; inside a panel nothing overlaps.
   if (layout.arrangement === 'stack') {
-    if (layout.panels.length !== 2 || layout.panels[0].hand !== 'R' || layout.panels[1].hand !== 'L') return 'a stack is the right hand above the left';
-    if (facts.hands === 'both' && Math.abs(layout.panels[0].rect.h - layout.panels[1].rect.h) > 2) return 'the two hands do not share the height evenly';
+    if (layout.panels.length !== 2 || layout.panels[0].hand !== 'R' || layout.panels[1].hand !== 'L') {
+      return 'a stack is the right hand above the left';
+    }
+    if (facts.hands === 'both' && Math.abs(layout.panels[0].rect.h - layout.panels[1].rect.h) > 2) {
+      return 'the two hands do not share the height evenly';
+    }
     if (layout.panels.filter((panel) => panel.context).length !== (facts.hands === 'both' ? 0 : 1)) return 'the wrong panels are context';
     const context = layout.panels.find((panel) => panel.context);
     if (context && context.hand !== (facts.hands === 'right' ? 'L' : 'R')) return 'the practised hand is shown as context';
@@ -170,10 +197,14 @@ function fault(layout, width, height, facts) {
     }
     for (let i = 0; i < parts.length; i++) {
       for (let j = i + 1; j < parts.length; j++) {
-        if (parts[i].w > 0 && parts[i].h > 0 && parts[j].w > 0 && parts[j].h > 0 && overlap(parts[i], parts[j])) return 'parts of a panel overlap';
+        if (parts[i].w > 0 && parts[i].h > 0 && parts[j].w > 0 && parts[j].h > 0 && overlap(parts[i], parts[j])) {
+          return 'parts of a panel overlap';
+        }
       }
     }
-    if (bottom(panel.flags) !== panel.keys.y || bottom(panel.keys) !== panel.lamps.y) return 'flags, keys and lamps do not follow one another';
+    if (bottom(panel.flags) !== panel.keys.y || bottom(panel.keys) !== panel.lamps.y) {
+      return 'flags, keys and lamps do not follow one another';
+    }
     if (panel.locator && panel.locator.h < 12) return 'a locator too thin to draw';
     // White keys 14 px or wider; and the keys fill the picture.
     if (panel.keyW < MIN_KEY_WIDTH - 1e-9) return `white keys of ${panel.keyW.toFixed(2)} px`;
@@ -181,12 +212,6 @@ function fault(layout, width, height, facts) {
     if (panel.white < 1 || panel.white > 52 || !Number.isInteger(panel.white)) return 'white keys';
     if (panel.keys.h < 30 || panel.lamps.h < 6) return 'keys or lamps too low';
   }
-  // One keyboard replaces two only at 20 px a key, or where two cannot be had at all.
-  if (layout.arrangement === 'one' && layout.panels[0].keyW < ONE_KEYBOARD_KEY_WIDTH && stackFits(width, height, facts)) {
-    return `one keyboard with keys of ${layout.panels[0].keyW.toFixed(1)} px where two fit`;
-  }
-  if (layout.arrangement === 'stack' && !stackFits(width, height, facts) && floor >= 40) return 'two keyboards where stackFits says they do not fit';
-
   // Controls: 64 px or more each way, inside their block, apart from one another.
   const { back, main, menu } = layout.controls;
   for (const [name, button] of Object.entries({ back, main, menu })) {
@@ -213,30 +238,41 @@ function fault(layout, width, height, facts) {
   const first = facts.hands === 'left' ? strip.laneL : strip.laneR;
   if (first.rows < 1) return 'the practised hand has no names in the strip';
   if (floor >= 40 && first.rows < 2) return 'the first lane stacks fewer than two names on a phone';
-  if (strip.laneR.context !== (facts.hands === 'left') || strip.laneL.context !== (facts.hands === 'right')) return 'the wrong lane is context';
+  // The right hand has its third row before the left has its second, and never more than two rows more.
+  const [upper, lower] = [strip.laneR.rows, strip.laneL.rows];
+  if (facts.hands === 'both' && lower < facts.chordLeft && lower < 6 && upper > Math.max(1, lower) + 2) return `${upper}+${lower} rows`;
+  if (strip.laneR.context !== (facts.hands === 'left') || strip.laneL.context !== (facts.hands === 'right')) {
+    return 'the wrong lane is context';
+  }
   if (strip.gapCap < 2 || strip.gapCap > 8) return 'gapCap';
-  if (2 * strip.gapCap * strip.slot + Math.ceil(0.727 * strip.name) > strip.ahead) return 'two steps a full gap apart do not fit ahead of the now-line';
+  if (2 * strip.gapCap * strip.slot + Math.ceil(1.734 * strip.name) > strip.ahead) {
+    return 'two steps a full gap apart do not fit ahead of the now-line';
+  }
   if (floor >= 40 && strip.gapCap < 4) return `a beat is shortened on a phone (gapCap ${strip.gapCap})`;
   if (strip.nowX > 0.25 * strip.w) return 'the now-line is not near the left';
   if (strip.nowX - strip.tag < strip.slot) return 'no room for one mark of the past';
   if (strip.slot < 0.9 * strip.name) return 'a sixteenth is narrower than a name';
 
   // The sign can hold its lines.
-  if (layout.sign.lines === 2 ? layout.sign.h < layout.sign.label + layout.sign.text + 6 : layout.sign.h < layout.sign.label + 4) return 'the sign cannot hold its lines';
+  if (layout.sign.lines === 2 ? layout.sign.h < layout.sign.label + layout.sign.text + 6 : layout.sign.h < layout.sign.label + 4) {
+    return 'the sign cannot hold its lines';
+  }
 
   // No dead band taller than a tenth of the height: by the layout's own count, and by what can be seen
   // from outside (a flags row far taller than its flag, a lane far taller than its names).
   const tenth = height / 10;
   if (layout.slack.dead > tenth) return `a dead band of ${layout.slack.dead} px`;
   for (const panel of practised) {
-    if (panel.flags.h - flagRowHeight(layout.flag.single) > tenth) return 'a flags row far taller than its flag';
+    if (panel.flags.h - flagNeeds(layout) > tenth) return 'a flags row far taller than its flag';
   }
   const laneRoom = (lane) => lane.h - (lane.rows * strip.row + STRIP_LANE_PAD);
   if ((laneRoom(strip.laneR) + laneRoom(strip.laneL)) / 2 > tenth) return 'lanes far taller than their names';
   if (layout.sign.h > 2 * (layout.sign.label + layout.sign.text) + 40) return 'a sign far taller than its lines';
 
   // Pages: one line of footer, buttons of 64 px or more.
-  if (layout.page.button < MIN_CONTROL || layout.page.footer < layout.page.button + 12 || layout.page.footer > layout.page.button + 26) return 'page footer';
+  if (layout.page.button < MIN_CONTROL || layout.page.footer < layout.page.button + 12 || layout.page.footer > layout.page.button + 26) {
+    return 'page footer';
+  }
   if (layout.page.low !== height < 520) return 'page.low';
   return '';
 }
@@ -295,27 +331,44 @@ test('the sizes at the windows people use', (t) => {
     const keys = layout.panels.map((panel) => `${panel.hand} ${panel.white} keys of ${panel.keyW.toFixed(1)} px`).join(', ');
     const lanes = `${layout.strip.laneR.rows}+${layout.strip.laneL.rows} names`;
     t.diagnostic(
-      `${width}x${height}: flag capitals ${(layout.flag.single * CAP_HEIGHT).toFixed(1)} px single, ${(layout.flag.chord * CAP_HEIGHT).toFixed(1)} px chord; ` +
-        `${layout.arrangement === 'stack' ? 'two keyboards' : 'one keyboard'}: ${keys}; controls ${layout.controlsAt === 'side' ? 'at the side' : 'below'}; ` +
-        `place ${layout.place.h} px (${layout.place.rows} row${layout.place.rows > 1 ? 's' : ''}), strip ${layout.strip.h} px (${lanes} of ${layout.strip.name} px), ` +
-        `flags row ${layout.flag.row} px, keys ${layout.panels.map((panel) => panel.keys.h).join('/')} px, sign ${layout.sign.h} px, main button ${layout.controls.main.w}x${layout.controls.main.h}`,
+      `${width}x${height}: flag capitals ${(layout.flag.single * CAP_HEIGHT).toFixed(1)} px single, `
+        + `${(layout.flag.chord * CAP_HEIGHT).toFixed(1)} px chord; ${layout.arrangement === 'stack' ? 'two keyboards' : 'one keyboard'}: `
+        + `${keys}; controls ${layout.controlsAt === 'side' ? 'at the side' : 'below'}; place ${layout.place.h} px (${layout.place.rows} `
+        + `row${layout.place.rows > 1 ? 's' : ''}), strip ${layout.strip.h} px (${lanes} of ${layout.strip.name} px), flags row `
+        + `${layout.flag.row} px, keys ${layout.panels.map((panel) => panel.keys.h).join('/')} px, sign ${layout.sign.h} px, main button `
+        + `${layout.controls.main.w}x${layout.controls.main.h}`,
     );
     assert.ok(layout.flag.chord * CAP_HEIGHT >= 40);
     assert.ok(layout.flag.single * CAP_HEIGHT >= 44);
     for (const panel of layout.panels) assert.ok(panel.keyW >= 14);
   }
-  // What the brief names outright.
   const small = layoutFor(360, 560, FACTS.both);
   assert.equal(small.arrangement, 'stack');
   assert.equal(small.controlsAt, 'row');
   const side = layoutFor(640, 340, FACTS.both);
   assert.equal(side.arrangement, 'one', 'a phone on its side has no room for two keyboards with their flags');
   assert.equal(side.controlsAt, 'side');
-  assert.equal(stackFits(640, 340, FACTS.both), false);
   assert.equal(layoutFor(600, 700, FACTS.both).arrangement, 'stack', 'two keyboards until one gives 20 px keys');
   assert.equal(layoutFor(768, 1024, FACTS.both).arrangement, 'stack');
   assert.equal(layoutFor(1024, 768, FACTS.both).arrangement, 'one');
   assert.ok(layoutFor(1024, 768, FACTS.both).panels[0].keyW >= 20);
+});
+
+test('names in the strip are read at arm\'s length from a tablet up, and the flags do not pay for it', () => {
+  // The least height of a flag's capitals, for both hands, at the windows that matter most.
+  const flags = [
+    [360, 640, 46], [390, 664, 48], [390, 844, 64], [844, 390, 44], [768, 1024, 86], [820, 1180, 100], [1024, 768, 94], [1440, 900, 105],
+  ];
+  for (const [width, height, least] of flags) {
+    const layout = layoutFor(width, height, FACTS.both);
+    const capitals = layout.flag.chord * CAP_HEIGHT;
+    assert.ok(capitals >= least, `${width}x${height}: flags with capitals of ${capitals.toFixed(1)} px, ${least} wanted`);
+  }
+  for (const [width, height] of [[768, 1024], [820, 1180], [1024, 768], [1180, 820], [1280, 800], [1440, 900], [1920, 1080]]) {
+    const { strip } = layoutFor(width, height, FACTS.both);
+    assert.ok(strip.name * CAP_HEIGHT >= 24, `${width}x${height}: names with capitals of ${(strip.name * CAP_HEIGHT).toFixed(1)} px`);
+    assert.ok(strip.ahead >= 16 * strip.slot, `${width}x${height}: a bar of sixteenths does not fit ahead of the now-line`);
+  }
 });
 
 test('flagSizeFor gives one size for a row of flags, smaller only when a chord is wider than the layout allowed for', () => {
@@ -339,12 +392,15 @@ test('flags grow with the screen', (t) => {
   assert.ok(cap(768, 1024) > cap(390, 844));
   assert.ok(cap(1440, 900) > cap(844, 390));
   // A taller window never has smaller flags by more than a couple of px (a row may be added on the way).
+  // Nor does it get one keyboard with narrow keys where a lower one has a keyboard for each hand.
   let worst = 0;
   let where = '';
   for (let width = 320; width <= 1920; width += 10) {
     for (let height = 320; height < 1200; height += 10) {
       const a = layoutFor(width, height, FACTS.both);
       const b = layoutFor(width, height + 10, FACTS.both);
+      const parted = a.arrangement === 'stack' && b.arrangement === 'one' && b.panels[0].keyW < ONE_KEYBOARD_KEY_WIDTH;
+      assert.ok(!parted, `${width}x${height + 10} has one keyboard, and ${height} px were enough for two`);
       if (a.arrangement !== b.arrangement || a.controlsAt !== b.controlsAt) continue;
       const drop = (a.flag.single - b.flag.single) * CAP_HEIGHT;
       if (drop > worst) {

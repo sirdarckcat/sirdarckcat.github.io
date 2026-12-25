@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { parseMidi } from '../midifile.js';
 import { countUpTo, countWhile, decodeSong, encodeSong, labelChords, songBars, songFromMidi, soundEnds, struckTogether } from '../song.js';
-import { parseChord } from '../theory.js';
+import { parseChord, transposeKey } from '../theory.js';
 import { buildSongFile, formatSongFile } from '../tools/build-song.mjs';
 
 const BEAT = 480;
@@ -175,15 +175,16 @@ test('countUpTo counts the numbers of an ascending list that are no more than a 
 });
 
 test('songBars lays out bars from the time signatures, cutting a bar short where a new one starts', () => {
-  const song = { ppq: BEAT, endTick: 6000, timeSignatures: [{ tick: 0, num: 1, den: 4 }, { tick: 480, num: 4, den: 4 }, { tick: 3360, num: 6, den: 8 }] };
-  assert.deepEqual(songBars(song), [
-    { tick: 0, end: 480, num: 1, den: 4 },
-    { tick: 480, end: 2400, num: 4, den: 4 },
-    { tick: 2400, end: 3360, num: 4, den: 4 }, // cut short by the change to 6/8
-    { tick: 3360, end: 4800, num: 6, den: 8 },
-    { tick: 4800, end: 6240, num: 6, den: 8 }, // the last bar is whole even though the song ends in it
+  const timeSignatures = [{ tick: 0, num: 1, den: 4 }, { tick: 480, num: 4, den: 4 }, { tick: 3360, num: 6, den: 8 }];
+  assert.deepEqual(songBars({ ppq: BEAT, endTick: 6000, timeSignatures }), [
+    { number: 0, tick: 0, end: 480, num: 1, den: 4 }, // a pickup is not counted
+    { number: 1, tick: 480, end: 2400, num: 4, den: 4 },
+    { number: 2, tick: 2400, end: 3360, num: 4, den: 4 }, // cut short by the change to 6/8
+    { number: 3, tick: 3360, end: 4800, num: 6, den: 8 },
+    { number: 4, tick: 4800, end: 6240, num: 6, den: 8 }, // the last bar is whole even though the song ends in it
   ]);
-  assert.deepEqual(songBars({ ppq: 96, endTick: 0, timeSignatures: [{ tick: 0, num: 3, den: 4 }] }), [{ tick: 0, end: 288, num: 3, den: 4 }]);
+  const three = [{ tick: 0, num: 3, den: 4 }];
+  assert.deepEqual(songBars({ ppq: 96, endTick: 0, timeSignatures: three }), [{ number: 1, tick: 0, end: 288, num: 3, den: 4 }]);
   assert.equal(songBars({ ppq: BEAT, endTick: 100 * BAR, timeSignatures: [{ tick: 0, num: 4, den: 4 }] }).length, 100);
 });
 
@@ -269,7 +270,7 @@ test('with two tracks the higher one is the right hand, whichever comes first', 
     ppq: 480,
     tempo: [{ tick: 0, bpm: 96 }],
     timeSignatures: [{ tick: 0, num: 4, den: 4 }],
-    key: null,
+    key: { tonic: 'C', mode: 'major', accidentals: 0 },
     sections: [{ label: 'Song', tick: 0 }],
     notes: [
       { tick: 0, dur: 480, midi: 48, hand: 'L', vel: 80 },
@@ -413,9 +414,31 @@ test('sections come from the markers, in title case', () => {
   ]);
 });
 
-test('without markers there is one section, and music before the first marker is an intro unless it is a pickup', () => {
+test('a song without markers is cut into parts of eight bars, named by their bars', () => {
+  const parts = (ticks, more) => {
+    const { sections } = songFromMidi(parsedFile({ tracks: [{ notes: ticks.map((tick) => [tick, BEAT, 60]) }], ...more }));
+    return sections.map(({ label, tick }) => `${tick / BEAT} ${label}`);
+  };
+  // A key in each of so many bars of 4/4.
+  const barsOf = (count, more) => parts(Array.from({ length: count }, (_, bar) => bar * BAR), more);
+  assert.deepEqual(barsOf(16), ['0 Bars 1\u20138', '32 Bars 9\u201316']);
+  assert.deepEqual(barsOf(28), ['0 Bars 1\u20138', '32 Bars 9\u201316', '64 Bars 17\u201324', '96 Bars 25\u201328']);
+  // Fewer than four bars are no part of their own, and a song of one part needs no names.
+  assert.deepEqual(barsOf(27), ['0 Bars 1\u20138', '32 Bars 9\u201316', '64 Bars 17\u201327']);
+  assert.deepEqual(barsOf(12), ['0 Bars 1\u20138', '32 Bars 9\u201312']);
+  for (const count of [1, 8, 11]) assert.deepEqual(barsOf(count), ['0 Song'], `${count} bars`);
+  // Bars in which nothing is played any more make no part: they belong to the last one, as they do on the page.
+  assert.deepEqual(barsOf(17, { endTick: 21 * BAR }), ['0 Bars 1\u20138', '32 Bars 9\u201321']);
+  // A pickup goes with the first part. Parts begin on bar lines, however long the bars are.
+  const pickup = [{ tick: 0, num: 1, den: 4 }, { tick: BEAT, num: 3, den: 4 }];
+  const waltz = Array.from({ length: 17 }, (_, bar) => Math.max(0, 3 * bar - 2) * BEAT);
+  assert.deepEqual(parts(waltz, { timeSignatures: pickup }), ['0 Bars 1\u20138', '25 Bars 9\u201316']);
+  // Markers that name nothing are no markers.
+  assert.deepEqual(barsOf(16, { markers: [{ tick: 0, text: '  ' }] }), barsOf(16));
+});
+
+test('music before the first marker is an intro unless it is a pickup', () => {
   const tracks = [{ notes: [[0, 480, 72], [BAR, 480, 74], [2 * BAR, 480, 76]] }, { notes: [[0, 480, 48]] }];
-  assert.deepEqual(songFromMidi(parsedFile({ tracks })).sections, [{ label: 'Song', tick: 0 }]);
   const late = songFromMidi(parsedFile({ tracks, markers: [{ tick: BAR, text: 'VERSE' }] }));
   assert.deepEqual(late.sections, [{ label: 'Intro', tick: 0 }, { label: 'Verse', tick: BAR }]);
   const pickup = songFromMidi(parsedFile({ tracks, markers: [{ tick: BEAT, text: 'VERSE' }] }));
@@ -438,9 +461,44 @@ test('the key comes from the key signature, and its mode from the notes', () => 
   assert.deepEqual(song(triad(60, 4), none).key, { tonic: 'C', mode: 'major', accidentals: 0 });
   assert.deepEqual(song(triad(69, 3), none).key, { tonic: 'A', mode: 'minor', accidentals: 0 });
   assert.deepEqual(song(triad(66, 3), [{ tick: 0, accidentals: 3, minor: false }]).key, { tonic: 'F#', mode: 'minor', accidentals: 3 });
-  assert.equal(song(triad(60, 4), []).key, null, 'no key signature, no key');
   // A later key signature does not change the key of the song.
   assert.equal(song(triad(60, 4), [...none, { tick: BAR, accidentals: 2, minor: false }]).key.tonic, 'C');
+});
+
+test('without a key signature the key is the one the notes fit best, and so it is where C major is far from them', () => {
+  const keyOf = (notes, keySignatures = []) => songFromMidi(parsedFile({ tracks: [{ notes }], keySignatures })).key;
+  const says = (accidentals, minor = false) => [{ tick: 0, accidentals, minor }];
+  // Four bars that name a key as plainly as a few chords can: home, the fourth, the fifth with its seventh, home.
+  const cadence = (tonic, third) => {
+    const bars = [[0, third, 7, 12], [0, 5, 5 + third, 12], [2, 5, 7, 11], [0, third, 7, 12]];
+    return bars.flatMap((keys, bar) => keys.map((key) => [bar * BAR, BAR, tonic + key]));
+  };
+  for (const home of [{ tonic: 'C', mode: 'major' }, { tonic: 'A', mode: 'minor' }]) {
+    for (let up = 0; up < 12; up++) {
+      const notes = home.mode === 'minor' ? cadence(45 + up, 3) : cadence(48 + up, 4);
+      const key = transposeKey(home, up);
+      const name = `${key.tonic} ${key.mode}`;
+      assert.deepEqual(keyOf(notes), key, `${name}, and the file is silent`);
+      assert.deepEqual(keyOf(notes, says(0)), key, `${name}, and the file says C major`);
+      // Every other signature is somebody's word for it, A minor included.
+      for (const accidentals of [-7, -1, 1, 7]) assert.equal(keyOf(notes, says(accidentals)).accidentals, accidentals, name);
+      assert.equal(keyOf(notes, says(0, true)).accidentals, 0, `${name}, and the file says A minor`);
+    }
+  }
+  // G major and D major have much in common; the C natural is what tells them apart.
+  let tick = 0;
+  const tune = [[67, 8], [71, 3], [74, 6], [66, 7], [69, 4], [60, 2], [64, 2]].map(([midi, beats]) => {
+    tick += beats * BEAT;
+    return [tick - beats * BEAT, beats * BEAT, midi];
+  });
+  assert.deepEqual(keyOf(tune), { tonic: 'G', mode: 'major', accidentals: 1 });
+  // Twelve keys used alike are in no key, and no reason to doubt the file either.
+  const chromatic = Array.from({ length: 12 }, (_, i) => [i * BEAT, BEAT, 60 + i]);
+  assert.equal(keyOf(chromatic), null);
+  assert.equal(keyOf(chromatic, says(0)).accidentals, 0);
+  // Nor is a doubt: these notes fit F major a little better than C major.
+  const doubtful = [60, 62, 64, 65, 67, 69, 67, 65, 64, 62, 60, 65, 65].map((midi, i) => [i * BEAT, BEAT, midi]);
+  assert.deepEqual([keyOf(doubtful, says(0)).tonic, keyOf(doubtful).tonic], ['C', 'F']);
 });
 
 test('tempo, time signatures and pedal are carried over', () => {
@@ -935,8 +993,9 @@ function randomFile(random) {
 test('what a file is made into has not changed: notes, hands, sections, key and chords of 400 random files', () => {
   // This is the test that holds the labelling to what it was, tie for tie and tick for tick:
   // the chords of the committed song were made with it, and are only made again the same if a
-  // change here changes nothing. The checksum is that of the summary of all 400 songs, and was
-  // recorded with the code as it was before it was made to cope with enormous files.
+  // change here changes nothing. The checksum is that of the summary of all 400 songs. Where a
+  // change is meant to change some of them, compare the songs one by one with those of the code
+  // before it, and record a new checksum when nothing else is different.
   const random = rng(190511);
   const hash = createHash('sha256');
   let chords = 0;
@@ -963,7 +1022,7 @@ test('what a file is made into has not changed: notes, hands, sections, key and 
     hash.update(JSON.stringify(summary));
   }
   assert.ok(chords > 4000 && split > 100, `${chords} chords, ${split} files split between the hands`);
-  assert.equal(hash.digest('hex'), '64c49e5828d703901fc6bbe225f2409418870b0e79b3e6eb46ee2c563c77f512', 'the songs made of 400 random files');
+  assert.equal(hash.digest('hex'), 'fbdf7565c89fefad8bbefaa6472cbbd4ffe61111544cf7c71750e434d7f0896e', 'the songs made of 400 random files');
 });
 
 test('a song without notes has no chords, and labelling leaves the song alone', () => {

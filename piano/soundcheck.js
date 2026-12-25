@@ -5,6 +5,7 @@
 // targets are ordinary ones with ids from 1 000 000 up, which no step of a chart ever has, so that nothing it is
 // told can be taken for practice and nothing said about a step can be taken for the check.
 
+import { countsAsTry } from './session.js';
 import { levelFinding, lowNotesFinding, transposedFinding, tuningFinding } from './words.js';
 
 /** The id of the first target a sound check asks for; every later one is one higher. */
@@ -22,7 +23,7 @@ const RECENT_LEVELS = 24; // `hear` events looked back over for the peak of a st
 // What tells another strike from the last one ringing on. A string of the bass sounds for seconds, its partials swell
 // and fade, and a detector may take that for strikes; but the sound as a whole then only fades, or swells slowly and
 // far below where it began, while a strike makes it louder at once.
-const SAME_STRIKE = 0.3; // s from a strike in which all that is reported still belongs to it
+const ATTACK = 0.3; // s from a strike in which the sound may still be growing with it
 const RISE = 6; // dB the sound grows by when there is a new strike ...
 const RISE_REPORTS = 4; // ... within this many `hear` events, a quarter of a second
 const SOFTER = 12; // dB below the last strike that a new one may still be
@@ -93,12 +94,13 @@ export function soundCheckKeys(chart) {
  *   that answered true and after `restart`.
  * - `handle(event)` takes an event of the source and answers whether anything shown has changed. A `match` for
  *   the target ticks the key and asks for the next. An `unclear` or a `wrong` for the target is a try; the third
- *   marks the key missed and moves on. One strike is one try, however often it is reported: what comes within
- *   0.3 s of the strike judged last belongs to it, and so does what comes later without the sound having grown
- *   since (by 6 dB within a quarter of a second, to no less than 12 dB below that strike; a source that has
- *   reported no level is judged by the time alone). Events for any other id are old news and ignored. `hear` events are
- *   only listened to for their level: the loudest of the last second and a half before a strike was judged is
- *   that strike's peak, and the peaks give the zone.
+ *   marks the key missed and moves on. What is no try at a step in practice is none here (countsAsTry in
+ *   session.js: an `unclear` that was hardly the key, and what comes within 0.4 s of the strike judged last).
+ *   And one strike is one try, however often it is reported: what comes without the sound having grown since the
+ *   strike before still belongs to that (by 6 dB within a quarter of a second, to no less than 12 dB below that
+ *   strike; a source that has reported no level is judged by the time alone). Events for any other id are old news
+ *   and ignored. `hear` events are only listened to for their level: the loudest of the last second and a half
+ *   before a strike was judged is that strike's peak, and the peaks give the zone.
  * - `state` is one live object. `keys` lists every key with `state` 'done' (heard), 'now' (asked for), 'todo'
  *   or 'missed', and the `tries` it has cost. `level` is 'none' until a strike has been judged with a level to go
  *   by, then 'loud' when the loudest strike was above -10 dBFS, 'quiet' when the middle one of them was below -45,
@@ -119,8 +121,8 @@ export function createSoundCheck({ keys, firstId = SOUND_CHECK_FIRST_ID }) {
   let recent = []; // the latest `hear` levels
   let peaks = []; // the peak of each strike judged
   let metered = false; // whether the source reports levels at all
-  let settled = -Infinity; // until when what is reported belongs to the strike judged last
-  let since = []; // the latest levels since then
+  let judged = -Infinity; // when the strike judged last was made
+  let since = []; // the latest levels since its attack
   let grown = false; // whether the sound has grown since then as only a strike makes it grow
 
   function ask() {
@@ -163,7 +165,7 @@ export function createSoundCheck({ keys, firstId = SOUND_CHECK_FIRST_ID }) {
   }
 
   function listenFrom(time) {
-    settled = time;
+    judged = time;
     since = [];
     grown = false;
   }
@@ -173,21 +175,21 @@ export function createSoundCheck({ keys, firstId = SOUND_CHECK_FIRST_ID }) {
     if (recent.length) peaks.push(Math.max(...recent));
     recent = [];
     state.level = zone();
-    listenFrom(Number.isFinite(event.onsetTime) ? event.onsetTime + SAME_STRIKE : -Infinity);
+    listenFrom(event.onsetTime);
   }
 
   function heard({ time, level }) {
     recent.push(level);
     if (recent.length > RECENT_LEVELS) recent.shift();
     metered = true;
-    if (time < settled) return;
+    if (time < judged + ATTACK) return;
     const last = peaks.length ? peaks[peaks.length - 1] : -Infinity;
     if (level >= Math.min(...since) + RISE && level >= last - SOFTER) grown = true;
     since.push(level);
     if (since.length > RISE_REPORTS) since.shift();
   }
 
-  const ringsOn = (event) => event.onsetTime < settled || (metered && !grown);
+  const ringsOn = () => metered && !grown;
 
   function handle(event) {
     if (!event || typeof event !== 'object') return false;
@@ -201,7 +203,7 @@ export function createSoundCheck({ keys, firstId = SOUND_CHECK_FIRST_ID }) {
       struck(event);
       key.state = 'done';
     } else if (event.type === 'unclear' || event.type === 'wrong') {
-      if (ringsOn(event)) return false;
+      if (!countsAsTry(event, event.onsetTime - judged) || ringsOn()) return false;
       struck(event);
       if (event.notes && event.notes.length === 1) offs[current].add(event.notes[0] - key.midi);
       key.tries += 1;
@@ -232,7 +234,7 @@ export function createSoundCheck({ keys, firstId = SOUND_CHECK_FIRST_ID }) {
 }
 
 /**
- * The sound check as the Model shows it (ui-build.md, SoundCheck).
+ * The sound check as the Model shows it (SoundCheck in model.js).
  *
  * @param {object} state  the `state` of a sound check
  * @param {object} [facts]

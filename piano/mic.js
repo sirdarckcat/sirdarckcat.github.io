@@ -13,8 +13,10 @@
 //                      is busy; what is lost is counted in `state.lostBlocks` (all but the three milliseconds that
 //                      a browser's node drops now and then without a sign). On 'script-main' it is the engine that keeps
 //                      the page busy: when it is too slow, most of the sound is lost before it can fall behind, so the
-//                      warning is 'blocks-lost' and not 'cannot-keep-up', and `state.cpu` reads too low. That is left as
-//                      it is: only a browser with neither AudioWorklet nor Worker gets here.
+//                      warning is 'blocks-lost' and not 'cannot-keep-up', and `state.cpu` reads too low. Even an engine
+//                      that is fast enough can get stuck in such losses after one long stop, since the zeros that fill a
+//                      hole cost the page's thread as much as the sound would have. That is left as it is: only a browser
+//                      with neither AudioWorklet nor Worker gets here.
 //
 // Nothing here plays sound, and the capture graph is never connected to the speakers (a ScriptProcessorNode only
 // runs when connected, so that one goes through a gain of zero). Nothing depends on how loud the input is.
@@ -43,8 +45,12 @@ const STUCK_MS = 6000; // audio flows but the engine has said nothing for this l
 const RECOVER_TRIES = 3; // new streams to try before giving up
 const RECOVER_MS = 2000; // each one gets this long to deliver sound
 const RETRY_MS = 600; // pause between two tries
+const OPEN_S = 1.5; // seconds. A browser that takes longer than this to hand out a stream is asking the player.
 const RESUME_MS = 1500; // a microphone the system gave back gets this long before its silence is judged
-const SOUND_S = 10; // seconds of sound without a gap; after that, silence is again worth a new stream
+const PATIENCE_S = 2; // seconds of zeros before the next new stream, besides twice the time that the last one took to bring sound
+const REST_S = 30; // the same for a microphone that has come back to sound by itself: longer than a rest in the music
+const PROOF_S = 1.5; // seconds of sound without a gap that a new stream has to send before its silence counts
+const MUTED_S = 10; // seconds of zeros before the warning, for a microphone that sends them in every rest: it may be muted after all
 const PROFILE_MS = 3000; // getProfile() gives up after this
 const LOSS_NOTE_MS = 10000; // 'blocks-lost' and 'cannot-keep-up' go away this long after the last sign of them
 const SLOW_S = 1; // seconds. An engine further behind the microphone than this cannot keep up.
@@ -58,6 +64,7 @@ const IDLE = {
   warnings: Object.freeze([]),
   path: '',
   sampleRate: 0,
+  deviceId: '',
   deviceLabel: '',
   processing: null,
   level: -120,
@@ -68,7 +75,8 @@ const IDLE = {
 };
 
 // What to tell the player: [message, hint]. Plain sentences; the technical detail goes to the console and to
-// `error.detail`. A key with a slash is a variant of the code before the slash.
+// `error.detail`. A hint says what to do and names no button, since what the button is called is the page's business.
+// A key with a slash is a variant of the code before the slash.
 const ERRORS = {
   'insecure-context': ['The microphone only works on a secure page.', 'Open this page with https:// at the start of its address.'],
   unsupported: [
@@ -77,12 +85,12 @@ const ERRORS = {
   ],
   'permission-denied': [
     'The microphone was not allowed.',
-    'Press Start and choose Allow. If nothing asks you, allow the microphone for this site in the browser (the icon beside the ' +
+    'Try again and choose Allow. If nothing asks you, allow the microphone for this site in the browser (the icon beside the ' +
       'address), and for the browser in the privacy settings of your device.',
   ],
   'permission-denied/framed': [
     'The microphone was not allowed.',
-    'Press Start and choose Allow. If nothing asks you, open this page in its own tab: the page it is shown inside may not ' +
+    'Try again and choose Allow. If nothing asks you, open this page in its own tab: the page it is shown inside may not ' +
       'let it use the microphone.',
   ],
   'permission-denied/policy': [
@@ -94,23 +102,26 @@ const ERRORS = {
     'This page is shown inside another page that does not let it use the microphone.',
     'Open this page in its own tab.',
   ],
-  'no-microphone': ['No microphone was found.', 'Connect a microphone or switch it on, then press Start.'],
+  'no-microphone': ['No microphone was found.', 'Connect a microphone or switch it on, then try again.'],
   'microphone-busy': [
     'The microphone could not be started.',
-    'Another app may be using it, for example a call or a recorder. Close that app, then press Start.',
+    'Another app may be using it, for example a call or a recorder. Close that app, then try again.',
   ],
-  'context-failed': ['Sound could not be started in this tab.', 'Press Start again. If that does not help, reload the page.'],
+  'context-failed': ['Sound could not be started in this tab.', 'Try again. If that does not help, reload the page.'],
   'engine-failed': [
     'The part of this app that recognises notes could not be started.',
     'Reload the page. If it keeps happening, update your browser or try another one.',
   ],
   'engine-failed/stopped': [
     'The part of this app that recognises notes stopped working.',
-    'Press Start to try again. If it keeps happening, reload the page.',
+    'Try again. If it keeps happening, reload the page.',
   ],
-  'device-lost': ['The microphone stopped sending sound.', 'Press Start to try again. If that does not help, reload the page.'],
-  'device-lost/ended': ['The microphone was disconnected.', 'Connect it again, then press Start.'],
-  unknown: ['Something went wrong with the microphone.', 'Press Start to try again. If it keeps failing, reload the page.'],
+  'device-lost': [
+    'The microphone stopped sending sound.',
+    'Make sure that it is connected and switched on, then try again. If that does not help, reload the page.',
+  ],
+  'device-lost/ended': ['The microphone was disconnected.', 'Connect it, then try again.'],
+  unknown: ['Something went wrong with the microphone.', 'Try again. If it keeps failing, reload the page.'],
 };
 
 const WARNINGS = {
@@ -149,15 +160,15 @@ export function describeError(code, cause = '', variant = '') {
  * The error code for an exception from getUserMedia().
  *
  * @param {*} error  what getUserMedia rejected with
- * @param {boolean} [framed=false]  whether the page is in a frame that was not given the microphone
+ * @param {boolean} [framed=false]  whether the page is in a frame that was not given the microphone. Then that is the
+ *   trouble, whatever the exception says: Chromium looks for a microphone first, and would only complain that there is none.
  * @returns {string} 'permission-denied', 'blocked-by-embedder', 'no-microphone', 'microphone-busy' or 'unknown'
  */
 export function micErrorCode(error, framed = false) {
+  if (framed) return 'blocked-by-embedder';
   const name = error && error.name;
-  // A refusal by the user, by the system, by a policy and by a frame all come under the same two names.
-  if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
-    return framed ? 'blocked-by-embedder' : 'permission-denied';
-  }
+  // A refusal by the user, by the system and by a policy all come under the same two names.
+  if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') return 'permission-denied';
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') return 'no-microphone';
   if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') return 'microphone-busy';
   return 'unknown';
@@ -275,7 +286,8 @@ const worklets = new WeakMap(); // AudioContext -> the promise of its capture mo
  * @returns {{
  *   start: () => Promise<object>, stop: () => void, pause: () => void, resume: () => void,
  *   setTarget: (target: object | null) => void, setOptions: (options: object) => void, resetEngine: () => void,
- *   getProfile: () => Promise<object | null>, state: object, audioContext: AudioContext | null }}
+ *   setDevice: (id: string) => void, getProfile: () => Promise<object | null>, state: object,
+ *   audioContext: AudioContext | null }}
  *
  * - `start()` MUST be called from a tap or a click: it makes the AudioContext and asks for the microphone before it
  *   first waits for anything. It loads the engine, builds the graph and resolves with the state that this start
@@ -297,6 +309,12 @@ const worklets = new WeakMap(); // AudioContext -> the promise of its capture mo
  * - `setOptions(options)` is engine.setOptions(); the options are remembered like the target, and refused like it.
  * - `resetEngine()` is engine.reset(): it forgets what it heard, keeps what it learned about the piano, and gets the
  *   current target again.
+ * - `setDevice(id)` names the microphone to ask for from the next stream on, by its deviceId. Every request demands that
+ *   one and no other (Chromium takes no notice of a mere wish). When the browser finds no such device, it is asked again
+ *   at once and chooses for itself: `state.deviceId` and `state.deviceLabel` say what it gave. A device that is there and
+ *   cannot be started is an error like any other. '' leaves the choice to the browser, and so does anything that is not a
+ *   string. The id is kept, also over stop(), for every start() and every recovery. The stream that is running stays as
+ *   it is: to change over at once, call stop() and start().
  * - `getProfile()` resolves with engine.getProfile(), or null when no engine is running or it does not answer.
  * - `audioContext` is the context in use, null while this module has none.
  * - `state` is a frozen object, replaced on every change:
@@ -305,6 +323,7 @@ const worklets = new WeakMap(); // AudioContext -> the promise of its capture mo
  *     warnings     [{ code, message }]: things that still work but may hurt detection
  *     path         '' or the route in use, see the top of this file
  *     sampleRate   of the audio the engine receives
+ *     deviceId     of the microphone in use, by which setDevice() knows it ('' when the browser does not say)
  *     deviceLabel  of the microphone in use ('' when the browser hides it)
  *     processing   null, or { echoCancellation, noiseSuppression, autoGainControl }: what the browser says is still
  *                  on after it was asked to switch it off (true, false, or null where it does not say)
@@ -317,25 +336,35 @@ const worklets = new WeakMap(); // AudioContext -> the promise of its capture mo
  *                  falls behind)
  *   Error codes: 'insecure-context', 'unsupported' (no getUserMedia, no AudioContext or no way to read audio),
  *   'permission-denied' (by the player, the system or the site's own policy), 'blocked-by-embedder' (the page is in
- *   a frame that was not given the microphone), 'no-microphone', 'microphone-busy', 'context-failed', 'engine-failed'
- *   (engine.js could not be loaded, threw when created, kept throwing, or stopped answering), 'device-lost' (the
- *   microphone went away or nothing arrives from it any more, and three new streams did not bring it back),
- *   'unknown'. After an error everything is released; start() again.
+ *   a frame that was not given the microphone, or in one whose sandbox leaves it no origin to give it to),
+ *   'no-microphone', 'microphone-busy', 'context-failed', 'engine-failed' (engine.js could not be loaded, threw when
+ *   created, kept throwing, or stopped answering), 'device-lost' (the microphone went away or nothing arrives from it
+ *   any more, and three new streams did not bring it back), 'unknown'. After an error everything is released; start()
+ *   again.
  *   Warning codes: 'processing-on' (the browser could not be told to switch voice processing off), 'low-sample-rate'
  *   (below 32 kHz, typical of a Bluetooth headset), 'lossy-path' (a 'script-' route), 'main-thread-engine' (a '-main'
  *   route), 'blocks-lost' (for ten seconds after a loss), 'no-sound' (while `silent` is true and a new stream is no
- *   cure), 'interrupted' (while the system holds the microphone back: somebody else uses it, or the player muted it by
- *   its key or in the sound settings, which looks the same from here), 'cannot-keep-up' (the engine needs longer for the
- *   sound than the sound lasts and is more than a second behind; at two seconds, what it has not taken yet is dropped
- *   and counted in lostBlocks, so it never puts itself further behind than that. What a busy page holds up on the routes
- *   that go through the page comes on top: it is late, not lost, and has no part in this warning).
+ *   cure; with a microphone that is known to send zeros whenever the room is quiet, only after ten seconds of them),
+ *   'interrupted' (while the system holds the microphone back: somebody else uses it, or the player muted it by its key
+ *   or in the sound settings, which looks the same from here), 'cannot-keep-up' (the engine needs about as long for the
+ *   sound as the sound lasts, or longer, and is more than a second behind; at two seconds, what it has not taken yet is
+ *   dropped and counted in lostBlocks, so it does not put itself much further behind than that. What a busy page holds
+ *   up on the routes that go through the page comes on top: it is late, not lost, and has no part in this warning, as
+ *   long as the engine makes up for it within a few seconds).
  * - Recovery: when the track ends, when no audio arrives for two seconds, or when a microphone that was heard sends
- *   more than a second of exact zeros, the status is 'recovering' while a new stream is put on the same context and
- *   engine. The engine keeps its target. A new stream that is alive but silent stays ('listening', `silent`, the
- *   warning 'no-sound'), and a microphone is replaced only once for being silent: it may be muted by a switch, or
- *   send zeros whenever the room is quiet. Once it has sent sound for ten seconds without a gap, it may be replaced
- *   again. A refusal by the browser ends the recovery at once with 'permission-denied'. A hidden page waits until it
- *   is visible again, since a browser only gives a stream to a visible page.
+ *   exact zeros for longer than the next point allows, the status is 'recovering' while a new stream is put on the same
+ *   context and engine. The engine keeps its target. A new stream that is alive but silent stays ('listening',
+ *   `silent`, the warning 'no-sound'): it may be muted by a switch. A refusal by the browser ends the recovery at once
+ *   with 'permission-denied'. A hidden page waits until it is visible again, since a browser only gives a stream to a
+ *   visible page.
+ * - How long exact zeros are put up with: a stream that has died sends them until it is replaced, but some microphones
+ *   send them whenever the room is quiet, and a new stream at every rest would cost the note that ends the rest. So the
+ *   first time it is one second. From then on it is two seconds and twice the time that the new stream took to bring
+ *   sound, about three seconds in all, so that the microphone can show which kind it is: once sound has come back by
+ *   itself after more than a second of zeros, which a dead stream never does, it is thirty seconds. Time in which no
+ *   stream could come, since the page was hidden or the browser asked the player, is not counted. The silence of a new
+ *   stream counts when it has been heard for about a second and a half before. All this begins again after a recovery
+ *   for one of the other two reasons, and when the system has given the microphone back.
  * - While the system holds the microphone back (it muted the track, for a call, for Siri or because the player pressed
  *   the mute key, or it stopped the context), the status stays what it is and the warning 'interrupted' is up. Nothing
  *   is judged and nothing is asked for until that ends; then the engine starts afresh and the hole is counted in
@@ -361,6 +390,7 @@ export function createMicInput(config = {}) {
   let starting = null; // the promise of the start() in progress
   let target = null; // the latest target: every engine that starts gets it
   let options = null; // the same for setOptions()
+  let device = ''; // the deviceId to ask for; '': whichever microphone the browser gives
   let requests = 0; // numbers the getProfile() requests
 
   // Returns the state it made: by the time onState has returned, the page may have changed it again.
@@ -474,7 +504,10 @@ export function createMicInput(config = {}) {
     } catch (error2) {
       foreign = framed;
     }
-    const code = micErrorCode(error, framed && allowed === false);
+    // A sandbox without allow-same-origin leaves the page no origin that a permission could be given to. Chromium refuses
+    // it the microphone and asks nobody, even where the frame's allow attribute grants it.
+    const opaque = Boolean(error) && error.name === 'SecurityError' && (g('self') || {}).origin === 'null';
+    const code = micErrorCode(error, opaque || (framed && allowed === false));
     if (code !== 'permission-denied') return [code, ''];
     return [code, allowed === false ? 'policy' : allowed === null && foreign ? 'framed' : ''];
   }
@@ -526,19 +559,36 @@ export function createMicInput(config = {}) {
         s.slowAt = now();
         warn(s, 'cannot-keep-up');
       }
+      const wasSilent = state.silent;
       put(s, { lostBlocks: m.lostBlocks, silent: m.silent, latency: m.latency, cpu: Math.round(m.cpu * 100) / 100 });
-      if (m.zeroFrames === 0) s.sound = true;
-      else s.zerosAt = m.frame;
-      if (m.frame - s.zerosAt > SOUND_S * s.ctx.sampleRate) s.swapped = false;
+      const rate = s.ctx.sampleRate;
+      if (m.zeroFrames > 0) s.zerosAt = m.frame;
+      else if (!s.sound && m.frame - s.zerosAt > PROOF_S * rate) {
+        s.sound = true;
+        // The new stream may only have waited for the end of a rest, as the old one would have. The next rest like it is
+        // over before patience is, and shows that this microphone needs no new stream. (If the rest was over before the
+        // page was seen again, the new stream took no time at all.)
+        const took = Math.max(0, s.zerosAt - s.renewedAt) / rate;
+        if (s.renewedAt) s.patience = Math.min(REST_S, Math.max(s.patience, PATIENCE_S + 2 * took));
+        s.renewedAt = 0;
+      }
       for (const check of [...s.waiting]) check(m);
-      // Silence is judged while nothing else explains it: not while the system holds the microphone back, and
-      // not in the first moment after. One new stream is the cure for a stream that worked and went dead. A
-      // microphone that was never heard, or that was replaced already, is silent in its own right: muted by a
-      // switch, slow to wake up, or sending exact zeros whenever the room is quiet. It stays, with a warning. Only
-      // after ten seconds of sound without a gap is it taken for one that is never silent, and may be replaced again.
-      const judged = s.running && m.silent && !s.held && now() - s.freeAt > RESUME_MS;
-      if (judged && s.sound && !s.swapped) recover(s, 'silent');
-      warn(s, 'no-sound', judged && !s.recovering);
+      // Silence is judged while nothing else explains it: not while the system holds the microphone back, and not in
+      // the first moment after. A new stream is the cure for one that worked and went dead. One that was never heard is
+      // silent in its own right, muted by a switch or slow to wake up: it stays, with a warning. And one that comes back
+      // to sound by itself is not dead: it sends exact zeros whenever the room is quiet, and is left alone for as long
+      // as a rest may last. A new stream at every rest would cost the player the note that ends it.
+      const judged = s.running && !s.held && now() - s.freeAt > RESUME_MS;
+      if (judged && s.sound && !s.recovering) {
+        if (wasSilent && !m.silent) s.patience = REST_S;
+        else if (m.silent && m.zeroFrames > s.patience * rate) {
+          s.renewedAt = m.frame; // and not the page's time, which is ahead of what an engine that is behind has to say
+          recover(s, 'silent');
+        }
+      }
+      // Nor is the player told in every rest of such a microphone that it may be muted.
+      const resting = s.patience === REST_S && m.zeroFrames < MUTED_S * rate;
+      warn(s, 'no-sound', judged && m.silent && !s.recovering && !resting);
     } else if (m.type === 'loading') {
       if (s.alive) s.alive();
     } else if (m.type === 'ready') {
@@ -620,16 +670,27 @@ export function createMicInput(config = {}) {
 
   // ---------------------------------------------------------------- the microphone's side
 
-  // Asks for the microphone. The first statement calls getUserMedia, so a caller inside a tap asks inside the tap.
+  // Asks for the microphone. This calls getUserMedia before it waits for anything, so a caller inside a tap asks inside the tap.
   async function openMic(s) {
-    const ask = () => g('navigator').mediaDevices.getUserMedia({ audio: { ...RAW_AUDIO } });
-    const first = await ask();
+    const ask = (audio) => g('navigator').mediaDevices.getUserMedia({ audio });
+    // A microphone that was picked is demanded: Chromium takes no notice of a wish and gives its default device, which may
+    // be the one that does not work. Only a browser that finds no such device is left the choice.
+    let audio = device ? { ...RAW_AUDIO, deviceId: { exact: device } } : { ...RAW_AUDIO };
+    let first;
+    try {
+      first = await ask(audio);
+    } catch (error) {
+      if (s !== session || !audio.deviceId || micErrorCode(error) !== 'no-microphone') throw error;
+      log('the microphone that was picked is not there, asking for any:', String(error));
+      audio = { ...RAW_AUDIO };
+      first = await ask(audio);
+    }
     if (s !== session || !processed(settingsOf(first.getAudioTracks()[0]))) return first;
     // applyConstraints() cannot switch processing off on a live track, so the microphone is asked for once more.
     // The first stream is kept until the second is there: a microphone that works is not given away for one that
     // may not come (the device not free again yet, or a browser that asks the player again once the stream is
     // gone, and nobody answers).
-    const second = ask();
+    const second = ask(audio);
     try {
       const stream = await settled(s, ASK_MS, 'the browser did not answer', second);
       stopStream(first);
@@ -656,7 +717,12 @@ export function createMicInput(config = {}) {
     s.source = s.ctx.createMediaStreamSource(stream); // kept: a source nobody holds has been collected by browsers
     if (s.node) s.source.connect(s.node);
     const settings = settingsOf(track);
-    put(s, { sampleRate: s.ctx.sampleRate, deviceLabel: track.label || '', processing: Object.freeze(processingOf(settings)) });
+    put(s, {
+      sampleRate: s.ctx.sampleRate,
+      deviceId: settings.deviceId || '',
+      deviceLabel: track.label || '',
+      processing: Object.freeze(processingOf(settings)),
+    });
     warn(s, 'processing-on', processed(settings));
     warn(s, 'low-sample-rate', Math.min(s.ctx.sampleRate, settings.sampleRate || Infinity) < LOW_RATE);
     log('microphone:', track.label || '(no name)', JSON.stringify(settings));
@@ -881,6 +947,7 @@ export function createMicInput(config = {}) {
     const sound = await heard(s, FLOW_MS, (m) => m.zeroFrames === 0);
     if (s !== session) return;
     if (!sound && !s.signs) throw problem('context-failed', `no audio arrived; the context is ${s.ctx.state}`);
+    s.sound = sound;
     s.running = true;
     s.captureAt = s.statsAt = s.tickAt = now();
     s.timer = g('setInterval')(() => tick(s), TICK_MS);
@@ -906,12 +973,12 @@ export function createMicInput(config = {}) {
 
   // Sound went missing where no frame number shows it, because the context stood still: the engine starts afresh
   // and the hole is counted, unless the engine was paused. The microphone gets a moment before the watchdog and the
-  // silence rule judge it again, and silence after that is again worth one new stream.
+  // silence rule judge it again; if it is silent then, it gets a new stream as soon as the first time.
   function resync(s) {
     if (s !== session || !s.running) return;
     send(s, { type: 'reset', lost: true });
     s.captureAt = s.statsAt = s.freeAt = now();
-    s.swapped = false;
+    s.patience = s.renewedAt = 0;
   }
 
   // The watchdog. Driven by a timer, which a busy, frozen or hidden page delays: such a page knows nothing about
@@ -942,16 +1009,20 @@ export function createMicInput(config = {}) {
     log('recovering, because the microphone', why === 'ended' ? 'went away' : why === 'silent' ? 'sends exact zeros' : 'sends nothing');
     put(s, { status: statusOf(s) });
     let cause = why;
+    let waited = 0; // seconds in which no stream could come: the page was hidden, or the browser asked the player
     for (let attempt = 1; attempt <= RECOVER_TRIES; attempt++) {
       if (attempt > 1) await within(s, RETRY_MS, null, () => {});
+      const ready = s.ctx.currentTime;
       // A browser only gives a stream to a visible page, and none while the system holds the microphone back;
       // the watchdog says when both are over.
       if (s === session && (hidden() || s.held)) await new Promise((resolve) => (s.seen = resolve));
       if (s !== session) return;
+      const asked = s.ctx.currentTime;
+      waited += asked - ready;
       try {
         release(s);
         wake(s.ctx);
-        const stream = await openMic(s);
+        const stream = await openMic(s).finally(() => (waited += Math.max(0, s.ctx.currentTime - asked - OPEN_S)));
         if (s !== session) {
           stopStream(stream);
           return;
@@ -966,8 +1037,9 @@ export function createMicInput(config = {}) {
         // a busy page did not pass on to the engine: the capture node's signs of life show that the context runs.
         if (sound || (s.signs > signs && s.track && s.track.readyState !== 'ended')) {
           s.recovering = false;
-          s.sound = sound;
-          s.swapped = why === 'silent'; // replaced for its silence once: for now silence is this microphone's way
+          s.sound = sound && why !== 'silent'; // after a silence it has to be heard for a while
+          if (why !== 'silent') s.patience = s.renewedAt = 0; // it may be another microphone: what the last one was like is over
+          else if (s.renewedAt) s.renewedAt += waited * s.ctx.sampleRate; // that time does not show how long its rests are
           s.captureAt = s.statsAt = now();
           put(s, { status: statusOf(s) });
           return;
@@ -1025,7 +1097,7 @@ export function createMicInput(config = {}) {
     const s = (session = {
       ctx: audioContext, owned: false, stream: null, track: null, source: null, node: null, mute: null, pacer: null,
       worker: null, host: null, port: null, ready: false, running: false, paused: false, recovering: false, held: false,
-      sound: false, swapped: false, zerosAt: 0, up: null, alive: null, direct: null, seen: null, over: null, undo: [],
+      sound: false, patience: 0, renewedAt: 0, zerosAt: 0, up: null, alive: null, direct: null, seen: null, over: null, undo: [],
       waiting: new Set(), waits: new Set(), profiles: new Map(),
       signs: 0, captureAt: 0, statsAt: 0, tickAt: 0, lossAt: 0, slowAt: -Infinity, freeAt: -Infinity, timer: 0,
     });
@@ -1076,6 +1148,9 @@ export function createMicInput(config = {}) {
     },
     resetEngine() {
       if (session && session.ready) send(session, { type: 'reset' });
+    },
+    setDevice(id) {
+      device = typeof id === 'string' ? id : '';
     },
     getProfile() {
       const s = session;

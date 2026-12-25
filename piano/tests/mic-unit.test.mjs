@@ -86,7 +86,17 @@ describe('messages for the player', () => {
     // A refusal that pressing Allow cannot cure does not tell the player to press Allow.
     assert.match(describeError('permission-denied').hint, /choose Allow/);
     assert.match(describeError('permission-denied', '', 'framed').hint, /choose Allow.*own tab/);
-    assert.doesNotMatch(describeError('permission-denied', '', 'policy').hint, /choose Allow|Press Start/);
+    assert.doesNotMatch(describeError('permission-denied', '', 'policy').hint, /choose Allow|try again/i);
+  });
+
+  test('no error names a button: what the buttons are called is the page\'s business', () => {
+    for (const [code, variant] of [...codes.map((each) => [each, '']), ...variants]) {
+      const { message, hint } = describeError(code, '', variant);
+      for (const text of [message, hint]) {
+        assert.doesNotMatch(text, /\b(press|click|tap|button)/i, `${code} ${variant}`);
+        assert.doesNotMatch(text, /\bStart\b/, `${code} ${variant}`);
+      }
+    }
   });
 
   test('an unknown code is reported as unknown, and the cause is kept as detail', () => {
@@ -105,8 +115,8 @@ describe('messages for the player', () => {
     assert.equal(micErrorCode(named('SecurityError')), 'permission-denied');
     assert.equal(micErrorCode(named('NotAllowedError'), true), 'blocked-by-embedder');
     assert.equal(micErrorCode(named('SecurityError'), true), 'blocked-by-embedder');
+    assert.equal(micErrorCode(named('NotFoundError'), true), 'blocked-by-embedder', 'a microphone would not help there');
     assert.equal(micErrorCode(named('NotFoundError')), 'no-microphone');
-    assert.equal(micErrorCode(named('NotFoundError'), true), 'no-microphone');
     assert.equal(micErrorCode(named('OverconstrainedError')), 'no-microphone');
     assert.equal(micErrorCode(named('NotReadableError')), 'microphone-busy');
     assert.equal(micErrorCode(named('AbortError')), 'microphone-busy');
@@ -886,14 +896,14 @@ describe('engine host: a computer that sleeps, clocks that jump, and an engine t
    * The clocks the host reads can do more than the machine: `stops` are [at, ms]: the whole machine stands still for so long, and
    * all its clocks go on. `jumps` and `set` are the same for performance.now() alone and for Date alone.
    * `frames` is the size of a block, for which B then stands; `pause` is [from, to]: the player pauses before the one block and
-   * resumes before the other.
+   * resumes before the other. `held` are [at, ms] too: a busy page passes on what is sent in that time only at its end.
    */
-  function world({ seconds, cost, between = 0, stops = [], jumps = [], set = [], frames = 1024, pause = [] }) {
+  function world({ seconds, cost, between = 0, stops = [], jumps = [], set = [], frames = 1024, pause = [], held = [] }) {
     const B = (frames / RATE) * 1000;
     let time = 0;
     const sum = (list, at) => list.reduce((ms, [from, more]) => ms + (from < at ? more : 0), 0);
     const date = (at) => 1.7e12 + Math.floor(at + sum(stops, at) + sum(set, at)); // whole milliseconds, as Date has them
-    const posted = [];
+    const posted = []; // with `behind`: how long after the last sample of the block in hand it was, in milliseconds
     const fed = []; // { k, late }: the blocks the engine got, and how long after its last sample it was done with each
     let k = 0;
     let resets = 0;
@@ -908,14 +918,14 @@ describe('engine host: a computer that sleeps, clocks that jump, and an engine t
       reset: () => resets++,
     };
     const host = createEngineHost({
-      createEngine: () => engine, sampleRate: RATE, post: (m) => posted.push(m),
+      createEngine: () => engine, sampleRate: RATE, post: (m) => posted.push({ ...m, behind: time - (k + 1) * B }),
       now: () => time + sum(stops, time) + sum(jumps, time), date: () => date(time),
     });
     const samples = new Float32Array(frames).fill(0.01);
     const blocks = Math.floor((seconds * 1000) / B);
     for (k = 0; k < blocks; k++) {
       const sent = (k + 1) * B;
-      time = Math.max(time, sent) + between;
+      time = Math.max(time, held.reduce((at, [from, ms]) => (at > from && at < from + ms ? from + ms : at), sent)) + between;
       if (k === pause[0]) host.handle({ type: 'pause' });
       if (k === pause[1]) host.handle({ type: 'resume' });
       host.handle({ type: 'audio', frame: k * frames, samples, sent: date(sent) });
@@ -930,6 +940,7 @@ describe('engine host: a computer that sleeps, clocks that jump, and an engine t
       lost: fed[fed.length - 1].k + 1 - fed.length, // up to the last block that was fed: the host counts a hole when it is over
       told: stats[stats.length - 1].lostBlocks,
       lag: most(stats, (s) => s.lag),
+      unsaid: most(stats, (s) => s.behind / 1000 - s.lag), // seconds that the engine was further behind than the stats said
     };
   }
   const inside = (k, ms) => (k + 1) * B + ms; // so many milliseconds after block k was sent
@@ -1025,6 +1036,38 @@ describe('engine host: a computer that sleeps, clocks that jump, and an engine t
       assert.ok(w.holes > 0.8 * holes && w.holes < 1.1 * holes + 1, `${what}: ${w.holes} holes, expected ${holes.toFixed(0)}`);
       assert.equal(w.told, w.lost, what);
       assert.ok(w.lag > 1.5 && w.lag <= 2 + (times * B) / 1000, `${what}: lag ${w.lag}`);
+    }
+  });
+
+  test('an engine that needs about as long as the sound lasts: the moments between two blocks do not add up either', () => {
+    // More than a millisecond for each block that the host cannot see: that alone is three seconds in every minute.
+    for (const times of [0.97, 1, 1.02, 1.05, 1.15]) {
+      const w = world({ seconds: 600, cost: () => times * B, between: 1.2 });
+      const what = `${times} times as long as the sound`;
+      assert.ok(w.late() < 2700, `${what}: ${w.late()} ms behind`);
+      assert.ok(w.late() > 1500, `${what}: ${w.late()} ms: it is not given up early`);
+      assert.ok(w.unsaid < 1, `${what}: ${w.unsaid} s further behind than the page was told`);
+      assert.ok(w.lag > 1.5, `${what}: lag ${w.lag}`);
+      assert.equal(w.told, w.lost, what);
+    }
+    const w = world({ seconds: 600, cost: () => 0.94 * B, between: 1.2 });
+    assert.deepEqual([w.lost, w.told, w.resets, w.lag], [0, 0, 0, 0], 'one that is just fast enough loses nothing');
+  });
+
+  test('sound that a busy page passes on late, and all at once, says nothing about the engine', () => {
+    for (const ms of [500, 1900, 4000, 8000]) {
+      const w = world({ seconds: 60, cost: () => 0.2 * B, between: 0.1, held: [0, 15000, 30000, 45000].map((at) => [at, ms]) });
+      assert.ok(w.late() > ms - B, 'it was late');
+      assert.deepEqual([w.lost, w.told, w.resets, w.lag], [0, 0, 0, 0], `held up for ${ms} ms`);
+    }
+  });
+
+  test('a pause that begins or ends among blocks that are dropped: what was dropped is counted, and the pause is not', () => {
+    for (const [times, blocks] of [[1.5, 13], [3, 13], [1.5, 60]]) {
+      for (let k = 300; k < 560; k += 7) { // more than once around: hardly behind, two seconds behind, dropping
+        const w = world({ seconds: 40, cost: () => times * B, between: 0.1, pause: [k, k + blocks] });
+        assert.equal(w.told, w.lost - blocks, `${times} times too slow, a pause of ${blocks} blocks from block ${k} on`);
+      }
     }
   });
 
@@ -1882,7 +1925,7 @@ describe('serveEngine', () => {
 // ------------------------------------------------------------- mic.js as a whole, in the stand-in browser
 
 const IDLE = {
-  status: 'idle', error: null, warnings: [], path: '', sampleRate: 0, deviceLabel: '', processing: null,
+  status: 'idle', error: null, warnings: [], path: '', sampleRate: 0, deviceId: '', deviceLabel: '', processing: null,
   level: -120, silent: false, lostBlocks: 0, latency: 0, cpu: 0,
 };
 const RAW = { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, voiceIsolation: false } };
@@ -1911,9 +1954,9 @@ describe('mic: start, stop, start again', () => {
     assert.ok(Object.isFrozen(state) && Object.isFrozen(state.warnings) && Object.isFrozen(state.processing));
     assert.ok(state.cpu >= 0 && state.cpu < 1);
     assert.deepEqual({ ...state, cpu: 0 }, {
-      status: 'listening', error: null, warnings: [], path: 'worklet-worker', sampleRate: RATE, deviceLabel: 'Fake microphone',
-      processing: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, level: -120, silent: false, lostBlocks: 0,
-      latency: 0.03, cpu: 0,
+      status: 'listening', error: null, warnings: [], path: 'worklet-worker', sampleRate: RATE, deviceId: '',
+      deviceLabel: 'Fake microphone', processing: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      level: -120, silent: false, lostBlocks: 0, latency: 0.03, cpu: 0,
     });
     assert.deepEqual(m.statuses(), ['starting', 'listening']);
     assert.equal(m.b.workers.length, 1);
@@ -2317,6 +2360,7 @@ describe('mic: every error has a code and words a player can act on', () => {
     return Object.assign(b.env, { top: {}, self: {}, document });
   };
   const refuse = (name, message) => (b) => (b.refuse = named(name, message));
+  const NO_ORIGIN = ['SecurityError', 'Invalid security origin']; // Chromium's answer to a page in a sandbox
   const NONE = [{}, {}];
   // [code, why, prepare(browser), part of the detail, setup, options, variant of the words]
   const cases = [
@@ -2340,6 +2384,34 @@ describe('mic: every error has a code and words a player can act on', () => {
       'blocked-by-embedder', 'the page is in a frame without the microphone',
       (b) => frame(b, false) && refuse('NotAllowedError')(b), 'NotAllowedError',
     ],
+    [
+      'blocked-by-embedder', 'in such a frame a browser that finds no microphone says only that: connecting one would not help',
+      (b) => frame(b, false) && refuse('NotFoundError', 'Requested device not found')(b), 'NotFoundError: Requested device not found',
+    ],
+    [
+      'blocked-by-embedder', 'nor would closing the app that uses it',
+      (b) => frame(b, false) && refuse('NotReadableError')(b), 'NotReadableError',
+    ],
+    [
+      'no-microphone', 'a frame that was given the microphone, where there is none',
+      (b) => frame(b, true) && refuse('NotFoundError')(b), 'NotFoundError',
+    ],
+    ['blocked-by-embedder', 'a sandboxed frame that was given the microphone, but has no origin that could use it', (b) => {
+      frame(b, true).self = { origin: 'null' };
+      refuse(...NO_ORIGIN)(b);
+    }, 'SecurityError: Invalid security origin'],
+    ['blocked-by-embedder', 'the same in a browser that does not say what the frame may do', (b) => {
+      Object.assign(b.env, { top: { get location() { throw named('SecurityError'); } }, self: { origin: 'null' } });
+      refuse(...NO_ORIGIN)(b);
+    }, 'SecurityError'],
+    ['permission-denied', 'a player who says no in such a frame has been asked: it is no matter of the sandbox', (b) => {
+      frame(b, true).self = { origin: 'null' };
+      refuse('NotAllowedError')(b);
+    }, 'NotAllowedError'],
+    ['permission-denied', 'a SecurityError on a page that has its origin', (b) => {
+      frame(b, true).self = { origin: 'https://example.test' };
+      refuse('SecurityError')(b);
+    }, 'SecurityError'],
     // Only Chromium says what a frame may do. Elsewhere the player may just as well have said no: nobody is blamed,
     // and the hint names the page around this one as a possibility.
     ['permission-denied', 'a frame of another site, in a browser that does not say what the frame may do', (b) => {
@@ -2801,6 +2873,7 @@ describe('mic: recovery', () => {
     m.b.streams[0].track.enabled = false;
     await m.b.run(1500);
     assert.equal(m.mic.state.status, 'recovering');
+    assert.deepEqual(m.mic.state.warnings, [], 'something is being done about it');
     await m.b.run(3000);
     assert.deepEqual(m.statuses(), ['starting', 'listening', 'recovering', 'listening']);
     assert.equal(m.b.asked.length, 2, 'one new stream');
@@ -2819,52 +2892,249 @@ describe('mic: recovery', () => {
     m.mic.stop();
   });
 
-  test('a second stream that goes dead is replaced too, once ten seconds of sound have shown that silence is not its way', async () => {
-    /** The stream in use goes dead; time goes by until a new one is in use, or for `ms`. */
-    const dies = async (m, ms = 4000) => {
-      const [asked, sounds] = [m.b.asked.length, m.b.streams.length - 1];
-      m.b.streams[sounds].track.enabled = false;
-      for (let t = 0; t < ms && !(m.b.asked.length > asked && m.mic.state.status === 'listening'); t += 10) await m.b.run(10);
-      return m.b.asked.length - asked;
+  /**
+   * Listening to a microphone that sends `sound(t, age, n)` at second t of the context's clock, where its stream number n came
+   * `age` seconds before. The browser takes `opens` seconds to hand a stream out (or `opens(n)`), and what the Worker says
+   * reaches the page `behind` seconds late, as from an engine that is behind. At 8 kHz, since these sessions are long.
+   */
+  async function hearing(sound, opens = 0.4, behind = 0) {
+    const rate = 8000;
+    const m = makeMic({ sampleRate: rate });
+    if (behind) {
+      m.b.env.Worker = class extends m.b.env.Worker {
+        get onmessage() {
+          return this.late;
+        }
+        set onmessage(fn) {
+          this.late = fn && ((e) => m.b.env.setTimeout(() => fn(e), behind * 1000));
+        }
+      };
+    }
+    const { mediaDevices } = m.b.env.navigator;
+    const ask = mediaDevices.getUserMedia;
+    mediaDevices.getUserMedia = async (constraints) => {
+      const stream = await ask(constraints);
+      const n = m.b.streams.indexOf(stream);
+      stream.signal = (i) => sound((stream.startFrame + i) / rate, i / rate, n);
+      await new Promise((resolve) => m.b.env.setTimeout(resolve, (typeof opens === 'function' ? opens(n) : opens) * 1000));
+      return stream;
     };
-    for (const [seconds, replaced] of [[4, 0], [9, 0], [11, 1], [30, 1]]) {
-      const m = await listening();
-      m.b.signal = bursts([]);
-      assert.equal(await dies(m), 1);
-      await m.b.run(seconds * 1000);
-      assert.equal(await dies(m), replaced, `dead again after ${seconds} s of sound`);
-      await m.b.run(500);
-      assert.equal(m.mic.state.status, 'listening');
-      assert.equal(m.mic.state.silent, !replaced);
-      assert.deepEqual(warningCodes(m.mic.state), replaced ? [] : ['no-sound']);
-      if (replaced) {
-        await m.b.run(11000);
-        assert.equal(await dies(m), 1, 'and so on');
-      }
+    m.mic.setTarget(targetFor(1));
+    await m.start(15000);
+    const until = (t) => m.b.run(t * 1000 - m.b.ms);
+    const began = (n) => m.b.streams[n].startFrame / rate;
+    return { ...m, until, began };
+  }
+
+  test('a stream that goes dead is replaced every time, whether it had sent sound for two seconds or for half a minute', async () => {
+    for (const life of [2, 4, 9, 11, 30]) {
+      const m = await hearing((t, age) => (age < life ? QUIET : 0));
+      await m.until(5 * (life + 4));
+      const deaf = m.b.streams.slice(1).map((stream, n) => m.began(n + 1) - m.began(n) - life);
+      assert.ok(deaf.length >= 4, `lives of ${life} s: ${deaf.length} new streams`);
+      assert.ok(deaf[0] < 2, `lives of ${life} s: the first new stream after ${deaf[0]} s without sound`);
+      assert.ok(Math.max(...deaf) < 3.7, `lives of ${life} s: new streams after ${deaf} s without sound`);
+      assert.deepEqual([...new Set(m.statuses())], ['starting', 'listening', 'recovering']);
       assert.equal(m.b.streams.filter((stream) => stream.track.readyState === 'live').length, 1);
       m.mic.stop();
       assert.ok(allReleased(m.b));
     }
-    // The ten seconds are in one piece: half a second of zeros in between, and they start again.
-    const m = await listening();
-    m.b.signal = (n) => (n > 8 * RATE && n < 8.5 * RATE ? 0 : n % 2 ? QUIET : -QUIET);
-    assert.equal(await dies(m), 1);
-    await m.b.run(17000);
-    assert.equal(await dies(m), 0);
+  });
+
+  /** Phrases of eleven seconds, each begun by a strike, and in the rests between them (in seconds) nothing but exact zeros. */
+  async function play(rests, opens, behind) {
+    const starts = rests.reduce((all, rest) => [...all, all[all.length - 1] + 11 + rest], [0]);
+    const m = await hearing((t) => {
+      const since = t - starts.findLast((at) => at <= t);
+      return since < 0.01 ? 0.5 : since < 11 ? QUIET : 0;
+    }, opens, behind);
+    await m.until(starts[starts.length - 1] + 1 + (behind || 0));
+    const heard = m.matches().map((e) => e.onsetTime);
+    m.missed = starts.slice(1).filter((at) => !heard.some((t) => Math.abs(t - at) < 0.02)).length;
+    m.renewed = m.b.asked.length - 1;
+    return m;
+  }
+
+  test('a microphone that sends zeros whenever the room is quiet costs one new stream and at most one note', async () => {
+    for (const [rest, opens] of [[0.9, 0.4], [1.4, 0.4], [2.5, 0.4], [3.2, 0.4], [2.3, 1.5], [3.2, 1.5], [5, 0.1], [12, 0.4], [20, 0.4]]) {
+      const m = await play(Array(6).fill(rest), opens);
+      const what = `rests of ${rest} s, ${opens} s for a new stream`;
+      assert.ok(m.missed <= 1, `${what}: ${m.missed} of 6 first notes were not heard`);
+      assert.equal(m.renewed, rest < 1 ? 0 : 1, `${what}: ${m.renewed} new streams`);
+      assert.deepEqual(m.statuses(), ['starting', 'listening', ...(m.renewed ? ['recovering', 'listening'] : [])], what);
+      m.mic.stop();
+    }
+    // The player stops to look at the sheet, for any time.
+    const m = await play([0.6, 1.8, 7, 0.5, 2.4, 1.2, 4.5, 14, 0.8, 3.1, 20, 1.5, 9, 2.2]);
+    assert.ok(m.missed <= 1 && m.renewed <= 2, `${m.missed} of 14 first notes were not heard, ${m.renewed} new streams`);
     m.mic.stop();
   });
 
-  test('a microphone that sends zeros whenever the room is quiet is replaced once and then left alone', async () => {
-    const m = await listening();
-    const gated = (n) => (Math.floor(n / (3 * RATE)) % 2 ? 0 : n % 2 ? QUIET : -QUIET); // three seconds of each, in turn
-    m.b.signal = gated;
-    m.b.streams[0].signal = gated;
-    await m.b.run(40000);
-    assert.equal(m.b.asked.length, 2, 'not a new stream for every quiet moment');
-    assert.deepEqual(m.statuses(), ['starting', 'listening', 'recovering', 'listening']);
-    const told = m.states.filter((state) => state.silent && warningCodes(state).includes('no-sound')).length;
-    assert.ok(told > 0 && m.states.some((state) => !state.silent && state.status === 'listening' && state.warnings.length === 0));
+  test('the rests of a microphone known for its zeros: the state says silent, but nothing warns before ten seconds of them', async () => {
+    const rests = [[11, 12.4], [22, 23.5], [34, 43.5], [55, 67], [78, 80], [91, 126], [127, 130]];
+    const m = await hearing((t) => (rests.some(([from, to]) => t > from && t < to) ? 0 : QUIET));
+    for (const [from, to, silent, warned] of [
+      [23.2, 23.4, true, true], // it is not known yet: this may be a dead stream
+      [23.9, 35.0, false, false],
+      [35.4, 43.4, true, false],
+      [43.9, 56.0, false, false],
+      [56.4, 64.9, true, false],
+      [65.4, 66.9, true, true], // somebody may have switched it off after all
+      [67.4, 79.0, false, false],
+      [79.4, 79.9, true, false],
+      [124.0, 125.9, true, true], // a long break, in which the stream was replaced
+      [128.4, 129.9, true, false], // one second of sound later: it is the microphone that it was
+    ]) {
+      await m.until(from);
+      const first = m.states.length - 1;
+      await m.until(to);
+      const said = m.states.slice(first).map((x) => [x.silent, warningCodes(x).includes('no-sound')]);
+      for (const pair of said) assert.deepEqual(pair, [silent, warned], `between ${from} and ${to} s`);
+    }
+    assert.equal(m.b.asked.length, 3);
     m.mic.stop();
+  });
+
+  test('the same while the engine is behind, as on a slow phone: what it says of a rest comes when the rest is over', async () => {
+    for (const behind of [0.6, 1.5, 2.5]) {
+      for (const rest of [1.4, 2.5, 5]) {
+        const m = await play(Array(6).fill(rest), 0.4, behind);
+        const what = `rests of ${rest} s, ${behind} s behind`;
+        assert.ok(m.missed <= 1, `${what}: ${m.missed} of 6 first notes were not heard`);
+        assert.equal(m.renewed, 1, `${what}: ${m.renewed} new streams`);
+        m.mic.stop();
+      }
+    }
+  });
+
+  test('sound that comes back by itself after more than a second of zeros: no dead stream, and patience is half a minute', async () => {
+    const silent = (t) => (t > 11 && t < 12.4) || (t > 20 && t < 22) || (t > 30 && t < 58) || (t > 110 && t < 116);
+    const m = await hearing((t, _age, n) => (silent(t) || (t > 70 && n < 2) ? 0 : QUIET));
+    await m.until(28);
+    assert.equal(m.b.asked.length, 2, 'the first rest cost a new stream, the second one ended before patience did');
+    await m.until(70);
+    assert.equal(m.b.asked.length, 2, 'so a rest of 28 seconds costs none');
+    await m.until(99);
+    assert.equal(m.mic.state.status, 'listening');
+    assert.deepEqual(warningCodes(m.mic.state), ['low-sample-rate', 'no-sound'], 'the page can say meanwhile that nothing is heard');
+    await m.until(103);
+    assert.equal(m.b.asked.length, 3, 'and should it die after all, it is replaced');
+    assert.ok(m.began(2) > 100 && m.began(2) < 101.5, `after ${m.began(2) - 70} s`);
+    assert.equal(m.mic.state.silent, false);
+    await m.until(117);
+    assert.equal(m.b.asked.length, 3, 'a stream that brought sound at once does not make it impatient again');
+    m.mic.stop();
+  });
+
+  test('a new stream that carries a moment of noise and then nothing is as silent as the old one: no third one', async () => {
+    for (const moment of [0.1, 0.6, 1.1]) { // a gate that opens when it is switched on
+      const played = (t, n) => t < 11 || (t > 60 && (t < 75 || n > 1)); // nobody plays for most of a minute; later that stream dies
+      const m = await hearing((t, age, n) => (played(t, n) || (n > 0 && age < moment) ? QUIET : 0));
+      await m.until(59);
+      assert.equal(m.b.asked.length, 2, `${moment} s of noise`);
+      assert.deepEqual(warningCodes(m.mic.state), ['low-sample-rate', 'no-sound']);
+      await m.until(61);
+      assert.equal(m.mic.state.silent, false);
+      await m.until(107);
+      assert.equal(m.b.asked.length, 3, 'however long the first sound took, a dead stream is found out within half a minute');
+      m.mic.stop();
+    }
+  });
+
+  test('a headset that needs seconds until a new stream brings sound is given them, and is replaced when that one dies too', async () => {
+    const m = await hearing((t, age, n) => ((n === 0 && t < 11) || (n > 0 && age > 3 && age < 20) ? QUIET : 0));
+    await m.until(75);
+    const deaf = [1, 2].map((n) => m.began(n + 1) - m.began(n) - 20);
+    assert.ok(deaf.every((s) => s > 6 && s < 10), `replaced after ${deaf} s without sound`);
+    m.mic.stop();
+  });
+
+  test('time in which no new stream could come is not counted: the next one that dies is replaced as soon as any', async () => {
+    const away = async (m, seconds, meanwhile = () => {}) => { // the stream dies at 11 s, while the page is hidden
+      const doc = m.b.env.document;
+      await m.until(10.5);
+      doc.visibilityState = 'hidden';
+      await meanwhile(m.b.streams[0].track);
+      await m.until(11 + seconds);
+      assert.equal(m.b.asked.length, 1);
+      doc.visibilityState = 'visible';
+    };
+    const taken = (b) => (call) => (call === 2 ? named('NotReadableError') : null); // by the app that was in front meanwhile
+    for (const [what, opens, happen, most] of [
+      ['the page was hidden for 3 s', 0.4, (m) => away(m, 3), 4],
+      ['the page was hidden for 20 s', 0.4, (m) => away(m, 20), 4],
+      ['the page was hidden for 200 s', 0.4, (m) => away(m, 200), 4],
+      ['it was hidden for 20 s, and the first try after that failed', 0.4, (m) => (m.b.refuse = taken(m.b)) && away(m, 20), 6],
+      ['it was hidden for 20 s, and in that time there was a call', 0.4, (m) => away(m, 20, async (track) => {
+        await m.until(15);
+        track.mute();
+        await m.until(25);
+        track.mute(false);
+      }), 2],
+      ['the browser asked the player, who answered after 12 s', (n) => (n === 1 ? 12 : 0.4), () => {}, 6.5],
+    ]) {
+      const dies = [11, Infinity, Infinity]; // when each stream goes dead
+      const m = await hearing((t, _age, n) => (t < dies[n] ? QUIET : 0), opens);
+      await happen(m);
+      const replaced = () => m.b.streams.length === 2 && m.mic.state.status === 'listening';
+      for (let i = 0; i < 300 && !replaced(); i++) await m.b.run(100);
+      assert.ok(replaced(), what);
+      dies[1] = m.b.ms / 1000 + 10; // in sight of the player
+      await m.until(dies[1] + 8);
+      assert.equal(m.b.streams.length, 3, `${what}: no new stream within 8 s`);
+      const deaf = m.began(2) - dies[1];
+      assert.ok(deaf < most, `${what}: the next stream that died was replaced after ${deaf} s`);
+      assert.equal(m.mic.state.silent, false);
+      m.mic.stop();
+    }
+  });
+
+  test('sound that is back before the page is seen again: the new stream took no time, and the next rest has its two seconds', async () => {
+    for (const still of [false, true]) { // whether the context stands still while the page is hidden, and does not say so
+      const m = await hearing((t) => ((t > 11 && t < 14) || (t > 45 && t < 46.8) ? 0 : QUIET), 0);
+      const doc = m.b.env.document;
+      await m.until(10.5);
+      doc.visibilityState = 'hidden';
+      await m.until(15);
+      m.b.contexts[0].stalled = still;
+      await m.until(31);
+      m.b.contexts[0].stalled = false;
+      doc.visibilityState = 'visible';
+      await m.until(still ? 48 + 16 : 48);
+      assert.equal(m.b.asked.length, 2, still ? 'with a context that stood still' : 'with a context that ran on');
+      assert.equal(m.mic.state.status, 'listening');
+      m.mic.stop();
+    }
+  });
+
+  test('what was learned about one microphone does not count for the next, nor after the system had it', async () => {
+    const gated = (t) => (t > 11 && t < 12.4) || (t > 20 && t < 22); // by the second rest it has shown that zeros are its way
+    const unplug = (m) => m.b.streams[1].track.end();
+    const call = async (m) => {
+      m.b.streams[1].track.mute();
+      await m.b.run(3000);
+      m.b.streams[1].track.mute(false);
+    };
+    const late = (age, n) => n === 2 && age < 3; // the next microphone has its first sound after three seconds
+    for (const [what, at, happen, silent] of [
+      ['it was unplugged', 30, unplug, (t, age, n) => gated(t) || late(age, n)],
+      ['it was unplugged in its first rest', 16, unplug, (t, age, n) => (t > 11 && n < 2) || late(age, n)],
+      ['a call came and went', 30, call, gated],
+      ['a call came as soon as the new stream did', 12.7, call, (t) => t > 11 && t < 12.4],
+    ]) {
+      let dying = -1; // the number of the stream that goes dead in the end
+      const m = await hearing((t, age, n) => (silent(t, age, n) || n === dying ? 0 : QUIET));
+      await m.until(at);
+      assert.equal(m.b.asked.length, 2, what);
+      await happen(m);
+      await m.until(40);
+      dying = m.b.streams.length - 1;
+      await m.b.run(2500);
+      assert.equal(m.b.streams.length, dying + 2, `${what}: a new stream after a second of zeros`);
+      assert.equal(m.mic.state.status, 'listening');
+      assert.equal(m.mic.state.silent, false);
+      m.mic.stop();
+    }
   });
 
   test('a microphone that is silent from the start is listened to after five seconds, as it is; no new stream', async () => {
@@ -3027,6 +3297,191 @@ describe('mic: recovery', () => {
     assert.deepEqual(m.statuses(), ['starting', 'listening', 'recovering', 'idle']);
     assert.equal(m.b.streams.length, 2);
     assert.ok(allReleased(m.b));
+  });
+});
+
+describe('mic: the microphone to ask for', () => {
+  const demand = (id) => ({ audio: { ...RAW.audio, deviceId: { exact: id } } });
+  const off = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, sampleRate: RATE, channelCount: 1 };
+  const on = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, sampleRate: RATE, channelCount: 1 };
+  const gone = () => [named('OverconstrainedError', ''), named('NotFoundError', 'Requested device not found')];
+  /** Of the devices only `there` can be started, each with its own answer to getSettings(); without a name it is the first. */
+  const devices = (b, there) => {
+    const picked = (call) => (b.asked[call - 1].audio.deviceId || { exact: there[0] }).exact;
+    b.refuse = (call) => (there.includes(picked(call)) ? null : named('OverconstrainedError', ''));
+    b.settings = (call) => ({ ...off, deviceId: picked(call) });
+  };
+
+  test('setDevice(id) counts from the next stream on: for start() and for a recovery, over stop(), until it is changed', async () => {
+    const m = makeMic();
+    m.mic.setDevice('usb');
+    assert.deepEqual([m.b.asked.length, m.states.length], [0, 0], 'it does nothing by itself');
+    m.mic.start();
+    assert.deepEqual(m.b.asked, [demand('usb')], 'asked for by name, inside the tap: Chromium takes no notice of a mere wish');
+    await m.start();
+    m.mic.setDevice('phone');
+    await m.b.run(1000);
+    assert.equal(m.b.asked.length, 1);
+    assert.equal(m.b.streams[0].track.readyState, 'live', 'the stream that is running stays as it is');
+    m.b.streams[0].track.end();
+    await m.b.run(600);
+    assert.deepEqual(m.b.asked.slice(1), [demand('phone')]);
+    m.mic.stop();
+    await m.start();
+    assert.deepEqual(m.b.asked.slice(2), [demand('phone')], 'stop() does not forget it');
+    m.mic.setDevice('');
+    m.mic.stop();
+    await m.start();
+    assert.deepEqual(m.b.asked.slice(3), [RAW], 'the browser chooses');
+    assert.deepEqual(m.statuses().filter((status) => status === 'error'), []);
+    m.mic.stop();
+  });
+
+  test('every try of a recovery asks for the microphone that was named last, whatever the recovery is for', async () => {
+    for (const trouble of ['silent', 'ended', 'stalled']) {
+      const m = makeMic();
+      m.mic.setDevice('usb');
+      await m.start();
+      m.b.refuse = named('NotReadableError', 'Could not start audio source'); // it is being plugged in
+      if (trouble === 'silent') m.b.streams[0].track.enabled = false;
+      else if (trouble === 'ended') m.b.streams[0].track.end();
+      else m.b.contexts[0].stalled = true;
+      for (let t = 0; t < 4000 && m.b.asked.length < 2; t += 10) await m.b.run(10);
+      m.mic.setDevice('other');
+      m.b.refuse = null;
+      m.b.contexts[0].stalled = false;
+      await m.b.run(1500);
+      assert.deepEqual(m.b.asked, [demand('usb'), demand('usb'), demand('other')], trouble);
+      assert.equal(m.mic.state.status, 'listening');
+      m.mic.stop();
+    }
+  });
+
+  test('the second request, made when voice processing was on, asks for the same microphone', async () => {
+    const m = makeMic();
+    m.b.settings = (call) => ({ ...(call === 1 ? on : off), deviceId: 'usb' });
+    m.mic.setDevice('usb');
+    await m.start();
+    assert.deepEqual(m.b.asked, [demand('usb'), demand('usb')]);
+    assert.deepEqual(m.b.streams.map((stream) => stream.track.readyState), ['ended', 'live']);
+    assert.deepEqual(m.mic.state.warnings, []);
+    assert.equal(m.mic.state.deviceId, 'usb');
+    m.mic.stop();
+    // Where the browser had to choose, the device that is not there is not asked for again.
+    for (const error of gone()) {
+      const other = makeMic();
+      other.b.refuse = (call) => (call === 1 ? error : null);
+      other.b.settings = (call) => ({ ...(call === 2 ? on : off), deviceId: 'default' });
+      other.mic.setDevice('usb');
+      await other.start();
+      assert.deepEqual(other.b.asked, [demand('usb'), RAW, RAW]);
+      assert.deepEqual(other.mic.state.warnings, []);
+      other.mic.stop();
+      assert.ok(allReleased(other.b));
+    }
+  });
+
+  test('the picked microphone works while the browser\'s own choice cannot be started: that one is never asked for', async () => {
+    const m = makeMic();
+    m.b.refuse = (call) => (m.b.asked[call - 1].audio.deviceId ? null : named('NotReadableError', 'Could not start audio source'));
+    m.b.settings = { ...off, deviceId: 'usb' };
+    m.mic.setDevice('usb');
+    const state = await m.start();
+    assert.equal(state.status, 'listening');
+    m.b.streams[0].track.end();
+    await m.b.run(600);
+    assert.deepEqual(m.b.asked, [demand('usb'), demand('usb')]);
+    assert.deepEqual(m.statuses(), ['starting', 'listening', 'recovering', 'listening']);
+    m.mic.stop();
+    assert.ok(allReleased(m.b));
+  });
+
+  test('a picked microphone that has gone is no error: the browser is asked again at once, and chooses', async () => {
+    for (const error of gone()) {
+      const m = makeMic();
+      m.b.refuse = (call) => (m.b.asked[call - 1].audio.deviceId ? error : null);
+      m.b.settings = { ...off, deviceId: 'default' };
+      m.mic.setDevice('usb');
+      m.mic.start();
+      await settle();
+      assert.deepEqual([m.b.ms, m.b.asked], [0, [demand('usb'), RAW]], 'no time has gone by');
+      const state = await m.start();
+      assert.equal(state.status, 'listening');
+      assert.deepEqual([state.error, state.warnings], [null, []]);
+      assert.equal(state.deviceId, 'default', 'the state says which one it is');
+      m.b.streams[0].track.end();
+      await m.b.run(600);
+      assert.deepEqual(m.b.asked.slice(2), [demand('usb'), RAW], 'the same at a recovery: it may be there again');
+      assert.deepEqual(m.statuses(), ['starting', 'listening', 'recovering', 'listening']);
+      m.mic.stop();
+      assert.ok(allReleased(m.b));
+    }
+    // With no microphone at all it is one.
+    const m = makeMic();
+    m.b.refuse = named('NotFoundError', 'Requested device not found');
+    m.mic.setDevice('usb');
+    const state = await m.start();
+    assert.equal(state.error.code, 'no-microphone');
+    assert.deepEqual(m.b.asked, [demand('usb'), RAW]);
+  });
+
+  test('any other answer to the request for the picked microphone counts: no other one is asked for in its place', async () => {
+    const codes = { NotReadableError: 'microphone-busy', NotAllowedError: 'permission-denied', TypeError: 'unknown' };
+    for (const [name, code] of Object.entries(codes)) {
+      const m = makeMic();
+      m.b.refuse = (call) => (m.b.asked[call - 1].audio.deviceId ? named(name) : null);
+      m.mic.setDevice('usb');
+      const state = await m.start();
+      assert.equal(state.error.code, code);
+      assert.deepEqual(m.b.asked, [demand('usb')]);
+    }
+    // Nor is one after stop(): the browser would show its sign for a recording that nobody wants.
+    const m = makeMic();
+    m.b.hold = true;
+    m.b.refuse = named('OverconstrainedError', '');
+    m.mic.setDevice('usb');
+    const started = m.mic.start();
+    await settle();
+    m.mic.stop();
+    m.b.release();
+    await m.b.run(1000);
+    assert.equal((await started).status, 'idle');
+    assert.deepEqual(m.b.asked, [demand('usb')]);
+  });
+
+  test('state.deviceId is the microphone in use, by the name that setDevice() takes', async () => {
+    const m = makeMic();
+    devices(m.b, ['built-in', 'usb']);
+    assert.equal(m.mic.state.deviceId, '');
+    assert.equal((await m.start()).deviceId, 'built-in', 'the one that the browser chose');
+    m.mic.setDevice('usb');
+    await m.b.run(500);
+    assert.equal(m.mic.state.deviceId, 'built-in', 'the stream that is running stays');
+    m.b.streams[0].track.end();
+    await m.b.run(600);
+    assert.equal(m.mic.state.deviceId, 'usb');
+    devices(m.b, ['built-in']); // it is unplugged
+    m.b.streams[1].track.end();
+    await m.b.run(600);
+    assert.deepEqual([m.mic.state.status, m.mic.state.deviceId], ['listening', 'built-in']);
+    m.mic.stop();
+    assert.equal(m.mic.state.deviceId, '');
+    // A browser that does not say which device it gave.
+    m.b.settings = off;
+    m.b.refuse = null;
+    assert.equal((await m.start()).deviceId, '');
+    m.mic.stop();
+  });
+
+  test('what is not a string is no name: the browser chooses', async () => {
+    for (const id of [undefined, null, 0, 7, true, {}, ['usb'], { exact: 'usb' }, () => 'usb', '']) {
+      const m = makeMic();
+      m.mic.setDevice('usb');
+      m.mic.setDevice(id);
+      await m.start();
+      assert.deepEqual(m.b.asked, [RAW], String(id));
+      m.mic.stop();
+    }
   });
 });
 

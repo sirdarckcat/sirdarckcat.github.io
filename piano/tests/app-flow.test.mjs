@@ -367,7 +367,7 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       const ends = await page.evaluate(() => T.play(12, T.midiKey));
       assert.deepEqual(ends, new Array(12).fill('hit'));
       model = await look(page);
-      assert.deepEqual([model.practice.step, model.practice.stats.hits], [12, 12]);
+      assert.deepEqual([model.practice.step, model.practice.statuses.filter((status) => status === 'hit').length], [12, 12]);
       // A slip: the key next to the one wanted.
       const wanted = model.practice.keys;
       await page.evaluate((midi) => T.strike([midi], T.midiKey), wanted[0] + 1);
@@ -424,7 +424,6 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       model = await look(page);
       assert.deepEqual(model.practice.statuses.slice(0, 4), ['hit', 'hit', 'hit', 'hit'], 'a match from the stub moves the session on');
       assert.equal(model.practice.lastAdvance.status, 'hit');
-      assert.equal(model.practice.stats.wrong, 0);
       assert.equal(await page.evaluate(() => T.stored('checked')), true);
       await page.waitForFunction(() => localStorage.getItem('piano-follow:v1:profile') !== null, null, WAIT);
       const profile = await page.evaluate(() => T.stored('profile'));
@@ -480,7 +479,7 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
         ['permission-denied', true, ['midi', 'keys', 'listen']],
       );
       assert.equal(model.trouble.message, 'The microphone was not allowed.');
-      assert.match(model.trouble.hint, /^Press Try again and choose Allow\./);
+      assert.match(model.trouble.hint, /^Try again and choose Allow\./, 'it names the button of the page');
       assert.match(model.trouble.detail, /NotAllowedError/);
       assert.deepEqual([model.input.source, model.input.status], ['none', 'off']);
       assert.equal(await page.evaluate(() => T.refusals), 1);

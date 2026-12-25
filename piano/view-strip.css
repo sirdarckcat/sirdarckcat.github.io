@@ -1,14 +1,21 @@
 /* The rules of view-strip.js. Every selector starts under .part-strip; tokens and whatever two parts share are in style.css. */
 
 /* Sizes come from the Layout: the custom properties the view sets on the stage (--strip-name, --strip-row,
-   --strip-label, --strip-rail, --strip-tag) and the ones view-strip.js sets on .st (--st-h, --st-hold, --st-dot,
-   --st-cross, --st-count, --st-box, --st-mark-r, --st-mark-l, --st-pin, --st-patch). Places are inline styles,
-   written once when a piece is made. Nothing here is decided by a media query but whether the strip may slide. */
+   --strip-label, --strip-rail, --strip-tag) and the ones view-strip.js sets on .st (--st-h, --st-gap, --st-hold,
+   --st-dot, --st-cross, --st-count, --st-box, --st-mark-r, --st-mark-l). Places are inline styles, written once when a
+   piece is made. Nothing here is decided by a media query but whether the strip may slide. */
 
 .part-strip {
   background: var(--sheet);
   color: var(--ink);
   touch-action: manipulation;
+}
+
+/* Everything in the right hand's colour here is a block with a line of ink round it or beside it, and is brass: that
+   line is what it is told from the sheet by. */
+.part-strip .hand-R {
+  --hand: var(--brass);
+  --hand-ink: var(--brass-ink);
 }
 
 .part-strip .st {
@@ -54,7 +61,7 @@
   background: var(--ink);
 }
 
-/* The now-line lies under what moves; its head stands over it, so the line is found even under a block. */
+/* The now-line and its head lie under what moves: no name is covered by them. */
 .part-strip .st-now {
   position: absolute;
   width: 6px;
@@ -219,6 +226,18 @@
   width: 5px;
 }
 
+/* Behind the last bar the sheet is empty, and says that it is meant to be. The rule between the lanes stops for the
+   words: it would strike them out. */
+.part-strip .st-fine {
+  --fs: var(--strip-label);
+  position: absolute;
+  left: 12px;
+  top: calc((var(--strip-rail) + var(--st-h)) / 2 - var(--fs) / 2);
+  padding: 0 6px;
+  background: var(--sheet);
+  color: var(--ink-2);
+}
+
 /* The two dots of a repeat sign, on the inside. They stand in the rail, beside the label: in the lanes they
    would lie under names, marks and hold bars. */
 .part-strip .st-bar.rep-a::after,
@@ -286,7 +305,7 @@
   margin: calc((var(--strip-row) - 0.7776em) / 2) 0;
 }
 
-/* The lowest name that is shown, with a pip for every key under it that is not. */
+/* A row of several names, low to high, or of the lowest name and a pip for every key over it that is not named. */
 .part-strip .st-r {
   display: flex;
   flex: none;
@@ -294,17 +313,22 @@
   height: var(--strip-row);
 }
 
+.part-strip .st-r > .nm + .nm {
+  margin-left: var(--st-gap);
+}
+
 .part-strip .st-p {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin-left: 4px;
+  margin-left: 3px;
 }
 
-/* No room beside a name before the next strike: the pips have the lowest row to themselves. */
-.part-strip .st-r.under .st-p {
-  flex-direction: row;
-  margin-left: 0;
+/* Pips without room for the block of a step that is due, their own or the next one: by then the flags over the keys name
+   every key. */
+.part-strip .st-col.due .st-p.tight,
+.part-strip .st-col.gone .st-p.tight {
+  display: none;
 }
 
 .part-strip .st-p i {
@@ -315,11 +339,14 @@
   background: currentColor;
 }
 
-/* The same again. */
+/* The same again: a slash in place of the names, until the strike is the next one of its hand. */
 .part-strip .st-t.sl {
-  flex-direction: row;
-  align-items: center;
   justify-content: center;
+}
+
+.part-strip .st-t.sl:not(.told) > :not(.st-s):not(.st-v),
+.part-strip .st-t.told > .st-s {
+  display: none;
 }
 
 .part-strip .st-s {
@@ -327,12 +354,14 @@
   flex: none;
   width: 0.36em;
   height: 0.72em;
+  margin: 0 0.04em;
   fill: currentColor;
 }
 
 .part-strip .st-s.big {
   width: 0.5em;
   height: min(1.3em, calc(100% - 2px));
+  margin: 0 0.03em;
 }
 
 /* A strike in a lane without room for names. */
@@ -360,8 +389,14 @@
   color: var(--ink);
 }
 
-/* It is wider than a name: on the last sixteenth of a bar it reaches the bar line, which stops for it. As high as
-   its capitals and no higher: the rule between the lanes may be a px away. */
+/* It is wider than a name: before a bar line it begins further left, to end with the name. */
+.part-strip .st-x.back {
+  left: auto;
+  right: 0;
+}
+
+/* A beat line stops for it. The patch is as high as its capitals and no higher: the rule between the lanes may be a px
+   away. */
 .part-strip .st-x::before {
   content: "";
   position: absolute;
@@ -402,6 +437,16 @@
   box-shadow: 0 0 0 2px var(--keyline);
 }
 
+/* While play is held nothing is due yet: the block is an outline, and fills when play goes on. */
+.part-strip[data-state="paused"] .st-col.due .st-t {
+  color: var(--ink);
+}
+
+.part-strip[data-state="paused"] .st-col.due .st-t::before {
+  background: var(--sheet);
+  box-shadow: 0 0 0 2px var(--keyline), inset 0 0 0 2px var(--hand);
+}
+
 /* A count that stands close to its names would lie in that block, and so would the sign of a rolled chord. */
 .part-strip .st-col.due .st-x.near,
 .part-strip .st-col.due .st-w {
@@ -423,6 +468,14 @@
 
 .part-strip .st-col.dim .st-w {
   stroke: var(--ink-2);
+}
+
+/* While play is counted in, what lies before the first step is not played: only what is to come is shown. */
+.part-strip[data-state="countin"] .st-col.gone,
+.part-strip[data-state="countin"] .st-col.v,
+.part-strip[data-state="countin"] .st-col.v .st-v,
+.part-strip[data-state="countin"] .st-pin {
+  visibility: hidden;
 }
 
 /* What has gone by may still lie across the now-line: no sheet behind it there, or the line would have gaps. */
@@ -452,26 +505,13 @@
   color: var(--ink);
 }
 
-/* The same mark at the left end of the past zone, for the step that was finished last: on a patch of the sheet
-   that starts at the tag column, so that a hold bar passing behind it does not run through it. */
+/* The same mark at the left end of the past zone, for the step that was finished last. */
 .part-strip .st-pin {
   position: absolute;
-  isolation: isolate;
   width: var(--st-mark-r);
   height: var(--st-mark-r);
   line-height: 0;
   color: var(--ink);
-}
-
-.part-strip .st-pin:not(:empty)::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  left: calc(-1 * var(--st-pin));
-  top: -2px;
-  bottom: -2px;
-  width: var(--st-patch);
-  background: var(--sheet);
 }
 
 .part-strip .st-pin.hand-L {
@@ -484,11 +524,22 @@
   display: block;
   width: 100%;
   height: 100%;
+  overflow: visible;
 }
 
-/* Each verdict has its own shape; the colour only says it again. */
-.part-strip .s-miss .st-v,
-.part-strip .st-pin.s-miss {
+/* A line of the sheet round a mark: the hatching and a hold bar that passes behind it stop short of it. */
+.part-strip .st-v .ic path,
+.part-strip .st-pin .ic path {
+  paint-order: stroke;
+  stroke: var(--sheet);
+  stroke-width: 5;
+  stroke-linejoin: round;
+}
+
+/* Each verdict has its own shape; the colour only says it again. A step the microphone gave no sign of may well have
+   been played: its mark is no reproach. */
+.part-strip:not([data-ear]) .s-miss .st-v,
+.part-strip:not([data-ear]) .st-pin.s-miss {
   color: var(--bad);
 }
 

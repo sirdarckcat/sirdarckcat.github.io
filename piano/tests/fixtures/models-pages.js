@@ -10,10 +10,12 @@ const FLAT = '\u266d';
 /** Every fixture of this file, in the order they are listed here. */
 export const PAGES_FIXTURE_NAMES = Object.freeze([
   'start-no-midi', 'start-asking', 'start-keys', 'start-changed', 'start-along', 'start-long-title',
-  'soundcheck-first', 'soundcheck-loud', 'soundcheck-restarting', 'soundcheck-two-keys', 'soundcheck-transposed',
+  'soundcheck-first', 'soundcheck-loud', 'soundcheck-restarting', 'soundcheck-two-keys', 'soundcheck-one-lost', 'soundcheck-transposed',
   'trouble-unknown-code', 'trouble-two-ways',
-  'summary-clean', 'summary-last-section', 'summary-mixed', 'summary-long-names', 'summary-one-wrong', 'summary-keys', 'summary-notice',
-  'menu-start', 'menu-summary', 'menu-keys', 'menu-busy', 'menu-along', 'menu-no-midi', 'menu-limits',
+  'summary-clean', 'summary-last-section', 'summary-mixed', 'summary-long-names', 'summary-one-wrong', 'summary-keys', 'summary-along-keys',
+  'summary-notice',
+  'menu-start', 'menu-summary', 'menu-failed', 'menu-keys', 'menu-busy', 'menu-along', 'menu-one-hand', 'menu-one-bar', 'menu-no-midi',
+  'menu-limits',
 ]);
 
 /**
@@ -115,6 +117,23 @@ export function fixtures(tools) {
       soundcheck: check({ keys: [{ midi: 60, state: 'done', tries: 0 }, { midi: 72, state: 'done', tries: 1 }], level: 'good', finished: true }),
     }),
     heard: heard(-22),
+  };
+
+  // The highest key was struck three times and not heard; the others were.
+  all['soundcheck-one-lost'] = {
+    model: model({
+      screen: 'soundcheck',
+      soundcheck: check({
+        keys: [34, 58, 73, 80].map((midi) => ({ midi, state: midi === 80 ? 'missed' : 'done', tries: midi === 80 ? 3 : 0 })),
+        level: 'quiet',
+        findings: [
+          { label: 'Level', text: 'The piano arrives quietly. Move the device a little closer.' },
+          { label: 'High notes', text: 'High notes hardly come through. Turn the device so that it faces the strings.' },
+        ],
+        finished: true,
+      }),
+    }),
+    heard: heard(-52),
   };
 
   // A digital piano that was left transposed: every key was struck three times, and none was the one asked for.
@@ -224,7 +243,19 @@ export function fixtures(tools) {
   };
 
   // The same with the screen keys: nothing was heard by ear, and nothing can have been in doubt.
-  all['summary-keys'] = { model: { ...all['summary-one-wrong'].model, input: input('keys', 'listening') } };
+  const byKeys = ({ summary: counted, ...rest }) => ({ ...rest, input: input('keys', 'listening'), summary: { ...counted, input: 'keys' } });
+  all['summary-keys'] = { model: byKeys(all['summary-one-wrong'].model) };
+  // Play-along on the screen keys: a step that was missed was missed, for the app reads those keys exactly.
+  const missedMarks = Object.fromEntries(Object.entries(mixedMarks).filter(([, mark]) => mark !== 'unconfirmed' && mark !== 'pending'));
+  const missed = practice(both, { step: mixedRange.to, finished: true, range: mixedRange, played: 'hit', marks: { ...missedMarks, [mixedRange.to]: 'miss' } });
+  all['summary-along-keys'] = {
+    model: byKeys(model({
+      screen: 'summary',
+      settings: { mode: 'along', tempo: 0.85, input: 'keys' },
+      practice: missed,
+      summary: summary(both, missed, { input: 'keys', timed: true, title: both.sections[3].name, next: { section: 4, name: both.sections[4].name } }),
+    })),
+  };
 
   // A passing notice lies over the foot of the page for a few seconds.
   all['summary-notice'] = {
@@ -247,6 +278,16 @@ export function fixtures(tools) {
   all['menu-summary'] = {
     model: model({ screen: 'summary', practice: clean, summary: summary(both, clean, { title: both.sections[2].name, next: { section: 3, name: both.sections[3].name } }), menu: menu(both, clean) }),
   };
+  // The song could not be loaded: another one can be opened all the same.
+  all['menu-failed'] = {
+    model: model({
+      screen: 'failed',
+      chart: null,
+      input: noInput,
+      failed: { message: 'The song could not be loaded.', hint: 'Check the connection, then try again.' },
+      menu: { ...menu(both, null, { songs: [], tuning: '' }), sections: [] },
+    }),
+  };
   // The screen keys are the input: the menu says how the letter rows of a computer keyboard play.
   all['menu-keys'] = {
     model: model({ settings: { input: 'keys' }, input: input('keys', 'listening'), practice: under, menu: menu(both, under, { tuning: '' }) }),
@@ -268,6 +309,22 @@ export function fixtures(tools) {
       menu: menu(transposed, along, { tuning: '' }),
     }),
   };
+  // A song for the right hand alone, on a device whose screen goes dark, and a notice that passes while the menu is open.
+  const melody = tools.chart('right', 0);
+  const single = practice(melody, { step: 12, state: 'paused', message: 'Paused. Nothing is counted.' });
+  all['menu-one-hand'] = {
+    model: model({
+      settings: { hands: 'right' },
+      practice: single,
+      menu: menu(melody, single, { noHand: 'left', screenNote: 'The screen may go dark here. Set a longer screen time-out.' }),
+      notice: { id: 3, text: 'The microphone was unplugged. Another one is used now.' },
+    }),
+  };
+  // The loop goes round one bar: the menu says which.
+  const inBar = both.steps[under.step].bar;
+  const barSteps = both.steps.map((step, index) => (step.bar === inBar ? index : -1)).filter((index) => index >= 0);
+  const looped = practice(both, { step: under.step, state: 'paused', message: 'Paused. Nothing is counted.', range: { from: barSteps[0], to: barSteps.at(-1) } });
+  all['menu-one-bar'] = { model: model({ settings: { loop: true }, practice: looped, menu: menu(both, looped) }) };
   // No MIDI in the browser, a paused microphone with something to say, an imported song with the longest title
   // on the stand, sections with the longest labels.
   const wordyMenu = menu(both, under, {

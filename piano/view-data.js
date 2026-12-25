@@ -75,21 +75,6 @@ export function keyBox(midi, low, keyW, height = 0) {
 }
 
 /**
- * Every key a picture of `count` white keys starting at white key `low` shows, in order: the white keys and
- * the black keys that lie wholly between two of them.
- * @param {number} low  index of the first white key
- * @param {number} count  number of white keys
- * @returns {number[]} midi numbers, ascending
- */
-export function keysIn(low, count) {
-  const first = whiteKey(low);
-  const last = whiteKey(low + count - 1);
-  const keys = [];
-  for (let midi = first; midi <= last; midi++) keys.push(midi);
-  return keys;
-}
-
-/**
  * The rehearsal letter of a section: A for the first, B for the second ... Z, then AA, AB ...
  * @param {number} index  from 0
  * @returns {string}
@@ -200,44 +185,30 @@ export function chartFacts(chart) {
 /**
  * Which stretch of the keyboard a panel shows at every step.
  * @typedef {object} WindowPlan
- * @property {'R' | 'L' | 'B'} hand  the panel's hand, as in the Layout
- * @property {number} white  white keys in a window (the panel's `white`)
  * @property {Array<{ low: number, count: number }>} list  the distinct windows in order of first use: `low` is
- *   the index of the first white key shown (see whiteIndex), `count` is `white`
+ *   the index of the first white key shown (see whiteIndex), `count` the panel's `white`
  * @property {Uint16Array} at  for every step, an index into `list`
- * @property {number} moves  how often the window changes from one step to the next
- * @property {number} movesInside  how many of them a section forced by being wider than the window (the rest
- *   are moves between sections)
- * @property {number} movesHeld  how many fall where the hand still has a key down (it cannot rest there)
- * @property {number} cut  steps with a key that no window of this size can show together with the others
  */
 
 /**
  * Everything the parts draw from, for one chart and one layout.
  * @typedef {object} Display
  * @property {import('./chart.js').Chart} chart
- * @property {boolean} flats  whether names are spelled with flats
- * @property {string[]} names  the name of every key, by midi number
+ * @property {string[]} names  the name of every key, by midi number, spelled as the song's key asks
  * @property {StepView[]} steps  one for every step of the chart
  * @property {Float64Array} x  the position of every step on the axis in slots (the same as steps[i].x)
  * @property {number} length  the axis position of the end of the song
  * @property {(time: number) => number} xAt  axis position (slots) of a song time in seconds: steps stand at
  *   their own position and time runs evenly between two steps
- * @property {(tick: number) => number} xAtTick  the same for a tick
- * @property {(from: number, to: number) => [number, number]} stepsBetween  the first and last index of the
- *   steps whose position lies in [from, to] (slots); the first is greater than the last when there is none
- * @property {Array<{ number: number, x: number, tick: number, time: number, firstStep: number, lastStep: number,
- *   section: number }>} bars  every bar of the song; `firstStep` is greater than `lastStep` for a bar without steps
- * @property {Array<{ x: number, bar: number, beat: number }>} beats  the beats inside the bars (2, 3, 4 ...)
- * @property {Array<{ index: number, letter: string, name: string, firstStep: number, lastStep: number,
- *   firstBar: number, lastBar: number, barFrom: number, barTo: number }>} sections  with their rehearsal
- *   letters; `barFrom` and `barTo` are indices into `bars` (inclusive)
- * @property {Array<{ x: number, tick: number, time: number, hand: 'R' | 'L', keys: number[], names: string[],
- *   holdTo: number }>} contextStrikes  what the hand that is not practised plays, strike by strike, for the
- *   faint lane of the strip; empty when both hands are practised
+ * @property {Array<{ number: number, x: number, tick: number, firstStep: number, lastStep: number }>} bars  every
+ *   bar of the song; `firstStep` is greater than `lastStep` for a bar without steps
+ * @property {Array<{ x: number }>} beats  the beats inside the bars (2, 3, 4 ...)
+ * @property {Array<import('./chart.js').ChartSection & { letter: string, barFrom: number, barTo: number }>} sections
+ *   the chart's, with their rehearsal letters; `barFrom` and `barTo` are indices into `bars` (inclusive)
+ * @property {Array<{ x: number, hand: 'R' | 'L', keys: number[], holdTo: number }>} contextStrikes  what the hand
+ *   that is not practised plays, strike by strike, for the faint lane of the strip; empty when both hands are
+ *   practised
  * @property {WindowPlan[]} windows  one for every panel of the layout, in the same order
- * @property {{ gapCap: number, compressed: number, longestGap: number }} axis  how the axis was made: the cap
- *   on a gap in slots, how many gaps were shortened, and the longest gap in sixteenths
  */
 
 // ---- the score: everything that does not depend on the layout, made once per chart
@@ -255,8 +226,8 @@ function scoreOf(chart) {
 
 function buildScore(chart) {
   const ppq = chart.song.ppq;
-  const flats = keyPrefersFlats(chart.song.key ?? null);
-  const names = Array.from({ length: 128 }, (_, midi) => noteName(midi, { flats, octave: false }));
+  const spelling = { flats: keyPrefersFlats(chart.song.key ?? null), octave: false };
+  const names = Array.from({ length: 128 }, (_, midi) => noteName(midi, spelling));
   const stillDown = ppq / 8; // a 32nd note: a key written to end sooner than this after a step is not held at it
   const sameWithin = SAME_AGAIN_BEATS * ppq;
 
@@ -325,17 +296,10 @@ function buildScore(chart) {
       if (!strike.keys.includes(note.midi)) strike.keys.push(note.midi);
       strike.end = Math.max(strike.end, note.tick + note.dur);
     } else {
-      contextStrikes.push({
-        x: 0, tick: note.tick, time: note.time, hand: note.hand, keys: [note.midi], names: [], holdTo: 0, end: note.tick + note.dur,
-      });
+      contextStrikes.push({ tick: note.tick, hand: note.hand, keys: [note.midi], end: note.tick + note.dur });
     }
   }
-  for (let i = 0; i < contextStrikes.length; i++) {
-    const strike = contextStrikes[i];
-    strike.keys.sort((a, b) => a - b);
-    strike.names = strike.keys.map((key) => names[key]);
-    strike.next = i + 1 < contextStrikes.length ? contextStrikes[i + 1].tick : Infinity;
-  }
+  for (const strike of contextStrikes) strike.keys.sort((a, b) => a - b);
   if (chart.context.length) {
     let from = 0;
     const notes = chart.context;
@@ -351,22 +315,8 @@ function buildScore(chart) {
     }
   }
 
-  const sections = chart.sections.map((section, index) => ({
-    index,
-    letter: rehearsalLetter(index),
-    name: section.name,
-    firstStep: section.firstStep,
-    lastStep: section.lastStep,
-    firstBar: section.firstBar,
-    lastBar: section.lastBar,
-    barFrom: 0,
-    barTo: -1,
-  }));
-  const bars = chart.bars.map((bar) => ({
-    number: bar.number, x: 0, tick: bar.tick, time: bar.time, firstStep: 0, lastStep: -1, section: sectionAtTick(chart, bar.tick),
-  }));
+  const bars = chart.bars.map(({ number, tick }) => ({ number, tick, firstStep: chart.steps.length, lastStep: -1 }));
   const barAt = new Map(bars.map((bar, i) => [bar.number, i]));
-  for (const bar of bars) bar.firstStep = chart.steps.length;
   for (const step of chart.steps) {
     const bar = bars[barAt.get(step.bar)];
     if (!bar) continue;
@@ -381,14 +331,13 @@ function buildScore(chart) {
       bars[i].lastStep = next - 1;
     } else {
       next = bars[i].firstStep;
-      bars[i].section = chart.steps[bars[i].firstStep].section;
     }
   }
-  for (const section of sections) {
-    section.barFrom = barAt.get(section.firstBar) ?? 0;
-    section.barTo = barAt.get(section.lastBar) ?? section.barFrom - 1;
-  }
-  return { flats, names, views, contextStrikes, sections, bars };
+  const sections = chart.sections.map((section, index) => {
+    const barFrom = barAt.get(section.firstBar) ?? 0;
+    return { ...section, letter: rehearsalLetter(index), barFrom, barTo: barAt.get(section.lastBar) ?? barFrom - 1 };
+  });
+  return { names, views, contextStrikes, sections, bars };
 }
 
 // ---- the axis
@@ -400,16 +349,11 @@ function buildAxis(chart, gapCap) {
   const steps = chart.steps;
   const sixteenth = chart.song.ppq / 4;
   const x = new Float64Array(steps.length);
-  let compressed = 0;
-  let longest = 0;
   for (let i = 1; i < steps.length; i++) {
     const gap = (steps[i].tick - steps[i - 1].tick) / sixteenth;
     // Two steps never share a slot, and a step after a bar line leaves room for the line.
     const least = steps[i].bar !== steps[i - 1].bar ? 1.5 : 1;
-    const slots = Math.min(gapCap, Math.max(least, gapSlots(gap)));
-    if (slots < gap - 1e-9) compressed += 1;
-    if (gap > longest) longest = gap;
-    x[i] = x[i - 1] + slots;
+    x[i] = x[i - 1] + Math.min(gapCap, Math.max(least, gapSlots(gap)));
   }
   const ticks = steps.map((step) => step.tick);
   const outside = (sixteenths) => Math.min(gapCap, gapSlots(sixteenths));
@@ -427,24 +371,7 @@ function buildAxis(chart, gapCap) {
     }
     return x[low] + ((tick - ticks[low]) / (ticks[high] - ticks[low])) * (x[high] - x[low]);
   };
-  const stepsBetween = (from, to) => {
-    let low = 0;
-    let high = x.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (x[middle] < from) low = middle + 1;
-      else high = middle;
-    }
-    const first = low;
-    high = x.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (x[middle] <= to) low = middle + 1;
-      else high = middle;
-    }
-    return [first, low - 1];
-  };
-  return { x, xAtTick, stepsBetween, compressed, longest };
+  return { x, xAtTick };
 }
 
 // ---- the key windows
@@ -459,10 +386,26 @@ function movePenalty(restSixteenths, held) {
   return 1;
 }
 
+// The least of a row of values that only grows at its end and is only cut at its start. Of equal ones, the last.
+function leastOfRow() {
+  const row = []; // those that can still be the least: each less than all that follow it here
+  let start = 0;
+  return {
+    add(at, value) {
+      while (row.length > start && row[row.length - 1].value >= value) row.pop();
+      row.push({ at, value });
+    },
+    from(at) {
+      while (row[start].at < at) start += 1;
+      return row[start];
+    },
+  };
+}
+
 // Plans the windows of one panel. `needs[i]` is { low, high } of the keys the panel must show at step i (low >
 // high when it shows none), `rest[i]` the sixteenths its hand has had nothing down before step i, `held[i]`
 // whether a finger is still down at step i.
-function planWindows(chart, hand, white, needs, rest, held) {
+function planWindows(chart, white, needs, rest, held) {
   const steps = chart.steps;
   const count = Math.min(white, PIANO.white);
   const at = new Uint16Array(steps.length);
@@ -480,7 +423,6 @@ function planWindows(chart, hand, white, needs, rest, held) {
 
   // Cut every section into the stretches one window can show. Most sections are one stretch.
   const stretches = []; // { from, to, low, high }
-  let cut = 0;
   for (const section of chart.sections) {
     const first = section.firstStep;
     const n = section.lastStep - first + 1;
@@ -494,29 +436,28 @@ function planWindows(chart, hand, white, needs, rest, held) {
       stretches.push({ from: first, to: section.lastStep, low, high });
       continue;
     }
-    // The fewest moves that show every step, moving where the hand rests: cost[j] is the least cost of
-    // showing the first j steps of the section, and a new stretch may start at any step.
-    const cost = new Float64Array(n + 1).fill(Infinity);
-    const startOf = new Int32Array(n + 1);
-    cost[0] = 0;
-    for (let j = 1; j <= n; j++) {
-      let stretchLow = Infinity;
-      let stretchHigh = -Infinity;
-      for (let k = j - 1; k >= 0; k--) {
-        const need = needs[first + k];
-        if (need.low < stretchLow) stretchLow = need.low;
-        if (need.high > stretchHigh) stretchHigh = need.high;
-        // A step that no window can show whole still has to stand somewhere: alone.
-        if (!fits(stretchLow, stretchHigh) && k < j - 1) break;
-        const move = k === 0 ? 0 : 1 + movePenalty(rest[first + k], held[first + k]);
-        if (cost[k] + move < cost[j]) {
-          cost[j] = cost[k] + move;
-          startOf[j] = k;
-        }
-      }
+    // The fewest moves that show every step, moving where the hand rests. A stretch that starts at a step costs what
+    // the steps before it cost at least, and the move to it. best[j] is the cheapest start for a stretch that ends
+    // with step j, among those from which on one window shows it all. One pass does, whatever the length: a song may
+    // be a single section of ten thousand steps.
+    const best = new Int32Array(n);
+    const lows = leastOfRow();
+    const highs = leastOfRow(); // as negative numbers: the greatest of them is asked for
+    const starts = leastOfRow();
+    let least = 0;
+    let earliest = 0;
+    for (let j = 0; j < n; j++) {
+      lows.add(j, needs[first + j].low);
+      highs.add(j, -needs[first + j].high);
+      starts.add(j, j === 0 ? 0 : least + 1 + movePenalty(rest[first + j], held[first + j]));
+      // A step that no window can show whole still has to stand somewhere: alone.
+      while (earliest < j && !fits(lows.from(earliest).value, -highs.from(earliest).value)) earliest += 1;
+      const start = starts.from(earliest);
+      least = start.value;
+      best[j] = start.at;
     }
     const cuts = [];
-    for (let j = n; j > 0; j = startOf[j]) cuts.push(startOf[j]);
+    for (let j = n - 1; j >= 0; j = best[j] - 1) cuts.push(best[j]);
     cuts.reverse();
     for (let c = 0; c < cuts.length; c++) {
       const from = first + cuts[c];
@@ -529,7 +470,6 @@ function planWindows(chart, hand, white, needs, rest, held) {
       }
       if (!fits(stretchLow, stretchHigh)) {
         // One step wider than the window: the top of it is shown, which is where the tune is.
-        cut += to - from + 1;
         stretchLow = whiteKey(Math.max(0, whiteIndex(stretchHigh) + (isBlackKey(stretchHigh) ? 1 : 0) - count + 1));
       }
       stretches.push({ from, to, low: stretchLow, high: stretchHigh });
@@ -556,26 +496,12 @@ function planWindows(chart, hand, white, needs, rest, held) {
 
   if (!list.length) use(60, 60); // nothing to show at all: the keys round middle C
 
-  // Counted before the next pass blurs it: how many moves were forced inside a section.
-  let movesInside = 0;
-  for (let k = 1; k < steps.length; k++) {
-    if (at[k] !== at[k - 1] && steps[k].section === steps[k - 1].section) movesInside += 1;
-  }
-
   // A window that has to move does so as early as it can: as soon as the hand has nothing more to show in
   // the old one, so that the new place is in sight while the hand travels.
   for (let k = steps.length - 1; k > 0; k--) {
     if (at[k] !== at[k - 1] && needs[k - 1].low > needs[k - 1].high) at[k - 1] = at[k];
   }
-
-  let moves = 0;
-  let movesHeld = 0;
-  for (let k = 1; k < steps.length; k++) {
-    if (at[k] === at[k - 1]) continue;
-    moves += 1;
-    if (held[k]) movesHeld += 1;
-  }
-  return { hand, white: count, list, at, moves, movesInside, movesHeld, cut };
+  return { list, at };
 }
 
 // What a panel must show at every step, and how long its hand has rested before each.
@@ -640,9 +566,7 @@ function panelNeeds(chart, score, panel) {
  */
 export function buildDisplay(chart, layout) {
   const score = scoreOf(chart);
-  const gapCap = layout.strip.gapCap;
-  const axis = buildAxis(chart, gapCap);
-  const { x, xAtTick } = axis;
+  const { x, xAtTick } = buildAxis(chart, layout.strip.gapCap);
   const steps = score.views.map((view, i) => {
     const tick = chart.steps[i].tick;
     const hand = (handView) => {
@@ -660,38 +584,29 @@ export function buildDisplay(chart, layout) {
   const beats = [];
   chart.bars.forEach((bar) => {
     const beatTicks = (chart.song.ppq * 4) / bar.den;
-    for (let beat = 2; beat <= bar.num; beat++) beats.push({ x: xAtTick(bar.tick + (beat - 1) * beatTicks), bar: bar.number, beat });
+    for (let beat = 2; beat <= bar.num; beat++) beats.push({ x: xAtTick(bar.tick + (beat - 1) * beatTicks) });
   });
-  const contextStrikes = score.contextStrikes.map((strike) => ({
-    x: xAtTick(strike.tick),
-    tick: strike.tick,
-    time: strike.time,
-    hand: strike.hand,
-    keys: strike.keys,
-    names: strike.names,
-    holdTo: xAtTick(Math.max(strike.tick, Math.min(strike.end, strike.next))),
-  }));
+  const contextStrikes = score.contextStrikes.map(({ tick, hand, keys, end }, i, all) => {
+    const next = i + 1 < all.length ? all[i + 1].tick : Infinity;
+    return { x: xAtTick(tick), hand, keys, holdTo: xAtTick(Math.max(tick, Math.min(end, next))) };
+  });
   const windows = layout.panels.map((panel) => {
     const { needs, rest, held } = panelNeeds(chart, score, panel);
-    return planWindows(chart, panel.hand, panel.white, needs, rest, held);
+    return planWindows(chart, panel.white, needs, rest, held);
   });
   const lastTick = chart.steps.length ? chart.timeToTick(chart.duration) : 0;
   return {
     chart,
-    flats: score.flats,
     names: score.names,
     steps,
     x,
     length: chart.steps.length ? xAtTick(lastTick) : 0,
     xAt: (time) => xAtTick(chart.timeToTick(time)),
-    xAtTick,
-    stepsBetween: axis.stepsBetween,
     bars,
     beats,
     sections: score.sections,
     contextStrikes,
     windows,
-    axis: { gapCap, compressed: axis.compressed, longestGap: axis.longest },
   };
 }
 
@@ -705,77 +620,105 @@ export function displayKey(layout) {
   return `${layout.strip.gapCap}|${layout.panels.map((panel) => `${panel.hand}${panel.white}`).join(',')}`;
 }
 
-/**
- * How many whole steps are in sight ahead of the step that is due, in a strip of a given layout: the steps
- * after it whose names end before the right edge of the strip.
- * @param {Display} display
- * @param {import('./view-layout.js').Layout['strip']} strip  the layout's strip
- * @param {number} step  index of the step that is due
- * @returns {number}
- */
-export function stepsAhead(display, strip, step) {
-  const from = display.x[step];
-  let count = 0;
-  for (let i = step + 1; i < display.steps.length; i++) {
-    const right = (display.x[i] - from) * strip.slot + display.steps[i].width * strip.name;
-    if (right > strip.ahead) break;
-    count += 1;
-  }
-  return count;
-}
-
 // ---------------------------------------------------------------- the letter rows of a computer keyboard
 
-// Two rows of white keys with the keys above them as the black ones, by the place of a key on the board
-// (KeyboardEvent.code), so that the rows lie the same on every keyboard layout.
+// Two rows of keys by their place on the board (KeyboardEvent.code), so that they lie the same on every keyboard
+// layout. A row plays white keys; black[i], on the row above it, plays the black key just below white[i] where the
+// piano has one there. The two keys right of the 0 are missing from the top row: they move the rows.
 const LETTER_ROWS = [
   {
-    base: 48, // C3
     white: ['KeyZ', 'KeyX', 'KeyC', 'KeyV', 'KeyB', 'KeyN', 'KeyM', 'Comma', 'Period', 'Slash'],
-    black: { KeyS: 0, KeyD: 1, KeyG: 3, KeyH: 4, KeyJ: 5, KeyL: 7, Semicolon: 8 },
+    black: ['KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'KeyH', 'KeyJ', 'KeyK', 'KeyL', 'Semicolon', 'Quote'],
   },
   {
-    base: 60, // C4
-    white: ['KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY', 'KeyU', 'KeyI', 'KeyO', 'KeyP'],
-    black: { Digit2: 0, Digit3: 1, Digit5: 3, Digit6: 4, Digit7: 5, Digit9: 7, Digit0: 8 },
+    white: ['KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY', 'KeyU', 'KeyI', 'KeyO', 'KeyP', 'BracketLeft', 'BracketRight'],
+    black: ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0'],
   },
 ];
-const CODE_LABEL = { Comma: ',', Period: '.', Slash: '/', Semicolon: ';' };
-const WHITE_STEPS = [0, 2, 4, 5, 7, 9, 11];
+const CODE_LABEL = { Comma: ',', Period: '.', Slash: '/', Semicolon: ';', Quote: '\'', BracketLeft: '[', BracketRight: ']' };
 
-/** How far the letter rows can be moved, in octaves either way: from C1 at the bottom to E7 at the top. */
+/** How far the letter rows can be moved from where they start, in octaves either way. */
 export const LETTER_SHIFT_MAX = 2;
 
+// What a row plays when its first white key is the one with this index: [code, midi] of every key the piano has.
+function rowKeys({ white, black }, start) {
+  const keys = white.map((code, i) => [code, whiteKey(start + i)]);
+  black.forEach((code, i) => {
+    const midi = whiteKey(start + i) - 1;
+    if (isBlackKey(midi)) keys.push([code, midi]);
+  });
+  return keys.filter(([, midi]) => midi >= PIANO.low && midi <= PIANO.high);
+}
+
 /**
- * The keys of a computer keyboard that play the piano while the screen keys are the input, as the view
- * maps them (ui-build.md, "the letter rows play keys"). The bottom letter row (Z X C V B N M , . /) is ten
- * white keys from C3 with the black keys on the row above it (S D, G H J, L ;); the top letter row (Q to P)
- * is ten white keys from C4 with its black keys on the digits (2 3, 5 6 7, 9 0). The keys "-" and "=" move
- * both rows an octave down or up (the view keeps that shift).
- *
- * @param {number} [shift=0]  octaves the rows are moved by, -2 to 2
- * @returns {{ shift: number, low: number, high: number, byCode: Map<string, number>, byMidi: Map<number, string> }}
- *   `byCode`: KeyboardEvent.code -> midi key. `byMidi`: midi key -> what is printed on that computer key on
- *   a QWERTY board ('Z', ',', '2'), for writing on the piano keys; where both rows reach a key, the top
- *   row's. `low` and `high`: the lowest and highest key the rows reach.
+ * Where the two letter rows start in a section: the bottom row among the keys the left hand has there, the top row among
+ * the right hand's and never before the bottom row ends; where one hand has all the notes the top row goes on right
+ * there. Of all such places the one from which most steps of the section can be played without moving the rows, and of
+ * several the one where most often each hand finds all of its keys on its own row. (A left hand that spans three octaves
+ * does not fit on ten keys: the steps that are left take a press of a key that moves the rows.)
+ * @param {import('./chart.js').Chart} chart
+ * @param {number} section  index into chart.sections
+ * @returns {[number, number]} the white key (whiteIndex) the bottom row and the top row start on
  */
-export function letterKeys(shift = 0) {
-  const octaves = Math.min(LETTER_SHIFT_MAX, Math.max(-LETTER_SHIFT_MAX, Math.round(Number(shift)) || 0));
-  const byCode = new Map();
-  const byMidi = new Map();
-  const label = (code) => CODE_LABEL[code] || code.replace(/^Key|^Digit/, '');
-  for (const row of LETTER_ROWS) {
-    const base = row.base + 12 * octaves;
-    const whiteAt = (index) => base + 12 * Math.floor(index / 7) + WHITE_STEPS[index % 7];
-    row.white.forEach((code, index) => {
-      byCode.set(code, whiteAt(index));
-      byMidi.set(whiteAt(index), label(code));
-    });
-    for (const [code, index] of Object.entries(row.black)) {
-      byCode.set(code, whiteAt(index) + 1);
-      byMidi.set(whiteAt(index) + 1, label(code));
+export function letterStarts(chart, section) {
+  const { firstStep, lastStep } = chart.sections[section];
+  const hands = { L: [], R: [] };
+  const chords = new Map(); // the same few chords come again and again: each is weighed once, with its count
+  for (const { notes } of chart.steps.slice(firstStep, lastStep + 1)) {
+    const chord = { L: [], R: [], count: 0 };
+    for (const { hand, midi } of notes) {
+      chord[hand].push(midi);
+      hands[hand].push(whiteIndex(midi));
+    }
+    const key = `${chord.L}|${chord.R}`;
+    if (!chords.has(key)) chords.set(key, chord);
+    chords.get(key).count += 1;
+  }
+  const [bottom, top] = LETTER_ROWS;
+  const [first, second] = hands.L.length && hands.R.length ? [hands.L, hands.R] : [[...hands.L, ...hands.R], [0]];
+  const plays = (row, start) => new Set(rowKeys(row, start).map(([, midi]) => midi));
+  const reach = (keys, ...rows) => keys.every((midi) => rows.some((row) => row.has(midi)));
+  let best = { reached: -1, apart: -1, starts: [0, 0] };
+  for (let low = Math.min(...first); low <= Math.max(...first); low++) {
+    const lowKeys = plays(bottom, low);
+    const end = low + bottom.white.length;
+    for (let high = Math.max(end, Math.min(...second)); high <= Math.max(end, ...second); high++) {
+      const highKeys = plays(top, high);
+      let reached = 0;
+      let apart = 0;
+      for (const { L, R, count } of chords.values()) {
+        if (reach([...L, ...R], lowKeys, highKeys)) reached += count;
+        if (reach(L, lowKeys) && reach(R, highKeys)) apart += count;
+      }
+      if (reached > best.reached || (reached === best.reached && apart > best.apart)) best = { reached, apart, starts: [low, high] };
     }
   }
-  const keys = [...byMidi.keys()];
-  return { shift: octaves, low: Math.min(...keys), high: Math.max(...keys), byCode, byMidi };
+  return best.starts;
+}
+
+/**
+ * The keys of a computer keyboard that play the piano while the screen keys are the input. The bottom letter row (Z to /
+ * on a US keyboard) is ten white keys with the black ones on the row above it, the top letter row (Q to ]) twelve with
+ * the black ones on the digits. The two keys right of the 0 move both an octave down or up (the view keeps that shift).
+ *
+ * @param {number} shift  octaves the rows are moved by, -LETTER_SHIFT_MAX to LETTER_SHIFT_MAX
+ * @param {[number, number]} starts  from letterStarts
+ * @param {Map<string, string>} [printed]  what is printed on a key, by code, where that is known; a US keyboard's
+ *   otherwise
+ * @returns {{ shift: number, low: number, high: number, byCode: Map<string, number>, byMidi: Map<number, string> }}
+ *   `byCode`: KeyboardEvent.code -> midi key. `byMidi`: midi key -> what is printed on that computer key, for writing on
+ *   the piano keys; where both rows reach a key, the top row's. `low` and `high`: the lowest and highest key they reach
+ */
+export function letterKeys(shift, starts, printed = new Map()) {
+  const octaves = Math.min(LETTER_SHIFT_MAX, Math.max(-LETTER_SHIFT_MAX, shift));
+  const keys = LETTER_ROWS.flatMap((row, i) => rowKeys(row, starts[i] + 7 * octaves));
+  const label = (code) => printed.get(code) || CODE_LABEL[code] || code.replace(/^Key|^Digit/, '');
+  const midis = keys.map(([, midi]) => midi);
+  return {
+    shift: octaves,
+    low: Math.min(...midis),
+    high: Math.max(...midis),
+    byCode: new Map(keys),
+    byMidi: new Map(keys.map(([code, midi]) => [midi, label(code)])),
+  };
 }

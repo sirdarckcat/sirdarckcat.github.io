@@ -10,7 +10,7 @@ import { decodeSong, encodeSong } from '../song.js';
 import { DEFAULT_SETTINGS, cleanSetting, cleanSettings, createStore } from '../store.js';
 
 const PREFIX = 'piano-follow:v1:';
-const NAMES = ['settings', 'profile', 'places', 'best', 'song', 'current', 'checked'];
+const NAMES = ['settings', 'profile', 'places', 'best', 'song', 'current', 'checked', 'device', 'noted'];
 const SONG_JSON = JSON.parse(fs.readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8'));
 const SONG = decodeSong(SONG_JSON);
 
@@ -59,7 +59,7 @@ const holding = (values) => createStorage(Object.fromEntries(Object.entries(valu
 ])));
 
 describe('settings: always complete, always valid', () => {
-  test('the settings of a first visit are those of the spec, and cannot be changed by accident', () => {
+  test('the settings of a first visit, which cannot be changed by accident', () => {
     assert.deepEqual(DEFAULT_SETTINGS, {
       mode: 'follow', hands: 'both', input: 'mic', tempo: 1, through: false, loop: false, octaves: false, autoAdvance: 3, accompany: false,
       headphones: false, clicks: true, keySounds: true, transpose: 0, theme: 'auto',
@@ -154,7 +154,8 @@ describe('storage that works', () => {
     assert.equal(store.best('anything'), null);
     assert.equal(storage.map.size, 0, 'reading writes nothing');
 
-    const settings = store.setSettings({ ...store.settings, hands: 'left', tempo: 0.7 });
+    store.setSetting('hands', 'left');
+    const settings = store.setSetting('tempo', 0.7);
     assert.equal(store.settings, settings);
     assert.ok(Object.isFrozen(settings));
     store.setProfile({ tuningCents: -18, version: 3, table: [1, 2, 3] });
@@ -164,9 +165,11 @@ describe('storage that works', () => {
     assert.equal(store.setSong(smallSong()), true);
     store.setCurrent('imported');
     store.setChecked(true);
+    store.setDevice('b2f0');
+    store.setNoted(true);
     assert.equal(store.status, 'ok');
     assert.deepEqual([...storage.map.keys()].sort(), NAMES.map((name) => PREFIX + name).sort());
-    assert.deepEqual(stored(storage, 'settings'), { ...DEFAULT_SETTINGS, hands: 'left', tempo: 0.7 });
+    assert.deepEqual(stored(storage, 'settings'), { ...DEFAULT_SETTINGS, hands: 'left', tempo: 0.7, midiSounds: false });
     assert.deepEqual(stored(storage, 'places'), { 'where-is-my-husband': { tick: 2400 }, imported: { tick: 0 } });
     assert.deepEqual(stored(storage, 'song'), encodeSong(smallSong()), 'the song as encodeSong writes it');
     assert.equal(stored(storage, 'checked'), true);
@@ -178,7 +181,64 @@ describe('storage that works', () => {
     assert.deepEqual(next.place('imported'), { tick: 0 });
     assert.deepEqual(next.best('where-is-my-husband|left|follow|Chorus 1'), { confirmed: 11, steps: 12 });
     assert.deepEqual(next.song, smallSong());
-    assert.deepEqual([next.current, next.checked, next.status], ['imported', true, 'ok']);
+    assert.deepEqual([next.current, next.checked, next.device, next.noted, next.status], ['imported', true, 'b2f0', true, 'ok']);
+  });
+
+  test('one setting at a time, made valid; what is none changes nothing', () => {
+    const storage = createStorage();
+    const store = createStore(storage);
+    assert.equal(store.setSetting('transpose', '40').transpose, 12);
+    const { settings } = store;
+    const none = [['mode', 'shred'], ['loop', 'yes'], ['volume', 11], ['midiSounds', true], ['__proto__', {}], ['tempo', NaN]];
+    for (const [key, value] of none) assert.equal(store.setSetting(key, value), settings, key);
+    assert.deepEqual(Object.keys(settings), Object.keys(DEFAULT_SETTINGS));
+    assert.equal(storage.calls.setItem, 1);
+  });
+
+  test('the sound of the keys: off for a MIDI keyboard until it is asked for, and kept apart from the other inputs', () => {
+    const storage = createStorage();
+    const store = createStore(storage);
+    assert.equal(store.settings.keySounds, true);
+    assert.equal(store.setSetting('input', 'midi').keySounds, false, 'a digital piano sounds by itself');
+    assert.equal(store.setSetting('keySounds', true).keySounds, true);
+    store.setSetting('input', 'keys');
+    assert.equal(store.setSetting('keySounds', false).keySounds, false);
+    assert.equal(store.setSetting('input', 'midi').keySounds, true);
+    const next = createStore(storage);
+    assert.equal(next.settings.keySounds, true);
+    assert.equal(next.setSetting('input', 'mic').keySounds, false);
+    // What was stored before there were two is what it says for the screen keys, and says nothing about MIDI.
+    const older = createStore(holding({ settings: { input: 'midi', keySounds: true, midiSounds: 'yes' } }));
+    assert.equal(older.settings.keySounds, false);
+    assert.equal(older.setSetting('input', 'keys').keySounds, true);
+  });
+
+  test('listen mode is a visit: the way of playing used last is what the next visit begins with', () => {
+    const storage = createStorage();
+    const store = createStore(storage);
+    assert.equal(store.playMode, 'follow');
+    store.setSetting('mode', 'along');
+    assert.equal(store.setSetting('mode', 'listen').mode, 'listen');
+    store.setSetting('tempo', 0.6);
+    assert.deepEqual([store.settings.mode, store.settings.tempo, store.playMode], ['listen', 0.6, 'along']);
+    assert.equal(createStore(storage).settings.mode, 'along');
+    assert.equal(store.setSetting('mode', store.playMode).mode, 'along');
+    const older = createStore(holding({ settings: { mode: 'listen', hands: 'left' } }));
+    assert.deepEqual([older.settings.mode, older.settings.hands, older.playMode], ['follow', 'left', 'follow']);
+  });
+
+  test('the microphone picked: the browser\'s name for it, or the choice left to the browser', () => {
+    const storage = createStorage();
+    const store = createStore(storage);
+    assert.equal(store.device, '');
+    store.setDevice('b2f0');
+    const writes = storage.calls.setItem;
+    for (const odd of ['b2f0', 'x'.repeat(257), null, undefined, 7, ['b2f0']]) store.setDevice(odd);
+    assert.deepEqual([store.device, storage.calls.setItem], ['b2f0', writes]);
+    assert.equal(createStore(storage).device, 'b2f0');
+    store.setDevice('');
+    assert.equal(storage.map.has(`${PREFIX}device`), false);
+    assert.equal(createStore(holding({ device: { id: 'b2f0' } })).device, '');
   });
 
   test('a place, a best pass or a finished sound check makes a returning player; looking round does not', () => {
@@ -194,9 +254,11 @@ describe('storage that works', () => {
     assert.equal(visit((store) => store.setBest('a-song|both|follow|Verse', { confirmed: 1, steps: 9 })), true);
     assert.equal(visit((store) => store.setChecked(true)), true);
     assert.equal(visit((store) => {
-      store.setSettings({ ...store.settings, theme: 'dark', hands: 'left' });
+      store.setSetting('hands', 'left');
       store.setSong(smallSong());
       store.setCurrent('a-song');
+      store.setDevice('b2f0');
+      store.setNoted(true);
     }), false);
   });
 
@@ -327,7 +389,7 @@ describe('storage that works', () => {
     assert.equal(store.setSong(undefined), true);
   });
 
-  test('the song in use and the sound check', () => {
+  test('the song in use, the sound check, and what has been said once', () => {
     const storage = createStorage();
     const store = createStore(storage);
     store.setCurrent('imported');
@@ -344,6 +406,9 @@ describe('storage that works', () => {
       assert.equal(store.checked, false, String(odd));
       assert.equal(storage.map.has(`${PREFIX}checked`), false);
     }
+    assert.equal(store.noted, false);
+    store.setNoted(true);
+    assert.equal(createStore(storage).noted, true);
   });
 
   test('forgetting a song drops its place and its best passes, and no other song\'s', () => {
@@ -371,7 +436,7 @@ describe('storage that works', () => {
     const storage = createStorage({ 'piano-follow:v0:settings': '{"mode":"along"}', settings: '{"mode":"listen"}', 'parking:spot': 'B2' });
     const store = createStore(storage);
     assert.equal(store.settings.mode, 'follow', 'an older version\'s settings are not this one\'s');
-    store.setSettings({ ...store.settings, mode: 'along' });
+    store.setSetting('mode', 'along');
     store.setSong(smallSong());
     store.setSong(null);
     store.setChecked(false);
@@ -390,13 +455,16 @@ describe('storage that is missing or throws', () => {
   // Everything the store offers, used as the app uses it; nothing may throw, and memory must hold it all.
   function useAll(store) {
     assert.deepEqual(store.settings, DEFAULT_SETTINGS);
-    assert.equal(store.setSettings({ ...store.settings, mode: 'along', tempo: 0.5 }).tempo, 0.5);
+    store.setSetting('mode', 'along');
+    assert.equal(store.setSetting('tempo', 0.5).tempo, 0.5);
     store.setProfile({ tuningCents: 3 });
     store.setPlace('a-song', 960);
     store.setBest('a-song|both|follow|A', { confirmed: 2, steps: 4 });
     assert.equal(store.setSong(smallSong()), true);
     store.setCurrent('imported');
     store.setChecked(true);
+    store.setDevice('b2f0');
+    store.setNoted(true);
     assert.deepEqual(
       [
         store.settings.mode,
@@ -406,8 +474,10 @@ describe('storage that is missing or throws', () => {
         store.song.title,
         store.current,
         store.checked,
+        store.device,
+        store.noted,
       ],
-      ['along', { tuningCents: 3 }, { tick: 960 }, { confirmed: 2, steps: 4 }, 'A small song', 'imported', true],
+      ['along', { tuningCents: 3 }, { tick: 960 }, { confirmed: 2, steps: 4 }, 'A small song', 'imported', true, 'b2f0', true],
     );
     store.forget('a-song');
     assert.equal(store.place('a-song'), null);
@@ -468,7 +538,7 @@ describe('storage that is missing or throws', () => {
     storage.quota = 0;
     const store = createStore(storage);
     assert.deepEqual([store.status, store.settings.hands, store.checked], ['ok', 'right', true]);
-    store.setSettings({ ...store.settings, hands: 'left' });
+    store.setSetting('hands', 'left');
     assert.equal(store.status, 'full');
     assert.equal(store.settings.hands, 'left', 'memory holds what storage would not');
     assert.equal(stored(storage, 'settings').hands, 'right');
@@ -489,7 +559,7 @@ describe('storage that is missing or throws', () => {
       }
       const store = createStore(flaky);
       for (let round = 0; round < 5; round++) {
-        store.setSettings({ ...store.settings, tempo: 0.4 + round * 0.1 });
+        store.setSetting('tempo', 0.4 + round * 0.1);
         store.setProfile({ tuningCents: round });
         store.setPlace('a-song', round);
         store.setBest('k', { confirmed: round, steps: 9 });
@@ -512,13 +582,13 @@ describe('storage that is full', () => {
   test('each kind has its own key: a song that does not fit does not take the settings down', () => {
     const storage = createStorage({}, { quota: 700 });
     const store = createStore(storage);
-    store.setSettings({ ...store.settings, hands: 'left' });
+    store.setSetting('hands', 'left');
     assert.equal(store.status, 'ok');
     assert.equal(store.setSong(SONG), true, 'it is the song in use all the same');
     assert.equal(store.status, 'full');
     assert.equal(store.song.title, SONG.title);
     assert.equal(storage.map.has(`${PREFIX}song`), false);
-    store.setSettings({ ...store.settings, hands: 'right' });
+    store.setSetting('hands', 'right');
     assert.equal(stored(storage, 'settings').hands, 'right', 'the settings still go in');
     assert.equal(store.status, 'full', 'and the song is still not stored');
     // The next visit has the settings, and no song.
@@ -544,7 +614,7 @@ describe('storage that is full', () => {
   test('a write that fails leaves what was stored before as it was', () => {
     const storage = createStorage({}, { quota: 330 });
     const store = createStore(storage);
-    store.setSettings({ ...store.settings, tempo: 0.5 });
+    store.setSetting('tempo', 0.5);
     assert.equal(stored(storage, 'settings').tempo, 0.5);
     for (let i = 0; i < 40; i++) store.setBest(`a-rather-long-key-for-a-stretch-${i}`, { confirmed: 1, steps: 2 });
     assert.equal(store.status, 'full');
@@ -570,12 +640,13 @@ describe('storage that holds rubbish', () => {
       assert.deepEqual(store.settings, DEFAULT_SETTINGS, JSON.stringify(text.slice(0, 20)));
       assert.equal(store.song, null);
       assert.equal(store.current, text === '"text"' ? 'text' : '', 'the name of a song is a name whatever song it was');
-      assert.equal(store.checked, text === 'true');
+      assert.deepEqual([store.checked, store.noted], [text === 'true', text === 'true']);
+      assert.equal(store.device, text === '"text"' ? 'text' : '');
       assert.equal(store.place('where-is-my-husband'), null);
       assert.equal(store.best('k'), null);
       if (store.profile !== null) assert.equal(typeof store.profile, 'object');
-      store.setSettings({ ...store.settings, mode: 'listen' });
-      assert.equal(stored(storage, 'settings').mode, 'listen', 'and the rubbish is written over');
+      store.setSetting('mode', 'along');
+      assert.equal(stored(storage, 'settings').mode, 'along', 'and the rubbish is written over');
     }
     assert.equal({}.mode, undefined, 'nothing stored reaches the prototype of every object');
     assert.equal({}.x, undefined);

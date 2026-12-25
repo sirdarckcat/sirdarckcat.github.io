@@ -21,6 +21,17 @@ const numberWord = (n) => (Number.isInteger(n) && n >= 0 && n < NUMBER_WORDS.len
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 /**
+ * What each way of playing is, in a sentence: under its button on the start page and in the menu.
+ * @type {Readonly<{ mic: string, midi: string, keys: string, listen: string }>}
+ */
+export const INPUT_ABOUT = Object.freeze({
+  mic: 'It hears your piano. Nothing is recorded or sent anywhere.',
+  midi: 'Plug it in. Every key is read exactly.',
+  keys: 'Tap the keys on the screen, or play the letter rows of a computer keyboard.',
+  listen: 'The app plays the song and shows the keys.',
+});
+
+/**
  * Whether note names in a key are written with flats.
  * @param {{ tonic: string, mode: string } | null} key  a song's key (chart.song.key), or null when it has none
  * @returns {boolean} true for flat keys, C major and no key; false for sharp keys and A minor (as theory.js has it)
@@ -37,16 +48,6 @@ export function flatsFor(key) {
  */
 export function keyLabel(midi, flats = true) {
   return noteName(midi, { flats, octave: false }).replace('b', FLAT).replace('#', SHARP);
-}
-
-/**
- * The names of several keys in the order given, for a run of notes or a chord named key by key.
- * @param {number[]} keys  MIDI key numbers
- * @param {boolean} [flats=true]
- * @returns {string} 'A\u266d G A\u266d G'; '' for no keys
- */
-export function keyLabels(keys, flats = true) {
-  return (Array.isArray(keys) ? keys : []).map((midi) => keyLabel(midi, flats)).join(' ');
 }
 
 /**
@@ -178,34 +179,76 @@ export function movedOnLine(status, byPlayer) {
 }
 
 /**
- * What a bar is called in a sentence.
- * @param {number} bar  bar number; 0 is a pickup bar
- * @returns {string} 'bar 7' or 'the pickup'
- */
-export function barName(bar) {
-  return bar === 0 ? 'the pickup' : `bar ${bar}`;
-}
-
-/**
  * The line of the sign after going back.
- * @param {number} bar  the bar play went back to
+ * @param {number} bar  the bar play went back to; 0 is a pickup bar
  * @returns {string} 'Back to bar 7.'
  */
 export function backLine(bar) {
-  return `Back to ${barName(bar)}.`;
+  return `Back to ${bar === 0 ? 'the pickup' : `bar ${bar}`}.`;
+}
+
+/**
+ * The line of the sign when the source has caught up with a player who had moved on.
+ * @param {number} steps  how many steps it jumped over, two or more
+ * @returns {string} 'Caught up: three steps on.'
+ */
+export function caughtUpLine(steps) {
+  return `Caught up: ${numberWord(steps)} steps on.`;
 }
 
 /**
  * The line of the sign for a state in which nothing is being judged.
  * @param {'follow' | 'along' | 'listen'} mode
  * @param {'ready' | 'countin' | 'playing' | 'paused' | 'finished'} state
- * @returns {string} '' where the sign has nothing to add
+ * @param {object} [facts]
+ * @param {number} [facts.tempo]  the fraction of the written tempo play-along runs at
+ * @param {number} [facts.bpm]  the beats a minute this makes where play starts
+ * @param {boolean} [facts.cut=false]  play stopped because the browser took the sound away
+ * @returns {string} such as '60%, 70 BPM. You are counted in.'; '' where the sign has nothing to add
  */
-export function stateLine(mode, state) {
+export function stateLine(mode, state, { tempo, bpm, cut = false } = {}) {
+  if (state === 'paused' && cut) return 'The sound was interrupted. Press Continue.';
   if (state === 'paused') return mode === 'listen' ? 'Paused.' : 'Paused. Nothing is counted.';
-  if (state === 'ready') return mode === 'listen' ? 'Press play to hear it.' : 'Start when ready. You are counted in.';
+  if (state === 'ready' && mode === 'along') return `${Math.round(tempo * 100)}%, ${bpm} BPM. You are counted in.`;
+  if (state === 'ready' && mode === 'listen') return 'Press play to hear it.';
   if (state === 'finished' && mode === 'listen') return 'The end. Play starts it again.';
   return '';
+}
+
+/**
+ * The line of the sign while the browser asks the person whether the page may have the input. (On a phone the sign has
+ * room for the first sentence only.)
+ * @param {'mic' | 'midi'} input
+ * @returns {string}
+ */
+export function askingLine(input) {
+  return `Allow the ${input === 'midi' ? 'MIDI keyboard' : 'microphone'}. The browser is asking.`;
+}
+
+// Each begins with the word the sign shows for that state. The sign does not write it twice, but the line is also
+// what a screen reader is told.
+const DEAF_LINES = Object.freeze({
+  'no-midi-keyboard': 'No keyboard. Plug one in. It is used at once.',
+  'no-sound': 'No sound. It may be muted. More in the menu.',
+  interrupted: 'Interrupted. Muted, or in a call. It goes on when that ends.',
+  recovering: 'Reconnecting. The microphone stopped. One moment.',
+});
+
+/**
+ * The line of the sign while the input hears nothing at all.
+ * @param {string} code  the code of one of its warnings, or its status
+ * @returns {string} '' for a warning or a status with which it still hears
+ */
+export function deafLine(code) {
+  return Object.hasOwn(DEAF_LINES, code) ? DEAF_LINES[code] : '';
+}
+
+/**
+ * That the browser does not keep the screen on: said once, and in the menu for as long as it is so.
+ * @returns {string}
+ */
+export function darkLine() {
+  return 'The screen may go dark here. Set a longer screen time-out.';
 }
 
 /**
@@ -221,12 +264,13 @@ export function barsTitle(first, last) {
 
 /**
  * The place practice begins at, as the start page names it.
- * @param {string} section  name of the section; may be empty
+ * @param {string} section  name of the section; may be empty. The parts of a song that names none are called by their
+ *   bars ('Bars 9\u201316'), and then the bar alone says it
  * @param {number} bar  bar number (0 is a pickup bar)
  * @returns {string} 'Verse 1 \u00b7 Bar 12'
  */
 export function placeTitle(section, bar) {
-  return [section, barsTitle(bar, bar)].filter(Boolean).join(' \u00b7 ');
+  return [/^Bars \d/.test(section) ? '' : section, barsTitle(bar, bar)].filter(Boolean).join(' \u00b7 ');
 }
 
 /**
@@ -252,30 +296,17 @@ export function barLabel(bar) {
 }
 
 /**
- * The rehearsal letter of a section: A to Z, then AA, AB and so on.
- * @param {number} index  from 0
- * @returns {string}
- */
-export function sectionLetter(index) {
-  let n = Math.max(0, Math.floor(index));
-  let out = '';
-  do {
-    out = String.fromCharCode(65 + (n % 26)) + out;
-    n = Math.floor(n / 26) - 1;
-  } while (n >= 0);
-  return out;
-}
-
-/**
  * What went on at a hard spot, as the summary lists it: the two things that happened most, in a fixed order.
  * @param {{ moved?: number, unconfirmed?: number, missed?: number, wrong?: number, late?: number, early?: number }} counts
+ * @param {'mic' | 'midi' | 'keys'} input  what judged it: a step the microphone missed was not heard, which is not to
+ *   say that it was not played
  * @returns {string} '4 moved on \u00b7 1 not confirmed'
  */
-export function spotText(counts) {
+export function spotText(counts, input) {
   const bits = [];
   if (counts.moved) bits.push(`${counts.moved} moved on`);
   if (counts.unconfirmed) bits.push(`${counts.unconfirmed} not confirmed`);
-  if (counts.missed) bits.push(`${counts.missed} missed`);
+  if (counts.missed) bits.push(`${counts.missed} ${input === 'mic' ? 'not heard' : 'missed'}`);
   if (counts.wrong) bits.push(plural(counts.wrong, 'wrong key', 'wrong keys'));
   if (counts.late) bits.push(`${counts.late} late`);
   if (counts.early) bits.push(`${counts.early} early`);
@@ -405,16 +436,6 @@ export function titleFromFileName(fileName) {
  */
 export function failedWords() {
   return { message: 'The song could not be loaded.', hint: 'Check the connection, then try again.' };
-}
-
-/**
- * What to do about a trouble, in the words of the page that shows it. The hints of mic.js speak of a button
- * called Start; on the trouble page the button that asks for the microphone once more is called Try again.
- * @param {string} hint  a hint of mic.js or of midiTrouble()
- * @returns {string} 'Close that app, then press Try again.' for 'Close that app, then press Start.'
- */
-export function retryHint(hint) {
-  return String(hint || '').replace(/\b(P|p)ress Start(?: again| to try again)?\b/g, '$1ress Try again');
 }
 
 /**

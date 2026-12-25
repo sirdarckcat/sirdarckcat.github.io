@@ -36,10 +36,13 @@ export const FLAG = Object.freeze({ padX: 0.11, padY: 0.1, border: 3, gap: 5, ba
  * How names are stacked in the strip: a name of `size` px takes at least `STRIP_ROW * size` px of height in
  * its lane (the Layout says how much: `strip.row`), and a lane has `STRIP_LANE_PAD` px that no name uses.
  */
-export const STRIP_ROW = 0.8;
+const STRIP_ROW = 0.8;
 
 /** See STRIP_ROW. */
 export const STRIP_LANE_PAD = 6;
+
+/** px over and under the numeral of a count-in, inside its block (keyline included). */
+export const COUNT_AIR = 8;
 
 // Capital heights the flags are guaranteed on a phone (see flagFloorFor): 40 px for the names of a chord,
 // 44 px for a key that stands alone. As sizes of the drawn names that is 55.6 and 61.2 px.
@@ -65,12 +68,18 @@ const BESIDE_WIDTH = 860; // from this width the sign and the controls share the
 const WIDE_SHEET = 720; // from this width the menu is a sheet at the side, not the whole window
 const LOW_WINDOW = 520; // under this height a page keeps a one-line footer and scrolls the rest
 const NAME_CAP = 44; // names in the strip are never larger than this: beyond it, more of the part is shown instead
+const NAME_GOOD = 34; // names with capitals of 24 px, read at arm's length without leaning in: worth a row, and a shorter look ahead
+const ROWS_ENOUGH = { both: 5, right: 3, left: 3 }; // rows the lanes keep all the same: a chord of more keys sets some side by side
+// Which hand the rows of the strip go to. The names of a chord stand side by side where they have the room, and that is
+// where a hand's strikes are far apart: the left hand's nearly always are, so that one row serves it well until the right
+// hand has three. Of the hand that is not practised only the marks are shown.
+const ROW_ORDER = { both: 'RLRRLLRLRLRL', right: 'RRRRRRL', left: 'LLLLLLR' };
 const ROW_LOOSE = 1.25; // a lane with room to spare sets its names up to this far apart (in name sizes) before any is left empty
 const TWO_ROWS_UNDER = 600; // under this width the place line needs two rows to show both sets of cells
 const SLOT_PER_NAME = 0.96; // a sixteenth note is this many name sizes wide, plus 2 px: two names side by side just clear
 const EMPTY_LANE = 12; // height of a lane of the strip that has no room for names: a band for its marks
 const CUSHION = 36; // an extra row is only added where this much height is still left for the rest
-const COUNT_MAX = 220; // the numeral of a count-in is never larger than this, however tall the strip
+const COUNT_FOOT = 4; // px from that block down to what is under it
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
@@ -102,7 +111,8 @@ const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
  * @property {number} rail  height of the rail along the top (bar numbers and harmony)
  * @property {{ y: number, h: number, rows: number, context: boolean }} laneR  the right hand's lane, measured
  *   from the top of the strip; `rows` is how many names of `name` size can be stacked in it (0: no room for
- *   names, marks only); `context` is true when that hand is not being practised
+ *   names, marks only; a chord may well have more keys than that); `context` is true when that hand is not
+ *   being practised
  * @property {{ y: number, h: number, rows: number, context: boolean }} laneL  the left hand's lane
  * @property {number} name  size of the drawn names in the strip (25 or more)
  * @property {number} row  height one stacked name takes in a lane: from 0.8 to 1.25 of `name`
@@ -146,6 +156,8 @@ const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
  * @typedef {object} Layout
  * @property {number} width  the size it was made for (at least 320 each way)
  * @property {number} height
+ * @property {number} margin  px kept free at the left and right edge of the content: the keyboards, the lettering of
+ *   the place line and of the sign, the count-in and a row of controls all begin and end there
  * @property {'stack' | 'one'} arrangement  'stack': a keyboard for each hand, the right hand's above the left
  *   hand's; 'one': one keyboard for both hands
  * @property {'row' | 'side'} controlsAt  the three controls in a row along the bottom, or in a column down the
@@ -178,10 +190,9 @@ const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
  * @property {Rect} menu  where the menu sheet goes: the whole view on a phone, a sheet at the right otherwise
  * @property {Rect} notice  where a passing notice is shown on the practice screen: over the place line, and as
  *   tall as that or as one line of text needs
- * @property {Rect & { inSign: boolean }} count  the square the numeral of a count-in is drawn in, 57 px or more
- *   on every phone. `inSign` true: the right-hand end of the sign, as tall as the sign (wherever the sign has
- *   two lines). `inSign` false: the sign is one low line (a phone on its side), and the square stands over the
- *   far end of the strip's lanes instead, where on so wide a strip it covers nothing that comes soon
+ * @property {Rect} count  the block a count-in is shown in, in the sign's place and between the margins: high
+ *   enough for a numeral as tall as the name on a flag, or nearly. Where the sign is one low line (a phone on its
+ *   side) it reaches up over the lamps; it never covers the strip, a flag or a key
  * @property {{ dead: number }} slack  `dead`: the tallest stretch of the view, in px, that nothing is drawn in
  */
 
@@ -224,7 +235,6 @@ function scaleFor(W, H) {
     label,
     text: clamp(Math.round(25 * u ** 0.2), MIN_TEXT, 32),
     small: clamp(Math.round(19 * u ** 0.2), 17, 24),
-    name: clamp(Math.round(26 * u ** 0.6), MIN_TEXT, NAME_CAP),
     rail: Math.round(label * 1.06),
     tag: W < 360 ? 32 : clamp(Math.round(36 * u ** 0.42), 32, 60),
     control: clamp(Math.round(56 + 12 * u), MIN_CONTROL, 80),
@@ -279,43 +289,23 @@ function share(items, total) {
   return whole;
 }
 
-// How many names each lane of the strip stacks at most, and in which order rows are handed out when the
-// height is short: the practised hand first (the right hand when both are), and the second lane loses its
-// names before the first loses its second row.
+// How many names each lane of the strip stacks at most, and in which order the rows are handed out (ROW_ORDER).
 function laneWants(facts) {
-  const right = facts.hands === 'left' ? 1 : clamp(facts.chordRight, 2, 6);
-  const left = facts.hands === 'right' ? 1 : clamp(facts.chordLeft, 2, 6);
-  const first = facts.hands === 'left' ? 'L' : 'R';
-  const second = first === 'R' ? 'L' : 'R';
-  const want = { R: right, L: left };
-  const order = [];
-  const given = { R: 0, L: 0 };
-  const grant = (lane) => {
-    if (given[lane] < want[lane]) {
-      given[lane] += 1;
-      order.push(lane);
-    }
+  const want = {
+    R: facts.hands === 'left' ? 1 : clamp(facts.chordRight, 2, 6),
+    L: facts.hands === 'right' ? 1 : clamp(facts.chordLeft, 2, 6),
   };
-  grant(first);
-  grant(first);
-  if (facts.hands === 'both') {
-    while (given.R < want.R || given.L < want.L) {
-      grant(second);
-      grant(first);
-    }
-  } else {
-    while (given[first] < want[first]) grant(first);
-    grant(second);
-  }
-  return { want, order, total: right + left };
+  const left = { ...want };
+  return { want, order: [...ROW_ORDER[facts.hands]].filter((lane) => left[lane]-- > 0) };
 }
 
-// The largest names a strip of this width may use. Two rules: the second step ahead must fit whole even when
-// both gaps are a whole beat, and where the width allows it two bars are in sight ahead of the now-line.
+// The largest names a strip of this width may use. The second step ahead must fit whole even when both gaps are a
+// whole beat; and beyond the now-line a bar and a half stays in sight, or a little more than one where that alone
+// lets the names be read at arm's length.
 function nameCapFor(stripW, tag) {
   const twoSteps = Math.floor((stripW - tag - 36.5) / (9.25 * SLOT_PER_NAME + 0.73));
-  const twoBars = Math.floor(((stripW * 0.78) / 32 - 2) / SLOT_PER_NAME);
-  return clamp(Math.min(twoSteps, twoBars), MIN_TEXT, NAME_CAP);
+  const showing = (sixteenths) => Math.floor(((stripW * 0.78) / sixteenths - 2) / SLOT_PER_NAME);
+  return clamp(Math.min(twoSteps, Math.max(showing(22), Math.min(showing(17), NAME_GOOD))), MIN_TEXT, NAME_CAP);
 }
 
 // Height a lane needs for `rows` names set `row` px apart; a lane without names keeps a band for its marks.
@@ -323,29 +313,28 @@ const laneNeed = (rows, row) => (rows > 0 ? Math.ceil(rows * row) + STRIP_LANE_P
 
 // The inside of the strip for the height it was given.
 function stripFor(stripW, stripH, facts, scale) {
-  const wants = laneWants(facts);
+  const { order } = laneWants(facts);
   const rail = scale.rail;
   const room = stripH - rail - 4;
   const tag = scale.tag;
-  const least = STRIP_ROW * MIN_TEXT;
-  const rows = { R: wants.want.R, L: wants.want.L };
-  let name = Math.floor((room - laneNeed(rows.R, 0) - laneNeed(rows.L, 0) - 2) / (STRIP_ROW * wants.total));
-  if (name >= MIN_TEXT) {
-    // Every lane stacks the largest chord of its hand: the names grow as far as the width lets them.
-    name = Math.min(name, nameCapFor(stripW, tag));
-  } else {
-    // Too low for that: the smallest names, and as many rows as fit, handed out in the order of laneWants.
-    name = MIN_TEXT;
-    rows.R = 0;
-    rows.L = 0;
-    for (const lane of wants.order) {
-      rows[lane] += 1;
-      if (laneNeed(rows.R, least) + laneNeed(rows.L, least) > room) {
-        rows[lane] -= 1;
-        break;
-      }
-    }
-  }
+  const cap = nameCapFor(stripW, tag);
+  const rowsWith = (count) => {
+    const R = order.slice(0, count).filter((lane) => lane === 'R').length;
+    return { R, L: count - R };
+  };
+  // The largest names at which the lanes hold that many rows between them; 0 when not even the smallest do.
+  const largest = (count) => {
+    const { R, L } = rowsWith(count);
+    let size = cap;
+    while (size >= MIN_TEXT && laneNeed(R, STRIP_ROW * size) + laneNeed(L, STRIP_ROW * size) > room) size -= 1;
+    return size >= MIN_TEXT ? size : 0;
+  };
+  // A row for every key of the largest chords, if the names can be read then: rows are given up, the last ones first,
+  // until the names have a good size, but never more of them than that takes.
+  let count = order.length;
+  while (count > 1 && (!largest(count) || (count > ROWS_ENOUGH[facts.hands] && largest(count) < Math.min(NAME_GOOD, cap)))) count -= 1;
+  const rows = rowsWith(count);
+  const name = Math.max(MIN_TEXT, largest(count));
   // Rows move apart before any height is left over.
   const stacked = rows.R + rows.L;
   const loosest = stacked > 0 ? (room - laneNeed(rows.R, 0) - laneNeed(rows.L, 0) - 2) / stacked : 0;
@@ -361,7 +350,7 @@ function stripFor(stripW, stripH, facts, scale) {
   const nowX = Math.round(tag + clamp(0.2 * stripW - 46, 1.25 * slot, 5 * slot));
   const nowGap = 10;
   const ahead = stripW - nowX - nowGap - 4;
-  const widest = Math.ceil(0.727 * name) + 4; // the widest name there is (A♭) and the air round it
+  const widest = Math.ceil(1.734 * name) + 4; // two of the widest names there are (A♭) side by side, and the air round them
   return {
     rail,
     laneR: { y: rail, h: laneR, rows: rows.R, context: facts.hands === 'left' },
@@ -404,18 +393,16 @@ function columnFor(W, H, facts, scale, controlsAt, boards) {
   items.push(item('place', label + 2, label + 6, placeRow, placeRow + 6));
 
   // The strip: at its least the first lane stacks two names and the second one (none, when that hand is not
-  // practised); at its best every lane stacks the largest chord of its hand, in names as large as the width
-  // allows and set well apart.
-  const wants = laneWants(facts);
+  // practised); at its best every lane stacks the largest chord of its hand, in the smallest names set well apart
+  // or in the largest set close, whichever is higher. The flags do not pay for larger names than that.
+  const { want } = laneWants(facts);
   const least = STRIP_ROW * MIN_TEXT;
-  const nameCap = nameCapFor(contentW, scale.tag);
-  const likedName = Math.min(scale.name, nameCap);
-  const full = (row) => laneNeed(wants.want.R, row) + laneNeed(wants.want.L, row) + 2;
+  const full = (row) => laneNeed(want.R, row) + laneNeed(want.L, row) + 2;
+  const most = Math.max(ROW_LOOSE * MIN_TEXT, STRIP_ROW * nameCapFor(contentW, scale.tag));
   const leastLanes = facts.hands === 'both' ? laneNeed(2, least) + laneNeed(1, least) : laneNeed(2, least) + EMPTY_LANE;
   const stripBase = rail + 4;
   items.push(item(
-    'strip', stripBase + laneNeed(1, least) + EMPTY_LANE, stripBase + leastLanes + 2, stripBase + full(STRIP_ROW * likedName),
-    stripBase + full(ROW_LOOSE * nameCap), 3,
+    'strip', stripBase + laneNeed(1, least) + EMPTY_LANE, stripBase + leastLanes + 2, stripBase + full(least), stripBase + full(most), 3,
   ));
 
   // The flags are sized first: their floor is part of `min`, and it is the strip above them that gives way.
@@ -521,22 +508,6 @@ function knownFacts(facts) {
 const sizeOf = (value) => Math.max(MIN_SIDE, Math.round(Number(value)) || 0);
 
 /**
- * Whether a window can hold a keyboard for each hand with every floor of the layout kept (flags of 44 px
- * capitals, keys, strip, sign and controls at their least). Where it cannot, layoutFor uses one keyboard for
- * both hands even though its keys are narrower than 20 px; this is the test for that exception.
- * @param {number} width
- * @param {number} height
- * @param {object} [facts]  as for layoutFor
- * @returns {boolean}
- */
-export function stackFits(width, height, facts = {}) {
-  const W = sizeOf(width);
-  const H = sizeOf(height);
-  const known = knownFacts(facts);
-  return candidates(W, H, known, scaleFor(W, H)).some((column) => column.boards === 2 && column.needs <= H);
-}
-
-/**
  * Decides the arrangement of the practice screen and every size in it for a window.
  *
  * Pure and total: any numbers are accepted, and widths and heights under 320 are laid out as 320. What it
@@ -544,8 +515,8 @@ export function stackFits(width, height, facts = {}) {
  * 10 px to 1920 x 1200): no two rectangles overlap and none leaves the view; the flags of a practised
  * hand are at least as large as flagFloorFor(width, height) says, and never under 25 px; no white key is
  * narrower than 14 px, and one keyboard stands in for two only where its keys are 20 px wide or where two
- * do not fit in the height (stackFits); every control is 64 px or more each way; the place line is always
- * there; and no stretch taller than a tenth of the height is left empty.
+ * do not fit in the height; every control is 64 px or more each way; the place line is always there; and no
+ * stretch taller than a tenth of the height is left empty.
  *
  * @param {number} width  of the view, CSS px
  * @param {number} height
@@ -645,7 +616,6 @@ function arranged(W, H, known, scale, column) {
   };
 
   // ---- the sign and the controls
-  const pad = margin + 4;
   let sign;
   let controls;
   if (column.signAt === 'beside') {
@@ -655,7 +625,7 @@ function arranged(W, H, known, scale, column) {
     const captions = contentW >= 1200;
     const sideButton = captions ? Math.round(button * 2.1) : button;
     const mainW = clamp(Math.round(contentW * 0.24), 240, 340);
-    const menuX = contentW - pad - sideButton;
+    const menuX = contentW - margin - sideButton;
     const mainX = menuX - 12 - mainW;
     const backX = mainX - 24 - sideButton;
     controls = {
@@ -675,12 +645,12 @@ function arranged(W, H, known, scale, column) {
       const button = clamp(h - 12, MIN_CONTROL, 84);
       const by = top.controls + Math.floor((h - button) / 2);
       // Back keeps well clear of the main button: a thumb that misses "I played it" must not go back a bar.
-      const mainX = pad + button + Math.max(16, Math.round(contentW * 0.05));
-      const menuX = contentW - pad - button;
+      const mainX = margin + button + Math.max(16, Math.round(contentW * 0.05));
+      const menuX = contentW - margin - button;
       controls = {
         ...rect(0, top.controls, contentW, h),
         direction: 'row',
-        back: rect(pad, by, button, button),
+        back: rect(margin, by, button, button),
         main: rect(mainX, by, menuX - 10 - mainX, button),
         menu: rect(menuX, by, button, button),
         captions: false,
@@ -721,19 +691,13 @@ function arranged(W, H, known, scale, column) {
   // For the few seconds a notice stays, the place can be spared; what comes next in the strip cannot. (A line of
   // text and the notice's keylines; where the place is lower still, they reach a little into the rail.)
   const notice = rect(place.x, place.y, place.w, Math.max(place.h, Math.round(scale.text * 1.16) + 6));
-  // The count-in numeral. In the sign where the sign has two lines to give it; where the sign is one low line,
-  // over the far end of the strip's lanes: as tall as they allow and no wider than a third of the strip.
-  const countInSign = sign.lines === 2;
-  const lanesH = strip.h - strip.rail;
-  const countSide = countInSign
-    ? Math.min(sign.h, Math.round(sign.w * 0.3))
-    : clamp(Math.min(lanesH - 8, Math.round(strip.w * 0.3)), 40, COUNT_MAX);
-  const count = countInSign
-    ? { ...rect(sign.x + sign.w - countSide, sign.y + Math.round((sign.h - countSide) / 2), countSide, countSide), inSign: true }
-    : {
-        ...rect(strip.x + strip.w - countSide - 8, strip.y + strip.rail + Math.round((lanesH - countSide) / 2), countSide, countSide),
-        inSign: false,
-      };
+  // The count-in, for as long as it runs, instead of the sign. What it may cover above the sign is the air under the
+  // last keyboard, and the lamps too where the sign has only one line to give.
+  const countEnd = sign.y + sign.h - COUNT_FOOT;
+  const under = sign.lines === 1 ? lastPanel.lamps : lastPanel.locator || lastPanel.lamps;
+  const countLimit = sign.lines === 1 ? under.y : under.y + under.h;
+  const countTop = Math.max(countLimit, countEnd - Math.ceil(single * CAP_HEIGHT) - 2 * COUNT_AIR);
+  const count = rect(sign.x + margin, countTop, sign.w - 2 * margin, countEnd - countTop);
 
   // Where nothing is drawn: the part of a flags row above its tallest flag, and the room in the lanes of the
   // strip that no stack of names reaches (names stand in the middle of a lane, so half of it lies between them).
@@ -744,6 +708,7 @@ function arranged(W, H, known, scale, column) {
   return {
     width: W,
     height: H,
+    margin,
     arrangement: column.boards === 2 ? 'stack' : 'one',
     controlsAt: column.controlsAt,
     signAt: column.signAt,
@@ -779,16 +744,6 @@ export function flagSizeFor(layout, panel, names) {
   const em = names.reduce((all, name) => all + nameWidth(name) + 2 * FLAG.padX, 0);
   const px = names.length * 2 * FLAG.border + (names.length - 1) * FLAG.gap;
   return clamp(chordFit(panel.flags.w, { em, px }), layout.flag.min, layout.flag.chord);
-}
-
-/**
- * The height of the row a flag of a given size stands in (its block, the pointer under it and the room for
- * a badge above it), in px. The keys part uses it to stand flags of different sizes on one base line.
- * @param {number} size  of the drawn name, px
- * @returns {number}
- */
-export function flagRowHeight(size) {
-  return flagRow(size);
 }
 
 /**

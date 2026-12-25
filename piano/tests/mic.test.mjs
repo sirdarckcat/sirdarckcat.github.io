@@ -6,6 +6,8 @@
 //
 // What Chromium's fake microphone does (measured; the tests rely on it):
 // - The file is chosen when the browser starts, so every file here has a browser of its own.
+// - It is three microphones: one under the id 'default', which comes when none is asked for by name, and two others with
+//   ids that differ from page to page. Each plays the file. A deviceId that is not demanded with `exact` changes nothing.
 // - Every getUserMedia() plays the file from the start and loops it. The first 882 frames (sometimes 441) are
 //   skipped. A buffer of 441 exact zeros is put in soon after the start, and now and then later, when the capture
 //   falls behind; no sample of the file is lost by that. Nothing else is added, provided the file's length is a
@@ -44,7 +46,7 @@ const RAMP_PERIOD = 22050; // as in the stub engine
 const SENTENCE = /^[A-Z][^<>{}]*[.]$/;
 const RAW = { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, voiceIsolation: false } };
 const IDLE = {
-  status: 'idle', error: null, warnings: [], path: '', sampleRate: 0, deviceLabel: '', processing: null,
+  status: 'idle', error: null, warnings: [], path: '', sampleRate: 0, deviceId: '', deviceLabel: '', processing: null,
   level: -120, silent: false, lostBlocks: 0, latency: 0, cpu: 0,
 };
 const ERROR_CODES = [
@@ -426,6 +428,14 @@ async function listen(page, options = {}) {
   return state;
 }
 
+/** The microphones of the page, as { deviceId, label }: all but the one in use. */
+const others = (page) => page.evaluate(async () => {
+  const inputs = (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === 'audioinput');
+  return inputs.filter((device) => device.deviceId !== T.mic.state.deviceId).map(({ deviceId, label }) => ({ deviceId, label }));
+});
+/** The request that asks for one microphone and no other. */
+const demand = (id) => ({ audio: { ...RAW.audio, deviceId: { exact: id } } });
+
 const WAIT = { timeout: 60000, polling: 50 };
 const untilMatches = (page, count) => page.waitForFunction((n) => T.matches().length >= n, count, WAIT);
 const untilStatus = (page, status) => page.waitForFunction((wanted) => T.mic.state.status === wanted, status, WAIT);
@@ -712,8 +722,9 @@ describe('3. start, stop, start again', () => {
       const state = await listen(page);
       assert.ok(state.cpu >= 0 && state.cpu < 1);
       assert.deepEqual({ ...state, cpu: 0, level: 0 }, {
-        ...IDLE, status: 'listening', path: 'worklet-worker', sampleRate: RATE, deviceLabel: 'Fake Default Audio Input',
-        processing: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, level: 0, latency: 0.03,
+        ...IDLE, status: 'listening', path: 'worklet-worker', sampleRate: RATE, deviceId: 'default',
+        deviceLabel: 'Fake Default Audio Input', level: 0, latency: 0.03,
+        processing: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
       assert.deepEqual(await page.evaluate(() => T.asked), [RAW], 'one request, with voice processing off and nothing else');
       assert.deepEqual(await page.evaluate(() => T.tracks()), ['live']);
@@ -750,6 +761,72 @@ describe('3. start, stop, start again', () => {
       await page.evaluate(() => T.mic.stop());
       assert.deepEqual(await page.evaluate(() => T.tracks()), ['ended', 'ended']);
       assert.ok(log.some((line) => line.startsWith('[mic] status listening')), 'the console tells what happened');
+    });
+  });
+
+  test('setDevice() picks the microphone for a recovery and for a start; one that has gone is no error', { timeout: 120000 }, async (t) => {
+    await withPage(browser, async (page, log) => {
+      const own = await listen(page);
+      const inputs = await others(page);
+      assert.equal(inputs.length, 2, 'the browser has two more microphones');
+      /** The microphone that runs now, from the state and from its own stream, and the requests since the first `n`. */
+      const now = (n) => page.evaluate((from) => {
+        const live = T.streams.map((stream) => stream.getAudioTracks()[0]).filter((track) => track.readyState === 'live');
+        const { status, deviceId, deviceLabel, error, warnings } = T.mic.state;
+        return {
+          status, deviceId, deviceLabel, error, warnings,
+          running: live.map((track) => [track.getSettings().deviceId, track.label]), asked: T.asked.slice(from),
+        };
+      }, n);
+      const listens = ({ deviceId, label }, asked) => ({
+        status: 'listening', deviceId, deviceLabel: label, error: null, warnings: [], running: [[deviceId, label]], asked,
+      });
+      const lose = () => page.evaluate(() => {
+        const track = T.streams[T.streams.length - 1].getAudioTracks()[0];
+        track.stop();
+        track.dispatchEvent(new Event('ended'));
+      });
+      const back = (n) => page.waitForFunction((count) => T.asked.length >= count && T.mic.state.status === 'listening', n, WAIT);
+      const first = { deviceId: own.deviceId, label: own.deviceLabel };
+
+      // The microphone that the browser would choose cannot be started from now on (injected): it is not even asked for.
+      await page.evaluate((id) => {
+        T.mic.setDevice(id);
+        T.refuse = (n) => (T.asked[n - 1].audio.deviceId ? null : new DOMException('Could not start audio source', 'NotReadableError'));
+      }, inputs[0].deviceId);
+      assert.deepEqual(await now(0), listens(first, [RAW]), 'the stream that is running stays as it is');
+      await lose();
+      await back(2);
+      assert.deepEqual(await now(1), listens(inputs[0], [demand(inputs[0].deviceId)]), 'a recovery');
+      await page.evaluate((id) => {
+        T.mic.stop();
+        T.mic.setDevice(id);
+      }, inputs[1].deviceId);
+      await clickStart(page);
+      assert.deepEqual(await now(2), listens(inputs[1], [demand(inputs[1].deviceId)]), 'a start');
+
+      await page.evaluate(() => {
+        T.refuse = null;
+        T.mic.setDevice('a device that has gone');
+      });
+      const fallback = [demand('a device that has gone'), RAW];
+      await lose();
+      await back(5);
+      assert.deepEqual(await now(3), listens(first, fallback), 'gone at a recovery');
+      await page.evaluate(() => T.mic.stop());
+      await clickStart(page);
+      assert.deepEqual(await now(5), listens(first, fallback), 'gone at a start');
+      const said = log.filter((line) => line.includes('is not there, asking for any'));
+      t.diagnostic(`what the console says of a device that has gone: ${said[0]}`);
+      assert.equal(said.length, 2);
+
+      await page.evaluate(() => {
+        T.mic.stop();
+        T.mic.setDevice('');
+      });
+      await clickStart(page);
+      assert.deepEqual(await now(7), listens(first, [RAW]), '\'\' leaves the choice to the browser');
+      assert.ok(!(await page.evaluate(() => T.statuses())).includes('error'));
     });
   });
 
@@ -856,7 +933,7 @@ describe('4. every error code, with a sentence a person can act on', () => {
       assert.match(state.error.detail, /NotAllowedError/);
       // No setting of the player's can change this, so the words must not send them looking for one.
       assert.equal(state.error.message, 'This site does not let this page use the microphone.');
-      assert.doesNotMatch(state.error.hint, /choose Allow|Press Start/);
+      assert.doesNotMatch(state.error.hint, /choose Allow|try again/i);
       assert.deepEqual(await page.evaluate(() => T.statuses()), ['starting', 'error']);
     }, `http://127.0.0.1:${special.port}/page.html?nomic`);
   });
@@ -895,6 +972,25 @@ describe('4. every error code, with a sentence a person can act on', () => {
       }, `${site.url}/outer.html`);
     });
   }
+
+  // Chromium gives no microphone to a page without an origin of its own, whatever the frame's allow attribute says.
+  errorTest('blocked-by-embedder: the page is shown in a sandboxed frame that is said to have the microphone', async () => {
+    await withPage(browser, async (page) => {
+      await page.evaluate((src) => {
+        const frame = document.getElementById('frame');
+        frame.allow = 'microphone';
+        frame.sandbox = 'allow-scripts';
+        frame.src = src;
+      }, `http://localhost:${site.port}/page.html`);
+      const frame = await (await page.waitForSelector('#frame')).contentFrame();
+      await frame.waitForFunction(() => window.pageReady, null, WAIT);
+      assert.deepEqual(await frame.evaluate(() => [self.origin, document.featurePolicy.allowsFeature('microphone')]), ['null', true]);
+      await frame.evaluate(() => T.create());
+      await frame.click('#start');
+      const state = await expectError(frame, 'blocked-by-embedder');
+      assert.match(state.error.detail, /SecurityError/);
+    }, `${site.url}/outer.html`);
+  });
 
   errorTest('insecure-context: the page is served without https', async () => {
     await withPage(browser, async (page) => {
@@ -995,6 +1091,16 @@ describe('4. errors that need a browser without the fake microphone', () => {
         assert.match(state.error.detail, /NotFoundError/);
         assert.match(state.error.hint, /Connect a microphone/);
       });
+      // In a frame that may not use one, connecting one would change nothing.
+      await withPage(browser, async (page) => {
+        await page.evaluate((src) => (document.getElementById('frame').src = src), `http://localhost:${site.port}/page.html`);
+        const frame = await (await page.waitForSelector('#frame')).contentFrame();
+        await frame.waitForFunction(() => window.pageReady, null, WAIT);
+        await frame.evaluate(() => T.create());
+        await frame.click('#start');
+        const state = await expectError(frame, 'blocked-by-embedder');
+        assert.match(state.error.detail, /NotFoundError/);
+      }, `${site.url}/outer.html`);
     } finally {
       await browser.close();
     }
@@ -1827,12 +1933,12 @@ describe('11. while listening: a slow engine, a system that takes the sound away
     });
   });
 
-  test('a microphone that goes dead again (injected) after more than ten seconds of sound: replaced again', LONG, async (t) => {
+  test('a microphone that goes dead again and again (injected), after a few seconds of sound: replaced every time', LONG, async (t) => {
     await withPage(browser, async (page) => {
       await listen(page);
       await untilMatches(page, 1);
-      for (const nth of [0, 1]) {
-        if (nth) await audioPasses(page, 12);
+      for (const nth of [0, 1, 2]) {
+        if (nth) await audioPasses(page, 4);
         const from = await page.evaluate((n) => {
           T.streams[n].getAudioTracks()[0].enabled = false; // exact zeros from now on
           return T.mic.audioContext.currentTime;
@@ -1845,11 +1951,61 @@ describe('11. while listening: a slow engine, a system that takes the sound away
       }
       const heard = await page.evaluate(() => T.matches().length);
       await untilMatches(page, heard + 2);
-      assert.equal(await page.evaluate(() => T.asked.length), 3);
-      assert.deepEqual(await page.evaluate(() => T.tracks()), ['ended', 'ended', 'live']);
+      assert.equal(await page.evaluate(() => T.asked.length), 4);
+      assert.deepEqual(await page.evaluate(() => T.tracks()), ['ended', 'ended', 'ended', 'live']);
       const again = ['recovering', 'listening'];
-      assert.deepEqual(await page.evaluate(() => T.statuses()), ['starting', 'listening', ...again, ...again]);
+      assert.deepEqual(await page.evaluate(() => T.statuses()), ['starting', 'listening', ...again, ...again, ...again]);
       assert.ok(!codes(await page.evaluate(() => T.mic.state)).includes('no-sound'));
+    });
+  });
+
+  // The whole room is made on the page (injected), on the audio thread's clock: a strike, eleven seconds of the faintest noise,
+  // and exact zeros until the next strike. Every stream that is asked for carries what is to be heard in it at that moment.
+  test('a microphone that sends exact zeros whenever the room is quiet: one new stream, at most one missed note', LONG, async (t) => {
+    await withPage(browser, async (page) => {
+      const rests = [1.6, 1.8, 6]; // seconds
+      await page.evaluate((list) => {
+        T.onClick = () => { // a context may only run when it is made in a click
+          const room = (T.room = new AudioContext());
+          const starts = list.reduce((all, rest) => [...all, all[all.length - 1] + 11 + rest], [0.5]);
+          T.over = starts[starts.length - 1] + 1;
+          const sound = room.createBuffer(1, Math.ceil((T.over + 60) * room.sampleRate), room.sampleRate);
+          const x = sound.getChannelData(0);
+          for (const start of starts) {
+            const from = Math.round(start * room.sampleRate);
+            for (let i = 0; i < 11 * room.sampleRate; i++) x[from + i] = i < 441 ? 0.5 : i % 2 ? 1e-4 : -1e-4;
+          }
+          const player = room.createBufferSource();
+          player.buffer = sound;
+          player.start();
+          T.said = []; // [second in the room, silent, whether 'no-sound' is up], ten times a second
+          setInterval(() => {
+            const { silent, warnings } = T.mic.state;
+            T.said.push([room.currentTime, silent, warnings.some((warning) => warning.code === 'no-sound')]);
+          }, 100);
+          navigator.mediaDevices.getUserMedia = async (constraints) => {
+            T.asked.push(constraints);
+            const line = room.createMediaStreamDestination();
+            player.connect(line);
+            T.streams.push(line.stream);
+            return line.stream;
+          };
+        };
+      }, rests);
+      await listen(page);
+      await page.waitForFunction(() => T.room.currentTime > T.over, null, { ...WAIT, timeout: 150000 });
+      const seen = await page.evaluate(() => ({
+        matches: T.matches().length, asked: T.asked.length, statuses: T.statuses(), state: T.mic.state,
+        last: T.said.filter(([at]) => at > T.over - 1 - 6 && at < T.over - 1), // the rest of six seconds
+      }));
+      t.diagnostic(`rests of ${rests.join(', ')} s: ${seen.matches} of ${rests.length + 1} strikes heard, ${seen.asked - 1} new stream(s)`);
+      assert.equal(seen.asked, 2, 'a rest that ends by itself shows that the stream is not dead');
+      assert.ok(seen.matches >= rests.length, `${seen.matches} strikes heard`);
+      assert.deepEqual(seen.statuses, ['starting', 'listening', 'recovering', 'listening']);
+      assert.ok(seen.last.some(([, silent]) => silent), 'the page can know in a long rest that nothing is heard');
+      assert.ok(!seen.last.some(([, , warned]) => warned), 'but is not told of a muted microphone: this one is known for its zeros by now');
+      assert.deepEqual([seen.state.silent, codes(seen.state)], [false, []]);
+      await page.evaluate(() => T.room.close());
     });
   });
 
@@ -1953,6 +2109,15 @@ describe('warnings', () => {
       assert.deepEqual(state.processing, { echoCancellation: true, noiseSuppression: true, autoGainControl: false });
       assert.deepEqual(await page.evaluate(() => T.asked), [RAW, RAW]);
       assert.deepEqual(await page.evaluate(() => T.tracks()), ['ended', 'live'], 'the first stream was let go before the second was used');
+      // With a microphone that was picked, both requests are for that one.
+      const [picked] = await others(page);
+      await page.evaluate((id) => {
+        T.mic.stop();
+        T.mic.setDevice(id);
+      }, picked.deviceId);
+      assert.equal((await clickStart(page)).deviceLabel, picked.label);
+      assert.deepEqual(await page.evaluate(() => T.asked.slice(2)), [demand(picked.deviceId), demand(picked.deviceId)]);
+      assert.deepEqual(await page.evaluate(() => T.tracks()), ['ended', 'ended', 'ended', 'live']);
     });
   });
 

@@ -79,6 +79,11 @@ function index() {
     <ul>${FIXTURE_NAMES.map((fixture) => `<li>${fixture} ${link(fixture, 'light')} ${link(fixture, 'dark')}</li>`).join('')}</ul></div>`;
 }
 
+// The menu as the controller opens it: without a song (the failed page) it has no sections.
+function menuOver({ chart, practice }) {
+  return chart ? state.tools.menu(chart, practice) : { ...state.tools.menu(state.tools.chart(), null, { songs: [] }), sections: [] };
+}
+
 async function show() {
   if (!name) return index();
   const response = await fetch('../songs/where-is-my-husband.json');
@@ -101,7 +106,7 @@ async function show() {
       state.actions.push(action);
       const model = state.model;
       if (action.type === 'menu') {
-        const menu = action.open && model.chart ? fixture.model.menu || tools.menu(model.chart, model.practice) : null;
+        const menu = action.open ? fixture.model.menu || menuOver(model) : null;
         state.show({ ...model, menu });
       } else if (action.type === 'set' && action.key === 'theme' && ['auto', 'light', 'dark'].includes(action.value)) {
         state.show({ ...model, theme: action.value, settings: { ...model.settings, theme: action.value } });

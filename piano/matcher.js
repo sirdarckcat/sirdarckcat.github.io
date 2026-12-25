@@ -4,20 +4,27 @@
 // It speaks the same target and event protocol as the audio engine, so the practice session does
 // not care which of the two is listening:
 //
-//   Target = { id, notes: [midi], held: [midi], also: [midi], then: [{ id, notes, held, also }] }
-//   { type: 'match', id, time, onsetTime, confidence }     the target `id` was struck
-//   { type: 'wrong', id, time, onsetTime, notes: [midi] }  a key that has no business with target `id`
+//   Target = { id, notes: [midi], held: [midi], also: [midi], timed, then: [{ id, notes, held, also }] }
+//   { type: 'match', id, time, onsetTime, confidence, skipped }   the target `id` was struck
+//   { type: 'wrong', id, time, onsetTime, notes: [midi], counted }  a key that has no business with target `id`
 //   { type: 'progress', id, have: [midi], missing: [midi] }  which of its keys count so far
 //
-// How a strike counts. A strike is a note-on. It counts towards the current target while its key
-// stays down, and until `chordWindow` seconds after it was made once the key is up again; having
-// stopped counting, it never counts again. The target is matched at the moment every one of its
-// keys counts: so a chord may be built up slowly while holding, or tapped out staccato if the
-// taps fall within the window. Only strikes made since the target became current count: a key
+// How a strike counts. A strike is a note-on. It counts for the target that is current when it is
+// made, and until that target is done, whether its key is held or let go: a chord may be found key
+// by key, with one finger or with a mouse, and a key said to be right stays right. The target is
+// matched at the moment every one of its keys counts. Where the clock moves play on (`timed`, for
+// play-along) a chord has to be struck as one: there a strike counts while its key stays down, and
+// until `chordWindow` seconds after it was made once the key is up again; having stopped counting,
+// it never counts again. Either way only strikes made since the target became current count: a key
 // still down from the target before has to come up and be struck again, and one strike never
 // satisfies two targets. Keys of a chord that land just after the chord was matched (it can be
-// complete before its last key, with keys left over from a first try) are the rest of that
-// strike, and count for nothing.
+// complete before its last key, with keys left over from a first try) are the rest of that strike,
+// and count for nothing.
+//
+// Moving on. Where nothing but a match moves play on, somebody who slips at a step and plays on
+// would have every right key that follows held against the step left behind. So the strikes since
+// the last match are read against the queue as well, and a player who has moved on is followed:
+// see "Moving on" below.
 //
 // The other hand. When one hand is practised, a target lists in `also` the keys the other hand
 // strikes around its step (see chart.js). Whoever plays both hands strikes those as well, and
@@ -37,6 +44,13 @@ const DEFAULT_CHORD_WINDOW = 0.4; // s
 // nobody repeats a note faster than about fifteen times a second, and two hands land a chord
 // well within this.
 const SAME_STRIKE = 0.05; // s
+// For this long after a match its keys may be struck once more without being judged: somebody who
+// strikes a step twice, to be sure of it or because a finger bounced, has made no mistake.
+const AGAIN = 1; // s
+// Two steps of the queue struck in a row say that the player has moved on when they begin right
+// after the current step. Further on, where there is more for chance to hit, it takes so many.
+const RUN_FURTHER = 3;
+const RECALLED = 100; // strikes since the last match that are remembered: more than any run in a queue takes
 // With octave tolerance, a key that is taken for the other hand's although it has the note name
 // of a key to strike counts for the target at this many strikes of it: nobody who means the step
 // may be left waiting for good. Twice is not enough to tell such a player from the other hand,
@@ -53,12 +67,17 @@ function keyList(list) {
   return [...new Set(list.filter(isKey))].sort((a, b) => a - b);
 }
 
-// A target as the matcher keeps it, or null for one that cannot be matched (none, or no keys).
-function readTarget(raw, queue) {
-  if (!raw) return null;
-  const notes = keyList(raw.notes);
-  if (notes.length === 0) return null;
-  return { id: raw.id, notes, held: keyList(raw.held), also: keyList(raw.also), then: Array.isArray(queue) ? queue.slice() : [] };
+// A step as the matcher keeps it, or null for one that cannot be matched (none, or no keys).
+function readStep(raw) {
+  const notes = keyList(raw && raw.notes);
+  return notes.length ? { id: raw.id, notes, held: keyList(raw.held), also: keyList(raw.also) } : null;
+}
+
+// The steps of a queue, up to the first that cannot be matched.
+function readQueue(list) {
+  const steps = (Array.isArray(list) ? list : []).map(readStep);
+  const end = steps.indexOf(null);
+  return end < 0 ? steps : steps.slice(0, end);
 }
 
 const sameStep = (a, b) => a.id === b.id && a.notes.join() === b.notes.join();
@@ -68,7 +87,8 @@ const sameStep = (a, b) => a.id === b.id && a.notes.join() === b.notes.join();
  *
  * @param {object} [options]
  * @param {boolean} [options.octaveTolerant=false]  a key stands for every target key of its pitch class
- * @param {number} [options.chordWindow=0.4]  seconds after a strike in which it still counts with its key released
+ * @param {number} [options.chordWindow=0.4]  seconds after a strike in which it still counts for a `timed` target
+ *   with its key released
  * @returns {{
  *   setTarget: (target: object | null) => void,
  *   setOptions: (options: { octaveTolerant?: boolean }) => void,
@@ -78,35 +98,41 @@ const sameStep = (a, b) => a.id === b.id && a.notes.join() === b.notes.join();
  *
  * `setTarget(target)` says what to wait for; `null` keeps listening but matches nothing.
  * - A target with the `id` and the `notes` of the current one is the same step: the strikes
- *   already counted stand, and only `held`, `also` and the queue are refreshed. Any other target
- *   (another id, or the same id asking for other keys) starts with nothing counted, whatever keys
- *   are down at that moment.
+ *   already counted stand, and only `held`, `also`, `timed` and the queue are refreshed. Any other
+ *   target (another id, or the same id asking for other keys) starts with nothing counted, whatever
+ *   keys are down at that moment.
  * - `notes` are the keys to strike. `held` are keys expected to be ringing already: never
  *   required, and striking one again is neither progress nor wrong.
  * - `also` (optional) are keys that may be struck with the step or around it without being part
  *   of it: those of the hand that is not being practised. Like a `held` key, such a key is
  *   neither progress nor wrong while its target is the current one. A key that is in `notes` is
- *   a key to strike, whatever else lists it. A target without `also` has none, and is judged as
- *   targets were before there was such a list. (With octave tolerance, see "Octave tolerance and
- *   the other hand" below.)
+ *   a key to strike, whatever else lists it. A target without `also` has none. (With octave
+ *   tolerance, see "Octave tolerance and the other hand" below.)
+ * - `timed` (optional) is true where the clock moves play on: strikes of released keys count for
+ *   `chordWindow` seconds, and a player who has moved on is not followed. It holds for the queue too.
  * - `then` is the queue. On a match the matcher moves to `then[0]` by itself, with the rest of
  *   `then` as its queue, so a fast run does not depend on the caller answering in time. With an
  *   empty queue it matches nothing until the next `setTarget`.
  * - Malformed input is tolerated: entries that are not MIDI key numbers (integers 0 to 127) are
- *   dropped, and a target left without keys is treated as `null`.
+ *   dropped, a target left without keys is treated as `null`, and the queue ends before a step
+ *   without keys.
  *
  * `noteOn(midi, time)` and `noteOff(midi, time)` report a key going down and coming up and
  * return the events that follow from it, oldest first (often none).
  * - `match`: every key of the target counts. `onsetTime` is when the last of the strikes that
  *   make it up fell, and `time` is the same (the decision takes no time). `confidence` is always
- *   1: the keys are known, not estimated. Only a note-on completes a match.
+ *   1: the keys are known, not estimated. Only a note-on completes a match. `skipped` is there only
+ *   when the match is for a step of the queue: see "Moving on".
  * - `wrong`: the struck key is not one of the target's `notes`, nor one of its `held` keys, nor
  *   one of its `also` keys. `notes` holds that one key. Earlier strikes go on counting: a slip in
- *   the middle of a chord does not undo the rest of it.
+ *   the middle of a chord does not undo the rest of it. `counted: false` says that the key may be
+ *   the player going on with the song: it is not what the target waits for, but nobody is to be
+ *   charged with it (see "Moving on"). Of the keys of the step matched last, nothing is said for a
+ *   second after the match: whoever strikes a step twice has made no mistake.
  * - `progress`: sent when the list of the target's keys that count has changed and the target is
- *   not yet matched. Until the first one, nothing has been heard. A release can send it too: a
- *   key let go more than `chordWindow` after it was struck stops counting there and then. One
- *   let go sooner stops counting only once the window has passed, which the matcher, having no
+ *   not yet matched. Until the first one, nothing has been heard. The list only ever grows, but
+ *   for a `timed` target: a key let go more than `chordWindow` after it was struck stops counting
+ *   there and then, and one let go sooner once the window has passed, which the matcher, having no
  *   clock of its own, notices at the next event.
  * - A key of the target just matched that was up when the match fell, struck within 50 ms of
  *   it while another of the keys that made the match is down, is the rest of that strike: it is
@@ -122,6 +148,24 @@ const sameStep = (a, b) => a.id === b.id && a.notes.join() === b.notes.join();
  * - `time` values may arrive slightly out of order; only the order of the calls decides which
  *   keys are down. A `time` that is not a finite number is replaced by the latest one seen (0
  *   when there is none).
+ *
+ * Moving on (targets that are not `timed`). What was struck since the last match may end with a run
+ * of steps of the queue: steps that follow one another there, each with all its keys struck once, in
+ * any order, and nothing between but keys these steps have in `held` or `also`. Of such a run only
+ * the steps count that ask for a key the current target has in none of its lists, because the
+ * others may be its own chord being built. The player has moved on, and the last step of the run is
+ * matched, when two of those steps were struck, or three where the run begins further on than
+ * `then[0]`, unless one of them asks for all the keys the others ask for: these may be tries at that
+ * one step. The match lists in `skipped` the ids of the targets that were passed over: the current
+ * one and those before the run. The other steps of the run were struck, and are not listed. A strike
+ * that completes the current target matches that and nothing else.
+ * Nobody is to be carried off by looking for a key, or by trying the next step once or twice. In the
+ * app's song, players who strike one to six wrong keys near the right one before they find it lose
+ * their place at one or two steps in a thousand. Of those who slip and play on, close to half are found
+ * again within four steps, and more than four in five within thirteen: repeated notes say little
+ * about where in the song a player is.
+ * A key that may be the beginning of all this is reported as `wrong` with `counted: false`: one that
+ * belongs to the step next in the queue, or that goes on from steps of the queue struck just before.
  *
  * With `octaveTolerant`, keys are compared by pitch class: one struck key counts for every
  * target key with its note name, in any octave, and a key is `wrong` only when its note name is
@@ -171,9 +215,10 @@ export function createNoteMatcher({ octaveTolerant = false, chordWindow = DEFAUL
   const chordSpan = Number.isFinite(chordWindow) && chordWindow >= 0 ? chordWindow : DEFAULT_CHORD_WINDOW;
   let tolerant = Boolean(octaveTolerant);
 
-  let target = null;
+  let target = null; // { id, notes, held, also, timed, then }
   const down = new Map(); // every key that is down -> when it went down
   let strikes = new Map(); // struck key -> { time, down }: the strikes that count for the current target
+  let played = []; // every key struck since the target became current, oldest first, for telling who has moved on
   let reported = ''; // the `have` list of the latest progress event for the current target, joined
   // The latest match: when it fell, the keys struck for it, the keys its target asked for and
   // every key that was down at that moment.
@@ -186,18 +231,25 @@ export function createNoteMatcher({ octaveTolerant = false, chordWindow = DEFAUL
   let otherHandPlays = false;
   const passedOver = new Map();
 
-  const fits = (key, note) => (tolerant ? pitchClass(key) === pitchClass(note) : key === note);
+  const nameOf = (key) => (tolerant ? pitchClass(key) : key); // what keys are compared by
+  const fits = (key, note) => nameOf(key) === nameOf(note);
+  const isOf = (key, notes) => notes.some((note) => fits(key, note));
 
   function stamp(time) {
     if (Number.isFinite(time)) lastTime = time;
     return lastTime;
   }
 
+  function startAgain() {
+    strikes = new Map();
+    played = [];
+    passedOver.clear();
+  }
+
   function makeCurrent(next) {
     target = next;
-    strikes = new Map();
     reported = '';
-    passedOver.clear();
+    startAgain();
   }
 
   // Which of the target's keys count at `time`, the struck keys behind them and when the latest
@@ -205,7 +257,7 @@ export function createNoteMatcher({ octaveTolerant = false, chordWindow = DEFAUL
   // cannot count again when a later event carries a slightly earlier time.
   function evidence(time) {
     for (const [key, strike] of strikes) {
-      if (!strike.down && time - strike.time > chordSpan) strikes.delete(key);
+      if (target.timed && !strike.down && time - strike.time > chordSpan) strikes.delete(key);
     }
     const have = [];
     const missing = [];
@@ -240,8 +292,11 @@ export function createNoteMatcher({ octaveTolerant = false, chordWindow = DEFAUL
   // own, however soon (only a machine is that quick, but a machine may be playing).
   function isRestOfMatch(key, time) {
     if (!lastMatch || Math.abs(time - lastMatch.onsetTime) >= SAME_STRIKE || lastMatch.wasDown.has(key)) return false;
-    return lastMatch.notes.some((note) => fits(key, note)) && lastMatch.keys.some((other) => other !== key && down.has(other));
+    return isOf(key, lastMatch.notes) && lastMatch.keys.some((other) => other !== key && down.has(other));
   }
+
+  // Whether this key is one of the step matched last, struck once more straight after it.
+  const isAgain = (key, time) => lastMatch !== null && Math.abs(time - lastMatch.onsetTime) < AGAIN && isOf(key, lastMatch.notes);
 
   // Whether a struck key counts for the target: one of its keys, or with octave tolerance a key
   // with the note name of one. A key with such a name that the other hand has around the step can
@@ -250,7 +305,7 @@ export function createNoteMatcher({ octaveTolerant = false, chordWindow = DEFAUL
   function countsForTarget(key) {
     if (target.notes.includes(key)) return true;
     if (!tolerant) return false;
-    const named = target.notes.some((note) => fits(key, note));
+    const named = isOf(key, target.notes);
     if (!target.also.includes(key)) {
       if (named) otherHandPlays = false; // only the step in another octave accounts for this key
       return named;
@@ -273,14 +328,78 @@ export function createNoteMatcher({ octaveTolerant = false, chordWindow = DEFAUL
     return true;
   }
 
-  // Whether a key that does not count for the target may be struck all the same: one that is
+  // Whether a key that is not one of a step's to strike may be struck all the same: one that is
   // ringing and is struck again, or one of the other hand's.
-  function isExpected(key) {
-    return target.held.some((note) => fits(key, note)) || target.also.some((note) => fits(key, note));
+  const isExpected = (key, step) => isOf(key, step.held) || isOf(key, step.also);
+
+  // Whether a key can have been struck for a step of which the keys `left` are still to be found,
+  // and are then found: one of those, or one that may be struck around the step.
+  function foundIn(key, step, left) {
+    const found = left.size;
+    for (const note of left) if (fits(key, note)) left.delete(note);
+    return left.size < found || isExpected(key, step);
+  }
+
+  // Reads the first `count` keys played, backwards, as a run of steps of the queue of which the one
+  // at `to` is the last. `from` is where the run begins (behind `to` when not even that step was
+  // struck), `steps` how many of its steps ask for a key that says nothing to the current target,
+  // and `varied` whether none of those asks for all the keys that they ask for together.
+  function runTo(to, count) {
+    const asked = new Set();
+    let most = 0;
+    let from = to + 1;
+    let steps = 0;
+    let i = count;
+    while (from > 0) {
+      const step = target.then[from - 1];
+      const left = new Set(step.notes);
+      while (left.size && i > 0 && foundIn(played[i - 1], step, left)) i--;
+      if (left.size) break;
+      from--;
+      if (step.notes.every((note) => isOf(note, target.notes) || isExpected(note, target))) continue;
+      steps++;
+      const names = new Set(step.notes.map(nameOf));
+      most = Math.max(most, names.size);
+      for (const name of names) asked.add(name);
+    }
+    return { from, steps, varied: asked.size > most };
+  }
+
+  // The run of steps that says the player has moved on, the last of them struck just now: { from, to }
+  // as indices in the queue, or null when there is none.
+  function movedOn() {
+    if (target.timed) return null;
+    for (let to = 0; to < target.then.length; to++) {
+      const { from, steps, varied } = runTo(to, played.length);
+      if (varied && (from === 0 || steps >= RUN_FURTHER)) return { from, to };
+    }
+    return null;
+  }
+
+  // Whether the key played last may be the player going on with the song: one of the step next in the
+  // queue, or one that goes on from steps of the queue struck just before.
+  function goesOn() {
+    if (target.timed) return false;
+    return target.then.some((step, at) => {
+      const left = new Set(step.notes);
+      for (let i = played.length; i > 0 && foundIn(played[i - 1], step, left); i--) {
+        if (at === 0 || runTo(at - 1, i - 1).from < at) return true;
+      }
+      return false;
+    });
+  }
+
+  // Says that a step was struck, with `keys`, the last of them at `onsetTime`, and goes on with the
+  // steps `then` behind it.
+  function matched(step, keys, onsetTime, then) {
+    lastMatch = { onsetTime, keys, notes: step.notes, wasDown: new Set(down.keys()) };
+    makeCurrent(then.length ? { ...then[0], timed: target.timed, then: then.slice(1) } : null);
+    return { type: 'match', id: step.id, time: onsetTime, onsetTime, confidence: 1 };
   }
 
   function setTarget(next) {
-    const read = readTarget(next, next && next.then);
+    const step = readStep(next);
+    const read = step && { ...step, timed: next.timed === true, then: readQueue(next.then) };
     if (read && target && sameStep(read, target)) target = read;
     else makeCurrent(read);
   }
@@ -290,9 +409,8 @@ export function createNoteMatcher({ octaveTolerant = false, chordWindow = DEFAUL
     tolerant = Boolean(wanted);
     // Strikes counted under the old rule could complete the target under the new one with no
     // strike to match it at, so the target starts again.
-    strikes = new Map();
+    startAgain();
     otherHandPlays = false;
-    passedOver.clear();
   }
 
   function noteOn(midi, time) {
@@ -308,19 +426,25 @@ export function createNoteMatcher({ octaveTolerant = false, chordWindow = DEFAUL
     down.set(midi, at);
     if (!target || isRestOfMatch(midi, at)) return [];
 
-    const events = [];
-    if (countsForTarget(midi)) {
+    played.push(midi);
+    if (played.length > RECALLED) played.shift();
+    const counts = countsForTarget(midi);
+    if (counts) {
       strikes.set(midi, { time: at, down: true });
       const { missing, keys, latest } = evidence(at);
-      if (missing.length === 0) {
-        events.push({ type: 'match', id: target.id, time: latest, onsetTime: latest, confidence: 1 });
-        lastMatch = { onsetTime: latest, keys, notes: target.notes, wasDown: new Set(down.keys()) };
-        const [following, ...rest] = target.then;
-        makeCurrent(readTarget(following, rest));
-        return events;
-      }
-    } else if (!isExpected(midi)) {
-      events.push({ type: 'wrong', id: target.id, time: at, onsetTime: at, notes: [midi] });
+      if (missing.length === 0) return [matched(target, keys, latest, target.then)];
+    }
+    const run = movedOn();
+    if (run) {
+      const step = target.then[run.to];
+      const skipped = [target, ...target.then.slice(0, run.from)].map(({ id }) => id);
+      const keys = [...down.keys()].filter((key) => isOf(key, step.notes));
+      return [{ ...matched(step, keys, at, target.then.slice(run.to + 1)), skipped }];
+    }
+    const events = [];
+    if (!counts && !isExpected(midi, target) && !isAgain(midi, at)) {
+      const wrong = { type: 'wrong', id: target.id, time: at, onsetTime: at, notes: [midi] };
+      events.push(goesOn() ? { ...wrong, counted: false } : wrong);
     }
     reportProgress(events, at);
     return events;
@@ -338,11 +462,10 @@ export function createNoteMatcher({ octaveTolerant = false, chordWindow = DEFAUL
 
   function reset() {
     down.clear();
-    strikes = new Map();
+    startAgain();
     lastMatch = null;
     lastTime = 0;
     otherHandPlays = false;
-    passedOver.clear();
   }
 
   return { setTarget, setOptions, noteOn, noteOff, reset };

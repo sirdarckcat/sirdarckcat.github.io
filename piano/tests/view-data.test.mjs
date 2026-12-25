@@ -11,7 +11,7 @@ import { buildChart } from '../chart.js';
 import { decodeSong } from '../song.js';
 import { isBlackKey } from '../theory.js';
 import {
-  buildDisplay, chartFacts, displayKey, keyBox, keysIn, LETTER_SHIFT_MAX, letterKeys, PIANO, rehearsalLetter, stepsAhead, whiteIndex, whiteKey,
+  buildDisplay, chartFacts, displayKey, keyBox, LETTER_SHIFT_MAX, letterKeys, letterStarts, PIANO, rehearsalLetter, whiteIndex, whiteKey,
   whiteSpan,
 } from '../view-data.js';
 import { layoutFor } from '../view-layout.js';
@@ -24,7 +24,7 @@ const charts = Object.fromEntries(HANDS.map((hands) => [hands, buildChart(song, 
 const PPQ = song.ppq;
 const SIXTEENTH = PPQ / 4;
 
-// The sizes ui-build.md names for the checks of every part, and the two smallest phones.
+// The sizes every part is checked at, and the two smallest phones.
 const SIZES = [
   [360, 560],
   [360, 640],
@@ -44,6 +44,17 @@ const displayOf = (chart, size) => {
   return { layout, display: buildDisplay(chart, layout) };
 };
 const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+const changesOf = (at) => Array.from(at).flatMap((window, i) => (i > 0 && window !== at[i - 1] ? [i] : []));
+
+// How many steps after a step stand whole in the strip while that one is due: their names end before its right edge.
+function stepsAhead(display, strip, step) {
+  let count = 0;
+  for (const view of display.steps.slice(step + 1)) {
+    if ((view.x - display.x[step]) * strip.slot + view.width * strip.name > strip.ahead) break;
+    count += 1;
+  }
+  return count;
+}
 
 test('the key geometry counts white keys from A0 and puts black keys between their neighbours', () => {
   assert.equal(whiteIndex(21), 0);
@@ -56,7 +67,6 @@ test('the key geometry counts white keys from A0 and puts black keys between the
   }
   assert.equal(whiteSpan(60, 72), 8, 'C to the C above is eight white keys');
   assert.equal(whiteSpan(61, 70), 7, 'D flat to B flat needs C to B');
-  assert.deepEqual(keysIn(23, 8), [60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72]);
 
   const keyW = 20;
   for (let midi = 22; midi < 108; midi++) {
@@ -86,13 +96,14 @@ test('the facts of the chart are those of the song, whichever hands are practise
     const facts = chartFacts(charts[hands]);
     assert.deepEqual(facts, { hands, whiteRight: 18, whiteLeft: 23, whiteBoth: 38, chordRight: 4, chordLeft: 3 });
   }
-  t.diagnostic('white keys a section needs at most: right hand 18, left hand 23, both on one keyboard 38; largest chord: right 4 keys, left 3');
+  t.diagnostic(
+    'white keys a section needs at most: right hand 18, left hand 23, both on one keyboard 38; largest chord: right 4 keys, left 3',
+  );
   assert.deepEqual(chartFacts(null), { hands: 'both', whiteRight: 18, whiteLeft: 20, whiteBoth: 36, chordRight: 4, chordLeft: 3 });
 });
 
 test('names follow the key: flats in this song, sharps in a sharp key', () => {
   const { display } = displayOf(charts.both, [390, 844]);
-  assert.equal(display.flats, true);
   assert.deepEqual([70, 61, 63, 66, 68, 60].map((midi) => display.names[midi]), ['Bb', 'Db', 'Eb', 'Gb', 'Ab', 'C']);
   const sharp = buildChart({
     ppq: 480,
@@ -103,7 +114,6 @@ test('names follow the key: flats in this song, sharps in a sharp key', () => {
     ],
   });
   const sharpDisplay = buildDisplay(sharp, layoutFor(390, 844, chartFacts(sharp)));
-  assert.equal(sharpDisplay.flats, false);
   assert.deepEqual(sharpDisplay.steps.map((step) => step.R.names), [['G#'], ['F#']]);
 });
 
@@ -137,9 +147,12 @@ test('sections carry letters A to J and the bars they span, with nothing left ou
 test('the axis: steps keep their distance up to a beat, longer gaps are shortened, none is closer than a slot', (t) => {
   for (const hands of HANDS) {
     const chart = charts[hands];
+    const told = [];
+    let longest = 0;
     for (const size of SIZES) {
       const { layout, display } = displayOf(chart, size);
       const cap = layout.strip.gapCap;
+      let shortened = 0;
       assert.equal(display.x.length, chart.steps.length);
       assert.equal(display.x[0], 0);
       for (let i = 1; i < chart.steps.length; i++) {
@@ -148,17 +161,17 @@ test('the axis: steps keep their distance up to a beat, longer gaps are shortene
         const least = chart.steps[i].bar !== chart.steps[i - 1].bar ? 1.5 : 1;
         assert.ok(slots >= least - 1e-9, `${hands} ${size}: step ${i} is ${slots} slots after the one before`);
         assert.ok(slots <= cap + 1e-9, `${hands} ${size}: step ${i} is ${slots} slots after the one before, cap ${cap}`);
-        if (gap <= 4 && gap >= least && gap <= cap) assert.ok(Math.abs(slots - gap) < 1e-9, `${hands} ${size}: a gap of ${gap} sixteenths keeps its length`);
+        if (gap <= 4 && gap >= least && gap <= cap) {
+          assert.ok(Math.abs(slots - gap) < 1e-9, `${hands} ${size}: a gap of ${gap} sixteenths keeps its length`);
+        }
         if (gap > 4) assert.ok(slots < gap, `${hands} ${size}: a gap of ${gap} sixteenths is shortened`);
         assert.equal(display.steps[i].x, display.x[i]);
+        longest = Math.max(longest, gap);
+        if (slots < gap - 1e-9) shortened += 1;
       }
+      told.push(`${shortened} at ${size.join('x')} (cap ${cap} slots)`);
     }
-    const phone = displayOf(chart, [360, 640]);
-    const wide = displayOf(chart, [1440, 900]);
-    t.diagnostic(
-      `${hands}: ${chart.steps.length} steps, longest gap ${phone.display.axis.longestGap} sixteenths; shortened gaps: ` +
-        `${phone.display.axis.compressed} on a 360 px phone (cap ${phone.layout.strip.gapCap} slots), ${wide.display.axis.compressed} at 1440 px (cap ${wide.layout.strip.gapCap})`,
-    );
+    t.diagnostic(`${hands}: ${chart.steps.length} steps, longest gap ${longest} sixteenths; shortened gaps: ${told.join(', ')}`);
   }
 });
 
@@ -166,9 +179,9 @@ test('xAt puts every step at its place and runs evenly between steps', () => {
   for (const hands of HANDS) {
     const chart = charts[hands];
     const { display } = displayOf(chart, [390, 844]);
+    const xAtTick = (tick) => display.xAt(chart.tickToTime(tick));
     for (const step of chart.steps) {
       assert.ok(Math.abs(display.xAt(step.time) - display.x[step.index]) < 1e-6, `step ${step.index}`);
-      assert.ok(Math.abs(display.xAtTick(step.tick) - display.x[step.index]) < 1e-9);
     }
     let before = -Infinity;
     for (let time = -2; time < chart.duration + 2; time += 0.05) {
@@ -179,31 +192,12 @@ test('xAt puts every step at its place and runs evenly between steps', () => {
     for (let i = 1; i < chart.steps.length; i += 37) {
       const a = chart.steps[i - 1];
       const b = chart.steps[i];
-      const middle = display.xAtTick((a.tick + b.tick) / 2);
-      assert.ok(Math.abs(middle - (display.x[i - 1] + display.x[i]) / 2) < 1e-9, 'half way in time is half way on the axis');
+      const middle = xAtTick((a.tick + b.tick) / 2);
+      assert.ok(Math.abs(middle - (display.x[i - 1] + display.x[i]) / 2) < 1e-6, 'half way in time is half way on the axis');
     }
     // Before the first step and after the last the axis goes on, a slot to a sixteenth, as far as the cap.
-    assert.ok(Math.abs(display.xAtTick(chart.steps[0].tick - SIXTEENTH) - (display.x[0] - 1)) < 1e-9);
+    assert.ok(Math.abs(xAtTick(chart.steps[0].tick - SIXTEENTH) - (display.x[0] - 1)) < 1e-6);
     assert.ok(display.length >= display.x[display.x.length - 1]);
-  }
-});
-
-test('stepsBetween finds the steps in a stretch of the axis', () => {
-  const { display } = displayOf(charts.both, [390, 844]);
-  const brute = (from, to) => {
-    const inside = [];
-    display.x.forEach((x, i) => {
-      if (x >= from && x <= to) inside.push(i);
-    });
-    return inside.length ? [inside[0], inside[inside.length - 1]] : null;
-  };
-  for (let from = -10; from < display.length + 10; from += 13.37) {
-    for (const width of [0.5, 3, 12, 40]) {
-      const [first, last] = display.stepsBetween(from, from + width);
-      const expected = brute(from, from + width);
-      if (expected) assert.deepEqual([first, last], expected);
-      else assert.ok(first > last, `nothing between ${from} and ${from + width}`);
-    }
   }
 });
 
@@ -215,13 +209,20 @@ test('bar lines stand at their downbeats and beat lines between them', () => {
     for (const bar of display.bars) {
       assert.ok(bar.x >= before, `bar ${bar.number}`);
       before = bar.x;
-      if (bar.firstStep <= bar.lastStep && chart.steps[bar.firstStep].tick === bar.tick) assert.ok(Math.abs(bar.x - display.x[bar.firstStep]) < 1e-9);
+      if (bar.firstStep <= bar.lastStep && chart.steps[bar.firstStep].tick === bar.tick) {
+        assert.ok(Math.abs(bar.x - display.x[bar.firstStep]) < 1e-9);
+      }
     }
-    assert.equal(display.beats.length, chart.bars.reduce((all, bar) => all + bar.num - 1, 0));
-    for (const beat of display.beats) {
-      const bar = display.bars.find((candidate) => candidate.number === beat.bar);
-      assert.ok(beat.x >= bar.x - 1e-9);
-    }
+    // Between two bar lines the beats of that bar but the first, in order.
+    let next = 0;
+    chart.bars.forEach((bar, i) => {
+      const inside = display.beats.slice(next, next + bar.num - 1).map((beat) => beat.x);
+      const until = i + 1 < display.bars.length ? display.bars[i + 1].x : Infinity;
+      const marks = [display.bars[i].x, ...inside, until];
+      for (let k = 1; k < marks.length; k++) assert.ok(marks[k] >= marks[k - 1] - 1e-9, `bar ${bar.number}: ${marks.join(', ')}`);
+      next += bar.num - 1;
+    });
+    assert.equal(display.beats.length, next);
   }
 });
 
@@ -242,11 +243,17 @@ test('a phone always has two whole steps in sight ahead of the one that is due',
         }
       }
       const wholeBar = beats.filter((value) => value >= 4).length / beats.length;
-      if ((size[0] === 360 && size[1] === 640) || (size[0] === 390 && size[1] === 844) || (size[0] === 844 && size[1] === 390) || size[0] === 1440) {
+      if (
+        (size[0] === 360 && size[1] === 640)
+        || (size[0] === 390 && size[1] === 844)
+        || (size[0] === 844 && size[1] === 390)
+        || size[0] === 1440
+      ) {
         t.diagnostic(
-          `${hands} at ${size.join('x')}: now-line at ${layout.strip.nowX} px of ${layout.strip.w}, ${layout.strip.slot} px a sixteenth; whole steps ahead: least ` +
-            `${Math.min(...counts)}, median ${median(counts)}; beats ahead: least ${Math.min(...beats).toFixed(2)}, median ${median(beats).toFixed(2)}; ` +
-            `a whole bar or more in sight at ${(wholeBar * 100).toFixed(0)}% of the steps`,
+          `${hands} at ${size.join('x')}: now-line at ${layout.strip.nowX} px of ${layout.strip.w}, ${layout.strip.slot} px a sixteenth; `
+            + `whole steps ahead: least ${Math.min(...counts)}, median ${median(counts)}; beats ahead: least `
+            + `${Math.min(...beats).toFixed(2)}, median ${median(beats).toFixed(2)}; a whole bar or more in sight at `
+            + `${(wholeBar * 100).toFixed(0)}% of the steps`,
         );
       }
       // The now-line stays near the left: at most a quarter of the way along.
@@ -279,12 +286,17 @@ test('a key is held only while a finger should be on it', (t) => {
       const view = display.steps[i];
       assert.deepEqual(view.holds, expected, `${hands}: holds at step ${i}`);
       const all = [...view.holds.R, ...view.holds.L];
-      for (const midi of all) assert.ok(step.held.includes(midi), `${hands}: step ${i} holds ${midi}, which the chart does not say is sounding`);
+      for (const midi of all) {
+        assert.ok(step.held.includes(midi), `${hands}: step ${i} holds ${midi}, which the chart does not say is sounding`);
+      }
       if (all.length) heldSteps += 1;
       heldKeys += all.length;
       pedalOnly += step.held.filter((midi) => !all.includes(midi)).length;
     });
-    t.diagnostic(`${hands}: ${heldSteps} of ${chart.steps.length} steps have a key held by a finger (${heldKeys} held keys in all); ${pedalOnly} keys that only ring in the pedal are not drawn`);
+    t.diagnostic(
+      `${hands}: ${heldSteps} of ${chart.steps.length} steps have a key held by a finger (${heldKeys} held keys in all); ${pedalOnly} keys `
+        + 'that only ring in the pedal are not drawn',
+    );
   }
 });
 
@@ -322,7 +334,9 @@ test('"the same again" and the repeat count are said of one hand striking the ve
         before = { step, view: now };
       }
     }
-    t.diagnostic(`${hands}: ${stats.slashes} strikes written as a slash, ${stats.runs} runs of the same keys, the longest ${stats.longest} strikes`);
+    t.diagnostic(
+      `${hands}: ${stats.slashes} strikes written as a slash, ${stats.runs} runs of the same keys, the longest ${stats.longest} strikes`,
+    );
   }
 });
 
@@ -344,14 +358,18 @@ test('the other hand is context: what it has down at each step, and its strikes 
       assert.equal(display.steps[i][other], null, 'the other hand never has a strike of its own in a step');
       if (expected.size) withContext += 1;
     });
-    const struck = new Set();
     for (const strike of display.contextStrikes) {
       assert.equal(strike.hand, other);
       assert.ok(strike.holdTo >= strike.x);
-      for (const key of strike.keys) struck.add(`${strike.tick}:${key}`);
     }
-    assert.equal(display.contextStrikes.reduce((all, strike) => all + strike.keys.length, 0), chart.context.length, 'every note of the other hand is in one strike');
-    t.diagnostic(`${hands}: the other hand has a key down at ${withContext} of ${chart.steps.length} steps; ${display.contextStrikes.length} strikes of it for the strip`);
+    assert.equal(
+      display.contextStrikes.reduce((all, strike) => all + strike.keys.length, 0), chart.context.length,
+      'every note of the other hand is in one strike',
+    );
+    t.diagnostic(
+      `${hands}: the other hand has a key down at ${withContext} of ${chart.steps.length} steps; ${display.contextStrikes.length} strikes `
+        + 'of it for the strip',
+    );
   }
 });
 
@@ -365,19 +383,23 @@ test('key windows hold for a whole section wherever it fits, and move only while
       const told = [];
       display.windows.forEach((plan, p) => {
         const panel = layout.panels[p];
-        assert.equal(plan.hand, panel.hand);
-        assert.equal(plan.white, panel.white);
         assert.equal(plan.at.length, chart.steps.length);
         assert.ok(plan.list.length >= 1);
         for (const window of plan.list) {
           assert.equal(window.count, panel.white);
           assert.ok(window.low >= 0 && window.low + window.count <= PIANO.white, 'a window stays on the piano');
         }
-        assert.equal(plan.cut, 0, `${hands} ${size}: every step fits its window`);
-        assert.equal(plan.movesHeld, 0, `${hands} ${size}: no window moves under a finger`);
+        const shows = (hand) => panel.hand === 'B' || panel.hand === hand;
+        const moves = changesOf(plan.at);
+        for (const i of moves) {
+          for (const hand of ['R', 'L']) {
+            if (shows(hand)) {
+              assert.deepEqual(display.steps[i].holds[hand], [], `${hands} ${size}: the window moves under a finger at step ${i}`);
+            }
+          }
+        }
 
         // Every key the panel has to show at a step lies wholly inside the window of that step.
-        const shows = (hand) => panel.hand === 'B' || panel.hand === hand;
         const otherHand = hands === 'right' ? 'L' : 'R';
         const neededAt = (i) => {
           const view = display.steps[i];
@@ -395,14 +417,14 @@ test('key windows hold for a whole section wherever it fits, and move only while
           const window = plan.list[plan.at[i]];
           for (const midi of neededAt(i)) {
             const box = keyBox(midi, window.low, panel.keyW);
-            assert.ok(box.x >= -1e-6 && box.x + box.w <= width + 1e-6, `${hands} ${size} panel ${panel.hand}: key ${midi} of step ${i} is outside its window`);
+            assert.ok(
+              box.x >= -1e-6 && box.x + box.w <= width + 1e-6,
+              `${hands} ${size} panel ${panel.hand}: key ${midi} of step ${i} is outside its window`,
+            );
           }
         }
 
         // A section that fits is shown in one window from its first key to its last.
-        let moves = 0;
-        for (let i = 1; i < chart.steps.length; i++) if (plan.at[i] !== plan.at[i - 1]) moves += 1;
-        assert.equal(plan.moves, moves);
         let fitting = 0;
         for (const section of chart.sections) {
           let low = Infinity;
@@ -419,7 +441,8 @@ test('key windows hold for a whole section wherever it fits, and move only while
           fitting += 1;
           assert.equal(used.size, 1, `${hands} ${size} panel ${panel.hand}: ${section.name} fits the window and yet it moves`);
         }
-        told.push(`${panel.hand}${panel.context ? ' (context)' : ''} ${panel.white} keys of ${panel.keyW.toFixed(1)} px: ${plan.moves} moves, ${fitting}/10 sections in one window`);
+        const name = `${panel.hand}${panel.context ? ' (context)' : ''} ${panel.white} keys of ${panel.keyW.toFixed(1)} px`;
+        told.push(`${name}: ${moves.length} moves, ${fitting}/10 sections in one window`);
       });
       lines.push(`${size.join('x')} ${layout.arrangement}: ${told.join('; ')}`);
     }
@@ -428,23 +451,48 @@ test('key windows hold for a whole section wherever it fits, and move only while
 });
 
 test('a window that must move inside a section does so where the hand has rested longest', () => {
-  // One hand, one section, two places three octaves apart with a bar of rest between them, and a
-  // window of two octaves: the only sensible move is in the rest.
-  const notes = [];
-  for (let i = 0; i < 8; i++) notes.push({ tick: i * 240, dur: 200, midi: 48 + (i % 5), hand: 'R', vel: 80 });
-  for (let i = 0; i < 8; i++) notes.push({ tick: 3840 + i * 240, dur: 200, midi: 84 + (i % 5), hand: 'R', vel: 80 });
-  const chart = buildChart({ ppq: 480, notes }, { hands: 'right' });
-  const layout = layoutFor(360, 640, chartFacts(chart));
-  const display = buildDisplay(chart, layout);
-  const plan = display.windows[0];
-  assert.equal(layout.panels[0].hand, 'R');
-  assert.ok(whiteSpan(48, 88) > layout.panels[0].white, 'the section is wider than the window');
-  assert.equal(plan.moves, 1);
-  assert.equal(plan.movesInside, 1);
-  assert.equal(plan.movesHeld, 0);
-  assert.notEqual(plan.at[7], plan.at[8], 'the window moves between the two places');
-  assert.equal(new Set(plan.at.slice(0, 8)).size, 1);
-  assert.equal(new Set(plan.at.slice(8)).size, 1);
+  // One hand and one section, from places three octaves apart: eight strikes low down, eight in the middle, which one
+  // window shows with either, and eight high up. The window moves once, in the one rest of any length.
+  const strike = (tick, midi) => ({ tick, dur: 200, midi, hand: 'R', vel: 80 });
+  for (const rest of [8, 11, 13, 16]) {
+    const notes = [48, 66, 84].flatMap((low, place) => Array.from({ length: 8 }, (_, i) => {
+      const index = 8 * place + i;
+      return strike(240 * index + (index >= rest ? 1920 : 0), low + (i % 5));
+    }));
+    const chart = buildChart({ ppq: 480, notes }, { hands: 'right' });
+    const layout = layoutFor(360, 640, chartFacts(chart));
+    const plan = buildDisplay(chart, layout).windows[0];
+    const { white } = layout.panels[0];
+    assert.equal(layout.panels[0].hand, 'R');
+    assert.ok(
+      whiteSpan(48, 88) > white && whiteSpan(48, 70) <= white && whiteSpan(66, 88) <= white, 'the section is wider than the window',
+    );
+    assert.deepEqual(changesOf(plan.at), [rest]);
+  }
+});
+
+test('a long section is planned in a time that grows with its length, not with the square of it', (t) => {
+  // Everything within one window but the last strike, five octaves up: a stretch may start at every step before it.
+  const long = (steps) => {
+    const notes = Array.from({ length: steps }, (_, i) => ({ tick: 240 * i, dur: 200, midi: 36 + (i % 12), hand: 'L', vel: 80 }));
+    notes.push({ tick: 240 * steps, dur: 200, midi: 96, hand: 'L', vel: 80 });
+    const chart = buildChart({ ppq: 480, notes, sections: [{ label: 'All of it', tick: 0 }] });
+    const layout = layoutFor(390, 844, chartFacts(chart));
+    const times = Array.from({ length: 5 }, () => {
+      const before = process.cpuUsage();
+      const display = buildDisplay(chart, layout);
+      const used = process.cpuUsage(before);
+      assert.deepEqual(changesOf(display.windows.find((plan) => plan.list.length > 1).at), [steps]);
+      return (used.user + used.system) / 1000;
+    });
+    return Math.min(...times);
+  };
+  const short = long(2500);
+  const four = long(10000);
+  t.diagnostic(
+    `buildDisplay for one section of 2501 steps: ${short.toFixed(1)} ms of the processor, of 10001 steps: ${four.toFixed(1)} ms`,
+  );
+  assert.ok(four < 8 * Math.max(short, 2), `four times the steps took ${(four / short).toFixed(1)} times as long`);
 });
 
 test('a chart without steps still gives every panel a window', () => {
@@ -474,35 +522,84 @@ test('the display is made from the chart alone, the same every time, and leaves 
   t.diagnostic(`buildDisplay for ${chart.steps.length} steps: ${elapsed.toFixed(1)} ms`);
 });
 
-test('the letter rows of a computer keyboard: two rows of ten white keys with their black keys above, moved by octaves', () => {
-  const keys = letterKeys();
+test('the letter rows of a computer keyboard: white keys on two rows, the black ones above them, moved by octaves', () => {
+  const bottom = ['KeyZ', 'KeyX', 'KeyC', 'KeyV', 'KeyB', 'KeyN', 'KeyM', 'Comma', 'Period', 'Slash'];
+  const top = ['KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY', 'KeyU', 'KeyI', 'KeyO', 'KeyP', 'BracketLeft', 'BracketRight'];
+  const C3 = whiteIndex(48);
+  const keys = letterKeys(0, [C3, C3 + 7]);
+  const played = (codes) => codes.map((code) => keys.byCode.get(code));
   assert.equal(keys.shift, 0);
-  // The bottom letter row is C3 to E4, the top one C4 to E5: white keys only, in order.
-  const bottom = ['KeyZ', 'KeyX', 'KeyC', 'KeyV', 'KeyB', 'KeyN', 'KeyM', 'Comma', 'Period', 'Slash'].map((code) => keys.byCode.get(code));
-  const top = ['KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY', 'KeyU', 'KeyI', 'KeyO', 'KeyP'].map((code) => keys.byCode.get(code));
-  assert.deepEqual(bottom, [48, 50, 52, 53, 55, 57, 59, 60, 62, 64]);
-  assert.deepEqual(top, bottom.map((midi) => midi + 12));
-  for (const midi of [...bottom, ...top]) assert.equal(isBlackKey(midi), false);
-  // The row above each has the black keys, each over the gap it lies in on a piano.
-  assert.deepEqual(['KeyS', 'KeyD', 'KeyG', 'KeyH', 'KeyJ', 'KeyL', 'Semicolon'].map((code) => keys.byCode.get(code)), [49, 51, 54, 56, 58, 61, 63]);
-  assert.deepEqual(['Digit2', 'Digit3', 'Digit5', 'Digit6', 'Digit7', 'Digit9', 'Digit0'].map((code) => keys.byCode.get(code)), [61, 63, 66, 68, 70, 73, 75]);
-  for (const [code, midi] of keys.byCode) if (/^Key[SDGHJL]$|^Semicolon$|^Digit/.test(code)) assert.equal(isBlackKey(midi), true, code);
-  // Every key from C3 to E5 can be played, and each carries the character of a key that plays it.
-  assert.deepEqual([keys.low, keys.high], [48, 76]);
-  for (let midi = 48; midi <= 76; midi++) assert.equal(keys.byCode.get([...keys.byCode].find(([, m]) => m === midi)[0]), midi);
-  assert.equal(keys.byMidi.get(48), 'Z');
-  assert.equal(keys.byMidi.get(49), 'S');
-  assert.equal(keys.byMidi.get(60), 'Q'); // where both rows reach a key, the top row's letter
-  assert.equal(keys.byMidi.get(59), 'M');
-  assert.equal(keys.byMidi.get(61), '2');
-  // Shifted, everything moves by octaves and no further than two: the whole range of the song is within reach.
-  assert.equal(letterKeys(1).byCode.get('KeyZ'), 60);
-  assert.equal(letterKeys(-2).low, 24);
-  assert.equal(letterKeys(LETTER_SHIFT_MAX).high, 100);
-  assert.equal(letterKeys(7).shift, LETTER_SHIFT_MAX);
-  assert.equal(letterKeys(-7).shift, -LETTER_SHIFT_MAX);
-  assert.equal(letterKeys('x').shift, 0);
-  assert.ok(letterKeys(-2).low <= charts.both.range.low && letterKeys(2).high >= charts.both.range.high);
+  // White keys only, in order: C3 to E4 on the bottom row, C4 to G5 on the top one.
+  assert.deepEqual(played(bottom), [48, 50, 52, 53, 55, 57, 59, 60, 62, 64]);
+  assert.deepEqual(played(top), [60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 77, 79]);
+  // The row above each has the black keys, each over the gap it lies in on a piano; where there is no black key, nothing.
+  assert.deepEqual(played(['KeyS', 'KeyD', 'KeyG', 'KeyH', 'KeyJ', 'KeyL', 'Semicolon']), [49, 51, 54, 56, 58, 61, 63]);
+  assert.deepEqual(played(['Digit2', 'Digit3', 'Digit5', 'Digit6', 'Digit7', 'Digit9', 'Digit0']), [61, 63, 66, 68, 70, 73, 75]);
+  assert.deepEqual(played(['KeyA', 'KeyF', 'KeyK', 'Quote', 'Digit1', 'Digit4', 'Digit8']), new Array(7).fill(undefined));
+  // The two keys that move the rows play nothing.
+  assert.deepEqual(played(['Minus', 'Equal']), [undefined, undefined]);
+  // Each key carries the character of a key that plays it; where both rows reach it, the top row's.
+  assert.deepEqual([keys.low, keys.high], [48, 79]);
+  const written = [48, 49, 59, 60, 61, 77].map((midi) => keys.byMidi.get(midi));
+  assert.deepEqual(written, ['Z', 'S', 'M', 'Q', '2', '[']);
+  // What is printed on another keyboard, as far as it is known: the places stay, the characters are its own.
+  const german = letterKeys(0, [C3, C3 + 7], new Map([['KeyZ', 'Y'], ['KeyY', 'Z'], ['BracketLeft', '\u00dc']]));
+  assert.deepEqual([...german.byCode], [...keys.byCode]);
+  assert.deepEqual([48, 50, 69, 77].map((midi) => german.byMidi.get(midi)), ['Y', 'X', 'Z', '\u00dc']);
+
+  // Wherever the rows start: white keys side by side, and every black key they enclose under the key between its neighbours.
+  for (const start of [0, 5, 13, 24, 33, 40]) {
+    const { byCode, byMidi, low, high } = letterKeys(0, [start, start + 10]);
+    const whites = [...bottom, ...top].map((code) => byCode.get(code)).filter((midi) => midi !== undefined);
+    assert.deepEqual(whites, whites.map((_, i) => whiteKey(start + i)));
+    for (let midi = whites[0]; midi < whites[whites.length - 3]; midi++) assert.ok(byMidi.has(midi), `key ${midi} of rows from ${start}`);
+    assert.ok(low >= PIANO.low && high <= PIANO.high, 'no key the piano does not have');
+  }
+  // Moved by octaves, and no further than two either way.
+  assert.equal(letterKeys(1, [C3, C3 + 7]).byCode.get('KeyZ'), 60);
+  assert.equal(letterKeys(-2, [C3, C3 + 7]).low, 24);
+  assert.equal(letterKeys(7, [C3, C3 + 7]).shift, LETTER_SHIFT_MAX);
+  assert.equal(letterKeys(-7, [C3, C3 + 7]).shift, -LETTER_SHIFT_MAX);
+});
+
+test('the letter rows start where the hands of a section play, so that the song can be played on them', (t) => {
+  // How many steps can be played as the rows lie, how many once they have been moved, and how many when they are moved
+  // between two keys of a chord as well (where Follow waits, a chord may be found key by key).
+  const reach = (chart) => {
+    let still = 0;
+    let moved = 0;
+    let found = 0;
+    chart.sections.forEach(({ firstStep, lastStep }, section) => {
+      const starts = letterStarts(chart, section);
+      const steps = chart.steps.slice(firstStep, lastStep + 1).map(({ notes }) => notes.map(({ midi }) => midi));
+      const hands = { L: [], R: [] };
+      for (const { notes } of chart.steps.slice(firstStep, lastStep + 1)) for (const { hand, midi } of notes) hands[hand].push(midi);
+      const among = (index, keys) => index >= whiteIndex(Math.min(...keys)) && index <= whiteIndex(Math.max(...keys));
+      assert.ok(starts[1] >= starts[0] + 10, `section ${section}: the top row begins where the bottom row ends, or beyond`);
+      if (hands.L.length && hands.R.length) {
+        assert.ok(among(starts[0], hands.L), `section ${section}: the bottom row begins at ${starts[0]}, among the left hand's keys`);
+        assert.ok(starts[1] === starts[0] + 10 || among(starts[1], hands.R), `section ${section}: the top row begins at ${starts[1]}`);
+      } else {
+        assert.equal(starts[1], starts[0] + 10, 'one hand has both rows, one after the other');
+      }
+      const rows = [0, 1, -1, 2, -2].map((shift) => letterKeys(shift, starts).byMidi);
+      const plays = (row, keys) => keys.every((midi) => row.has(midi));
+      still += steps.filter((keys) => plays(rows[0], keys)).length;
+      moved += steps.filter((keys) => rows.some((row) => plays(row, keys))).length;
+      found += steps.filter((keys) => keys.every((midi) => rows.some((row) => row.has(midi)))).length;
+    });
+    return { steps: chart.steps.length, still, moved, found };
+  };
+  const ways = Object.fromEntries(HANDS.map((hands) => [hands, reach(charts[hands])]));
+  for (const semitones of [-3, 4]) {
+    ways[`both, transposed by ${semitones}`] = reach(buildChart(song, { hands: 'both', transpose: semitones }));
+  }
+  for (const [what, { steps, still, moved, found }] of Object.entries(ways)) {
+    t.diagnostic(`${what}: ${still} of ${steps} steps without moving the rows, ${moved} when they are moved, ${found} key by key`);
+    assert.equal(found, steps, `${what}: every step can be played`);
+    assert.ok(still >= 0.88 * steps, `${what}: ${still} of ${steps} steps without moving the rows`);
+  }
+  assert.equal(ways.right.still, ways.right.steps);
 });
 
 test('the fixtures: every named Model is there, built on the real chart, at a step the display knows', (t) => {
@@ -513,8 +610,9 @@ test('the fixtures: every named Model is there, built on the real chart, at a st
   // The ones the plan of the page names, whatever else there is.
   const named = [
     'follow-chord', 'follow-melody', 'building', 'wrong', 'unsure', 'moved-on', 'paused', 'count-in', 'along', 'listen', 'right-hand-only',
-    'left-hand-only', 'bridge', 'last-step', 'finished', 'start', 'start-returning', 'soundcheck', 'soundcheck-finished', 'summary', 'summary-along',
-    'summary-end-of-song', 'menu', 'menu-import-error', 'loading', 'failed', 'glyphs', ...MIC_ERROR_CODES.map((code) => `trouble-${code}`),
+    'left-hand-only', 'bridge', 'last-step', 'finished', 'start', 'start-returning', 'soundcheck', 'soundcheck-finished', 'summary',
+    'summary-along', 'summary-end-of-song', 'menu', 'menu-import-error', 'loading', 'failed', 'glyphs',
+    ...MIC_ERROR_CODES.map((code) => `trouble-${code}`),
   ];
   for (const name of named) assert.ok(all[name], name);
   assert.equal(tools.chart('both'), tools.chart('both'), 'the same chart object every time, as the controller hands it');
@@ -529,7 +627,9 @@ test('the fixtures: every named Model is there, built on the real chart, at a st
     assert.equal(model.theme, model.settings.theme, name);
     assert.equal(model.chart === null, ['loading', 'failed'].includes(model.screen), name);
     assert.equal(model.practice !== null, ['practice', 'summary'].includes(model.screen), name);
-    for (const part of ['soundcheck', 'summary', 'trouble', 'failed']) assert.equal(model[part] !== null, model.screen === part, `${name}: ${part}`);
+    for (const part of ['soundcheck', 'summary', 'trouble', 'failed']) {
+      assert.equal(model[part] !== null, model.screen === part, `${name}: ${part}`);
+    }
     if (model.chart) assert.equal(model.chart.hands, model.settings.hands, name);
     if (model.screen !== 'practice') continue;
     // What the view does with it: a layout for a phone, the display, and the step in both.
@@ -538,19 +638,31 @@ test('the fixtures: every named Model is there, built on the real chart, at a st
     const step = Math.min(model.practice.step, model.chart.steps.length - 1);
     assert.ok(display.steps[step], name);
     assert.equal(display.steps[step].section, model.practice.section, name);
-    assert.ok(model.practice.verdict.have.concat(model.practice.verdict.missing).every((midi) => model.chart.steps[step].notes.some((note) => note.midi === midi)), name);
+    assert.ok(
+      model.practice.verdict.have
+        .concat(model.practice.verdict.missing)
+        .every((midi) => model.chart.steps[step].notes.some((note) => note.midi === midi)),
+      name,
+    );
   }
   // No text of any Model shouts, and none comes from anywhere but the app's own words and the song's names.
-  const texts = Object.values(all).filter((fixture) => fixture.model).flatMap(({ model }) => [
-    model.practice ? model.practice.message : '', model.notice ? model.notice.text : '', model.trouble ? model.trouble.message + model.trouble.hint : '',
-    model.failed ? model.failed.message + model.failed.hint : '', model.menu ? model.menu.importError + model.menu.tuning + model.menu.storage : '',
-    ...(model.soundcheck ? model.soundcheck.findings.map((finding) => finding.text) : []), ...(model.summary ? model.summary.spots.map((spot) => spot.text) : []),
-  ]);
+  const texts = Object.values(all)
+    .filter((fixture) => fixture.model)
+    .flatMap(({ model }) => [
+      model.practice ? model.practice.message : '', model.notice ? model.notice.text : '',
+      model.trouble ? model.trouble.message + model.trouble.hint : '', model.failed ? model.failed.message + model.failed.hint : '',
+      model.menu ? model.menu.importError + model.menu.tuning + model.menu.storage : '',
+      ...(model.soundcheck ? model.soundcheck.findings.map((finding) => finding.text) : []),
+      ...(model.summary ? model.summary.spots.map((spot) => spot.text) : []),
+    ]);
   assert.ok(texts.every((text) => !text.includes('!')));
   // The summary of the whole song marks every step once.
   const whole = all['summary-end-of-song'].model.summary;
   assert.equal(whole.steps, charts.both.steps.length);
   assert.equal(whole.bars.reduce((sum, bar) => sum + bar.steps.length, 0), charts.both.steps.length);
   assert.equal(whole.confirmed + whole.unconfirmed + whole.moved + whole.missed, whole.steps);
-  t.diagnostic(`${Object.keys(all).length} fixtures: ${[...screens].map(([screen, count]) => `${count} on ${screen}`).join(', ')}, and the glyph specimen`);
+  t.diagnostic(
+    `${Object.keys(all).length} fixtures: ${[...screens].map(([screen, count]) => `${count} on ${screen}`).join(', ')}, and the glyph `
+      + 'specimen',
+  );
 });

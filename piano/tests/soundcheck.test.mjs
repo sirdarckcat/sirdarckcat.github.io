@@ -133,6 +133,31 @@ describe('the sound check as a state machine', () => {
     assert.equal(check.state.finished, true);
   });
 
+  test('talk in the room, and one strike reported twice, use up no try', () => {
+    // What a voice makes of a detector that waits for a piano key: strikes it gives next to no chance of being the key.
+    const check = createSoundCheck({ keys: [34, 58] });
+    const id = check.target().id;
+    const say = (onsetTime, type, more) => check.handle({ type, id, time: onsetTime + 0.2, onsetTime, notes: [], ...more });
+    for (let i = 0; i < 20; i++) {
+      check.handle(hear(i % 2 ? -30 : -60, i));
+      assert.equal(say(i, 'unclear', { confidence: i % 2 ? 0.05 : 0.0999 }), false);
+    }
+    assert.deepEqual(check.state.keys[0], { midi: 34, state: 'now', tries: 0 });
+    assert.equal(check.state.level, 'none', 'nor is it taken for the level of the piano');
+    // From one chance in ten on it is a try, and so is one a source gives no chance at all for want of saying so.
+    const tries = [];
+    const bare = createSoundCheck({ keys: [34, 58] });
+    for (const [onsetTime, type, more] of [
+      [1, 'unclear', { confidence: 0.1 }], [1.39, 'unclear', { confidence: 1 }], [1.39, 'wrong', { notes: [35] }],
+      [1.4, 'unclear', {}], [1.79, 'wrong', { notes: [35], confidence: 1 }], [1.8, 'unclear', { confidence: 0 }],
+      [1.81, 'wrong', { notes: [35], confidence: 0 }],
+    ]) {
+      if (bare.handle({ type, id: bare.target().id, time: onsetTime + 0.2, onsetTime, notes: [], ...more })) tries.push(onsetTime);
+    }
+    assert.deepEqual(tries, [1, 1.4, 1.81], '0.4 s apart, by when they were struck');
+    assert.deepEqual(bare.state.keys, [{ midi: 34, state: 'missed', tries: 3 }, { midi: 58, state: 'now', tries: 0 }]);
+  });
+
   test('old news, news about steps and what is no event are ignored', () => {
     const check = createSoundCheck({ keys: [34, 58] });
     const id = check.target().id;

@@ -1,13 +1,13 @@
 // Fixtures of the strip's own (view-strip.js): the states of the chart strip that tests/fixtures/models.js has no
 // Model for. Opened as tests/views.html?fixture=strip:<name>; the shots tool takes the same names.
 //
-// Every one is built on the real chart with the foundation's builders, like the fixtures of models.js.
+// Every one is built on the real chart with the builders of models.js, like the fixtures there.
 
 /** The names of the fixtures of this file, in the order they are listed. */
 export const STRIP_FIXTURE_NAMES = Object.freeze([
   'first-step', 'all-marks', 'wrong-behind', 'wrong-left', 'loop-start', 'loop-end', 'stretch-end', 'section-start', 'along-early',
-  'along-late', 'along-miss', 'along-overdue', 'along-held', 'listen-paused', 'harmony-change', 'rolled', 'long-run', 'count-at-line',
-  'short-bars', 'section-done',
+  'along-late', 'along-miss', 'along-miss-midi', 'along-overdue', 'along-held', 'count-inside', 'count-last', 'listen-paused',
+  'harmony-change', 'rolled', 'repeat-due', 'long-run', 'count-at-line', 'short-bars', 'section-done',
 ]);
 
 /**
@@ -68,23 +68,40 @@ export function fixtures(tools) {
     }),
   };
 
-  // Play-along on the instant of a step, the one before it struck early, struck late, and not struck at all.
-  for (const status of ['early', 'late', 'miss']) {
+  // Play-along on the instant of a step, the one before it struck early, struck late, not heard by the microphone, and
+  // not struck at all by what a MIDI keyboard says.
+  const judged = [['early', 'early', 'mic'], ['late', 'late', 'mic'], ['miss', 'miss', 'mic'], ['miss-midi', 'miss', 'midi']];
+  for (const [name, status, source] of judged) {
     const step = stepIn(both, 3, 2);
-    all[`along-${status === 'miss' ? 'miss' : status}`] = {
-      model: model({ settings: along, practice: practice(both, { step, marks: { [step - 1]: status } }) }),
+    all[`along-${name}`] = {
+      model: model({ settings: along, input: input(source), practice: practice(both, { step, marks: { [step - 1]: status } }) }),
       songTime: both.steps[step].time,
     };
   }
 
   // Play-along with the player late: the step that is due has gone by the now-line and is not judged yet. On a phone
-  // its block pushes the mark of the step before out of the past zone. Then the same moment held: play will go on
-  // with that step, and the strip stands at it.
+  // the mark of the step before gives way to its block. Then the same moment held: play will go on with that step, and
+  // the strip stands at it.
   const overdue = stepIn(both, 3, 2);
   for (const [name, state] of [['along-overdue', 'playing'], ['along-held', 'paused']]) {
     all[name] = {
       model: model({ settings: along, practice: practice(both, { step: overdue, state, marks: { [overdue - 1]: 'late' } }) }),
       songTime: both.steps[overdue].time + 0.12,
+    };
+  }
+
+  // Counted in to the third section, half way and just before the first step: that step waits near the now-line with the
+  // next ones behind it, nothing of the section before is in sight, and in the last beat the strip begins to run.
+  const beat = 60 / 116;
+  const entry = both.sections[2].firstStep;
+  for (const [name, at, before] of [['count-inside', 2, 2.5], ['count-last', 4, 0.4]]) {
+    const countIn = { beat: at, of: 4, barBeat: at };
+    all[name] = {
+      model: model({
+        settings: along,
+        practice: practice(both, { step: entry, state: 'countin', range: sectionOf(2), countIn, lastAdvance: null }),
+      }),
+      songTime: both.steps[entry].time - before * beat,
     };
   }
 
@@ -107,6 +124,15 @@ export function fixtures(tools) {
   // The step before a rolled chord (bar 10, the first of the second section).
   const rolled = both.steps.findIndex((step) => step.rolled);
   all.rolled = { model: model({ practice: practice(both, { step: Math.max(0, rolled - 1) }) }) };
+
+  // The left hand plays the chord it played before: further on that is a slash, but this is the strike that is due, and
+  // it has its names.
+  const lefts = (step) => step.notes.filter((note) => note.hand === 'L').map((note) => note.midi).join(' ');
+  const again = both.steps.findIndex((step, index) => {
+    const before = both.steps.slice(0, index).findLast((one) => lefts(one));
+    return index >= entry && lefts(step).includes(' ') && lefts(before) === lefts(step);
+  });
+  all['repeat-due'] = { model: model({ practice: practice(both, { step: again }) }) };
 
   // Bar 66, where the longest run of the song starts: the same key eleven times, counted once and slashed ten times.
   all['long-run'] = { model: model({ practice: practice(both, { step: stepIn(both, 66) }) }) };

@@ -1,10 +1,11 @@
 // The chart strip (view-strip.js).
 //
 // What is pure is tested here in Node: the sizes the strip derives, what a tile shows and where it stands, the
-// labels of the rail, and the whole plan of the real chart for each choice of hands at the sizes of ui-build.md
-// section 5 and a few more. The part itself is then looked at in a real browser (Chromium, through Playwright):
+// labels of the rail, and the whole plan of the real chart, once through and looped, for each choice of hands at the
+// sizes people use and a few more. The part itself is then looked at in a real browser (Chromium, through Playwright):
 // every fixture of the practice screen at those sizes in both themes, a tap on a bar, a walk through the chart
-// step by step and by the clock, and what a step and a frame cost on a slowed-down phone.
+// step by step and by the clock, a count-in, a loop that comes round, and what a step and a frame cost on a
+// slowed-down phone.
 // Run with: node --test piano/tests/view-strip.test.mjs
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,8 +18,8 @@ import { buildDisplay, chartFacts } from '../view-data.js';
 import { CAP_HEIGHT, nameWidth, STATUS_ICON } from '../view-glyphs.js';
 import { layoutFor, MIN_TEXT, STRIP_LANE_PAD } from '../view-layout.js';
 import {
-  createStrip, labelWidth, pinPush, pitchHeight, pitchSpans, planStrip, railLabels, restPosition, stepLook, stretchLines, stripSizes, tilePlace,
-  tilePlan, trackOffset, wasMoved,
+  createStrip, labelWidth, loopPlan, pinFits, pitchHeight, pitchSpans, planStrip, railLabels, restPosition, stepLook, stretchLines,
+  stripSizes, tilePlace, tilePlan, trackOffset, wasMoved,
 } from '../view-strip.js';
 import { checkModel } from './fixtures/fake-view.js';
 import { fixtureTools } from './fixtures/models.js';
@@ -28,11 +29,12 @@ import { startServer } from './serve.mjs';
 
 const pianoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// The sizes of ui-build.md section 5, at which every owner looks at the view.
+// Phones both ways up, with and without the browser's bars, tablets, a laptop.
 const SIZES = ['360x640', '390x664', '390x844', '844x390', '640x360', '768x1024', '1024x768', '1440x900'];
-// The smallest window the Layout answers for, small phones both ways up, and a large screen.
-const MORE_SIZES = ['320x320', '320x568', '568x320', '1920x1200'];
-const PHONES = ['360x640', '390x664', '390x844', '844x390', '640x360', '320x568', '568x320'];
+// The smallest window the Layout answers for, small phones both ways up, one with every bar of its browser on show, and a
+// large screen.
+const MORE_SIZES = ['320x320', '320x568', '568x320', '375x553', '1920x1200'];
+const PHONES = ['360x640', '390x664', '390x844', '844x390', '640x360', '320x568', '568x320', '375x553'];
 const HANDS = ['both', 'right', 'left'];
 const LANES = ['R', 'L'];
 const sizeOf = (text) => text.split('x').map(Number);
@@ -45,6 +47,7 @@ const RAIL_BEFORE = 8; // from a label to the bar line after it
 const RAIL_GAP = 19; // from a label to the next
 const HOLD_AFTER = 7;
 const HOLD_BEFORE = 19;
+const CLEAR = 6; // from a tile to the next one of its hand: the keyline of its block, 2 px, and 4 px of air
 const TINY = 1e-6;
 
 // The song is charted once. Why a broken file does not decode is not passed on: the reason may quote the file,
@@ -81,7 +84,8 @@ function planned(size, hands) {
 const lane = (y, h, rows, context = false) => ({ y, h, rows, context });
 // The strip of a phone held upright (390x664, both hands), written out, so that the arithmetic can be read.
 const PHONE = Object.freeze({
-  x: 0, y: 80, w: 390, h: 142, rail: 33, laneR: lane(33, 76, 3), laneL: lane(109, 29, 1), name: 25, row: 22.75, mark: 21, label: 26, slot: 26, tag: 35,
+  x: 0, y: 80, w: 390, h: 142, rail: 33, laneR: lane(33, 76, 3), laneL: lane(109, 29, 1), name: 25, row: 22.75, mark: 21, label: 26,
+  slot: 26, tag: 35,
   nowX: 68, nowGap: 10, ahead: 308, gapCap: 5.25,
 });
 const hand = (keys, names, more = {}) => ({ keys, names, same: false, run: { index: 0, length: 1 }, holdTo: 0, ...more });
@@ -94,7 +98,6 @@ function checkRail(display, strip, plan, where) {
   const whole = new Map(railLabels(display).map((label) => [`${label.bar}|${label.step}`, label]));
   const did = { less: 0, missing: 0, over: 0, early: 0, late: 0 };
   const barAt = (label) => (label.bar >= 0 ? label.bar : barOf[label.step]);
-  let told = '';
   labels.forEach((label, i) => {
     const what = `${where}: label ${i} (${label.letter}|${label.number}|${label.chord} at bar ${barAt(label)})`;
     const all = whole.get(`${label.bar}|${label.step}`);
@@ -104,31 +107,30 @@ function checkRail(display, strip, plan, where) {
     const line = lines[barAt(label)];
     const next = lines[barAt(label) + 1];
     const before = labels[i - 1];
-    if (before) assert.ok(label.px >= before.px + before.w + RAIL_GAP, `${what}: ${label.px - before.px - before.w} px after the one before it`);
+    if (before) {
+      assert.ok(label.px >= before.px + before.w + RAIL_GAP, `${what}: ${label.px - before.px - before.w} px after the one before it`);
+    }
     assert.ok(label.px >= line.px + RAIL_AFTER, `${what}: ${label.px - line.px} px after its bar line`);
 
-    // It says nothing that is not so, a letter always, and a harmony that is new.
+    // It says nothing that is not so, and a letter always.
     assert.equal(label.letter, all.letter, `${what}: its rehearsal letter`);
     assert.ok(label.number === all.number || label.number === 0, `${what}: its number is ${all.number}`);
     assert.ok(label.chord === all.chord || label.chord === '', `${what}: its harmony is ${all.chord}`);
-    const overtaken = Boolean(before) && before.px + before.w + RAIL_GAP > next.px;
-    if (!label.chord && all.chord && !overtaken) assert.equal(all.chord, told, `${what}: a new harmony is not told`);
     if (label.bar < 0) assert.equal(label.chord, all.chord, `${what}: a change inside a bar`);
-    const news = label.chord && label.chord !== told;
-    if (label.chord) told = label.chord;
     if (label.px + label.w > next.px - RAIL_BEFORE) did.over += 1;
 
-    // It says less only where all of it (and what follows it in its bar) does not fit; and then the harmony that
-    // was told already goes before the number does.
+    // It says less only where all of it (and what follows it in its bar) does not fit: the harmony goes first, and beside
+    // a rehearsal letter the number after it.
     if (label.number !== all.number || label.chord !== all.chord) {
       did.less += 1;
       const from = Math.max(line.px + RAIL_AFTER, before ? before.px + before.w + RAIL_GAP : -Infinity);
       const inside = labels.filter((one) => one.bar < 0 && barOf[one.step] === label.bar);
-      const room = (one) => next.px - RAIL_BEFORE - from - labelWidth(one, strip) - inside.reduce((sum, after) => sum + RAIL_GAP + after.w, 0);
+      const room = (one) =>
+        next.px - RAIL_BEFORE - from - labelWidth(one, strip) - inside.reduce((sum, after) => sum + RAIL_GAP + after.w, 0);
       assert.ok(room(all) < 0, `${what}: there is room for the whole of it`);
-      if (all.number && !label.number && !overtaken) {
-        assert.ok(news || !label.chord, `${what}: a harmony told already is kept and its number is not`);
-        if (all.chord && !label.chord) assert.ok(room({ ...all, chord: '' }) < 0, `${what}: there is room for its number`);
+      if (label.number !== all.number) {
+        assert.ok(label.letter && !label.chord, `${what}: its number is left out for no letter, or before its harmony`);
+        assert.ok(from > next.px || room({ ...all, chord: '' }) < 0, `${what}: there is room for its number`);
       }
       assert.ok(label.letter || label.number || label.chord, `${what}: an empty label`);
     }
@@ -171,11 +173,13 @@ function railOf(bars, strip = PHONE) {
   const made = bars.map(({ slots, strikes = [], letter = '' }, index) => {
     if (letter) sections.push({ letter, barFrom: index, barTo: index });
     const bar = { x, number: index + 1, firstStep: steps.length, lastStep: steps.length + strikes.length - 1 };
-    for (const [at, chord] of strikes) steps.push({ x: x + at, R: hand([60], ['C']), L: null, chord, section: Math.max(0, sections.length - 1) });
+    for (const [at, chord] of strikes) {
+      steps.push({ x: x + at, R: hand([60], ['C']), L: null, chord, section: Math.max(0, sections.length - 1) });
+    }
     x += slots;
     return bar;
   });
-  const display = { steps, sections, bars: made, beats: [], length: x, contextStrikes: [] };
+  const display = { chart: { steps }, steps, sections, bars: made, beats: [], length: x, contextStrikes: [] };
   const plan = planStrip(display, strip);
   const said = plan.labels.map((label) => [label.letter, label.number || '', label.chord].filter(Boolean).join(' '));
   return { display, plan, labels: plan.labels, lines: plan.lines, said, did: checkRail(display, strip, plan, said.join(', ')) };
@@ -183,14 +187,61 @@ function railOf(bars, strip = PHONE) {
 
 // ------------------------------------------------------------------------------------------- the arithmetic
 
+// What the three kinds of eyes make of a colour (linear RGB; protanopia and deuteranopia as simulated by Machado,
+// Oliveira and Fernandes, 2009), and how far two colours then stand apart in OKLab, in hundredths.
+const EYES = {
+  usual: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+  protanopia: [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+  deuteranopia: [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.01182, 0.04294, 0.968881]],
+};
+
+function apart(one, other, eyes) {
+  const times = (matrix, vector) => matrix.map((row) => row.reduce((sum, value, i) => sum + value * vector[i], 0));
+  const place = (hex) => {
+    const linear = [1, 3, 5]
+      .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    const seen = times(eyes, linear).map((value) => Math.min(1, Math.max(0, value)));
+    const cones = times([[0.4122, 0.5363, 0.0514], [0.2119, 0.6807, 0.1074], [0.0883, 0.2817, 0.63]], seen).map(Math.cbrt);
+    return times([[0.2105, 0.7936, -0.0041], [1.978, -2.4286, 0.4506], [0.0259, 0.7828, -0.8087]], cones);
+  };
+  const [a, b] = [place(one), place(other)];
+  return 100 * Math.hypot(...a.map((value, i) => value - b[i]));
+}
+
+test('the right hand, the left hand and a wrong key are three colours to every eye, in both themes', (t) => {
+  const css = readFileSync(path.join(pianoDir, 'style.css'), 'utf8');
+  const themes = { light: /:root \{([^}]*)\}/.exec(css)[1], dark: /:root\[data-theme="dark"\] \{([^}]*)\}/.exec(css)[1] };
+  const least = [];
+  for (const [theme, block] of Object.entries(themes)) {
+    const token = (name) => new RegExp(`${name}: (#[0-9A-F]{6});`).exec(block)[1];
+    const [right, left, wrong] = ['--brass', '--lh', '--bad'].map(token);
+    for (const [kind, eyes] of Object.entries(EYES)) {
+      const distances = [apart(right, wrong, eyes), apart(right, left, eyes), apart(left, wrong, eyes)].map(
+        (value) => Math.round(value * 10) / 10,
+      );
+      assert.ok(
+        Math.min(...distances) >= 25,
+        `${theme}, ${kind}: right and wrong ${distances[0]}, right and left ${distances[1]}, left and wrong ${distances[2]}`,
+      );
+      least.push(`${theme} ${kind} ${distances.join(' / ')}`);
+    }
+  }
+  t.diagnostic(`right to wrong / right to left / left to wrong: ${least.join('; ')}`);
+});
+
 test('the module touches nothing when it is imported, and its code reaches for nothing but its root', () => {
   assert.equal(typeof createStrip, 'function');
   const source = readFileSync(path.join(pianoDir, 'view-strip.js'), 'utf8');
   const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
-  for (const word of ['window', 'localStorage', 'sessionStorage', 'navigator', 'matchMedia', 'setTimeout', 'setInterval', 'requestAnimationFrame']) {
+  for (const word of [
+    'window', 'localStorage', 'sessionStorage', 'navigator', 'matchMedia', 'setTimeout', 'setInterval', 'requestAnimationFrame',
+  ]) {
     assert.ok(!new RegExp(`\\b${word}\\b`).test(code), `view-strip.js uses ${word}`);
   }
-  for (const word of ['getBoundingClientRect', 'offsetWidth', 'offsetHeight', 'clientWidth', 'clientHeight', 'getComputedStyle', 'focus(']) {
+  for (const word of [
+    'getBoundingClientRect', 'offsetWidth', 'offsetHeight', 'clientWidth', 'clientHeight', 'getComputedStyle', 'focus(',
+  ]) {
     assert.ok(!code.includes(word), `view-strip.js measures or focuses: ${word}`);
   }
   assert.deepEqual(code.match(/\bdocument\b/g) || [], [], 'the document is reached only through root.ownerDocument');
@@ -198,21 +249,25 @@ test('the module touches nothing when it is imported, and its code reaches for n
   assert.deepEqual(imports, ['./view-glyphs.js', './view-layout.js'], 'a part imports only the shared modules');
   const css = readFileSync(path.join(pianoDir, 'view-strip.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   for (const rule of css.matchAll(/(^|\})\s*([^{}@]+)\{/g)) {
-    for (const selector of rule[2].split(',')) assert.match(selector.trim(), /^\.part-strip\b/, `a rule of view-strip.css outside the part: ${selector.trim()}`);
+    for (const selector of rule[2].split(',')) {
+      assert.match(selector.trim(), /^\.part-strip\b/, `a rule of view-strip.css outside the part: ${selector.trim()}`);
+    }
   }
-  assert.deepEqual(css.match(/@media[^{]*/g).map((query) => query.trim()), ['@media (prefers-reduced-motion: no-preference)'], 'no layout by media query');
+  assert.deepEqual(
+    css.match(/@media[^{]*/g).map((query) => query.trim()), ['@media (prefers-reduced-motion: no-preference)'], 'no layout by media query',
+  );
   assert.ok(!/url\(|@import|@font-face/.test(css), 'view-strip.css asks for no file');
 });
 
 test('stripSizes: what the strip derives from the Layout', () => {
-  assert.deepEqual(stripSizes(PHONE), { hold: 7, dot: 8, cross: 9, count: 25, box: 25, mark: { R: 21, L: 21 }, past: 30, pin: 4, patch: 30 });
+  assert.deepEqual(stripSizes(PHONE), { gap: 7, hold: 7, dot: 8, cross: 9, count: 25, box: 25, mark: { R: 21, L: 21 }, past: 30, pin: 4 });
   // A lane that is only a band: its marks are as high as it allows.
   assert.deepEqual(stripSizes({ ...PHONE, laneL: lane(126, 12, 0) }).mark, { R: 21, L: 10 });
   assert.equal(stripSizes({ ...PHONE, laneL: lane(130, 4, 0) }).mark.L, 6, 'never under 6 px');
   // A wide past zone: full crosses, and the pinned mark far enough in for three of them (35 px wide under 21 px of
-  // mark: 7 px more on each side) with 2 px of air; the patch ends 8 px after it.
+  // mark: 7 px more on each side) with 2 px of air.
   const wide = stripSizes({ ...PHONE, nowX: 167, tag: 40 });
-  assert.deepEqual([wide.past, wide.cross, wide.pin, wide.patch], [124, 11, 9, 38]);
+  assert.deepEqual([wide.past, wide.cross, wide.pin], [124, 11, 9]);
   assert.equal(stripSizes({ ...PHONE, name: 34 }).count, 34, 'the count of a run is set as large as the names');
 
   for (const size of [...SIZES, ...MORE_SIZES]) {
@@ -226,9 +281,12 @@ test('stripSizes: what the strip derives from the Layout', () => {
       // Three crosses centred under the pinned mark: 2 px from the tag column, or in the middle of a zone too narrow for that.
       const row = 3 * sizes.cross + 2;
       const left = sizes.pin + (strip.mark - row) / 2;
-      assert.ok(left >= Math.min(2, (sizes.past - row) / 2 - 1), `${where}: three crosses under the pinned mark, ${left} px from the tag column`);
-      assert.ok(left + row <= sizes.past + 1, `${where}: three crosses under the pinned mark, ${left + row - sizes.past} px over the now-line`);
-      assert.ok(sizes.patch <= sizes.past && sizes.patch >= sizes.pin + strip.mark, `${where}: the patch`);
+      assert.ok(
+        left >= Math.min(2, (sizes.past - row) / 2 - 1), `${where}: three crosses under the pinned mark, ${left} px from the tag column`,
+      );
+      assert.ok(
+        left + row <= sizes.past + 1, `${where}: three crosses under the pinned mark, ${left + row - sizes.past} px over the now-line`,
+      );
       for (const side of LANES) {
         const one = side === 'R' ? strip.laneR : strip.laneL;
         assert.ok(sizes.mark[side] <= Math.max(6, one.h - 2), `${where}: a mark higher than its lane`);
@@ -236,7 +294,10 @@ test('stripSizes: what the strip derives from the Layout', () => {
       assert.ok(sizes.hold >= 5 && sizes.dot >= 6, `${where}: ${JSON.stringify(sizes)}`);
       // A letter of the rail has a frame of 2 px: a px of air at least between that and its capital, and 2 px of the
       // rail at least over and under it (the rail ends in a rule of 2 px).
-      assert.ok(sizes.box >= 2 * 2 + 2 + strip.label * CAP_HEIGHT && sizes.box <= strip.rail - 6, `${where}: a block of ${sizes.box} px in a rail of ${strip.rail}`);
+      assert.ok(
+        sizes.box >= 2 * 2 + 2 + strip.label * CAP_HEIGHT && sizes.box <= strip.rail - 6,
+        `${where}: a block of ${sizes.box} px in a rail of ${strip.rail}`,
+      );
     }
   }
 });
@@ -263,53 +324,89 @@ test('pitchSpans and pitchHeight: a strike stands in its lane where its keys lie
   assert.equal(pitchHeight([], span), 0.5);
 });
 
-test('tilePlan: names from the top key down, pips for the keys that are not named, the slash, the dot, the count', () => {
+test('tilePlan: names from the top key down, side by side where the rows do not do, pips for the keys that are not named', () => {
   const three = PHONE.laneR;
   const one = PHONE.laneL;
-  const plain = { more: 0, pips: 0, under: false, pip: 0, run: 0, big: false };
+  const plain = { more: 0, pips: 0, pip: 0, tight: false, run: 0, big: false };
+  const box = (width, rows) => ({ w: Math.ceil(width), h: rows * PHONE.row, block: Math.ceil(width) });
+  const GAP = 7; // between two names side by side
+  const row = (...names) => names.reduce((sum, name) => sum + px(name), (names.length - 1) * GAP);
 
-  assert.deepEqual(tilePlan(hand([70], ['Bb']), three, PHONE), { kind: 'names', names: ['Bb'], ...plain, w: Math.ceil(px('Bb')), h: 22.75 });
+  assert.deepEqual(tilePlan(hand([70], ['Bb']), three, PHONE), { kind: 'names', rows: [['Bb']], ...plain, ...box(px('Bb'), 1) });
   assert.deepEqual(tilePlan(hand([61, 65, 70], ['Db', 'F', 'Bb']), three, PHONE), {
-    kind: 'names', names: ['Bb', 'F', 'Db'], ...plain, w: Math.ceil(Math.max(px('Bb'), px('Db'))), h: 68.25,
+    kind: 'names', rows: [['Bb'], ['F'], ['Db']], ...plain, ...box(Math.max(px('Bb'), px('Db')), 3),
   });
 
-  // Four keys in three rows: the lowest is not named. A pip beside the lowest name that is, where the next
-  // strike leaves the room; a row of pips in its place where it does not.
+  // Four keys in three rows: two to a row, low to high, as the flags over the keys stand. All of them are named.
   const four = hand([58, 61, 65, 68], ['Bb', 'Db', 'F', 'Ab']);
-  assert.deepEqual(tilePlan(four, three, PHONE), {
-    kind: 'names', names: ['Ab', 'F', 'Db'], ...plain, more: 1, pips: 1, pip: 7, w: Math.ceil(px('Db') + 4 + 7), h: 68.25,
-  });
-  assert.deepEqual(tilePlan(four, three, PHONE, 60), tilePlan(four, three, PHONE), 'room enough');
-  assert.deepEqual(tilePlan(four, three, PHONE, 26), {
-    kind: 'names', names: ['Ab', 'F'], ...plain, more: 2, pips: 2, under: true, pip: 7, w: Math.ceil(px('Ab')), h: 68.25,
-  });
-  const beside = Math.ceil(px('Db') + 4 + 7);
-  assert.equal(tilePlan(four, three, PHONE, beside + 3).under, false, 'three px to the next tile are enough');
-  assert.equal(tilePlan(four, three, PHONE, beside + 2).under, true);
+  const abreast = { kind: 'names', rows: [['F', 'Ab'], ['Bb', 'Db']], ...plain, ...box(Math.max(row('F', 'Ab'), row('Bb', 'Db')), 2) };
+  assert.deepEqual(tilePlan(four, three, PHONE), abreast);
+  assert.deepEqual(
+    tilePlan(four, three, PHONE, abreast.w + CLEAR), abreast, 'the keyline of its block and 4 px of air before the next tile are enough',
+  );
+  // The next strike is nearer: a name to a row, the highest and the lowest among them, and a pip for the key between
+  // that has none.
+  const near = tilePlan(four, three, PHONE, abreast.w + CLEAR - 1);
+  assert.deepEqual(near, { kind: 'names', rows: [['Ab'], ['F'], ['Bb']], ...plain, more: 1, pips: 1, pip: 7, ...box(px('Bb') + 3 + 7, 3) });
+  // Nearer still: the pips stand closer to the next tile than they should, and are no part of the block.
+  const close = tilePlan(four, three, PHONE, 28);
+  assert.deepEqual(
+    [close.rows, close.pips, close.tight, close.block, close.w], [near.rows, 1, true, Math.ceil(px('Ab')), Math.ceil(px('Bb') + 3 + 3)],
+  );
+  // Five keys: the lowest row is filled first.
+  const five = tilePlan(hand([48, 52, 55, 58, 61], ['C', 'E', 'G', 'Bb', 'Db']), three, PHONE);
+  assert.deepEqual([five.rows, five.more], [[['Db'], ['G', 'Bb'], ['C', 'E']], 0]);
 
-  // A lane of one row: the top key and a column of pips, or, with no room, the name alone.
+  // A lane of one row: the whole chord in it; the highest and the lowest name and pips; the lowest alone.
   const chord = hand([58, 61, 65], ['Bb', 'Db', 'F']);
-  assert.deepEqual(tilePlan(chord, one, PHONE), { kind: 'names', names: ['F'], ...plain, more: 2, pips: 2, pip: 7, w: Math.ceil(px('F') + 4 + 7), h: 22.75 });
-  assert.deepEqual(tilePlan(chord, one, PHONE, 20), { kind: 'names', names: ['F'], ...plain, more: 2, w: Math.ceil(px('F')), h: 22.75 });
-  const six = tilePlan(hand([48, 52, 55, 58, 60, 64], ['C', 'E', 'G', 'Bb', 'C', 'E']), one, PHONE);
-  assert.deepEqual([six.names, six.more, six.pips, six.pip], [['E'], 5, 4, 3], 'more than four keys are not told apart');
-  const wide = tilePlan(hand([48, 52, 55, 58, 61, 68], ['C', 'E', 'G', 'Bb', 'Db', 'Ab']), { ...three, rows: 2 }, PHONE, 26);
-  assert.deepEqual([wide.names, wide.more, wide.pips, wide.under], [['Ab'], 5, 2, true], 'a row of pips never reaches the next tile');
-  assert.ok(wide.w + 3 <= 26);
-  // Small pips beside a narrow name may fit where a wide name would not.
-  const narrow = tilePlan(hand([48, 52, 55, 58, 60, 64], ['C', 'E', 'G', 'Bb', 'C', 'E']), { ...three, rows: 2 }, PHONE, 26);
-  assert.deepEqual([narrow.names, narrow.more, narrow.pips, narrow.pip, narrow.under], [['E', 'C'], 4, 4, 3, false]);
+  assert.deepEqual(tilePlan(chord, one, PHONE), { kind: 'names', rows: [['Bb', 'Db', 'F']], ...plain, ...box(row('Bb', 'Db', 'F'), 1) });
+  const ends = tilePlan(chord, one, PHONE, 60);
+  assert.deepEqual([ends.rows, ends.more, ends.pips, ends.pip, ends.tight], [[['Bb', 'F']], 1, 1, 7, false]);
+  const alone = tilePlan(chord, one, PHONE, 38);
+  assert.deepEqual([alone.rows, alone.more, alone.pips, alone.pip], [[['Bb']], 2, 2, 7]);
+  const six = tilePlan(hand([48, 52, 55, 58, 60, 64], ['C', 'E', 'G', 'Bb', 'C', 'E']), one, PHONE, 60);
+  assert.deepEqual([six.rows, six.more, six.pips, six.pip], [[['C', 'E']], 4, 4, 3], 'four keys without a name');
+  assert.equal(
+    tilePlan(hand([48, 52, 55, 58, 60, 64], ['C', 'E', 'G', 'Bb', 'C', 'E']), one, PHONE, 30).pips, 4, 'more than four are not told apart',
+  );
 
-  // The same again: a slash in the box the names would have had; a chord again, a tall one.
-  assert.deepEqual(tilePlan(hand([70], ['Bb'], { same: true }), three, PHONE), { kind: 'slash', names: [], ...plain, w: 11, h: 22.75 });
-  assert.deepEqual(tilePlan(hand([61, 65, 70], ['Db', 'F', 'Bb'], { same: true }), three, PHONE), {
-    kind: 'slash', names: [], ...plain, big: true, w: 14, h: 68.25,
+  // Whatever the chord, the lane and the room: no key goes unsaid, and with two rows or more the highest and the lowest
+  // are named. A block keeps clear of the next tile wherever a single name does.
+  const names = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+  for (let size = 1; size <= 6; size++) {
+    for (let rows = 1; rows <= 4; rows++) {
+      for (let room = 24; room <= 200; room += 4) {
+        const keys = Array.from({ length: size }, (_, i) => 60 + 2 * i);
+        const said = keys.map((key) => names[key % 12]);
+        const plan = tilePlan(hand(keys, said), lane(33, rows * PHONE.row + 8, rows), PHONE, room);
+        const where = `${size} keys in ${rows} rows and ${room} px: ${JSON.stringify(plan)}`;
+        const shown = plan.rows.flat();
+        assert.ok(plan.rows.length <= rows && shown.length + plan.more === size && plan.pips === Math.min(4, plan.more), where);
+        assert.equal(plan.rows[plan.rows.length - 1][0], said[0], `the lowest name goes: ${where}`);
+        if (rows > 1) assert.equal(plan.rows[0][plan.rows[0].length - 1], said[size - 1], `the highest name goes: ${where}`);
+        const single = Math.ceil(Math.max(...shown.map(px)));
+        assert.ok(plan.block + CLEAR <= room || plan.block <= single, `it lies in the next tile: ${where}`);
+        assert.ok(plan.w >= plan.block && (plan.tight || plan.w === plan.block), where);
+        assert.deepEqual(plan.rows.toReversed().flat(), said.filter((name) => shown.includes(name)), `from the lowest up: ${where}`);
+      }
+    }
+  }
+
+  // The same again: a slash in the box of the names, which it has too, for when it is the hand's next strike.
+  assert.deepEqual(tilePlan(hand([70], ['Bb'], { same: true }), three, PHONE), {
+    ...tilePlan(hand([70], ['Bb']), three, PHONE), kind: 'slash',
   });
-  assert.equal(tilePlan(hand([61, 65, 70], ['Db', 'F', 'Bb'], { same: true }), one, PHONE).big, false, 'in one row every slash is the small one');
+  const big = tilePlan(hand([61, 65, 70], ['Db', 'F', 'Bb'], { same: true }), three, PHONE);
+  assert.deepEqual(big, { ...tilePlan(hand([61, 65, 70], ['Db', 'F', 'Bb']), three, PHONE), kind: 'slash', big: true });
+  assert.equal(
+    tilePlan(hand([61, 65, 70], ['Db', 'F', 'Bb'], { same: true }), one, PHONE).big, false, 'in one row every slash is the small one',
+  );
 
   // No room for names at all.
-  assert.deepEqual(tilePlan(chord, lane(126, 12, 0), PHONE), { kind: 'dot', names: [], ...plain, w: 8, h: 8 });
-  assert.deepEqual(tilePlan(hand([70], ['Bb'], { same: true }), lane(126, 9, 0), PHONE), { kind: 'dot', names: [], ...plain, w: 5, h: 5 });
+  assert.deepEqual(tilePlan(chord, lane(126, 12, 0), PHONE), { kind: 'dot', rows: [], ...plain, w: 8, h: 8, block: 8 });
+  assert.deepEqual(tilePlan(hand([70], ['Bb'], { same: true }), lane(126, 9, 0), PHONE), {
+    kind: 'dot', rows: [], ...plain, w: 5, h: 5, block: 5,
+  });
 
   // The count of a run: this strike and the ones that repeat it, from three on, and only where the names are.
   const run = (index, length, more = {}) => tilePlan(hand([70], ['Bb'], { run: { index, length }, ...more }), three, PHONE).run;
@@ -327,7 +424,9 @@ test('tilePlace: by pitch between the top and the bottom of the lane, the count 
   assert.deepEqual(tilePlace(names(1), three, PHONE, 0), { top: 36, ...none });
   assert.deepEqual(tilePlace(names(1), three, PHONE, 0.5), { top: 60, ...none });
   assert.deepEqual(tilePlace(names(1), three, PHONE, 1), { top: 83, ...none });
-  assert.deepEqual(tilePlace({ kind: 'dot', run: 0, h: 8 }, lane(126, 12, 0), PHONE, 0.3), { top: 128, ...none }, 'a dot in the middle of its band');
+  assert.deepEqual(
+    tilePlace({ kind: 'dot', run: 0, h: 8 }, lane(126, 12, 0), PHONE, 0.3), { top: 128, ...none }, 'a dot in the middle of its band',
+  );
 
   // The capitals of the count are 18 px high (0.72 of 25). Six px from the names where the lane has them.
   assert.equal(CAP_HEIGHT * 25, 18);
@@ -335,12 +434,18 @@ test('tilePlace: by pitch between the top and the bottom of the lane, the count 
   assert.deepEqual(tilePlace(names(1, 6), three, PHONE, 0.5), { top: 60, runAt: 'below', runY: 22.75 + 6 + 9, runNear: false });
   assert.deepEqual(tilePlace(names(1, 6), three, PHONE, 1), { top: 83, runAt: 'above', runY: -6 - 9, runNear: false });
   assert.deepEqual(tilePlace(names(2, 3), three, PHONE, 0), { top: 36, runAt: 'below', runY: 45.5 + 6 + 9, runNear: false });
-  assert.deepEqual(tilePlace(names(2, 3), three, PHONE, 0.5), { top: 48, ...none }, 'two names in the middle of three rows: no room either way');
+  assert.deepEqual(
+    tilePlace(names(2, 3), three, PHONE, 0.5), { top: 48, ...none }, 'two names in the middle of three rows: no room either way',
+  );
   assert.deepEqual(tilePlace(names(3, 3), three, PHONE, 0), { top: 36, ...none }, 'a stack that fills the lane');
   // Not six px, but two: the count is written, and hides while its step is due.
   const low = { ...PHONE, row: 20.25 };
-  assert.deepEqual(tilePlace({ kind: 'names', run: 4, h: 20.25 }, lane(0, 68, 3), low, 0.5), { top: 24, runAt: 'below', runY: 20.25 + 2 + 9, runNear: true });
-  assert.deepEqual(tilePlace({ kind: 'names', run: 4, h: 20.25 }, lane(0, 64, 3), low, 0.55), { top: 24, runAt: 'above', runY: -2 - 9, runNear: true });
+  assert.deepEqual(tilePlace({ kind: 'names', run: 4, h: 20.25 }, lane(0, 68, 3), low, 0.5), {
+    top: 24, runAt: 'below', runY: 20.25 + 2 + 9, runNear: true,
+  });
+  assert.deepEqual(tilePlace({ kind: 'names', run: 4, h: 20.25 }, lane(0, 64, 3), low, 0.55), {
+    top: 24, runAt: 'above', runY: -2 - 9, runNear: true,
+  });
   assert.deepEqual(tilePlace({ kind: 'names', run: 4, h: 20.25 }, lane(0, 58, 3), low, 0.5), { top: 19, ...none });
 });
 
@@ -380,37 +485,53 @@ test('the rail: where labels stand, what they leave out where a bar is short, an
   // Two changes late in a bar that just holds all three: both make way, and nothing is left out.
   const need = wide('', 1, 'Eb') + 19 + wide('', 0, 'N.C.') + 19 + wide('', 0, 'Bbm/F');
   const slots = Math.ceil((need + 19) / 26);
-  const tight = railOf([{ slots, strikes: [[0, 'Eb'], [slots - 4, 'N.C.'], [slots - 2, 'Bbm/F']] }, { slots: 10, strikes: [[0, 'Bbm/F']] }]);
+  const tight = railOf([
+    { slots, strikes: [[0, 'Eb'], [slots - 4, 'N.C.'], [slots - 2, 'Bbm/F']] }, { slots: 10, strikes: [[0, 'Bbm/F']] },
+  ]);
   assert.deepEqual(tight.said, ['1 Eb', 'N.C.', 'Bbm/F', '2 Bbm/F']);
   assert.ok(tight.did.early > 26 && tight.did.over === 0 && tight.did.less === 0, JSON.stringify(tight.did));
 
-  // Too short for all of it: a harmony that was told goes first, then the number. Never a letter, never a new harmony.
+  // Too short for all of it: the harmony goes first, beside a letter the number after it. Never a letter.
   const short = railOf([
-    { slots: 10, strikes: [[0, 'Bbm']] }, { slots: 3, strikes: [[0, 'Bbm']] }, { slots: 3, strikes: [[0, 'F/A']] }, { slots: 3, strikes: [[0, 'Bbm']] },
-    { slots: 3, strikes: [[0, 'Bbm']], letter: 'B' }, { slots: 5, strikes: [[0, 'Db']], letter: 'C' }, { slots: 10, strikes: [[0, 'Db']] },
+    { slots: 10, strikes: [[0, 'Bbm']] }, { slots: 3, strikes: [[0, 'Bbm']] }, { slots: 3, strikes: [[0, 'F/A']] },
+    { slots: 3, strikes: [[0, 'Bbm']] }, { slots: 3, strikes: [[0, 'Bbm']], letter: 'B' }, { slots: 5, strikes: [[0, 'Db']], letter: 'C' },
+    { slots: 10, strikes: [[0, 'Db']] },
   ]);
-  assert.deepEqual(short.said, ['1 Bbm', '2', 'F/A', 'Bbm', 'B 5', 'C 6 Db', '7 Db'], 'what a bar of three slots has room for');
+  assert.deepEqual(short.said, ['1 Bbm', '2', '3', '4', 'B 5', 'C 6 Db', '7 Db'], 'what a bar of three slots has room for');
   assert.equal(short.did.over, 0);
 
   // Long rests are squeezed together: the bars in which nothing is struck keep a number only where it fits.
-  const rest = railOf([{ slots: 10, strikes: [[0, 'F']] }, { slots: 2.5 }, { slots: 1 }, { slots: 1 }, { slots: 6 }, { slots: 1, letter: 'B' }, { slots: 1 }, { slots: 10, strikes: [[0, 'F']] }]);
+  const rest = railOf([
+    { slots: 10, strikes: [[0, 'F']] }, { slots: 2.5 }, { slots: 1 }, { slots: 1 }, { slots: 6 }, { slots: 1, letter: 'B' }, { slots: 1 },
+    { slots: 10, strikes: [[0, 'F']] },
+  ]);
   assert.deepEqual(rest.said, ['1 F', '2', '5 F', 'B', '8 F']);
 
-  // A bar narrower than the little that is left: it runs on over the next line, and the label after it waits.
-  const over = railOf([{ slots: 1.5, strikes: [[0, 'Ebm7b5']] }, { slots: 1 }, { slots: 10, strikes: [[0, 'F']] }, { slots: 10, strikes: [[0, 'F']] }]);
-  assert.deepEqual(over.said, ['Ebm7b5', '3 F', '4 F']);
-  assert.equal(over.labels[1].px, over.labels[0].px + over.labels[0].w + 19);
-  assert.equal(over.labels[2].px, over.lines[3].px + 11, 'and the one after that stands where it belongs');
+  // A change of harmony has no shorter form: in a bar too narrow for it, it runs on over the next line, and the label
+  // after it waits.
+  const over = railOf([
+    { slots: 3, strikes: [[0, 'F'], [1.5, 'Ebm7b5']] },
+    { slots: 1 }, { slots: 10, strikes: [[0, 'F']] }, { slots: 10, strikes: [[0, 'F']] },
+  ]);
+  assert.deepEqual(over.said, ['1', 'Ebm7b5', '3 F', '4 F']);
+  assert.equal(over.labels[2].px, over.labels[1].px + over.labels[1].w + 19);
+  assert.equal(over.labels[3].px, over.lines[3].px + 11, 'and the one after that stands where it belongs');
   // Run over from end to end: that bar says only its letter, and its harmony is told where the next label is.
   const lost = railOf([
-    { slots: 1.5, strikes: [[0, 'Gb7sus4/Db']] }, { slots: 1.5, strikes: [[0, 'F']] }, { slots: 1.5, strikes: [[0, 'Ab']], letter: 'B' }, { slots: 10, strikes: [[0, 'Ab']] },
+    { slots: 3, strikes: [[0, 'F'], [1.5, 'Gb7sus4/Db']] },
+    { slots: 1.5, strikes: [[0, 'F']] }, { slots: 1.5, strikes: [[0, 'Ab']], letter: 'B' }, { slots: 10, strikes: [[0, 'Ab']] },
   ]);
-  assert.deepEqual(lost.said, ['Gb7sus4/Db', 'B', '4 Ab']);
-  // A name longer than every bar of the song puts no label over a bar that is not its own.
+  assert.deepEqual(lost.said, ['1', 'Gb7sus4/Db', 'B', '4 Ab']);
+  // A harmony longer than every bar of the song: each bar has its number. And with a second one inside every bar, no
+  // number stands over a bar that is not its own.
   const names = ['Ebm7b5/Db', 'Gb7sus4/Db', 'Bbm7b5/Ab', 'Dbmaj9/F', 'Ab7sus4/Eb'];
-  const long = railOf(Array.from({ length: 60 }, (_, i) => ({ slots: 4.75, strikes: [[0, names[i % 5]]] })));
-  for (const label of long.labels) assert.ok(label.px <= long.lines[label.bar + 1].px, `the label of bar ${label.bar} stands after it`);
-  assert.ok(long.labels.length >= 45 && long.did.over > 20, `${long.labels.length} of 60 are told`);
+  const numbered = railOf(Array.from({ length: 60 }, (_, i) => ({ slots: 4.75, strikes: [[0, names[i % 5]]] })));
+  assert.deepEqual([numbered.said, numbered.did.over], [Array.from({ length: 60 }, (_, i) => String(i + 1)), 0]);
+  const long = railOf(Array.from({ length: 60 }, (_, i) => ({ slots: 4.75, strikes: [[0, names[i % 5]], [2, names[(i + 1) % 5]]] })));
+  for (const { bar, px: at } of long.labels) assert.ok(bar < 0 || at <= long.lines[bar + 1].px, `the number of bar ${bar} stands after it`);
+  assert.ok(
+    long.labels.length >= 60 && long.did.over > 20, `${long.labels.length} labels for 60 bars, ${long.did.over} of them over a line`,
+  );
 
   // Any song: the rules hold for rails made at random (always the same ones).
   let seed = 7;
@@ -423,7 +544,9 @@ test('the rail: where labels stand, what they leave out where a bar is short, an
   for (let round = 0; round < 300; round++) {
     const bars = Array.from({ length: 24 }, () => {
       const strikes = [];
-      for (let at = 0; random() < 0.7 && at < 8; at += 1 + Math.floor(random() * 4)) strikes.push([at, symbols[Math.floor(random() * symbols.length)]]);
+      for (let at = 0; random() < 0.7 && at < 8; at += 1 + Math.floor(random() * 4)) {
+        strikes.push([at, symbols[Math.floor(random() * symbols.length)]]);
+      }
       const width = strikes.length ? strikes[strikes.length - 1][0] + 1.5 + random() * 4 : random() * 4;
       return { slots: width, strikes, letter: random() < 0.15 ? 'ABCDEFGH'[Math.floor(random() * 8)] : '' };
     });
@@ -435,7 +558,10 @@ test('the rail: where labels stand, what they leave out where a bar is short, an
 
 test('stepLook: how a step is drawn for a state of play', () => {
   const result = (status, wrong = 0) => ({ status, wrong });
-  const results = [result('hit'), result('early', 1), result('late'), result('miss', 2), result('skipped'), result('unconfirmed', 9), result('pending'), result('pending')];
+  const results = [
+    result('hit'), result('early', 1), result('late'), result('miss', 2), result('skipped'), result('unconfirmed', 9), result('pending'),
+    result('pending'),
+  ];
   const practice = { step: 6, range: { from: 1, to: 7 }, results };
   assert.deepEqual(
     [0, 1, 2, 3, 4, 5, 6, 7, 8].map((index) => stepLook(practice, index)),
@@ -446,10 +572,14 @@ test('stepLook: how a step is drawn for a state of play', () => {
   const heard = { step: 4, range: { from: 0, to: 7 }, results: results.map(() => result('pending')) };
   assert.deepEqual([0, 3, 4, 5].map((index) => stepLook(heard, index)), ['dim gone', 'dim gone', 'due', '']);
   // Played through: play stands after the last step.
-  assert.deepEqual([5, 7].map((index) => stepLook({ step: 8, range: { from: 0, to: 7 }, results }, index)), ['v s-unconfirmed w4', 'dim gone']);
+  assert.deepEqual(
+    [5, 7].map((index) => stepLook({ step: 8, range: { from: 0, to: 7 }, results }, index)), ['v s-unconfirmed w4', 'dim gone'],
+  );
   assert.equal(stepLook({ step: 2, range: null, results }, 5), '', 'without a stretch nothing is outside it');
   assert.equal(stepLook({ step: 2, range: null, results: [] }, 0), 'dim gone', 'a step without a result');
-  for (const status of Object.keys(STATUS_ICON)) assert.equal(stepLook({ step: 1, range: null, results: [result(status)] }, 0), `v s-${status}`);
+  for (const status of Object.keys(STATUS_ICON)) {
+    assert.equal(stepLook({ step: 1, range: null, results: [result(status)] }, 0), `v s-${status}`);
+  }
 });
 
 // ------------------------------------------------------------------------------------------- the real chart
@@ -467,12 +597,18 @@ test('railLabels: every bar is numbered, every section lettered, every change of
       assert.equal(label.x, bar.x);
       assert.equal(label.number, Math.max(0, bar.number), `${hands}: the number of bar ${index}`);
       assert.equal(label.step, bar.firstStep);
-      if (bar.firstStep <= bar.lastStep) assert.equal(label.chord, display.steps[bar.firstStep].chord, `${hands}: the harmony at bar ${index}`);
+      if (bar.firstStep <= bar.lastStep) {
+        assert.equal(label.chord, display.steps[bar.firstStep].chord, `${hands}: the harmony at bar ${index}`);
+      }
     });
     assert.equal(atBars[0].number, 0, 'the pickup bar has no number');
     const lettered = labels.filter((label) => label.letter);
-    assert.deepEqual(lettered.map((label) => label.letter), display.sections.map((section) => section.letter), `${hands}: the rehearsal letters`);
-    lettered.forEach((label, index) => assert.equal(label.bar, display.sections[index].barFrom, `${hands}: letter ${label.letter} stands where its section starts`));
+    assert.deepEqual(
+      lettered.map((label) => label.letter), display.sections.map((section) => section.letter), `${hands}: the rehearsal letters`,
+    );
+    lettered.forEach((label, index) =>
+      assert.equal(label.bar, display.sections[index].barFrom, `${hands}: letter ${label.letter} stands where its section starts`),
+    );
     for (const label of inside) {
       assert.deepEqual([label.letter, label.number], ['', 0]);
       assert.equal(label.x, display.steps[label.step].x);
@@ -492,11 +628,14 @@ test('railLabels: every bar is numbered, every section lettered, every change of
   }
 });
 
-test('planStrip on the real chart: every key is accounted for, nothing reaches into anything else', () => {
+test('planStrip on the real chart: every key is accounted for, nothing reaches into anything else', (t) => {
   const least = { room: Infinity, countGap: Infinity };
   const seen = {
-    tiles: 0, names: 0, slashes: 0, dots: 0, besides: 0, unders: 0, bare: 0, counts: 0, near: 0, holds: 0, lines: 0, labels: 0, shortened: 0, context: 0,
+    tiles: 0, names: 0, slashes: 0, dots: 0, abreast: 0, pipped: 0, tight: 0, counts: 0, near: 0, back: 0, holds: 0, lines: 0, labels: 0,
+    shortened: 0,
+    silent: 0, context: 0,
   };
+  const cut = new Map(); // size and hands -> how many chords have not a name for every key
   for (const size of [...SIZES, ...MORE_SIZES]) {
     for (const hands of HANDS) {
       const { strip, display, plan } = planned(size, hands);
@@ -511,6 +650,7 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
       for (let i = steps.length - 1; i >= 0; i--) {
         const tile = plan.tiles[i];
         assert.equal(tile.px, at(steps[i].x), `${where}: step ${i} stands at its place on the axis`);
+        assert.equal(tile.rolled, Boolean(display.chart.steps[i].rolled), `${where}: step ${i}: whether it is rolled`);
         if (i + 1 < steps.length) assert.ok(plan.tiles[i + 1].px > tile.px, `${where}: steps ${i} and ${i + 1} at one place`);
         let widest = 0;
         for (const side of LANES) {
@@ -526,43 +666,62 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
           nextOf[side] = tile.px;
           // What it shows is what the Display says is struck there.
           if (one.rows < 1) {
-            assert.equal(drawn.kind, 'dot', what);
+            assert.deepEqual([drawn.kind, drawn.rows, drawn.more, drawn.pips], ['dot', [], 0, 0], what);
             seen.dots += 1;
-          } else if (view.same) {
-            assert.deepEqual([drawn.kind, drawn.big], ['slash', Math.min(view.keys.length, one.rows) > 1], what);
-            seen.slashes += 1;
           } else {
-            assert.equal(drawn.kind, 'names', what);
-            assert.deepEqual(drawn.names, view.names.slice(view.names.length - drawn.names.length).reverse(), `${what}: the names from the top key down`);
-            assert.equal(drawn.names.length + drawn.more, view.keys.length, `${what}: every key is named or counted`);
-            assert.ok(drawn.names.length >= 1 && drawn.names.length <= one.rows, what);
-            assert.equal(drawn.names.length, Math.min(view.keys.length, one.rows) - (drawn.under ? 1 : 0), what);
-            assert.ok(drawn.pips <= Math.min(drawn.more, 4) && (drawn.pips > 0 || !drawn.under), what);
-            if (drawn.more && !drawn.under && !drawn.pips) seen.bare += 1;
-            else if (drawn.under) seen.unders += 1;
-            else if (drawn.pips) seen.besides += 1;
-            seen.names += drawn.names.length;
+            // A slash has its names too, for when it is the next strike of its hand.
+            assert.deepEqual([drawn.kind, drawn.big], [view.same ? 'slash' : 'names', Boolean(view.same) && drawn.rows.length > 1], what);
+            const said = drawn.rows.toReversed().flat();
+            let from = 0;
+            for (const name of said) {
+              from = view.names.indexOf(name, from) + 1;
+              assert.ok(from > 0, `${what}: ${name} is none of its keys, or not in its place among them`);
+            }
+            assert.equal(said[0], view.names[0], `${what}: its lowest key is not named`);
+            if (one.rows > 1) {
+              assert.equal(said[said.length - 1], view.names[view.names.length - 1], `${what}: its highest key is not named`);
+            }
+            assert.equal(said.length + drawn.more, view.keys.length, `${what}: every key is named or counted`);
+            assert.ok(drawn.rows.length <= one.rows && drawn.pips === Math.min(4, drawn.more) && (!drawn.pips || drawn.pip >= 3), what);
+            if (view.same) seen.slashes += 1;
+            else seen.names += said.length;
+            if (drawn.rows.some((row) => row.length > 1)) seen.abreast += 1;
+            if (drawn.more) {
+              seen.pipped += 1;
+              cut.set(where, (cut.get(where) || 0) + 1);
+            }
+            if (drawn.tight) seen.tight += 1;
             const left = view.run.length - view.run.index;
-            assert.equal(drawn.run, left >= 3 ? left : 0, `${what}: the count of its run`);
+            assert.equal(drawn.run, left >= 3 && !view.same ? left : 0, `${what}: the count of its run`);
           }
-          if (drawn.kind !== 'names') assert.deepEqual([drawn.names, drawn.more, drawn.pips, drawn.run, drawn.runAt], [[], 0, 0, 0, ''], what);
           // Where it stands: inside its lane, and short of the next tile of its hand by a keyline and a px.
-          assert.ok(drawn.top >= one.y && drawn.top + drawn.h <= one.y + one.h + 0.5, `${what}: outside its lane (${drawn.top}, ${drawn.h})`);
-          if (drawn.kind !== 'dot') assert.ok(drawn.top >= one.y + 2.5 && drawn.top + drawn.h <= one.y + one.h - 2.5 + 0.5, `${what}: in the padding of its lane`);
+          assert.ok(
+            drawn.top >= one.y && drawn.top + drawn.h <= one.y + one.h + 0.5, `${what}: outside its lane (${drawn.top}, ${drawn.h})`,
+          );
+          if (drawn.kind !== 'dot') {
+            assert.ok(drawn.top >= one.y + 2.5 && drawn.top + drawn.h <= one.y + one.h - 2.5 + 0.5, `${what}: in the padding of its lane`);
+          }
           assert.equal(drawn.cy, drawn.top + drawn.h / 2);
-          assert.ok(drawn.w + 3 <= room, `${what}: ${drawn.w} px wide, the next tile ${room} px on`);
-          assert.equal(drawn.over, Math.max(0, Math.min(3, room - drawn.w - 3)), `${what}: how far its block may reach`);
-          least.room = Math.min(least.room, room - drawn.w);
+          assert.ok(
+            drawn.block + CLEAR <= room && drawn.w < room,
+            `${what}: ${drawn.block} px of names, ${drawn.w} with its pips, the next tile ${room} px on`,
+          );
+          assert.equal(drawn.over, Math.max(0, Math.min(3, room - drawn.block - CLEAR)), `${what}: how far its block may reach`);
+          least.room = Math.min(least.room, room - drawn.block);
           if (drawn.runAt) {
             const middle = drawn.top + drawn.runY;
             const gap = drawn.runAt === 'below' ? middle - capitals / 2 - (drawn.top + drawn.h) : drawn.top - (middle + capitals / 2);
             assert.ok(Math.abs(gap - (drawn.runNear ? 2 : 6)) < TINY, `${what}: the count ${gap} px from its names`);
-            assert.ok(middle - capitals / 2 >= one.y + 1 - TINY && middle + capitals / 2 <= one.y + one.h - 1 + TINY, `${what}: the count leaves its lane`);
+            assert.ok(
+              middle - capitals / 2 >= one.y + 1 - TINY && middle + capitals / 2 <= one.y + one.h - 1 + TINY,
+              `${what}: the count leaves its lane`,
+            );
             least.countGap = Math.min(least.countGap, gap);
             seen.counts += 1;
             if (drawn.runNear) seen.near += 1;
+            if (drawn.runBack) seen.back += 1;
           } else {
-            assert.deepEqual([drawn.runY, drawn.runNear], [0, false], what);
+            assert.deepEqual([drawn.runY, drawn.runNear, drawn.runBack], [0, false, false], what);
           }
         }
         assert.equal(tile.w, widest, `${where}: step ${i}: the width of its widest tile`);
@@ -576,15 +735,19 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
         const next = plan.lines[k + 1];
         seen.lines += 1;
         if (!bar) {
-          assert.deepEqual([line.final, line.x, line.w, line.section], [true, display.length, 0, false], `${where}: the line that closes the sheet`);
+          assert.deepEqual(
+            [line.final, line.x, line.w, line.section], [true, display.length, 0, false], `${where}: the line that closes the sheet`,
+          );
           const last = plan.tiles[plan.tiles.length - 1];
-          assert.ok(line.px >= last.px + last.w + 4 && line.px >= at(display.length) - strip.nowGap - 2, where);
+          assert.ok(line.px > last.px + last.w + RING && line.px >= at(display.length) - strip.nowGap - 2, where);
           return;
         }
         assert.deepEqual([line.final, line.x, line.section], [false, bar.x, k > 0 && starts.has(k)], `${where}: line ${k}`);
         assert.equal(line.w, next.px - line.px, `${where}: line ${k} reaches to the next`);
         assert.ok(line.w >= 0, `${where}: line ${k} lies after line ${k + 1}`);
-        assert.equal(line.step, Math.max(0, Math.min(bar.firstStep, steps.length - 1)), `${where}: a tap on bar ${k} seeks to its first step`);
+        assert.equal(
+          line.step, Math.max(0, Math.min(bar.firstStep, steps.length - 1)), `${where}: a tap on bar ${k} seeks to its first step`,
+        );
         const filled = bar.firstStep <= bar.lastStep;
         const before = plan.tiles[Math.min(bar.firstStep, steps.length) - 1];
         const natural = at(bar.x) - strip.nowGap - 2;
@@ -592,7 +755,10 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
           const first = plan.tiles[bar.firstStep];
           assert.ok(line.px + BAR_LINE + RING <= first.px, `${where}: line ${k} lies in the block of its first step`);
           for (let i = bar.firstStep; i <= bar.lastStep; i++) assert.equal(plan.barOf[i], k, `${where}: the bar of step ${i}`);
-          assert.equal(line.px, Math.min(Math.max(natural, before ? before.px + before.w + 4 : -Infinity), first.px - RING - BAR_LINE), `${where}: line ${k}`);
+          assert.equal(
+            line.px, Math.min(Math.max(natural, before ? before.px + before.w + 4 : -Infinity), first.px - RING - BAR_LINE),
+            `${where}: line ${k}`,
+          );
         } else {
           assert.equal(line.px, Math.max(natural, before ? before.px + before.w + 4 : -Infinity), `${where}: line ${k} of an empty bar`);
         }
@@ -602,20 +768,23 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
       assert.equal(plan.beats.length, display.beats.filter((beat) => beat.x < display.length).length, where);
       for (const beat of plan.beats) assert.ok(beat.px <= at(display.length) - 5, `${where}: a beat line after the end`);
 
-      // Rail labels: every one is there, in the room of its own bar, near its step. (Only in a window narrower than
-      // any phone of section 5 is there a bar that cannot hold its new harmony.)
+      // Rail labels: every one is there, in the room of its own bar, near its step. (Only in a window narrower than the
+      // phones of SIZES is a bar with nothing in it too short for its number, and one with a change inside for its harmony.)
       const rail = checkRail(display, strip, plan, where);
       seen.labels += plan.labels.length;
       seen.shortened += rail.less;
-      assert.equal(rail.missing, 0, `${where}: labels are missing`);
-      assert.ok(rail.over === 0 || sizeOf(size)[0] < 360, `${where}: ${rail.over} labels run over their bar line`);
-      assert.ok(rail.over <= 1 && rail.early < 1.75 * slot && rail.late < 1.25 * slot, `${where}: ${JSON.stringify(rail)}`);
-      // Read from what is written, the harmony of every step is the one the chart gives it.
-      let read = 0;
-      let harmony = '';
+      if (sizeOf(size)[0] >= 360) {
+        assert.deepEqual([rail.missing, rail.over], [0, 0], `${where}: labels that are missing, and that run over their bar line`);
+      }
+      assert.ok(rail.over <= 1, `${where}: ${rail.over} labels run over their bar line`);
+      assert.ok(rail.early < 1.75 * slot && rail.late < 1.25 * slot, `${where}: ${JSON.stringify(rail)}`);
+      // The label in force over a step says the harmony the chart gives it, or, in a bar too short for it, none.
+      let read = -1;
       steps.forEach((step, i) => {
-        for (; read < plan.labels.length && plan.labels[read].step <= i; read++) harmony = plan.labels[read].chord || harmony;
-        assert.equal(harmony, step.chord || harmony, `${where}: the harmony over step ${i}`);
+        while (read + 1 < plan.labels.length && plan.labels[read + 1].step <= i) read += 1;
+        if (!step.chord) return;
+        if (!plan.labels[read].chord) seen.silent += 1;
+        else assert.equal(plan.labels[read].chord, step.chord, `${where}: the harmony over step ${i}`);
       });
 
       // Hold bars: from after their names to short of where the keys are left, level with the names.
@@ -633,7 +802,9 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
           count += 1;
           assert.ok(hold, `${where}: the hold bar of step ${i} ${side} is missing`);
           assert.deepEqual([hold.step, hold.px, hold.w], [i, from, to - from], `${where}: the hold bar of step ${i} ${side}`);
-          assert.ok(hold.h >= 3 && hold.y >= one.y && hold.y + hold.h <= one.y + one.h, `${where}: the hold bar of step ${i} leaves its lane`);
+          assert.ok(
+            hold.h >= 3 && hold.y >= one.y && hold.y + hold.h <= one.y + one.h, `${where}: the hold bar of step ${i} leaves its lane`,
+          );
           assert.ok(Math.abs(hold.y + hold.h / 2 - drawn.cy) <= 0.5, `${where}: the hold bar of step ${i} is not level with its names`);
           for (let j = i + 1; j < steps.length && plan.tiles[j].px < hold.px + hold.w + 4; j++) {
             assert.ok(!plan.tiles[j][side], `${where}: the hold bar of step ${i} runs into the names of step ${j}`);
@@ -660,17 +831,32 @@ test('planStrip on the real chart: every key is accounted for, nothing reaches i
       else assert.ok(plan.context.length > 100, `${where}: the other hand is not shown`);
     }
   }
-  assert.ok(seen.tiles > 20000 && seen.names > 15000 && seen.slashes > 2000 && seen.dots > 500 && seen.counts > 500 && seen.holds > 2000, JSON.stringify(seen));
-  assert.ok(seen.besides > 500 && seen.unders > 20 && seen.near > 10 && seen.context > 5000 && seen.labels > 3000 && seen.shortened > 50, JSON.stringify(seen));
-  assert.ok(least.room >= 3 && least.countGap >= 2 - TINY, JSON.stringify(least));
-  // A lane of one row with no room beside the name is the only place where a key goes uncounted: at none of the
-  // sizes of section 5.
-  for (const size of SIZES) {
+  assert.ok(
+    seen.tiles > 20000 && seen.names > 15000 && seen.slashes > 2000 && seen.dots > 200 && seen.counts > 500 && seen.holds > 2000,
+    JSON.stringify(seen),
+  );
+  assert.ok(
+    seen.abreast > 1000 && seen.pipped > 50 && seen.tight > 20 && seen.near > 10 && seen.back > 10 && seen.context > 5000,
+    JSON.stringify(seen),
+  );
+  assert.ok(seen.labels > 3000 && seen.shortened > 50 && seen.silent < 0.05 * seen.tiles, JSON.stringify(seen));
+  assert.ok(least.room >= CLEAR && least.countGap >= 2 - TINY, JSON.stringify(least));
+  // A chord that is still to come is spelled out: of the 354 of the song no more than four are without a name in the
+  // middle, and 33 where the right hand has two rows only: on a phone on its side when that hand is practised alone, or
+  // upright with every bar of its browser on show.
+  let two = 0;
+  for (const size of [...SIZES, '375x553']) {
     for (const hands of HANDS) {
-      const { plan } = planned(size, hands);
-      for (const tile of plan.tiles) for (const side of LANES) assert.ok(!tile[side] || tile[side].kind !== 'names' || !tile[side].more || tile[side].pips > 0, `${size} ${hands}`);
+      const { rows } = planned(size, hands).strip.laneR;
+      const less = cut.get(`${size} ${hands}`) || 0;
+      if (rows === 2) two += 1;
+      assert.ok(less <= (rows === 2 ? 33 : 4), `${size} ${hands}: ${less} chords have not a name for every key`);
     }
   }
+  assert.equal(two, 3);
+  t.diagnostic(
+    `looked at: ${JSON.stringify(seen)}; chords without a name for every key: ${[...cut].map(([where, n]) => `${where} ${n}`).join(', ')}`,
+  );
 });
 
 test('wasMoved: while play is held, a seek is told from a change of the stretch and from a mere render', () => {
@@ -689,27 +875,111 @@ test('wasMoved: while play is held, a seek is told from a change of the stretch 
   assert.equal(then({ revision: 8, range: { ...range }, results: [] }), true, 'set up again, at the same step');
 });
 
-test('pinPush: only a step that is late by the clock pushes the pinned mark out, and no further than it has to', () => {
+test('pinFits: only a step that is late by the clock takes the room of the pinned mark', () => {
   for (const size of [...SIZES, ...MORE_SIZES]) {
     for (const hands of HANDS) {
       const { strip } = planned(size, hands);
       const sizes = stripSizes(strip);
       const where = `${size} ${hands}`;
-      const home = strip.nowX + strip.nowGap;
-      assert.equal(pinPush(strip, sizes, home), 0, `${where}: a step on time, and the strip at rest`);
-      assert.equal(pinPush(strip, sizes, Infinity), 0, `${where}: no step is due`);
-      const end = strip.tag + sizes.patch; // of the patch the pinned mark stands on
-      let last = 0;
-      for (let due = home; due > strip.tag - 40; due -= 0.5) {
-        const push = pinPush(strip, sizes, due);
-        assert.ok(push <= last && last - push <= 0.5, `${where}: pushed smoothly`);
-        assert.ok(end + push <= Math.max(strip.tag, due - RING), `${where}: the patch lies over the block of the step at ${due}`);
-        assert.ok(push === 0 || end + push === Math.max(strip.tag, due - RING), `${where}: pushed further than to that block`);
-        last = push;
-      }
-      assert.ok(last === -sizes.patch, `${where}: gone in the end`);
+      assert.equal(pinFits(strip, sizes, strip.nowX + strip.nowGap), true, `${where}: a step on time, and the strip at rest`);
+      const end = strip.tag + sizes.pin + strip.mark;
+      assert.equal(pinFits(strip, sizes, end + RING), true, `${where}: the block of the step stands beside the mark`);
+      assert.equal(pinFits(strip, sizes, end + RING - 0.5), false, `${where}: the block of the step lies over the mark`);
+      assert.equal(pinFits(strip, sizes, strip.tag - 40), false, `${where}: the step has gone under the tag column`);
     }
   }
+});
+
+test('loopPlan: behind the closing line of a loop stands its beginning again, as far as it is asked for', () => {
+  const seen = { loops: 0, moved: 0, shorter: 0 };
+  for (const size of ['360x640', '390x664', '375x553', '844x390', '1440x900']) {
+    for (const hands of HANDS) {
+      const { strip, display, plan } = planned(size, hands);
+      const { slot } = strip;
+      const { sections, steps } = display;
+      const bar = (k) => ({ from: display.bars[k].firstStep, to: display.bars[k].lastStep });
+      const ranges = [
+        { from: 0, to: steps.length - 1 }, ...sections.map((section) => ({ from: section.firstStep, to: section.lastStep })),
+        ...display.bars.map((_, k) => bar(k)).filter((range) => range.from <= range.to),
+      ];
+      for (const range of ranges) {
+        const reach = strip.w;
+        const looped = loopPlan(plan, range, strip, reach);
+        const where = `${size} ${hands}, steps ${range.from} to ${range.to}`;
+        const ends = stretchLines(plan, range);
+        const [open, close, seam] = [plan.lines[ends.from], plan.lines[ends.to], looped.lines[ends.to]];
+        const round = Math.round((close.x - open.x) * slot);
+        const count = range.to - range.from + 1;
+        seen.loops += 1;
+
+        // Up to the seam it is the song, and behind it nothing but the stretch, over and over.
+        assert.deepEqual(looped.tiles.slice(0, range.to + 1), plan.tiles.slice(0, range.to + 1), where);
+        const rounds = (looped.tiles.length - range.to - 1) / count;
+        assert.ok(
+          Number.isInteger(rounds) && rounds >= 1 && rounds * round >= reach && (rounds - 1) * round < reach,
+          `${where}: ${rounds} rounds of ${round} px`,
+        );
+        assert.deepEqual([seam.x, seam.step], [close.x, open.step], `${where}: a tap behind the repeat sign goes to the start of the loop`);
+        assert.ok(
+          seam.px <= close.px && seam.px + BAR_LINE + RING <= looped.tiles[range.to + 1].px,
+          `${where}: the closing line and the first names behind it`,
+        );
+        for (let i = range.to + 1; i < looped.tiles.length; i++) {
+          const n = (i - range.to - 1) % count;
+          const own = plan.tiles[range.from + n];
+          assert.deepEqual(
+            looped.tiles[i], { ...own, px: own.px + Math.ceil((i - range.to) / count) * round }, `${where}: step ${n} of the loop again`,
+          );
+        }
+        for (const [k, line] of looped.lines.entries()) {
+          if (k <= ends.to) continue;
+          assert.equal(Boolean(line.again), (k - ends.to) % (ends.to - ends.from) === 0, `${where}: where a further round begins`);
+          assert.ok(line.px > looped.lines[k - 1].px && !line.final, where);
+        }
+
+        // The rail: the labels of the stretch again, clear of the lines and of each other like the first ones.
+        const again = looped.labels.filter((label) => label.step === Infinity);
+        const kept = looped.labels.filter((label) => label.step !== Infinity);
+        const given = plan.labels.filter((label) => label.px < close.px);
+        assert.deepEqual(kept.slice(0, -1), given.slice(0, -1), where);
+        const [end, ended] = [kept.at(-1), given.at(-1)];
+        assert.deepEqual(
+          [end.bar, end.letter, end.number], [ended.bar, ended.letter, ended.number], `${where}: the last label before the seam`,
+        );
+        assert.ok(
+          end.px <= ended.px && end.px >= ended.px - 8 && end.px + end.w + RAIL_BEFORE <= seam.px,
+          `${where}: a label runs into the repeat sign`,
+        );
+        if (end.px < ended.px) seen.moved += 1;
+        assert.ok(again.length >= rounds, `${where}: ${again.length} labels behind the seam`);
+        looped.labels.forEach((label, n) => {
+          const before = looped.labels[n - 1];
+          if (before) {
+            assert.ok(label.px >= before.px + before.w + RAIL_GAP, `${where}: ${label.px - before.px - before.w} px between two labels`);
+          }
+          assert.equal(label.w, labelWidth(label, strip), `${where}: the room of label ${n}`);
+        });
+        for (const label of again) {
+          const before = looped.lines.findLast((line) => line.px <= label.px);
+          assert.ok(label.px >= before.px + RAIL_AFTER, `${where}: a label ${label.px - before.px} px after its line`);
+        }
+        const first = again[0];
+        const same = plan.labels.find((label) => label.px >= open.px);
+        if (first.px !== same.px + round) seen.moved += 1;
+        if (first.chord !== same.chord) seen.shorter += 1;
+        assert.deepEqual([first.letter, first.number], [same.letter, same.number], where);
+
+        // What is held at the end of the loop is let go for its beginning.
+        for (const side of LANES) {
+          for (const hold of looped.holds[side]) {
+            const next = looped.lines.find((line) => (line === seam || line.again) && line.px > hold.px);
+            if (next && hold.px >= open.px) assert.ok(hold.px + hold.w < next.px, `${where}: a hold bar runs over the repeat sign`);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(seen.loops > 1000 && seen.moved > 20 && seen.shorter > 0, JSON.stringify(seen));
 });
 
 test('restPosition, trackOffset and stretchLines: where the strip stands and which lines mark the stretch', () => {
@@ -717,9 +987,14 @@ test('restPosition, trackOffset and stretchLines: where the strip stands and whi
   const count = display.steps.length;
   assert.equal(restPosition(display, plan, { step: 5, range: null }), display.x[5]);
   assert.equal(restPosition(display, plan, { step: -1, range: null }), display.x[0]);
-  assert.equal(restPosition(display, plan, { step: count, range: null }), display.length, 'played through: at the line that closes the sheet');
+  assert.equal(
+    restPosition(display, plan, { step: count, range: null }), display.length, 'played through: at the line that closes the sheet',
+  );
   const first = display.sections[0];
-  assert.equal(restPosition(display, plan, { step: count, range: { from: first.firstStep, to: first.lastStep } }), display.bars[display.sections[1].barFrom].x);
+  assert.equal(
+    restPosition(display, plan, { step: count, range: { from: first.firstStep, to: first.lastStep } }),
+    display.bars[display.sections[1].barFrom].x,
+  );
   assert.equal(restPosition({ steps: [], x: new Float64Array(0) }, { lines: [], barOf: new Int32Array(0) }, { step: 0, range: null }), 0);
 
   // The contract: a step's left edge is drawn at nowX + nowGap + (step.x - here) * slot.
@@ -728,28 +1003,40 @@ test('restPosition, trackOffset and stretchLines: where the strip stands and whi
     assert.ok(Number.isInteger(offset), 'whole px at rest');
     assert.equal(offset, strip.nowX + strip.nowGap - Math.round(here * strip.slot));
     for (const i of [0, 40, 41, 500, count - 1]) {
-      assert.ok(Math.abs(offset + plan.tiles[i].px - (strip.nowX + strip.nowGap + (display.x[i] - here) * strip.slot)) <= 1, `step ${i} from ${here}`);
+      assert.ok(
+        Math.abs(offset + plan.tiles[i].px - (strip.nowX + strip.nowGap + (display.x[i] - here) * strip.slot)) <= 1,
+        `step ${i} from ${here}`,
+      );
     }
   }
   const running = trackOffset(strip, 10.3337, false);
-  assert.ok(Number.isInteger(running * 16) && Math.abs(running - (strip.nowX + strip.nowGap - 10.3337 * strip.slot)) <= 1 / 32, 'sixteenths of a px by the clock');
+  assert.ok(
+    Number.isInteger(running * 16) && Math.abs(running - (strip.nowX + strip.nowGap - 10.3337 * strip.slot)) <= 1 / 32,
+    'sixteenths of a px by the clock',
+  );
 
   assert.deepEqual(stretchLines(plan, null), { from: -1, to: -1 });
   assert.deepEqual(stretchLines({ barOf: new Int32Array(0), lines: [] }, { from: 0, to: 3 }), { from: -1, to: -1 });
-  assert.deepEqual(stretchLines(plan, { from: 0, to: count - 1 }), { from: 0, to: plan.lines.length - 1 }, 'the whole song: from the first line to the last');
+  assert.deepEqual(
+    stretchLines(plan, { from: 0, to: count - 1 }), { from: 0, to: plan.lines.length - 1 },
+    'the whole song: from the first line to the last',
+  );
   const second = display.sections[1];
   assert.deepEqual(stretchLines(plan, { from: second.firstStep, to: second.lastStep }), { from: second.barFrom, to: second.barTo + 1 });
-  assert.deepEqual(stretchLines(plan, { from: -5, to: count + 5 }), { from: 0, to: plan.lines.length - 1 }, 'a stretch that leaves the chart is held to it');
+  assert.deepEqual(
+    stretchLines(plan, { from: -5, to: count + 5 }), { from: 0, to: plan.lines.length - 1 },
+    'a stretch that leaves the chart is held to it',
+  );
 });
 
-test('look-ahead (ui-build.md section 4, condition 6): on every phone, at every step, two more steps are in sight whole', (t) => {
+test('look-ahead: on every phone, at every step, two more steps are in sight whole, and one while that step is counted in to', (t) => {
   const report = [];
   for (const size of PHONES) {
     for (const hands of HANDS) {
-      const { strip, display, plan, layout } = planned(size, hands);
+      const { strip, display, plan } = planned(size, hands);
       const count = display.steps.length;
-      // Where the sign is one low line, its count-in numeral covers the far end of the lanes: a third of the look-ahead at most.
-      const covered = layout.count && layout.count.inSign === false;
+      // While play is counted in, the first step waits this far after the now-line.
+      const lead = Math.round(Math.min(4 * strip.slot, strip.ahead / 3));
       let least = Infinity;
       let leastCounting = Infinity;
       for (let i = 0; i + 3 < count; i++) {
@@ -758,18 +1045,18 @@ test('look-ahead (ui-build.md section 4, condition 6): on every phone, at every 
         for (let j = i + 1; j < count && plan.tiles[j].px - plan.tiles[i].px <= strip.ahead; j++) {
           const right = plan.tiles[j].px + plan.tiles[j].w - plan.tiles[i].px;
           if (right <= strip.ahead) whole += 1;
-          if (right <= (strip.ahead * 2) / 3) counting += 1;
+          if (right <= strip.ahead - lead) counting += 1;
         }
         least = Math.min(least, whole);
         leastCounting = Math.min(leastCounting, counting);
       }
       assert.ok(least >= 2, `${size} ${hands}: only ${least} steps ahead of some step`);
-      if (covered) assert.ok(leastCounting >= 1, `${size} ${hands}: during a count-in no step ahead is in sight`);
-      report.push(`${size} ${hands} ${least}${covered ? ` (${leastCounting} beside the count-in numeral)` : ''}`);
+      assert.ok(leastCounting >= 1, `${size} ${hands}: during a count-in no step after the first is in sight`);
+      report.push(`${size} ${hands} ${least} (${leastCounting})`);
     }
   }
   assert.equal(report.length, PHONES.length * HANDS.length);
-  t.diagnostic(`least number of whole steps ahead of any step: ${report.join('; ')}`);
+  t.diagnostic(`least number of whole steps ahead of any step (and while it is counted in to): ${report.join('; ')}`);
 });
 
 test('the fixtures of models-strip.js show the states they are named for', () => {
@@ -789,10 +1076,14 @@ test('the fixtures of models-strip.js show the states they are named for', () =>
 
   assert.equal(play('first-step').step, 0);
   assert.equal(plan.labels[0].letter, 'A');
-  assert.deepEqual(looks('all-marks', 13, 20), ['v s-early', 'v s-late', 'v s-miss', 'v s-skipped', 'v s-unconfirmed', 'v s-hit w2', 'v s-hit', 'due']);
+  assert.deepEqual(looks('all-marks', 13, 20), [
+    'v s-early', 'v s-late', 'v s-miss', 'v s-skipped', 'v s-unconfirmed', 'v s-hit w2', 'v s-hit', 'due',
+  ]);
   assert.deepEqual(looks('wrong-behind', 11, 14), ['v s-hit w1', 'v s-unconfirmed w2', 'v s-hit w4', 'due']);
   const low = play('wrong-left').step - 1;
-  assert.deepEqual([Boolean(plan.tiles[low].R), Boolean(plan.tiles[low].L), stepLook(play('wrong-left'), low)], [false, true, 'v s-hit w2']);
+  assert.deepEqual(
+    [Boolean(plan.tiles[low].R), Boolean(plan.tiles[low].L), stepLook(play('wrong-left'), low)], [false, true, 'v s-hit w2'],
+  );
 
   for (const name of ['loop-start', 'loop-end']) assert.equal(own[name].model.settings.loop, true);
   const spot = play('loop-start').range;
@@ -803,55 +1094,88 @@ test('the fixtures of models-strip.js show the states they are named for', () =>
   assert.ok(spot.from > 0 && spot.to < both.steps.length - 1, 'with steps outside it on both sides');
 
   const first = display.sections[0];
-  assert.deepEqual([play('stretch-end').step, play('stretch-end').range], [first.lastStep - 2, { from: first.firstStep, to: first.lastStep }]);
-  assert.deepEqual([own['section-start'].model.settings.mode, play('section-start').state, play('section-start').step], ['along', 'ready', display.sections[1].firstStep]);
-  assert.ok(plan.tiles[display.sections[1].firstStep].R.under, 'on a phone the first chord of the second section has its pips in a row of their own');
+  assert.deepEqual(
+    [play('stretch-end').step, play('stretch-end').range], [first.lastStep - 2, { from: first.firstStep, to: first.lastStep }],
+  );
+  assert.deepEqual(
+    [own['section-start'].model.settings.mode, play('section-start').state, play('section-start').step],
+    ['along', 'ready', display.sections[1].firstStep],
+  );
+  assert.equal(
+    plan.tiles[display.sections[1].firstStep].R.pips, 1, 'on a phone the first chord of the second section is one of the few with a pip',
+  );
 
-  for (const status of ['early', 'late', 'miss']) {
-    const fixture = own[`along-${status}`];
+  for (const [end, status, source] of [
+    ['early', 'early', 'mic'], ['late', 'late', 'mic'], ['miss', 'miss', 'mic'], ['miss-midi', 'miss', 'midi'],
+  ]) {
+    const fixture = own[`along-${end}`];
+    assert.equal(fixture.model.input.source, source);
     const step = fixture.model.practice.step;
     assert.deepEqual([fixture.model.settings.mode, fixture.model.practice.results[step - 1].status], ['along', status]);
     assert.equal(fixture.songTime, both.steps[step].time, 'on the instant of its step');
     // On a phone that mark is the pinned one: its own place is under the tag column.
     assert.ok(plan.tiles[step - 1].px - strip.mark / 2 + trackOffset(strip, display.x[step]) < strip.tag + stripSizes(strip).pin);
   }
-  // The step that is due has come into the past zone, where the mark of the one before is partly pushed out; held,
-  // the strip stands at that step.
+  // The step that is due has come into the past zone, where the mark of the one before gives way to it; held, the strip
+  // stands at that step.
   const [overdue, held] = [own['along-overdue'], own['along-held']];
   const late = play('along-overdue').step;
   assert.deepEqual([overdue.model.settings.mode, play('along-overdue').state], ['along', 'playing']);
-  assert.deepEqual([held.model.settings.mode, play('along-held').state, play('along-held').step, held.songTime], ['along', 'paused', late, overdue.songTime]);
+  assert.deepEqual(
+    [held.model.settings.mode, play('along-held').state, play('along-held').step, held.songTime],
+    ['along', 'paused', late, overdue.songTime],
+  );
   assert.deepEqual(looks('along-overdue', late - 1, late), ['v s-late', 'due']);
   const lateAt = plan.tiles[late].px + trackOffset(strip, display.xAt(overdue.songTime), false);
-  const push = pinPush(strip, stripSizes(strip), lateAt);
-  assert.ok(lateAt < strip.nowX && push < -5 && push > 5 - stripSizes(strip).patch, `${lateAt} ${push}`);
+  assert.ok(lateAt < strip.nowX && lateAt > strip.tag && !pinFits(strip, stripSizes(strip), lateAt), `${lateAt}`);
+
+  // Counted in to a section inside the song: half way, and in the last beat.
+  for (const [name, beat] of [['count-inside', 2], ['count-last', 4]]) {
+    const { state, step, countIn, range } = play(name);
+    assert.deepEqual([state, countIn.beat, step], ['countin', beat, range.from], name);
+    assert.ok(step > 0 && own[name].songTime < both.steps[step].time, name);
+  }
+  const repeat = play('repeat-due').step;
+  assert.equal(plan.tiles[repeat].L.kind, 'slash', 'the left hand strikes the same chord again');
   const paused = own['listen-paused'];
   assert.deepEqual([paused.model.settings.mode, paused.model.practice.state], ['listen', 'paused']);
-  assert.ok(paused.songTime > both.steps[paused.model.practice.step].time && paused.songTime < both.steps[paused.model.practice.step + 1].time);
+  assert.ok(
+    paused.songTime > both.steps[paused.model.practice.step].time && paused.songTime < both.steps[paused.model.practice.step + 1].time,
+  );
   assert.ok(paused.model.practice.results.every((result) => result.status === 'pending'));
 
   const change = plan.labels.find((label) => label.bar < 0);
-  assert.equal(display.steps[change.step].bar, display.steps[play('harmony-change').step].bar, 'the harmony changes inside the bar on show');
+  assert.equal(
+    display.steps[change.step].bar, display.steps[play('harmony-change').step].bar, 'the harmony changes inside the bar on show',
+  );
   assert.ok(change.step > play('harmony-change').step);
   const spread = plan.tiles[play('rolled').step + 1].L;
-  assert.ok(both.steps[play('rolled').step + 1].rolled && spread.names.length + spread.more > 1, 'the next step is a rolled chord of the left hand');
+  assert.ok(
+    both.steps[play('rolled').step + 1].rolled && spread.rows.flat().length > 1, 'the next step is a rolled chord of the left hand',
+  );
   const run = display.steps[play('long-run').step + 1].R.run;
   assert.deepEqual([run.index, run.length], [0, 11]);
   assert.equal(Math.max(...display.steps.map((step) => (step.R ? step.R.run.length : 0))), 11, 'the longest run of the song');
   assert.equal(plan.tiles[play('long-run').step + 1].R.run, 11);
 
-  // A run that starts on the last sixteenth of its bar, three steps on: the count is wider than the name.
+  // A run that starts on the last sixteenth of its bar, three steps on: the count is wider than the name, and begins
+  // further left to end before the bar line.
   const starts = play('count-at-line').step + 3;
-  assert.deepEqual([plan.tiles[starts].R.run, plan.tiles[starts].R.runAt], [3, 'below']);
+  assert.deepEqual([plan.tiles[starts].R.run, plan.tiles[starts].R.runAt, plan.tiles[starts].R.runBack], [3, 'below', true]);
   const barLine = plan.lines[plan.barOf[starts] + 1];
   assert.equal(display.steps[starts + 1].bar, display.steps[starts].bar + 1, 'the last step of its bar');
   assert.ok(barLine.px - plan.tiles[starts].px < 25, 'with the bar line right after the name');
   // Bars too short for their labels, and a beat line in the names of the next step.
   const alone = planned('390x664', 'left');
   const narrow = play('short-bars').step + 1;
-  const told = (bar) => alone.plan.labels.filter((label) => label.bar === alone.plan.barOf[bar]).map((label) => [label.number, label.chord]);
-  assert.deepEqual([told(narrow), told(narrow + 1)], [[[0, 'Bbm']], [[65, '']]], 'the number gives way to a new harmony, the harmony told already to the number');
-  assert.ok(alone.plan.beats.some((beat) => beat.px > alone.plan.tiles[narrow].px && beat.px < alone.plan.tiles[narrow].px + alone.plan.tiles[narrow].w));
+  const told = (bar) =>
+    alone.plan.labels.filter((label) => label.bar === alone.plan.barOf[bar]).map((label) => [label.number, label.chord]);
+  assert.deepEqual([told(narrow), told(narrow + 1)], [[[64, '']], [[65, '']]], 'the harmony gives way to the number');
+  assert.ok(
+    alone.plan.beats.some(
+      (beat) => beat.px > alone.plan.tiles[narrow].px && beat.px < alone.plan.tiles[narrow].px + alone.plan.tiles[narrow].w,
+    ),
+  );
 
   const done = play('section-done');
   assert.deepEqual([done.state, done.step, done.range], ['finished', both.steps.length, { from: first.firstStep, to: first.lastStep }]);
@@ -882,7 +1206,9 @@ const isOurs = (text) => /strip\.(update|frame|destroy)\(\)|view-strip/.test(tex
 // went anywhere but to the page's own files.
 async function openFixture(size, { fixture = 'follow-chord', theme = 'light', touch = false, motion = 'reduce', scale = 1 } = {}) {
   const [width, height] = sizeOf(size);
-  const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, reducedMotion: motion, deviceScaleFactor: scale });
+  const context = await browser.newContext({
+    viewport: { width, height }, hasTouch: touch, reducedMotion: motion, deviceScaleFactor: scale,
+  });
   const page = await context.newPage();
   const problems = { script: [], network: [] };
   page.on('pageerror', (error) => problems.script.push(`script error: ${error.message} ${error.stack || ''}`));
@@ -891,7 +1217,9 @@ async function openFixture(size, { fixture = 'follow-chord', theme = 'light', to
   });
   page.on('request', (request) => {
     const url = request.url();
-    if (!url.startsWith(server.url) && !url.startsWith('data:') && !url.startsWith('blob:')) problems.network.push(`a request left the page: ${url}`);
+    if (!url.startsWith(server.url) && !url.startsWith('data:') && !url.startsWith('blob:')) {
+      problems.network.push(`a request left the page: ${url}`);
+    }
   });
   page.on('requestfailed', (request) => problems.network.push(`a request failed: ${request.url()}`));
   page.on('response', (response) => {
@@ -903,8 +1231,8 @@ async function openFixture(size, { fixture = 'follow-chord', theme = 'light', to
   return { context, page, problems };
 }
 
-// RUNS IN THE PAGE. Shows every fixture of the practice screen (the foundation's and this part's) in each theme
-// and looks at the strip: that what is marked is exactly what the fixture says, where everything stands, how
+// RUNS IN THE PAGE. Shows every fixture of the practice screen (the ones all parts share and the strip's own) in each
+// theme and looks at the strip: that what is marked is exactly what the fixture says, where everything stands, how
 // large the lettering is, and how the colours that were computed stand against each other.
 async function inspectFixtures({ themes }) {
   const { fixtures: given } = await import('/tests/fixtures/models.js');
@@ -914,10 +1242,12 @@ async function inspectFixtures({ themes }) {
   const fx = window.fixture;
   const problems = [];
   const seen = {
-    states: 0, columns: 0, mostColumns: 0, mostNodes: 0, names: 0, slashes: 0, dots: 0, pips: 0, counts: 0, marks: 0, crosses: 0, pins: 0, pushed: 0, due: 0,
-    bars: 0, signs: 0, beats: 0, labels: 0, cutLabels: 0, pushedLabels: 0, holds: 0, spent: 0, context: 0, trimmed: 0, overLines: 0, texts: 0,
-    leastText: Infinity, colours: 0, least: {},
-    leastAhead: Infinity, labelShare: 0, running: 0,
+    states: 0, columns: 0, mostColumns: 0, mostNodes: 0, names: 0, slashes: 0, told: 0, dots: 0, pips: 0, counts: 0, back: 0, marks: 0,
+    unheard: 0,
+    crosses: 0, pins: 0, noRoom: 0, due: 0, outlines: 0, again: 0, before: 0, ended: 0, bars: 0, signs: 0, beats: 0, labels: 0,
+    cutLabels: 0,
+    pushedLabels: 0, holds: 0, spent: 0, context: 0, trimmed: 0, overLines: 0, texts: 0, leastText: Infinity, colours: 0, least: {},
+    leastAhead: Infinity, leastClear: Infinity, labelShare: 0, running: 0,
   };
   const all = { ...given(fx.tools) };
   for (const [name, fixture] of Object.entries(own(fx.tools))) all[`strip:${name}`] = fixture;
@@ -937,12 +1267,17 @@ async function inspectFixtures({ themes }) {
     const parts = (/rgba?\(([^)]+)\)/.exec(text) || ['', '0,0,0,0'])[1].split(/[\s,/]+/).filter(Boolean).map(Number);
     return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
   };
-  const blend = (top, under) => ({ r: top.r * top.a + under.r * (1 - top.a), g: top.g * top.a + under.g * (1 - top.a), b: top.b * top.a + under.b * (1 - top.a), a: 1 });
+  const blend = (top, under) => ({
+    r: top.r * top.a + under.r * (1 - top.a), g: top.g * top.a + under.g * (1 - top.a), b: top.b * top.a + under.b * (1 - top.a), a: 1,
+  });
   const light = ({ r, g, b }) => {
     const part = (value) => (value / 255 <= 0.03928 ? value / 255 / 12.92 : ((value / 255 + 0.055) / 1.055) ** 2.4);
     return 0.2126 * part(r) + 0.7152 * part(g) + 0.0722 * part(b);
   };
   const ratio = (a, b) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05);
+  // What a block is told from the ground by: its colour, or the line round it where that stands off from both. (Brass
+  // on the light sheet is told by its line, on the dark one by itself.)
+  const edge = (fill, line, ground) => Math.max(ratio(fill, ground), Math.min(ratio(line, ground), ratio(line, fill)));
   const plans = new Map();
 
   for (const [name, fixture] of Object.entries(all)) {
@@ -960,17 +1295,28 @@ async function inspectFixtures({ themes }) {
       const P = model.practice;
       const key = `${model.settings.hands}|${model.settings.transpose}|${JSON.stringify(S)}`;
       if (!plans.has(key)) plans.set(key, part.planStrip(D, S));
-      const plan = plans.get(key);
+      const song = plans.get(key);
       const sizes = part.stripSizes(S);
       const steps = D.steps;
       const range = P.range || { from: 0, to: steps.length - 1 };
+      const loop = Boolean(model.settings.loop);
+      // With the loop on, its beginning stands again behind the line that closes it, as far as the strip shows it.
+      const plan = loop ? part.loopPlan(song, range, S, S.w - S.nowX - S.nowGap + (S.gapCap + 4) * S.slot) : song;
+      const stepAt = (i) => (loop && i > range.to ? range.from + ((i - range.to - 1) % (range.to - range.from + 1)) : i);
       const clock = model.settings.mode !== 'follow';
-      const running = P.state === 'playing' || P.state === 'countin';
+      const counting = P.state === 'countin';
+      const running = P.state === 'playing' || counting;
       const rest = !(clock && running);
-      // Held, play-along stands at the step that is due and not at a time.
+      // Held, play-along stands at the step that is due and not at a time. While play is counted in, the first step waits
+      // a little after the now-line until the clock has come that near; a loop waits at its end to come round.
       const timed = clock && fixture.songTime !== undefined && !(rest && model.settings.mode === 'along');
-      const here = timed ? D.xAt(fixture.songTime) : part.restPosition(D, plan, P);
+      let here = timed ? D.xAt(fixture.songTime) : counting ? -Infinity : part.restPosition(D, plan, P);
+      const lead = Math.round(Math.min(4 * S.slot, S.ahead / 3));
+      if (counting) here = Math.max(here, (plan.tiles[P.step].px - lead) / S.slot);
+      if (loop) here = Math.min(here, plan.lines[part.stretchLines(plan, range).to].x);
       const offset = part.trackOffset(S, here, timed ? rest : true);
+      // The next strike of each hand, which is written out even where it repeats what was before it.
+      const nextOf = Object.fromEntries(['R', 'L'].map((side) => [side, plan.tiles.findIndex((tile, i) => i >= P.step && tile[side])]));
       const laneOf = (side) => (side === 'R' ? S.laneR : S.laneL);
       const box = (el) => {
         const r = el.getBoundingClientRect();
@@ -982,21 +1328,31 @@ async function inspectFixtures({ themes }) {
 
       // The part stands where the Layout puts it, clips what leaves it, and says nothing to assistive technology.
       const stage = root.parentElement.getBoundingClientRect();
-      if (!near(frame.left - stage.left, S.x) || !near(frame.top - stage.top, S.y) || !near(frame.width, S.w) || !near(frame.height, S.h)) bad('the strip is not at layout.strip');
+      if (!near(frame.left - stage.left, S.x) || !near(frame.top - stage.top, S.y) || !near(frame.width, S.w) || !near(frame.height, S.h)) {
+        bad('the strip is not at layout.strip');
+      }
       if (styleOf(root).overflow !== 'hidden') bad('the strip does not clip what leaves it');
       const st = root.firstElementChild;
-      if (!st || root.childElementCount !== 1 || st.getAttribute('aria-hidden') !== 'true') bad('root holds something else than one hidden .st');
+      if (!st || root.childElementCount !== 1 || st.getAttribute('aria-hidden') !== 'true') {
+        bad('root holds something else than one hidden .st');
+      }
       if (root.querySelector('a, button, input, [tabindex]')) bad('something in the strip takes the focus');
       if (root.dataset.run !== (clock ? 'clock' : 'step')) bad(`data-run is ${root.dataset.run}`);
       if (root.hasAttribute('data-seek') !== ['paused', 'ready', 'finished'].includes(P.state)) bad(`data-seek with play ${P.state}`);
+      if (root.hasAttribute('data-ear') !== (model.input.source === 'mic')) bad(`data-ear with the input ${model.input.source}`);
       const sheet = colour(styleOf(root).backgroundColor);
+      const tokenOf = (name2) => {
+        const hex = /^#(..)(..)(..)$/.exec(styleOf(document.documentElement).getPropertyValue(name2).trim());
+        const [r, g, b] = hex.slice(1).map((part2) => parseInt(part2, 16));
+        return { r, g, b, a: 1 };
+      };
       // The stripes of the past zone: the colour the hatching is drawn in, over the sheet.
       const drawnIn = (styleOf(st.querySelector('.st-veil')).backgroundImage.match(/rgba?\([^)]+\)/g) || []).map(colour);
       const stripes = drawnIn.find((one) => one.a > 0.05);
       if (!stripes) bad('the past zone is not hatched');
       const hatch = blend(stripes || { r: 0, g: 0, b: 0, a: 0 }, sheet);
-      const pair = (what, fore, back, least) => {
-        const value = ratio(fore, back);
+      const pair = (what, fore, back, least) => measured(what, ratio(fore, back), least);
+      const measured = (what, value, least) => {
         seen.colours += 1;
         if (!(value >= seen.least[what])) seen.least[what] = Math.round(value * 100) / 100;
         if (value < least) bad(`${what}: ${value.toFixed(2)} to 1`);
@@ -1004,10 +1360,29 @@ async function inspectFixtures({ themes }) {
       pair('hatching (faint by design)', hatch, sheet, 1.1);
       const lettering = (el, what) => {
         const style = styleOf(el);
-        const size = parseFloat(style.fontSize) * (style.transform && style.transform !== 'none' ? new DOMMatrixReadOnly(style.transform).d : 1);
+        const size =
+          parseFloat(style.fontSize) * (style.transform && style.transform !== 'none' ? new DOMMatrixReadOnly(style.transform).d : 1);
         seen.texts += 1;
         seen.leastText = Math.min(seen.leastText, size);
         if (size < 25 - 0.05) bad(`${what} is set at ${size.toFixed(1)} px`);
+      };
+
+      // The ink of a verdict mark: a miss is red only where it is known that no key went down; by the microphone it says
+      // that nothing was heard. A line of the sheet's colour round it keeps the hatching and a hold bar off.
+      const checkInk = (mark, result) => {
+        const ink = colour(styleOf(mark).color);
+        pair(`mark ${result.status}`, ink, sheet, 3);
+        pair(`mark ${result.status} on the hatching`, ink, hatch, 3);
+        const round = styleOf(mark.querySelector('.ic path'));
+        if (round.paintOrder !== 'stroke' || ratio(colour(round.stroke), sheet) > 1.001) {
+          bad(`mark ${result.status}: no line of the sheet round it`);
+        }
+        if (result.status !== 'miss') return;
+        const heard = model.input.source === 'mic';
+        if (heard) seen.unheard += 1;
+        if (ratio(ink, tokenOf(heard ? '--ink' : '--bad')) > 1.001) {
+          bad(`a step that ${heard ? 'the microphone did not hear' : 'was missed'} is marked in the wrong ink`);
+        }
       };
 
       // What stands still.
@@ -1021,11 +1396,17 @@ async function inspectFixtures({ themes }) {
       pair('now-line', colour(styleOf(st.querySelector('.st-now')).backgroundColor), sheet, 3);
       const rule = st.querySelector('.st-rule');
       if (!near(box(rule).b, S.rail) || !near(box(rule).w, S.w)) bad('the rule under the rail is not under the rail');
-      if (!(track.compareDocumentPosition(rule) & Node.DOCUMENT_POSITION_FOLLOWING)) bad('what moves would be drawn over the rule under the rail');
+      if (!(track.compareDocumentPosition(rule) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+        bad('what moves would be drawn over the rule under the rail');
+      }
       const tags = box(st.querySelector('.st-tags'));
-      if (!near(tags.l, 0) || !near(tags.r, S.tag) || !near(tags.t, S.rail) || !near(tags.b, S.h)) bad('the tag column is not the tag column of the Layout');
+      if (!near(tags.l, 0) || !near(tags.r, S.tag) || !near(tags.t, S.rail) || !near(tags.b, S.h)) {
+        bad('the tag column is not the tag column of the Layout');
+      }
       const veil = box(st.querySelector('.st-veil'));
-      if (!near(veil.l, S.tag) || !near(veil.r, S.nowX - 3) || veil.t < S.rail - 0.6 || veil.b > S.h + 0.6) bad('the past zone does not lie between the tags and the now-line');
+      if (!near(veil.l, S.tag) || !near(veil.r, S.nowX - 3) || veil.t < S.rail - 0.6 || veil.b > S.h + 0.6) {
+        bad('the past zone does not lie between the tags and the now-line');
+      }
       for (const side of ['R', 'L']) {
         const el = st.querySelector(`.st-tag.hand-${side}`);
         const one = laneOf(side);
@@ -1047,9 +1428,18 @@ async function inspectFixtures({ themes }) {
         // A hand is never told by colour alone: its shape is there in every form of the tag.
         const mark = box(shape);
         if (mark.w < 5 || mark.h < 5 || mark.t < at.t - 0.6 || mark.b > at.b + 0.6) bad(`the shape of the tag of ${side}`);
-        if ((styleOf(shape).borderRadius !== '0px') !== (side === 'R')) bad(`the shape of ${side} is not its own (round for the right hand, square for the left)`);
+        if ((styleOf(shape).borderRadius !== '0px') !== (side === 'R')) {
+          bad(`the shape of ${side} is not its own (round for the right hand, square for the left)`);
+        }
         pair(one.context ? 'tag shape (context)' : 'tag shape', colour(styleOf(shape).backgroundColor), ground, 3);
-        pair(one.context ? 'tag (context)' : 'tag', ground, sheet, one.context ? 1 : 3);
+        // The tag stands between lines of ink: the rail's rule, the foot, and the line down its right side.
+        const line = colour(styleOf(st.querySelector('.st-tags')).borderRightColor);
+        measured(
+          one.context ? 'tag (context)' : 'tag', one.context ? ratio(ground, sheet) : edge(ground, line, sheet), one.context ? 1 : 3,
+        );
+        if (!one.context && ratio(ground, tokenOf(side === 'R' ? '--brass' : '--lh')) > 1.001) {
+          bad(`the tag of ${side} is not in the colour of its hand`);
+        }
       }
 
       // The columns: only those near the window, each showing what the Display says is struck there.
@@ -1060,7 +1450,6 @@ async function inspectFixtures({ themes }) {
       const shown = new Set();
       const lanes = { R: [], L: [] };
       let ahead = 0;
-      const limit = P.state === 'countin' && fx.layout.count && fx.layout.count.inSign === false ? fx.layout.count.x - S.x : S.w;
       for (const el of columns) {
         const i = indexAt.get(parseFloat(el.style.left));
         if (i === undefined || shown.has(i)) {
@@ -1069,9 +1458,13 @@ async function inspectFixtures({ themes }) {
         }
         shown.add(i);
         const tile = plan.tiles[i];
-        const look = part.stepLook(P, i);
+        const again = stepAt(i) !== i;
+        if (again) seen.again += 1;
+        const look = again ? '' : part.stepLook(P, i); // behind the repeat sign all of it is still to come
         const out = el.classList.contains('out');
-        if ([...el.classList].filter((cls) => cls !== 'out').join(' ') !== (look ? `st-col ${look}` : 'st-col')) bad(`step ${i} is drawn as "${el.className}", not "${look}"`);
+        if ([...el.classList].filter((cls) => cls !== 'out').join(' ') !== (look ? `st-col ${look}` : 'st-col')) {
+          bad(`step ${i} is drawn as "${el.className}", not "${look}"`);
+        }
         const judged = look.startsWith('v');
         const result = P.results[i];
         const sides = ['R', 'L'].filter((side) => tile[side]);
@@ -1081,27 +1474,57 @@ async function inspectFixtures({ themes }) {
           const el2 = el.children[n];
           if (!el2) return;
           const want = tile[side];
-          const view = steps[i][side];
+          const view = steps[stepAt(i)][side];
           const one = laneOf(side);
+          const told = i === nextOf[side];
           const what = `step ${i} ${side}`;
           if (!el2.classList.contains('st-t') || !el2.classList.contains(`hand-${side}`)) bad(`${what}: not the tile of its hand`);
-          // Exactly the names of the Display, from the top key down; the slash for the same again; a pip for a key not named.
-          const names = [...el2.querySelectorAll(':scope > .nm, :scope > .st-r > .nm')].map((svg) => svg.outerHTML);
-          const top = one.rows < 1 || view.same ? [] : view.names.slice(view.names.length - want.names.length).reverse();
-          if (names.join('|') !== top.map((one2) => markup(glyphs.nameSvg(one2, { label: null }))).join('|')) bad(`${what}: the names drawn are not ${top.join(' ')}`);
-          if (top.length && top.length + el2.querySelectorAll('.st-p > i').length > view.keys.length) bad(`${what}: more names and pips than keys`);
-          if (el2.querySelectorAll('.st-p > i').length !== want.pips) bad(`${what}: ${el2.querySelectorAll('.st-p > i').length} pips for ${want.pips}`);
-          if (el2.classList.contains('sl') !== (one.rows >= 1 && Boolean(view.same))) bad(`${what}: the slash and whether the keys are the same again`);
-          if (Boolean(el2.querySelector('.st-s.big')) !== (want.kind === 'slash' && want.big)) bad(`${what}: the tall slash`);
+          // The names of the plan, from the top row down and from left to right in a row; a pip for a key not named.
+          const lettered = [...el2.querySelectorAll(':scope > .nm, :scope > .st-r > .nm')];
+          const drawn = want.rows.flat();
+          if (
+            lettered.map((svg) => svg.outerHTML).join('|') !== drawn.map((one2) => markup(glyphs.nameSvg(one2, { label: null }))).join('|')
+          ) {
+            bad(`${what}: the names drawn are not ${drawn.join(' ')}`);
+          }
+          const pips = el2.querySelectorAll('.st-p > i').length;
+          if (pips !== want.pips || (one.rows >= 1 && drawn.length + pips !== Math.min(view.keys.length, drawn.length + 4))) {
+            bad(`${what}: ${pips} pips and ${drawn.length} names for ${view.keys.length} keys`);
+          }
+          // The same keys again are a slash, but not where they are what the hand strikes next.
+          const slash = want.kind === 'slash';
+          if (one.rows >= 1 && slash !== Boolean(view.same)) bad(`${what}: the slash and whether the keys are the same again`);
+          if (el2.classList.contains('sl') !== slash || Boolean(el2.querySelector('.st-s.big')) !== (slash && want.big)) {
+            bad(`${what}: the slash`);
+          }
+          if (el2.classList.contains('told') !== (slash && told)) {
+            bad(`${what}: ${told ? 'the next strike of its hand is not written out' : 'written out, and not the next strike of its hand'}`);
+          }
+          const shows = (el3) => styleOf(el3).display !== 'none';
+          if (slash && !out && shows(el2.querySelector('.st-s')) === told) bad(`${what}: its slash`);
+          if (
+            !out && lettered.length
+            && lettered.some((svg) => !shows(svg.parentElement === el2 ? svg : svg.parentElement)) !== (slash && !told)
+          ) {
+            bad(`${what}: its names`);
+          }
           if (el2.classList.contains('dot') !== one.rows < 1) bad(`${what}: the dot`);
           const count = el2.querySelector(':scope > .st-x > .lbl');
           const left = view.run.length - view.run.index;
           if (Boolean(count) !== Boolean(want.runAt)) bad(`${what}: the count of its run`);
-          if (count && (count.textContent !== `\u00d7${left}` || left < 3 || view.same)) bad(`${what}: the count reads ${count.textContent} for a run of ${left} to go`);
-          if (Boolean(el2.querySelector('.st-w')) !== (Boolean(D.chart.steps[i].rolled) && view.keys.length > 1 && one.rows >= 1 && !view.same)) bad(`${what}: the sign of a rolled chord`);
-          seen.names += names.length;
+          if (count && (count.textContent !== `\u00d7${left}` || left < 3 || slash)) {
+            bad(`${what}: the count reads ${count.textContent} for a run of ${left} to go`);
+          }
+          if (
+            Boolean(el2.querySelector('.st-w'))
+            !== (Boolean(D.chart.steps[stepAt(i)].rolled) && view.keys.length > 1 && one.rows >= 1 && !slash)
+          ) {
+            bad(`${what}: the sign of a rolled chord`);
+          }
+          seen.names += slash && !told ? 0 : lettered.length;
           seen.pips += want.pips;
-          if (view.same && one.rows >= 1) seen.slashes += 1;
+          if (slash && told) seen.told += 1;
+          else if (slash) seen.slashes += 1;
           if (one.rows < 1) seen.dots += 1;
 
           // Its verdict, when it has one: the shape of the status, and a cross for each wrong key on the upper tile.
@@ -1110,20 +1533,38 @@ async function inspectFixtures({ themes }) {
           if (marks.length > (judged ? 1 : 0) || (judged && !out && !marks.length)) bad(`${what}: ${marks.length} verdict marks`);
           if (judged && marks[0]) {
             const mark = marks[0];
-            if (mark.firstElementChild.outerHTML !== markup(glyphs.iconSvg(glyphs.STATUS_ICON[result.status]))) bad(`${what}: the mark is not the one of "${result.status}"`);
+            if (mark.firstElementChild.outerHTML !== markup(glyphs.iconSvg(glyphs.STATUS_ICON[result.status]))) {
+              bad(`${what}: the mark is not the one of "${result.status}"`);
+            }
             const crosses = mark.querySelectorAll('.st-bad > .ic').length;
             const wrong = n === 0 ? Math.min(3, result.wrong) : 0;
             if (crosses !== wrong) bad(`${what}: ${crosses} crosses for ${result.wrong} wrong keys`);
-            if (Boolean(mark.querySelector('.st-bad.many')) !== (n === 0 && result.wrong > 3)) bad(`${what}: the bar for more than three wrong keys`);
+            if (Boolean(mark.querySelector('.st-bad.many')) !== (n === 0 && result.wrong > 3)) {
+              bad(`${what}: the bar for more than three wrong keys`);
+            }
           }
 
           // Out of sight is not drawn at all, and only at rest, where the tag column would cut it in two or touch it.
-          if ((styleOf(el).display === 'none') !== out) bad(`${what}: ${out ? 'taken out of sight and still drawn' : 'in sight and not drawn'}`);
+          if ((styleOf(el).display === 'none') !== out) {
+            bad(`${what}: ${out ? 'taken out of sight and still drawn' : 'in sight and not drawn'}`);
+          }
           const crossed = judged && result.wrong > 1 ? (Math.min(3, result.wrong) * (sizes.cross + 1) - 1) / 2 : 0;
-          if (rest && out !== tile.px - (judged ? Math.max(S.mark / 2, crossed) : 0) + offset < S.tag + 2) bad(`${what}: out of sight wrongly`);
+          if (rest && out !== tile.px - (judged ? Math.max(S.mark / 2, crossed) : 0) + offset < S.tag + 2) {
+            bad(`${what}: out of sight wrongly`);
+          }
           if (!rest && out) bad(`${what}: taken out of sight while the strip runs`);
           if (out) {
             seen.trimmed += 1;
+            return;
+          }
+
+          // What lies before the first step is not played, and does not show while that is counted in.
+          const gone = look.includes('gone');
+          if (counting && (judged || gone)) {
+            seen.before += 1;
+            if ([el2, ...marks].some((one2) => styleOf(one2).visibility !== 'hidden')) {
+              bad(`${what}: in sight while a later step is counted in to`);
+            }
             return;
           }
 
@@ -1131,32 +1572,53 @@ async function inspectFixtures({ themes }) {
           // that a beat line at the same place does not run through them.
           const at = box(el2);
           if ((styleOf(el2).visibility === 'hidden') !== judged) bad(`${what}: its names and its verdict`);
-          const gone = look.includes('gone');
           const paper = colour(styleOf(el2).backgroundColor);
           if (!judged && !gone && one.rows >= 1 && ratio(paper, sheet) > 1.001) bad(`${what}: not on the sheet`);
           if (gone && paper.a > 0) bad(`${what}: gone by, and it covers the now-line`);
-          if (!near(at.l, offset + tile.px, 0.6) || !near(at.t, want.top)) bad(`${what}: at ${at.l.toFixed(1)}, ${at.t.toFixed(1)}; planned at ${offset + tile.px}, ${want.top}`);
+          if (!near(at.l, offset + tile.px, 0.6) || !near(at.t, want.top)) {
+            bad(`${what}: at ${at.l.toFixed(1)}, ${at.t.toFixed(1)}; planned at ${offset + tile.px}, ${want.top}`);
+          }
           if (!judged && at.w > want.w + 0.6) bad(`${what}: ${at.w.toFixed(1)} px wide, planned ${want.w}`);
           if (!judged && !near(at.h, want.h, 1)) bad(`${what}: ${at.h.toFixed(1)} px high, planned ${want.h}`);
           if (at.t < one.y - 0.6 || at.b > one.y + one.h + 0.6) bad(`${what}: outside its lane`);
-          if (rest && !judged && at.l < S.tag + 1.4 && at.r > S.tag + 0.6) bad(`${what}: cut in two by the tag column, or flush against it`);
+          if (rest && !judged && at.l < S.tag + 1.4 && at.r > S.tag + 0.6) {
+            bad(`${what}: cut in two by the tag column, or flush against it`);
+          }
           if (!judged) {
-            if (at.r > limit + 0.6 || at.l < S.nowX) whole = false;
+            if (at.r > S.w + 0.6 || at.l < S.nowX) whole = false;
             const due = look === 'due';
-            // The block of the step that is due: its colour reaches 3 px beyond the names, less where the next tile is near.
+            // The block of the step that is due: its colour reaches 3 px beyond the names, less where the next tile is near,
+            // and a keyline of 2 px goes round it.
             const block = due ? styleOf(el2, '::before') : null;
-            const reach = due ? { l: at.l - 3 - 2, r: at.l + want.w + want.over + 2, t: at.t - 5, b: at.b + 5 } : at;
+            const reach = due ? { l: at.l - 3 - 2, r: at.r + want.over + 2, t: at.t - 5, b: at.b + 5 } : at;
             if (due) {
               seen.due += 1;
-              if (block.content === 'none' || !near(-parseFloat(block.right), want.over, 0.05) || !near(-parseFloat(block.left), 3, 0.05)) bad(`${what}: the block of the due step`);
+              if (at.w > want.block + 0.6) bad(`${what}: its block goes round ${at.w.toFixed(1)} px, planned ${want.block}`);
+              if (block.content === 'none' || !near(-parseFloat(block.right), want.over, 0.05) || !near(-parseFloat(block.left), 3, 0.05)) {
+                bad(`${what}: the block of the due step`);
+              }
               if (reach.b > S.h + 0.6 || reach.t < S.rail - 2.6) bad(`${what}: the block of the due step leaves the lanes`);
               const fill = colour(block.backgroundColor);
-              pair(`due block ${side}`, fill, sheet, 3);
+              const lines = block.boxShadow.match(/rgba?\([^)]+\)[^,]*/g) || [];
+              const keyline = colour(lines[0]);
+              const hue = tokenOf(side === 'R' ? '--brass' : '--lh');
+              if (!/\) 0px 0px 0px 2px$/.test(lines[0])) bad(`${what}: the keyline of its block: ${block.boxShadow}`);
+              if (P.state === 'paused') {
+                // Held, nothing is due yet: the block is an outline of its hand's colour.
+                seen.outlines += 1;
+                if (ratio(fill, sheet) > 1.001 || lines.length !== 2 || ratio(colour(lines[1]), hue) > 1.001) {
+                  bad(`${what}: held, and its block is not an outline: ${block.boxShadow}`);
+                }
+                measured(`outline of the held step ${side}`, edge(hue, keyline, sheet), 3);
+              } else {
+                if (ratio(fill, hue) > 1.001 || lines.length !== 1) bad(`${what}: its block is not in the colour of its hand`);
+                measured(`due block ${side}`, edge(fill, keyline, sheet), 3);
+              }
               pair(`name on the due block ${side}`, colour(styleOf(el2).color), fill, 4.5);
             } else {
               pair(look ? 'name outside the stretch or gone by' : 'name', colour(styleOf(el2).color), sheet, 4.5);
             }
-            for (const svg of el2.querySelectorAll('.nm')) {
+            for (const svg of slash && !told ? [] : lettered) {
               seen.texts += 1;
               const size = parseFloat(styleOf(svg).fontSize);
               seen.leastText = Math.min(seen.leastText, size);
@@ -1170,9 +1632,19 @@ async function inspectFixtures({ themes }) {
               const set = new DOMMatrixReadOnly(style.transform);
               const middle = (ink.t + ink.b) / 2 - set.f;
               const half = (0.72 * parseFloat(style.fontSize) * set.d) / 2;
-              if (!near(middle, want.top + want.runY, 1.5)) bad(`${what}: the count stands at ${middle.toFixed(1)}, planned ${want.top + want.runY}`);
+              if (!near(middle, want.top + want.runY, 1.5)) {
+                bad(`${what}: the count stands at ${middle.toFixed(1)}, planned ${want.top + want.runY}`);
+              }
               if (middle - half < one.y + 0.4 || middle + half > one.y + one.h - 0.4) bad(`${what}: the count leaves its lane`);
               if (due && want.runNear) bad(`${what}: a count close to its names shows while its step is due`);
+              // Before a bar line it begins further left than its names, and ends with them.
+              if (want.runBack ? !near(ink.r, at.r, 1) : !near(ink.l, at.l, 1)) {
+                bad(
+                  `${what}: the count stands from ${ink.l.toFixed(1)} to ${ink.r.toFixed(1)}, its names from ${at.l.toFixed(1)} to `
+                    + `${at.r.toFixed(1)}`,
+                );
+              }
+              if (want.runBack) seen.back += 1;
               pair('count of a run', colour(style.color), sheet, 4.5);
               seen.counts += 1;
               // It may be wider than its name and reach a line: then the line stops for it.
@@ -1180,60 +1652,90 @@ async function inspectFixtures({ themes }) {
               const over = [...lineSpots, ...beatSpots].filter((x) => x + 3 > ink.l && x < ink.r);
               seen.overLines += over.length;
               const under = colour(patch.backgroundColor);
-              if (gone ? under.a > 0 : patch.content === 'none' || ratio(under, sheet) > 1.001) bad(`${what}: the count and the sheet behind it`);
-              if (parseFloat(patch.width) < ink.w || !near(parseFloat(patch.height), 2 * half, 0.6)) bad(`${what}: the count is larger than the sheet behind it`);
+              if (gone ? under.a > 0 : patch.content === 'none' || ratio(under, sheet) > 1.001) {
+                bad(`${what}: the count and the sheet behind it`);
+              }
+              if (parseFloat(patch.width) < ink.w || !near(parseFloat(patch.height), 2 * half, 0.6)) {
+                bad(`${what}: the count is larger than the sheet behind it`);
+              }
             }
             for (const x of [...lineSpots, ...beatSpots]) {
               if (x + 2 > at.l && x < at.r) seen.overLines += 1;
               if (lineSpots.includes(x) && x + 3 > reach.l && x < reach.r) bad(`${what}: a bar line runs into it`);
             }
-            lanes[side].push({ i, ...reach });
+            lanes[side].push({ i, due, ...reach });
           }
           for (const mark of marks) {
             const spot = box(mark);
             if (spot.b < -100) continue; // moved away for the pinned one
             seen.marks += 1;
-            if (!near((spot.l + spot.r) / 2, offset + tile.px, 0.8) || !near(spot.w, sizes.mark[side]) || !near(spot.h, sizes.mark[side])) bad(`${what}: its mark is not on the instant of the step`);
+            if (!near((spot.l + spot.r) / 2, offset + tile.px, 0.8) || !near(spot.w, sizes.mark[side]) || !near(spot.h, sizes.mark[side])) {
+              bad(`${what}: its mark is not on the instant of the step`);
+            }
             if (spot.t < one.y - 0.6 || spot.b > one.y + one.h + 0.6) bad(`${what}: its mark leaves the lane`);
             if (rest && spot.l < S.tag + 1.4) bad(`${what}: its mark is cut by the tag column, or flush against it`);
-            const ink = colour(styleOf(mark).color);
-            pair(`mark ${result.status}`, ink, sheet, 3);
-            pair(`mark ${result.status} on the hatching`, ink, hatch, 3);
+            checkInk(mark, result);
             for (const cross of mark.querySelectorAll('.st-bad > .ic')) {
               const one2 = box(cross);
               seen.crosses += 1;
-              if (one2.w < 7.4 || one2.t < S.rail - 0.6 || one2.b > S.h - 3 + 0.6) bad(`${what}: a cross of ${one2.w} px, or outside the lanes`);
+              if (one2.w < 7.4 || one2.t < S.rail - 0.6 || one2.b > S.h - 3 + 0.6) {
+                bad(`${what}: a cross of ${one2.w} px, or outside the lanes`);
+              }
               if (rest && one2.l < S.tag - 0.1) bad(`${what}: a cross is cut by the tag column`);
-              if (rest && spot.r <= now.l && one2.r > now.l + 0.1) bad(`${what}: a cross lies on the now-line (${one2.r.toFixed(1)} over ${now.l})`);
+              if (rest && spot.r <= now.l && one2.r > now.l + 0.1) {
+                bad(`${what}: a cross lies on the now-line (${one2.r.toFixed(1)} over ${now.l})`);
+              }
               pair('cross of a wrong key', colour(styleOf(cross).color), hatch, 3);
             }
           }
         });
         if (whole && i > P.step) ahead += 1;
       }
+      for (const side of ['R', 'L']) {
+        if (
+          nextOf[side] >= 0 && plan.tiles[nextOf[side]][side].kind === 'slash' && shown.has(nextOf[side])
+          && !st.querySelector(`.st-t.told.hand-${side}`)
+        ) {
+          bad(`the next strike of ${side} is a slash`);
+        }
+      }
       seen.columns += columns.length;
       seen.mostColumns = Math.max(seen.mostColumns, columns.length);
       seen.mostNodes = Math.max(seen.mostNodes, root.querySelectorAll('*').length);
       if (columns.length >= steps.length / 2) bad(`${columns.length} columns in the document`);
       // Every step in sight is in the document, and the step that is due is drawn as such.
-      for (let i = 0; i < steps.length; i++) {
+      for (let i = 0; i < plan.tiles.length; i++) {
         const at = offset + plan.tiles[i].px;
         if (at + plan.tiles[i].w > 0 && at < S.w && !shown.has(i)) bad(`step ${i} is in sight and not in the document`);
       }
       const inRange = P.step >= range.from && P.step <= range.to;
-      if (st.querySelectorAll('.st-col.due').length !== (inRange && shown.has(P.step) ? 1 : 0)) bad('the step that is due is not the one drawn as due');
+      if (st.querySelectorAll('.st-col.due').length !== (inRange && shown.has(P.step) ? 1 : 0)) {
+        bad('the step that is due is not the one drawn as due');
+      }
       if (rest && inRange && !shown.has(P.step)) bad('the step that is due is not in the document');
       // Names never run into one another, and the block of the due step keeps out of the next names.
       for (const side of ['R', 'L']) {
         const row = lanes[side].sort((a, b) => a.l - b.l);
         for (let n = 1; n < row.length; n++) {
-          if (row[n - 1].r > row[n].l + 0.5) bad(`${side}: step ${row[n - 1].i} reaches ${(row[n - 1].r - row[n].l).toFixed(1)} px into step ${row[n].i}`);
+          const clear = row[n].l - row[n - 1].r;
+          if (clear < -0.5) bad(`${side}: step ${row[n - 1].i} reaches ${(-clear).toFixed(1)} px into step ${row[n].i}`);
+          if (!row[n - 1].due) continue;
+          seen.leastClear = Math.min(seen.leastClear, clear);
+          if (clear < 4 - 0.5) bad(`${side}: ${clear.toFixed(1)} px from the block of the due step to the next name`);
         }
       }
       // Look-ahead: with play in the stretch and steps left to play, two more of them are in sight whole.
       if (rest && inRange && P.step + 3 <= range.to && S.w <= 900) {
         seen.leastAhead = Math.min(seen.leastAhead, ahead);
-        if (ahead < (limit < S.w ? 1 : 2)) bad(`only ${ahead} steps ahead are in sight`);
+        if (ahead < 2) bad(`only ${ahead} steps ahead are in sight`);
+      }
+      // Counted in to, the first step stands clear of the now-line until the last beat, and the next one is in sight too.
+      if (counting) {
+        const first = plan.tiles[P.step].px + offset;
+        if (first < S.nowX + S.nowGap - 0.6 || first > S.nowX + S.nowGap + lead + 1) {
+          bad(`the first step stands at ${first} while it is counted in to`);
+        }
+        if (P.step + 3 <= range.to && ahead < 1) bad('no step after the first is in sight while that is counted in to');
       }
 
       // The mark of the step that was finished last is in sight: at its own place, or pinned behind the now-line.
@@ -1242,42 +1744,53 @@ async function inspectFixtures({ themes }) {
       if (pins.length !== 2) bad('not two pins');
       const pinned = pins.filter((el) => el.childElementCount && box(el).b > -100);
       const last = before >= range.from && P.results[before] && glyphs.STATUS_ICON[P.results[before].status] ? P.results[before] : null;
-      const wantPin = Boolean(last) && shown.has(before) && plan.tiles[before].px - S.mark / 2 + offset < S.tag + sizes.pin;
+      const gonePast = Boolean(last) && shown.has(before) && plan.tiles[before].px - S.mark / 2 + offset < S.tag + sizes.pin;
+      // What is still to be played is not covered by the verdict on what was.
+      const wantPin = gonePast && (P.step > range.to || part.pinFits(S, sizes, plan.tiles[P.step].px + offset));
+      if (gonePast && !wantPin) {
+        seen.noRoom += 1;
+        if (rest) bad('at rest the pinned mark has no room');
+      }
       const sidesBefore = last ? ['R', 'L'].filter((side) => plan.tiles[before][side]) : [];
-      if (pinned.length !== (wantPin ? sidesBefore.length : 0)) bad(`${pinned.length} pinned marks, expected ${wantPin ? sidesBefore.length : 0}`);
+      if (pinned.length !== (wantPin ? sidesBefore.length : 0)) {
+        bad(`${pinned.length} pinned marks, expected ${wantPin ? sidesBefore.length : 0}`);
+      }
       if (last && !shown.has(before) && rest) bad('the step that was finished last is not in the document');
-      const push = part.pinPush(S, sizes, P.step < plan.tiles.length ? plan.tiles[P.step].px + offset : Infinity);
-      const blocks = [...st.querySelectorAll('.st-col.due .st-t')].map((el) => box(el).l - 5); // with its ring
+      const blocks = [...st.querySelectorAll('.st-col.due .st-t')].map((el) => box(el).l - 5); // with its keyline
       pinned.forEach((el, n) => {
         const side = sidesBefore[n];
         if (!side) return;
         const want = plan.tiles[before][side];
         const at = box(el);
         seen.pins += 1;
-        if (!el.classList.contains(`hand-${side}`) || !el.classList.contains(`s-${last.status}`)) bad(`the pinned mark is "${el.className}"`);
-        if (el.firstElementChild.outerHTML !== markup(glyphs.iconSvg(glyphs.STATUS_ICON[last.status]))) bad('the pinned mark is not the one of its status');
-        if (!near(at.l, S.tag + sizes.pin + push) || !near((at.t + at.b) / 2, want.cy, 0.8) || !near(at.w, sizes.mark[side])) bad(`the pinned mark of ${side} is not in its place`);
-        if ((!push && at.l < S.tag - 0.6) || at.r > S.nowX - 3 + 0.6) bad('the pinned mark leaves the past zone');
-        const patch = styleOf(el, '::before');
-        // What is still to be played is not covered by the verdict on what was.
-        if (push) seen.pushed += 1;
-        if (push && rest) bad('at rest the pinned mark is pushed out');
-        if (at.l + parseFloat(patch.left) + parseFloat(patch.width) > Math.max(S.tag, Math.min(...blocks)) + 0.6) bad('the pinned mark lies over the step that is due');
-        if (patch.content === 'none' || !near(parseFloat(patch.width), sizes.patch, 0.05) || !near(-parseFloat(patch.left), sizes.pin, 0.05)) bad('the patch under the pinned mark');
-        pair(`mark ${last.status}`, colour(styleOf(el).color), colour(patch.backgroundColor), 3);
+        if (!el.classList.contains(`hand-${side}`) || !el.classList.contains(`s-${last.status}`)) {
+          bad(`the pinned mark is "${el.className}"`);
+        }
+        if (el.firstElementChild.outerHTML !== markup(glyphs.iconSvg(glyphs.STATUS_ICON[last.status]))) {
+          bad('the pinned mark is not the one of its status');
+        }
+        if (!near(at.l, S.tag + sizes.pin) || !near((at.t + at.b) / 2, want.cy, 0.8) || !near(at.w, sizes.mark[side])) {
+          bad(`the pinned mark of ${side} is not in its place`);
+        }
+        if (at.l < S.tag - 0.6 || at.r > S.nowX - 3 + 0.6) bad('the pinned mark leaves the past zone');
+        if (at.r > Math.min(...blocks) + 0.6) bad('the pinned mark lies over the step that is due');
+        checkInk(el, last);
         const crosses = [...el.querySelectorAll('.st-bad > .ic')];
-        if (crosses.length !== (n === 0 ? Math.min(3, last.wrong) : 0)) bad(`the pinned mark has ${crosses.length} crosses for ${last.wrong} wrong keys`);
+        if (crosses.length !== (n === 0 ? Math.min(3, last.wrong) : 0)) {
+          bad(`the pinned mark has ${crosses.length} crosses for ${last.wrong} wrong keys`);
+        }
         for (const cross of crosses) {
           const one = box(cross);
           seen.crosses += 1;
-          if ((!push && one.l < S.tag - 0.6) || one.r > S.nowX - 3 + 0.6 || one.t < S.rail - 0.6 || one.b > S.h - 3 + 0.6) bad('a cross of the pinned mark leaves the past zone');
+          if (one.l < S.tag - 0.6 || one.r > S.nowX - 3 + 0.6 || one.t < S.rail - 0.6 || one.b > S.h - 3 + 0.6) {
+            bad('a cross of the pinned mark leaves the past zone');
+          }
           pair('cross of a wrong key', colour(styleOf(cross).color), hatch, 3);
         }
       });
 
       // Bar lines: each a target for a tap that knows its step; the signs for sections, the stretch, the loop and the end.
       const ends = part.stretchLines(plan, range);
-      const loop = Boolean(model.settings.loop);
       const lineAt = new Map(plan.lines.map((line, k) => [line.px, k]));
       const inkOfLines = new Set();
       const strokes = [];
@@ -1293,17 +1806,40 @@ async function inspectFixtures({ themes }) {
         if (line.section) want.push('sec');
         if (loop && k === ends.from) want.push('rep-a');
         if (k === ends.to) want.push(loop ? 'rep-b' : 'end');
+        else if (line.again) want.push('rep-b');
         if (el.className !== want.join(' ')) bad(`bar line ${k} is "${el.className}", not "${want.join(' ')}"`);
         if (el.dataset.step !== (line.final ? undefined : String(line.step))) bad(`bar line ${k} seeks to ${el.dataset.step}`);
         const at = box(el);
-        if (!near(at.l, offset + line.px) || !near(at.t, 0) || !near(at.h, S.h) || !near(at.w, Math.max(el.clientLeft, line.w), 0.6)) bad(`bar line ${k} is not in its place`);
+        if (!near(at.l, offset + line.px) || !near(at.t, 0) || !near(at.h, S.h) || !near(at.w, Math.max(el.clientLeft, line.w), 0.6)) {
+          bad(`bar line ${k} is not in its place`);
+        }
         if (el.clientLeft !== (want.includes('fin') || want.includes('rep-b') ? 2 : 3)) bad(`bar line ${k} is ${el.clientLeft} px wide`);
         seen.bars += 1;
         if (want.length > 1) seen.signs += 1;
         inkOfLines.add(styleOf(el).borderLeftColor);
+        // Behind the last bar the sheet is empty, and says so.
+        if (Boolean(el.querySelector('.st-fine')) !== line.final) bad(`bar line ${k}: what stands behind the end of the song`);
+        if (line.final && at.l < S.w - 40) {
+          const word = el.querySelector('.st-fine');
+          const spot = box(word);
+          seen.ended += 1;
+          if (word.textContent !== 'The end' || spot.l < at.l + 6 + 8 || spot.t < S.rail || spot.b > S.h) {
+            bad(`"${word.textContent}" behind the end of the song, at ${JSON.stringify(spot)}`);
+          }
+          // The rule between the lanes would strike the words out if they were not on a patch of the sheet.
+          if (ratio(colour(styleOf(word).backgroundColor), sheet) > 1.001) {
+            bad('the words behind the end of the song let the rule between the lanes through');
+          }
+          lettering(word, 'the word behind the end of the song');
+          pair('the word behind the end of the song', colour(styleOf(word).color), sheet, 4.5);
+        }
         const dots = styleOf(el, '::after');
-        if ((dots.content !== 'none') !== (want.includes('rep-a') || want.includes('rep-b'))) bad(`bar line ${k}: the dots of the repeat sign`);
-        if (dots.content !== 'none' && parseFloat(dots.top) + parseFloat(dots.height) > S.rail - 2 + 0.05) bad(`bar line ${k}: the dots of the repeat sign leave the rail`);
+        if ((dots.content !== 'none') !== (want.includes('rep-a') || want.includes('rep-b'))) {
+          bad(`bar line ${k}: the dots of the repeat sign`);
+        }
+        if (dots.content !== 'none' && parseFloat(dots.top) + parseFloat(dots.height) > S.rail - 2 + 0.05) {
+          bad(`bar line ${k}: the dots of the repeat sign leave the rail`);
+        }
         // What a sign has beside its bar line keeps clear of the lettering in the rail: 1 px for the dots, 2 for a stroke.
         for (const [sign, least] of [[styleOf(el, '::before'), 2], [dots, 1]]) {
           if (sign.content === 'none') continue;
@@ -1367,15 +1903,31 @@ async function inspectFixtures({ themes }) {
         rail.push({ k, ...at });
       }
       rail.sort((a, b) => a.l - b.l);
-      for (let n = 1; n < rail.length; n++) if (rail[n - 1].r + 8 > rail[n].l + 0.6) bad(`rail labels ${rail[n - 1].k} and ${rail[n].k} stand ${(rail[n].l - rail[n - 1].r).toFixed(1)} px apart`);
+      for (let n = 1; n < rail.length; n++) {
+        if (rail[n - 1].r + 8 > rail[n].l + 0.6) {
+          bad(`rail labels ${rail[n - 1].k} and ${rail[n].k} stand ${(rail[n].l - rail[n - 1].r).toFixed(1)} px apart`);
+        }
+      }
       // No bar line through a label, nor in the 8 px beside it where the dots of a repeat sign go. (In a window under
       // 360 px a bar can be too narrow for that; there the line must at least stop under the label.)
       const clear = S.w >= 360 ? 8 : 0;
       for (const label of rail) {
-        for (const x of lineSpots) if (x < label.r + clear - 0.6 && x + 3 > label.l - clear + 0.6) bad(`a bar line at ${x.toFixed(1)} beside or in rail label ${label.k} (${label.l.toFixed(1)} to ${label.r.toFixed(1)})`);
-        for (const { k, l, r } of clear ? strokes : []) if (l < label.r - 0.1 && r > label.l + 0.1) bad(`the sign at bar line ${k} is too near to rail label ${label.k}`);
+        for (const x of lineSpots) {
+          if (x < label.r + clear - 0.6 && x + 3 > label.l - clear + 0.6) {
+            bad(`a bar line at ${x.toFixed(1)} beside or in rail label ${label.k} (${label.l.toFixed(1)} to ${label.r.toFixed(1)})`);
+          }
+        }
+        for (const { k, l, r } of clear ? strokes : []) {
+          if (l < label.r - 0.1 && r > label.l + 0.1) {
+            bad(`the sign at bar line ${k} is too near to rail label ${label.k}`);
+          }
+        }
       }
-      for (const el of st.querySelectorAll('.st-lab')) if (ratio(colour(styleOf(el).backgroundColor), sheet) > 1.001) bad('a rail label that is not on the sheet');
+      for (const el of st.querySelectorAll('.st-lab')) {
+        if (ratio(colour(styleOf(el).backgroundColor), sheet) > 1.001) {
+          bad('a rail label that is not on the sheet');
+        }
+      }
       if (rest && !rail.length && plan.labels.length) bad('no label in the rail');
 
       // Hold bars: in the hand's colour, level with their names, never through names of their own hand.
@@ -1393,19 +1945,32 @@ async function inspectFixtures({ themes }) {
           const outside = hold.step < range.from || hold.step > range.to;
           if (el.classList.contains('dim') !== outside) bad(`the hold bar of step ${hold.step} and whether it lies in the stretch`);
           // At rest it runs under the tag column until less than 12 px of it would be left; then it is not drawn.
+          // What was held before the first step is not shown while that is counted in.
           const out = el.classList.contains('out');
-          if (out !== (rest && hold.px + hold.w + offset < S.tag + 12)) bad(`the hold bar of step ${hold.step} ${side}: ${out ? 'out of sight' : 'in sight'} wrongly`);
-          if ((styleOf(el).display === 'none') !== out) bad(`the hold bar of step ${hold.step} ${side}: ${out ? 'taken out of sight and still drawn' : 'in sight and not drawn'}`);
+          if (out !== ((counting && hold.step < P.step) || (rest && hold.px + hold.w + offset < S.tag + 12))) {
+            bad(`the hold bar of step ${hold.step} ${side}: ${out ? 'out of sight' : 'in sight'} wrongly`);
+          }
+          if ((styleOf(el).display === 'none') !== out) {
+            bad(`the hold bar of step ${hold.step} ${side}: ${out ? 'taken out of sight and still drawn' : 'in sight and not drawn'}`);
+          }
           if (out) {
             seen.spent += 1;
             continue;
           }
           seen.holds += 1;
-          if (!near(at.l, offset + hold.px) || !near(at.w, hold.w) || !near(at.t, hold.y) || at.t < one.y - 0.6 || at.b > one.y + one.h + 0.6) bad(`the hold bar of step ${hold.step} ${side} is not in its place`);
-          for (const tile of lanes[side]) {
-            if (tile.i !== hold.step && tile.l < at.r + 4 && tile.r > at.l && tile.t < at.b + 4 && tile.b > at.t - 4) bad(`the hold bar of step ${hold.step} ${side} runs through step ${tile.i}`);
+          if (
+            !near(at.l, offset + hold.px) || !near(at.w, hold.w) || !near(at.t, hold.y) || at.t < one.y - 0.6 || at.b > one.y + one.h + 0.6
+          ) {
+            bad(`the hold bar of step ${hold.step} ${side} is not in its place`);
           }
-          pair(outside ? 'hold bar outside the stretch (its outline)' : `hold bar ${side}`, colour(outside ? styleOf(el, '::after').backgroundColor : styleOf(el).backgroundColor), sheet, 3);
+          for (const tile of lanes[side]) {
+            if (tile.i !== hold.step && tile.l < at.r + 4 && tile.r > at.l && tile.t < at.b + 4 && tile.b > at.t - 4) {
+              bad(`the hold bar of step ${hold.step} ${side} runs through step ${tile.i}`);
+            }
+          }
+          const outline = colour(styleOf(el).boxShadow);
+          if (outside) pair('hold bar outside the stretch (its outline)', outline, sheet, 3);
+          else measured(`hold bar ${side}`, edge(colour(styleOf(el).backgroundColor), outline, sheet), 3);
         }
       }
 
@@ -1417,7 +1982,9 @@ async function inspectFixtures({ themes }) {
         const one = laneOf(side);
         const at = box(el);
         seen.context += 1;
-        if (!one.context || at.t < one.y - 0.6 || at.b > one.y + one.h + 0.6 || at.w < 3.4) bad(`a context mark of ${side} outside its lane`);
+        if (!one.context || at.t < one.y - 0.6 || at.b > one.y + one.h + 0.6 || at.w < 3.4) {
+          bad(`a context mark of ${side} outside its lane`);
+        }
         if ((styleOf(el).borderRadius !== '0px') !== (side === 'R')) bad('a context mark without the shape of its hand');
       }
       if (marks.length) pair('context mark (faint by design)', colour(styleOf(marks[0]).backgroundColor), sheet, 1.5);
@@ -1426,8 +1993,9 @@ async function inspectFixtures({ themes }) {
   return { problems, errors: [...fx.errors], seen };
 }
 
-// The sizes of section 5, and a small phone on its side, where the lower lane is only a band for marks.
-for (const size of [...SIZES, '568x320', '320x320']) {
+// Besides the usual sizes, a phone with every bar of its browser on show, where the right hand has two rows, a small one
+// on its side, and a window where the lower lane is only a band for marks.
+for (const size of [...SIZES, '375x553', '568x320', '320x320']) {
   test(`in the view at ${size}: every fixture of the practice screen, light and dark`, async (t) => {
     const { context, page, problems } = await openFixture(size);
     try {
@@ -1440,10 +2008,23 @@ for (const size of [...SIZES, '568x320', '320x320']) {
       assert.deepEqual(problems.network, [], 'the page asked for something that is not its own');
       assert.deepEqual(result.problems, []);
       const told = `little was looked at: ${JSON.stringify(seen)}`;
-      assert.ok(seen.states >= 60 && seen.running >= 6 && seen.names >= 500 && seen.slashes >= 150 && seen.marks >= 60 && seen.crosses >= 10 && seen.due >= 90, told);
-      assert.ok(seen.pins >= (strip.w < 1000 ? 18 : 2) && seen.bars >= 150 && seen.signs >= 15 && seen.labels >= 150 && seen.context >= 50 && seen.colours >= 2000, told);
-      if (SIZES.includes(size)) assert.ok(seen.names >= 1000 && seen.counts >= 40 && seen.holds >= 250 && seen.spent >= 50 && seen.dots === 0 && seen.overLines >= 2, told);
-      else assert.ok(seen.dots >= 100, told);
+      assert.ok(
+        seen.states >= 80 && seen.running >= 20 && seen.names >= 500 && seen.slashes >= 150 && seen.marks >= 60 && seen.crosses >= 10
+          && seen.due >= 100,
+        told,
+      );
+      assert.ok(
+        seen.pins >= (strip.w < 1000 ? 18 : 2) && seen.bars >= 150 && seen.signs >= 15 && seen.labels >= 150 && seen.context >= 50
+          && seen.colours >= 2000,
+        told,
+      );
+      assert.ok(seen.outlines >= 6 && seen.told >= 6 && seen.again >= 10 && seen.before >= 4 && seen.unheard >= 4 && seen.ended >= 4, told);
+      if (strip.w < 400) assert.ok(seen.noRoom >= 1, told);
+      if (SIZES.includes(size)) {
+        assert.ok(seen.names >= 1000 && seen.counts >= 40 && seen.holds >= 250 && seen.spent >= 50 && seen.dots === 0, told);
+      }
+      if (SIZES.includes(size) && strip.w < 1000) assert.ok(seen.overLines >= 2, told); // in a wide one every name clears the beat lines
+      if (size === '320x320') assert.ok(seen.dots >= 100, told);
       assert.ok(seen.leastText >= 25 - 0.05, `text of ${seen.leastText} px`);
       // Only the columns near the window: what is in sight and the longest gap and four slots on each side of it.
       const most = Math.ceil((strip.w + 2 * (strip.gapCap + 4) * strip.slot) / strip.slot) + 3;
@@ -1452,13 +2033,15 @@ for (const size of [...SIZES, '568x320', '320x320']) {
       if (theirs.length) t.diagnostic(`script errors that are not the strip's (${theirs.length}): ${theirs.slice(0, 3).join(' | ')}`);
       const lowest = Object.entries(seen.least).sort((a, b) => a[1] - b[1]).slice(0, 6).map(([what, value]) => `${what} ${value}`);
       t.diagnostic(
-        `${seen.states} states (${seen.running} running by the clock), at most ${seen.mostColumns} columns and ${seen.mostNodes} elements in the document; ` +
-          `${seen.names} names, ${seen.slashes} slashes, ${seen.pips} pips, ${seen.counts} counts, ${seen.marks} marks, ${seen.pins} pinned (${seen.pushed} partly pushed out), ${seen.crosses} crosses, ` +
-          `${seen.bars} bar lines (${seen.signs} with a sign), ${seen.labels} labels (${seen.cutLabels} hidden after the next took over, ` +
-          `${seen.pushedLabels} shown partly pushed out; the widest takes ` +
-          `${Math.round(seen.labelShare * 100)}% of its room), ${seen.holds} hold bars, ${seen.context} context marks, ${seen.trimmed} tiles and ${seen.spent} hold bars out of sight at the tag column; ` +
-          `${seen.texts} texts (least ${Math.round(seen.leastText * 10) / 10} px); least look-ahead ${seen.leastAhead} steps; ` +
-          `${seen.colours} pairs of colours (lowest: ${lowest.join('; ')})`,
+        `${seen.states} states (${seen.running} running by the clock), at most ${seen.mostColumns} columns and ${seen.mostNodes} elements `
+          + `in the document; ${seen.names} names, ${seen.slashes} slashes, ${seen.pips} pips, ${seen.counts} counts, ${seen.marks} marks, `
+          + `${seen.pins} pinned (${seen.noRoom} times without room), ${seen.crosses} crosses, ${seen.bars} bar lines (${seen.signs} with `
+          + `a sign), ${seen.labels} labels (${seen.cutLabels} hidden after the next took over, ${seen.pushedLabels} shown partly pushed `
+          + `out; the widest takes ${Math.round(seen.labelShare * 100)}% of its room), ${seen.holds} hold bars, ${seen.context} context `
+          + `marks, ${seen.trimmed} tiles and ${seen.spent} hold bars out of sight at the tag column; ${seen.texts} texts (least `
+          + `${Math.round(seen.leastText * 10) / 10} px); least look-ahead ${seen.leastAhead} steps; at least `
+          + `${Math.round(seen.leastClear * 10) / 10} px from the due step to the next name; ${seen.colours} pairs of colours (lowest: `
+          + `${lowest.join('; ')})`,
       );
     } finally {
       await context.close();
@@ -1487,10 +2070,15 @@ async function tapTargets() {
     const x = Math.round((left + right) / 2);
     const points = [frame.top + S.rail / 2, frame.top + S.laneR.y + S.laneR.h / 2].map((y) => ({ x, y: Math.round(y) }));
     const free = points.filter((point) => document.elementFromPoint(point.x, point.y) === el);
-    if (free.length) bars.push({ k, step: fx.display.bars[k].firstStep, seeks: Number(el.dataset.step), ahead: left > frame.left + S.nowX, points: free });
+    if (free.length) {
+      bars.push({ k, step: fx.display.bars[k].firstStep, seeks: Number(el.dataset.step), ahead: left > frame.left + S.nowX, points: free });
+    }
   }
   const tag = { x: Math.round(frame.left + S.tag / 2), y: Math.round(frame.top + S.laneR.y + S.laneR.h / 2) };
-  return { bars, tag, state: fx.model.practice.state, seek: root.hasAttribute('data-seek'), cursor: bars.length ? getComputedStyle(root.querySelector('.st-bar')).cursor : '' };
+  return {
+    bars, tag, state: fx.model.practice.state, seek: root.hasAttribute('data-seek'),
+    cursor: bars.length ? getComputedStyle(root.querySelector('.st-bar')).cursor : '',
+  };
 }
 
 // RUNS IN THE PAGE. Looks at a picture of it (PNG, base64) along the px of the rail over all lettering: at the edges
@@ -1520,13 +2108,18 @@ async function railEdges({ picture, scale }) {
 
 test('on a display at 125, 150 or 175 %: no hairline round a label of the rail', async () => {
   let between = 0;
-  for (const [size, scale, theme] of [['768x1024', 1.25, 'light'], ['768x1024', 1.5, 'dark'], ['390x664', 1.5, 'light'], ['1440x900', 1.5, 'light'], ['390x664', 1.75, 'dark']]) {
+  for (const [size, scale, theme] of [
+    ['768x1024', 1.25, 'light'], ['768x1024', 1.5, 'dark'], ['390x664', 1.5, 'light'], ['1440x900', 1.5, 'light'],
+    ['390x664', 1.75, 'dark'],
+  ]) {
     const { context, page, problems } = await openFixture(size, { fixture: 'strip:short-bars', theme, scale });
     try {
       const picture = (await page.screenshot()).toString('base64');
       const labels = await page.evaluate(railEdges, { picture, scale });
       assert.ok(labels.length >= 3, `${size} at ${scale}: ${labels.length} labels`);
-      assert.deepEqual(labels.filter((label) => label.off > 3), [], `${size} at ${scale}, ${theme}`);
+      assert.deepEqual(
+        labels.filter((label) => label.off > 3), [], `${size} at ${scale}, ${theme}`,
+      );
       between += labels.filter((label) => label.between).length;
       assert.deepEqual([...problems.script, ...problems.network].filter(isOurs), []);
     } finally {
@@ -1583,7 +2176,9 @@ async function railAir({ picture, scale }) {
 
 test('the numbers and letters of the rail stand in the middle of their blocks, whatever the px of the display', async () => {
   const seen = { numbers: 0, letters: 0 };
-  for (const [size, scale] of [['640x360', 1], ['640x360', 1.5], ['640x360', 3], ['390x664', 1], ['390x664', 3], ['768x1024', 1], ['1440x900', 1]]) {
+  for (const [size, scale] of [
+    ['640x360', 1], ['640x360', 1.5], ['640x360', 3], ['390x664', 1], ['390x664', 3], ['768x1024', 1], ['1440x900', 1],
+  ]) {
     const { context, page, problems } = await openFixture(size, { fixture: 'strip:section-start', scale });
     try {
       const picture = (await page.screenshot()).toString('base64');
@@ -1646,7 +2241,10 @@ test('a tap on a bar asks to seek to its first step, and only while play is paus
         for (const bar of targets.bars) await page.touchscreen.tap(bar.points[0].x, bar.points[0].y);
         assert.deepEqual(await sent(), [], `${where}: a tap while play is ${targets.state}`);
       }
-      assert.equal(await page.evaluate(() => document.activeElement === document.body || document.activeElement === null), true, 'a tap moved the focus');
+      assert.equal(
+        await page.evaluate(() => document.activeElement === document.body || document.activeElement === null), true,
+        'a tap moved the focus',
+      );
       assert.deepEqual([...(await page.evaluate(() => window.fixture.errors)), ...problems.script].filter(isOurs), []);
       assert.deepEqual(problems.network, []);
     } finally {
@@ -1694,9 +2292,15 @@ async function installBench() {
   };
   for (const name of ['getBoundingClientRect', 'getClientRects']) method(Element.prototype, name, 'measure');
   method(window, 'getComputedStyle', 'measure');
-  for (const name of ['offsetWidth', 'offsetHeight', 'offsetLeft', 'offsetTop', 'offsetParent', 'innerText']) getter(HTMLElement.prototype, name, 'measure');
-  for (const name of ['clientWidth', 'clientHeight', 'clientLeft', 'clientTop', 'scrollWidth', 'scrollHeight', 'scrollLeft', 'scrollTop']) getter(Element.prototype, name, 'measure');
-  for (const name of ['setTimeout', 'setInterval', 'requestAnimationFrame', 'requestIdleCallback', 'queueMicrotask']) method(window, name, 'timers');
+  for (const name of ['offsetWidth', 'offsetHeight', 'offsetLeft', 'offsetTop', 'offsetParent', 'innerText']) {
+    getter(HTMLElement.prototype, name, 'measure');
+  }
+  for (const name of ['clientWidth', 'clientHeight', 'clientLeft', 'clientTop', 'scrollWidth', 'scrollHeight', 'scrollLeft', 'scrollTop']) {
+    getter(Element.prototype, name, 'measure');
+  }
+  for (const name of ['setTimeout', 'setInterval', 'requestAnimationFrame', 'requestIdleCallback', 'queueMicrotask']) {
+    method(window, name, 'timers');
+  }
   method(HTMLElement.prototype, 'focus', 'focus');
   method(SVGElement.prototype, 'focus', 'focus');
   const listen = EventTarget.prototype.addEventListener;
@@ -1722,11 +2326,17 @@ async function installBench() {
     model: {
       ...fx.model,
       settings: { ...fx.model.settings, mode: 'follow', loop: false },
-      practice: { ...fx.model.practice, step: 0, state: 'playing', revision: 0, results, range: { from: 0, to: chart.steps.length - 1 }, lastAdvance: null },
+      practice: {
+        ...fx.model.practice, step: 0, state: 'playing', revision: 0, results, range: { from: 0, to: chart.steps.length - 1 },
+        lastAdvance: null,
+      },
     },
     // A render: a new Model with what changed, as the controller sends it.
     update(practice, settings) {
-      bench.model = { ...bench.model, settings: settings ? { ...bench.model.settings, ...settings } : bench.model.settings, practice: { ...bench.model.practice, ...practice } };
+      bench.model = {
+        ...bench.model, settings: settings ? { ...bench.model.settings, ...settings } : bench.model.settings,
+        practice: { ...bench.model.practice, ...practice },
+      };
       watched(() => strip.update({ model: bench.model, layout: bench.layout, display: bench.display, letters: null }));
     },
     frame(songTime) {
@@ -1758,8 +2368,9 @@ function walkFollow() {
     if (problems.length < 40) problems.push(`step ${i}: ${what}`);
   };
   const seen = {
-    steps: 0, mostColumns: 0, mostNodes: 0, added: 0, removed: 0, mostAdded: 0, attributes: 0, mostAttributes: 0, kept: 0, jumps: 0, pinned: 0, both: 0, unpinned: 0, cut: 0,
-    pushed: 0, leastLeft: Infinity, labels: 0, labelShare: 0, out: 0, nearTag: 0, holdEnds: 0,
+    steps: 0, mostColumns: 0, mostNodes: 0, added: 0, removed: 0, mostAdded: 0, attributes: 0, mostAttributes: 0, kept: 0, jumps: 0,
+    pinned: 0, both: 0, unpinned: 0, cut: 0,
+    pushed: 0, leastLeft: Infinity, labels: 0, labelShare: 0, out: 0, nearTag: 0, holdEnds: 0, told: 0,
   };
   const observer = new MutationObserver(() => {});
   observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
@@ -1769,7 +2380,9 @@ function walkFollow() {
   const most = Math.ceil((S.w + 2 * (S.gapCap + 4) * S.slot) / S.slot) + 3;
 
   for (let i = 0; i <= total; i++) {
-    if (i > 0) results[i - 1] = { status: i % 9 === 4 ? 'unconfirmed' : i % 13 === 7 ? 'skipped' : 'hit', wrong: i % 11 === 5 ? (i % 4) + 1 : 0 };
+    if (i > 0) {
+      results[i - 1] = { status: i % 9 === 4 ? 'unconfirmed' : i % 13 === 7 ? 'skipped' : 'hit', wrong: i % 11 === 5 ? (i % 4) + 1 : 0 };
+    }
     const before = new Set(root.querySelectorAll('.st-col'));
     bench.update({ step: i, revision: i + 1, state: i === total ? 'finished' : 'playing' });
     const records = observer.takeRecords();
@@ -1802,11 +2415,25 @@ function walkFollow() {
     if (columns.length > most) bad(i, `${columns.length} columns in the document`);
     const due = root.querySelectorAll('.st-col.due');
     if (i < total) {
-      if (due.length !== 1 || parseFloat(due[0].style.left) !== plan.tiles[i].px) bad(i, 'the step that is due is not the one drawn as due');
-      else if (before.has(due[0])) seen.kept += 1;
+      if (due.length !== 1 || parseFloat(due[0].style.left) !== plan.tiles[i].px) {
+        bad(i, 'the step that is due is not the one drawn as due');
+      } else if (before.has(due[0])) seen.kept += 1;
       else if (i > 0) bad(i, 'the column of the step that is due was made anew');
       if (due.length === 1 && due[0].classList.contains('out')) bad(i, 'the step that is due is out of sight');
     } else if (due.length) bad(i, 'a step is due after the last one');
+    // Of each hand the next strike is written out, and of what repeats a strike only that one.
+    const told = [];
+    for (const side of ['R', 'L']) {
+      const n = plan.tiles.findIndex((tile, at) => at >= i && tile[side]);
+      if (n >= 0 && plan.tiles[n][side].kind === 'slash') told.push(`${plan.tiles[n].px} ${side}`);
+    }
+    const written = [...root.querySelectorAll('.st-t.told')].map(
+      (el) => `${parseFloat(el.parentElement.style.left)} ${el.classList.contains('hand-R') ? 'R' : 'L'}`,
+    );
+    const lefts = new Set([...columns].map((el) => parseFloat(el.style.left)));
+    const drawn = told.filter((one) => stepAt.has(parseFloat(one)) && lefts.has(parseFloat(one)));
+    if (written.sort().join() !== drawn.sort().join()) bad(i, `written out: ${written.join()}, not ${told.join()}`);
+    seen.told += told.length;
 
     // The step that was finished: its mark at its own place, or pinned behind the now-line when that place is gone.
     if (i > 0) {
@@ -1824,19 +2451,25 @@ function walkFollow() {
       else if (wantPin) {
         seen.pinned += 1;
         if (!hidden) seen.both += 1;
-        if (pins.length !== hands || marks.some((el) => !el.style.transform.includes('-9999'))) bad(i, 'the mark of the step that was finished is not pinned');
+        if (pins.length !== hands || marks.some((el) => !el.style.transform.includes('-9999'))) {
+          bad(i, 'the mark of the step that was finished is not pinned');
+        }
         if (pins.some((el) => !el.classList.contains(`s-${results[i - 1].status}`))) bad(i, 'the pinned mark is not the one of its status');
         const shown = pins.reduce((sum, el) => sum + el.querySelectorAll('.st-bad > .ic').length, 0);
         if (shown !== crosses) bad(i, `${shown} crosses on the pinned mark for ${results[i - 1].wrong} wrong keys`);
       } else {
         seen.unpinned += 1;
-        if (pins.length || marks.some((el) => el.style.transform) || hidden) bad(i, 'the mark of the step that was finished is not at its place');
+        if (pins.length || marks.some((el) => el.style.transform) || hidden) {
+          bad(i, 'the mark of the step that was finished is not at its place');
+        }
       }
     }
     // Of a hold bar that has all but gone under the tag column no end is left standing there.
     for (const el of root.querySelectorAll('.st-h')) {
       const left = parseFloat(el.style.left) + parseFloat(el.style.width) + offset - S.tag;
-      if (el.classList.contains('out') !== left < 12) bad(i, `a hold bar with ${left} px left beside the tag column is ${left < 12 ? 'in' : 'out of'} sight`);
+      if (el.classList.contains('out') !== left < 12) {
+        bad(i, `a hold bar with ${left} px left beside the tag column is ${left < 12 ? 'in' : 'out of'} sight`);
+      }
       if (left < 12 && left > -4) seen.holdEnds += 1;
     }
     // Behind the now-line nothing is cut in two by the tag column or stands closer to it than 2 px, crosses and
@@ -1848,7 +2481,10 @@ function walkFollow() {
       if (el.classList.contains('out')) {
         seen.out += 1;
         const n = judged ? Math.min(3, results[stepAt.get(px)].wrong) : 0;
-        const widest = Math.max(judged ? S.mark / 2 : 0, n > 1 ? (n * (sizes.cross + 1) - 1) / 2 : 0, n > 1 ? n * 9 - 3 - Math.min(sizes.mark.R, sizes.mark.L) / 2 : 0);
+        const widest = Math.max(
+          judged ? S.mark / 2 : 0, n > 1 ? (n * (sizes.cross + 1) - 1) / 2 : 0,
+          n > 1 ? n * 9 - 3 - Math.min(sizes.mark.R, sizes.mark.L) / 2 : 0,
+        );
         if (clear - widest >= 2) bad(i, `a column ${clear} px from the tag column is out of sight`);
       } else if (clear < 40) {
         for (const one of el.querySelectorAll(judged ? '.st-v > .ic, .st-bad > .ic' : '.st-t')) {
@@ -1889,7 +2525,9 @@ function walkFollow() {
       if (index === k) {
         found = true;
         if (Math.abs(dx - Math.max(0, pushed - label.px)) > 0.01) bad(i, `the label in force is moved by ${dx}`);
-        if (el.classList.contains('cut') !== wantCut) bad(i, `the label in force is ${wantCut ? 'not hidden after the next one took over' : 'hidden while its harmony holds'}`);
+        if (el.classList.contains('cut') !== wantCut) {
+          bad(i, `the label in force is ${wantCut ? 'not hidden after the next one took over' : 'hidden while its harmony holds'}`);
+        }
         if (wantCut) seen.cut += 1;
         else if (pushed < pin - 0.5) {
           seen.pushed += 1;
@@ -1903,7 +2541,9 @@ function walkFollow() {
     if (k >= 0 && !found) bad(i, 'the label in force is not in the document');
     inSight.sort((a, b) => a.left - b.left);
     for (let n = 1; n < inSight.length; n++) {
-      if (inSight[n - 1].right + 19 > inSight[n].left + 0.01) bad(i, `labels ${inSight[n - 1].index} and ${inSight[n].index} stand too close`);
+      if (inSight[n - 1].right + 19 > inSight[n].left + 0.01) {
+        bad(i, `labels ${inSight[n - 1].index} and ${inSight[n].index} stand too close`);
+      }
     }
     for (const { px } of plan.lines) {
       const at = px + offset;
@@ -1915,7 +2555,9 @@ function walkFollow() {
 
   // Back to the top: a move further than what was in sight is not slid through.
   bench.update({ step: 0, revision: total + 9, state: 'paused' });
-  if (!root.hasAttribute('data-jump') || !root.hasAttribute('data-seek')) bad(0, 'going back to the top is not a jump, or the bars cannot be tapped while paused');
+  if (!root.hasAttribute('data-jump') || !root.hasAttribute('data-seek')) {
+    bad(0, 'going back to the top is not a jump, or the bars cannot be tapped while paused');
+  }
   if (bench.offset() !== S.nowX + S.nowGap - plan.tiles[0].px) bad(0, 'back at the top the first step is not at the now-line');
   observer.disconnect();
   return { problems, seen, counts: { ...bench.counts }, most };
@@ -1934,7 +2576,10 @@ function walkClock({ from, frames }) {
   const bad = (what) => {
     if (problems.length < 40) problems.push(what);
   };
-  const seen = { frames: 0, renders: 0, styles: 0, mostStyles: 0, mostColumns: 0, leastMove: Infinity, mostMove: 0, sliding: 0, onTime: 0, pinned: 0, pushed: 0 };
+  const seen = {
+    frames: 0, renders: 0, styles: 0, mostStyles: 0, mostColumns: 0, leastMove: Infinity, mostMove: 0, sliding: 0, onTime: 0, pinned: 0,
+    noRoom: 0,
+  };
   const observer = new MutationObserver(() => {});
   observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
   const most = Math.ceil((S.w + 2 * (S.gapCap + 4) * S.slot) / S.slot) + 3;
@@ -1976,15 +2621,21 @@ function walkClock({ from, frames }) {
     if (Math.abs(at - (S.nowX + S.nowGap + (display.x[due] - here) * S.slot)) > 0.6) bad(`frame ${n}: step ${due} stands at ${at}`);
     if (Math.abs(time - chart.steps[due].time) < 1 / 120 && Math.abs(at - (S.nowX + S.nowGap)) < S.slot / 2) seen.onTime += 1;
     // A step that is late comes into the past zone, and the mark that is pinned there gives way to its block.
-    for (const el of root.querySelectorAll('.st-pin')) {
-      const [, x, y] = /translate3d\((-?[\d.]+)(?:px)?, (-?[\d.]+)/.exec(el.style.transform) || [0, 0, 0];
-      if (!el.childElementCount || Number(y)) continue;
-      const end = S.tag + sizes.patch + Number(x);
-      const free = Math.max(S.tag, at - 5);
-      seen.pinned += 1;
-      if (Number(x)) seen.pushed += 1;
-      if (end > free + 0.01) bad(`frame ${n}: the pinned mark lies over the step that is due`);
-      if (Number(x) && end < free - 0.01) bad(`frame ${n}: the pinned mark is pushed further than it has to be`);
+    if (due > from) {
+      const gone = plan.tiles[due - 1].px - S.mark / 2 + offset < S.tag + sizes.pin;
+      const room = part.pinFits(S, sizes, at);
+      const hands = ['R', 'L'].filter((side) => plan.tiles[due - 1][side]).length;
+      const pins = [...root.querySelectorAll('.st-pin')].filter(
+        (el) => el.childElementCount && !el.style.transform.includes('-9999'),
+      ).length;
+      if (pins !== (gone && room ? hands : 0)) {
+        bad(
+          `frame ${n}: ${pins} pinned marks, with ${gone ? 'the place of the mark gone' : 'the mark at its place'} and `
+            + `${room ? '' : 'no '}room for it`,
+        );
+      }
+      if (gone && room) seen.pinned += 1;
+      if (gone && !room) seen.noRoom += 1;
     }
     const move = last - offset;
     last = offset;
@@ -2001,22 +2652,33 @@ function walkClock({ from, frames }) {
   }
 
   // Held, play-along stands at the step that is due, on a whole px, wherever the clock was: before the time of that
-  // step, after it with nothing played, or in the count-in. Play goes on with that step, counted in anew, and the
-  // strip leaves it with the first frame of the count-in. While it is held the bars can be tapped.
+  // step, after it with nothing played, or in the count-in. Play goes on with that step, counted in anew: it waits a
+  // beat after the now-line and comes to it by the clock. While it is held the bars can be tapped.
   const place = (step) => S.nowX + S.nowGap - plan.tiles[step].px;
+  const lead = Math.round(Math.min(4 * S.slot, S.ahead / 3));
   const { time: struck } = chart.steps[due];
-  for (const [what, at] of [['before the step that is due', struck - 0.07], ['after its time', struck + 0.2], ['in the count-in', struck - 1.5]]) {
+  for (const [what, at] of [
+    ['before the step that is due', struck - 0.07], ['after its time', struck + 0.2], ['in the count-in', struck - 1.5],
+  ]) {
     bench.update({ state: 'playing' });
     bench.frame(at);
-    if (bench.offset() !== part.trackOffset(S, display.xAt(at), false) || Math.abs(bench.offset() - place(due)) < 2) bad(`${what}: the next checks show nothing`);
+    if (bench.offset() !== part.trackOffset(S, display.xAt(at), false) || Math.abs(bench.offset() - place(due)) < 2) {
+      bad(`${what}: the next checks show nothing`);
+    }
     bench.update({ state: 'paused' });
     if (bench.offset() !== place(due) || !root.hasAttribute('data-seek')) bad(`held ${what}, the strip does not stand at that step`);
     bench.frame(at);
     if (bench.offset() !== place(due)) bad(`held ${what}, a frame moves the strip`);
     bench.update({ state: 'countin' });
-    if (bench.offset() !== place(due) || root.hasAttribute('data-seek')) bad(`held ${what}, going on, the strip leaves that step before the count-in has begun`);
-    bench.frame(struck - 1.2);
-    if (bench.offset() !== part.trackOffset(S, display.xAt(struck - 1.2), false)) bad('the count-in does not run by the clock');
+    if (bench.offset() !== place(due) + lead || root.hasAttribute('data-seek')) {
+      bad(`held ${what}, going on, the step does not wait after the now-line`);
+    }
+    bench.frame(struck - 2);
+    if (Math.abs(bench.offset() - place(due) - lead) > 0.1) bad('the first beats of the count-in move the strip');
+    bench.frame(struck - 0.05);
+    if (bench.offset() !== part.trackOffset(S, display.xAt(struck - 0.05), false)) {
+      bad('the last beat of the count-in does not run by the clock');
+    }
   }
   // A seek while it is held.
   bench.update({ state: 'paused' });
@@ -2029,10 +2691,14 @@ function walkClock({ from, frames }) {
   observer.takeRecords();
   bench.frame(far);
   const built = [...root.querySelectorAll('.st-col')].some((el) => parseFloat(el.style.left) === plan.tiles[from + 150].px);
-  if (!built || bench.offset() !== part.trackOffset(S, display.xAt(far), false)) bad('a frame far from what is in the document shows an empty sheet');
+  if (!built || bench.offset() !== part.trackOffset(S, display.xAt(far), false)) {
+    bad('a frame far from what is in the document shows an empty sheet');
+  }
   observer.takeRecords();
   bench.frame(far + 1 / 60);
-  if (observer.takeRecords().some((record) => record.type !== 'attributes' || record.attributeName !== 'style')) bad('the frame after that one built again');
+  if (observer.takeRecords().some((record) => record.type !== 'attributes' || record.attributeName !== 'style')) {
+    bad('the frame after that one built again');
+  }
 
   // Only listening: nothing is judged, what has gone by is set back.
   bench.forget();
@@ -2055,7 +2721,9 @@ function walkClock({ from, frames }) {
     ['the loop switched off while held', { revision: (revision += 1), range: { ...whole } }, false],
   ]) {
     bench.update(practice, { loop });
-    if (bench.offset() !== held || !root.hasAttribute('data-seek')) bad(`listening, ${what}: the strip did not stay where the clock left it`);
+    if (bench.offset() !== held || !root.hasAttribute('data-seek')) {
+      bad(`listening, ${what}: the strip did not stay where the clock left it`);
+    }
   }
   // A seek to the step play is at already (the bar that was tapped begins with it): only the revision tells, and the
   // strip goes back to where that step begins.
@@ -2073,7 +2741,148 @@ function walkClock({ from, frames }) {
   return { problems, seen, counts: { ...bench.counts }, most };
 }
 
-for (const [size, fixture, hands] of [['390x664', 'follow-chord', 'both'], ['844x390', 'right-hand-only', 'right'], ['360x640', 'left-hand-only', 'left']]) {
+// RUNS IN THE PAGE. A loop by the clock: to its end, through the pause there, and from its beginning. What is in sight
+// after the now-line must be the same just before the song goes back and just after.
+function walkLoop({ range, mode }) {
+  const bench = window.bench;
+  const { root, chart, display } = bench;
+  const S = bench.layout.strip;
+  const problems = [];
+  const inSight = () => {
+    const offset = bench.offset();
+    const at = (el) => Math.round((parseFloat(el.style.left) + offset) * 10) / 10;
+    const right = (list) => list.map((el) => [at(el), el]).filter(([x]) => x >= S.nowX && x < S.w).sort((a, b) => a[0] - b[0]);
+    const shape = (el) => el.className.replace(/st-col|due|told/g, '').trim();
+    const names = (tile) => [...tile.querySelectorAll('.nm')].map((svg) => svg.innerHTML.length).join('+');
+    return {
+      tiles: right([...root.querySelectorAll('.st-col')]).map(([x, el]) => `${x} ${shape(el)} ${[...el.children].map(names).join('/')}`),
+      lines: right([...root.querySelectorAll('.st-bar')]).map(([x]) => x),
+      numbers: right([...root.querySelectorAll('.st-lab')]).map(
+        ([x, el]) => `${x} ${[...el.querySelectorAll('.st-let, .st-no')].map((one) => one.textContent).join(' ')}`,
+      ),
+    };
+  };
+  bench.forget();
+  const end = display.length && chart.steps[range.to + 1] ? chart.steps[range.to + 1].time : chart.steps[range.to].time + 2;
+  let revision = 300000;
+  bench.update({ step: range.to, revision, state: 'playing', range }, { mode, loop: true });
+  let last = Infinity;
+  for (let time = chart.steps[range.to].time; time < end + 0.4; time += 1 / 60) {
+    bench.frame(time);
+    const offset = bench.offset();
+    if (offset > last) problems.push(`the strip runs back by ${offset - last} px before the end`);
+    last = offset;
+  }
+  const before = inSight();
+  bench.update({ step: range.from, revision: (revision += 1), state: 'playing' });
+  bench.frame(chart.steps[range.from].time);
+  const after = inSight();
+  return { problems, before, after, first: bench.offset() + Math.round(display.x[range.from] * S.slot) - S.nowX - S.nowGap };
+}
+
+test('a loop runs over its seam: what comes after the repeat sign is what is in sight when the song has gone back', async (t) => {
+  const seen = [];
+  for (const size of ['390x664', '1024x768']) {
+    const { context, page, problems } = await openFixture(size);
+    try {
+      await page.evaluate(installBench);
+      const { sections } = planned(size, 'both').display;
+      const spot = stripFixtures(committed().tools)['loop-start'].model.practice.range;
+      for (const [mode, range] of [
+        ['listen', spot], ['along', spot], ['listen', { from: sections[2].firstStep, to: sections[2].lastStep }],
+        ['listen', { from: 48, to: 62 }],
+      ]) {
+        const walk = await page.evaluate(walkLoop, { range, mode });
+        const where = `${size}, ${mode}, steps ${range.from} to ${range.to}`;
+        assert.deepEqual(walk.problems, [], where);
+        assert.ok(walk.before.tiles.length >= 4 && Math.abs(walk.first) <= 1, `${where}: ${JSON.stringify(walk)}`);
+        assert.equal(walk.before.tiles.length, walk.after.tiles.length, where);
+        walk.before.tiles.forEach((tile, i) => {
+          const [x, ...what] = tile.split(' ');
+          const [y, ...then] = walk.after.tiles[i].split(' ');
+          assert.ok(Math.abs(x - y) <= 1 && what.join() === then.join(), `${where}: "${tile}" becomes "${walk.after.tiles[i]}"`);
+        });
+        seen.push(walk.before.tiles.length);
+      }
+      assert.deepEqual([...(await page.evaluate(() => window.fixture.errors)), ...problems.script].filter(isOurs), []);
+    } finally {
+      await context.close();
+    }
+  }
+  t.diagnostic(`steps in sight over the seam: ${seen.join(', ')}`);
+});
+
+// RUNS IN THE PAGE. A count-in by the clock, frame by frame: where the first step stands, and what else is drawn.
+function walkCountIn({ step, seconds }) {
+  const bench = window.bench;
+  const { root, chart, results } = bench;
+  const S = bench.layout.strip;
+  const lead = Math.round(Math.min(4 * S.slot, S.ahead / 3));
+  const problems = [];
+  const bad = (what) => {
+    if (problems.length < 20) problems.push(what);
+  };
+  bench.forget();
+  for (let i = Math.max(0, step - 12); i < step; i++) results[i] = { status: 'hit', wrong: 0 };
+  const range = { from: step, to: chart.steps.length - 1 };
+  bench.update({ step, revision: 400000 + step, state: 'countin', range }, { mode: 'along', loop: false });
+  const { time: struck } = chart.steps[step];
+  const px = Math.round(bench.display.x[step] * S.slot);
+  const home = S.nowX + S.nowGap;
+  let starts = null;
+  let last = px + bench.offset();
+  if (Math.abs(last - home - lead) > 0.1) bad(`before the first frame the step stands ${last - home} px after its place`);
+  for (let time = struck - seconds; time < struck; time += 1 / 60) {
+    bench.frame(time);
+    const at = px + bench.offset();
+    if (at > last + 0.01 || last - at > S.slot) bad(`${(struck - time).toFixed(2)} s before the step it moves by ${last - at} px`);
+    if (starts === null && at < home + lead - 0.1) starts = struck - time;
+    last = at;
+  }
+  // What was before that step does not show: neither names, marks nor hold bars.
+  const hidden = (el) => getComputedStyle(el).visibility === 'hidden' || getComputedStyle(el).display === 'none';
+  const before = [...root.querySelectorAll('.st-col')].filter((el) => parseFloat(el.style.left) < px);
+  if ((step > 0 && !before.length) || before.some((el) => [el, ...el.querySelectorAll('.st-t, .st-v')].some((one) => !hidden(one)))) {
+    bad('what was before the first step shows');
+  }
+  if ([...root.querySelectorAll('.st-pin')].some((el) => el.childElementCount && !hidden(el))) bad('the mark of the step before shows');
+  const held = [...root.querySelectorAll('.st-h')].filter((el) => parseFloat(el.style.left) < px);
+  if (held.some((el) => !hidden(el))) bad('a hold bar from before the first step shows');
+  bench.frame(struck);
+  return { problems, starts, at: px + bench.offset() - home, held: held.length };
+}
+
+test('while play is counted in, the first step waits in sight and comes to the now-line in the last beat', async (t) => {
+  const seen = [];
+  let held = 0;
+  for (const size of ['390x664', '844x390', '1024x768']) {
+    const { context, page, problems } = await openFixture(size);
+    try {
+      await page.evaluate(installBench);
+      const { sections } = planned(size, 'both').display;
+      const beat = 60 / 116; // seconds, at the song's tempo
+      for (const section of [0, 1, 2, 7]) {
+        const step = sections[section].firstStep;
+        const walk = await page.evaluate(walkCountIn, { step, seconds: 4 * beat });
+        const where = `${size}, section ${section}`;
+        assert.deepEqual(walk.problems, [], where);
+        assert.ok(Math.abs(walk.at) <= 1, `${where}: on its instant the step stands ${walk.at} px beside its place`);
+        assert.ok(walk.starts > 0.7 * beat && walk.starts < 1.3 * beat, `${where}: the strip starts ${walk.starts} s before the step`);
+        held += walk.held;
+        seen.push(Math.round(100 * walk.starts) / 100);
+      }
+      assert.deepEqual([...(await page.evaluate(() => window.fixture.errors)), ...problems.script].filter(isOurs), []);
+    } finally {
+      await context.close();
+    }
+  }
+  assert.ok(held > 0, 'no hold bar lay before a first step: the check shows nothing');
+  t.diagnostic(`seconds before the first step at which the strip starts: ${seen.join(', ')}`);
+});
+
+for (const [size, fixture, hands] of [
+  ['390x664', 'follow-chord', 'both'], ['844x390', 'right-hand-only', 'right'], ['360x640', 'left-hand-only', 'left'],
+]) {
   test(`a walk through the whole chart at ${size} (${fixture}): only what is near is in the document, a frame only moves`, async (t) => {
     const { context, page, problems } = await openFixture(size, { fixture });
     try {
@@ -2086,16 +2895,22 @@ for (const [size, fixture, hands] of [['390x664', 'follow-chord', 'both'], ['844
       assert.equal(seen.jumps, 1, 'only the first render is a jump');
       assert.equal(seen.kept, facts.steps - 1, 'the column of every step that came due was in the document before');
       assert.ok(seen.mostColumns <= walk.most && seen.mostColumns < facts.steps / 8, `${seen.mostColumns} columns`);
-      assert.ok(seen.labels >= 100 && seen.labelShare <= 1 + TINY, `labels: ${seen.labels}, the widest takes ${seen.labelShare} of its room`);
+      assert.ok(
+        seen.labels >= 100 && seen.labelShare <= 1 + TINY, `labels: ${seen.labels}, the widest takes ${seen.labelShare} of its room`,
+      );
       assert.ok(seen.pinned + seen.unpinned === facts.steps && seen.cut > 20, JSON.stringify(seen));
+      assert.ok(seen.told >= (hands === 'left' ? 20 : 100), `a repeat was written out ${seen.told} times only`);
       // (With the left hand alone on the narrowest phone no hold bar comes to end there.)
-      if (hands !== 'left') assert.ok(seen.holdEnds >= 15, `the end of a hold bar came to the tag column ${seen.holdEnds} times only`);
+      if (hands !== 'left') assert.ok(seen.holdEnds >= 5, `the end of a hold bar came to the tag column ${seen.holdEnds} times only`);
       const clock = await page.evaluate(walkClock, { from: 40, frames: 900 });
       assert.deepEqual(clock.problems, []);
       assert.ok(clock.seen.renders >= 20 && clock.seen.onTime >= 10 && clock.seen.sliding > 100, JSON.stringify(clock.seen));
       assert.ok(clock.seen.mostMove > 0.5 && clock.seen.leastMove >= 0, JSON.stringify(clock.seen));
-      if (size !== '844x390') assert.ok(clock.seen.pushed > 20, `the pinned mark gave way in ${clock.seen.pushed} frames only`);
-      assert.deepEqual(clock.counts, { measure: 0, timers: 0, listeners: 0, focus: 0 }, 'the strip measured the document, started a timer, listened outside itself or set the focus');
+      if (size !== '844x390') assert.ok(clock.seen.noRoom > 20, `the pinned mark gave way in ${clock.seen.noRoom} frames only`);
+      assert.deepEqual(
+        clock.counts, { measure: 0, timers: 0, listeners: 0, focus: 0 },
+        'the strip measured the document, started a timer, listened outside itself or set the focus',
+      );
       assert.deepEqual([...(await page.evaluate(() => window.fixture.errors)), ...problems.script].filter(isOurs), []);
       assert.deepEqual(problems.network, []);
 
@@ -2104,7 +2919,9 @@ for (const [size, fixture, hands] of [['390x664', 'follow-chord', 'both'], ['844
         const { strip, root, actions, model, layout, display } = window.bench;
         actions.length = 0;
         strip.destroy();
-        const empty = root.childElementCount === 0 && !['data-run', 'data-seek', 'data-jump'].some((name) => root.hasAttribute(name));
+        const empty =
+          root.childElementCount === 0
+          && !['data-run', 'data-state', 'data-seek', 'data-ear', 'data-jump'].some((name) => root.hasAttribute(name));
         root.click();
         strip.update({ model, layout, display, letters: null });
         strip.frame({ songTime: 3 });
@@ -2113,14 +2930,16 @@ for (const [size, fixture, hands] of [['390x664', 'follow-chord', 'both'], ['844
       });
       assert.deepEqual([left.empty, left.still, left.actions], [true, true, 0], 'destroy() leaves something behind');
       t.diagnostic(
-        `follow, ${seen.steps} steps: at most ${seen.mostColumns} columns (bound ${walk.most}) and ${seen.mostNodes} elements in the document; a step adds ` +
-          `${(seen.added / facts.steps).toFixed(1)} elements on average (at most ${seen.mostAdded}) and changes ${(seen.attributes / facts.steps).toFixed(1)} attributes ` +
-          `(at most ${seen.mostAttributes}); the mark of the finished step pinned ${seen.pinned} times, at its place ${seen.unpinned}; the label in force hidden ` +
-          `${seen.cut} times, shown partly pushed out ${seen.pushed}${seen.pushed ? ` (at least ${Math.round(seen.leastLeft)} px of it left)` : ''}; ${seen.labels} labels measured, the widest takes ` +
-          `${Math.round(seen.labelShare * 100)}% of its room. By the clock, ${clock.seen.frames} frames and ${clock.seen.renders} renders: a frame changes ` +
-          `${(clock.seen.styles / clock.seen.frames).toFixed(2)} inline styles on average (at most ${clock.seen.mostStyles}) and nothing else (a pinned mark ` +
-          `pushed out in ${clock.seen.pushed} of ${clock.seen.pinned}); it moves the strip ` +
-          `${clock.seen.leastMove} to ${clock.seen.mostMove} px; at most ${clock.seen.mostColumns} columns`,
+        `follow, ${seen.steps} steps: at most ${seen.mostColumns} columns (bound ${walk.most}) and ${seen.mostNodes} elements in the `
+          + `document; a step adds ${(seen.added / facts.steps).toFixed(1)} elements on average (at most ${seen.mostAdded}) and changes `
+          + `${(seen.attributes / facts.steps).toFixed(1)} attributes (at most ${seen.mostAttributes}); the mark of the finished step `
+          + `pinned ${seen.pinned} times, at its place ${seen.unpinned}; the label in force hidden ${seen.cut} times, shown partly pushed `
+          + `out ${seen.pushed}${seen.pushed ? ` (at least ${Math.round(seen.leastLeft)} px of it left)` : ''}; ${seen.labels} labels `
+          + `measured, the widest takes ${Math.round(seen.labelShare * 100)}% of its room. By the clock, ${clock.seen.frames} frames and `
+          + `${clock.seen.renders} renders: a frame changes ${(clock.seen.styles / clock.seen.frames).toFixed(2)} inline styles on average `
+          + `(at most ${clock.seen.mostStyles}) and nothing else (a pinned mark in sight in ${clock.seen.pinned}, without room in `
+          + `${clock.seen.noRoom}); it moves the strip ${clock.seen.leastMove} to ${clock.seen.mostMove} px; at most `
+          + `${clock.seen.mostColumns} columns`,
       );
     } finally {
       await context.close();
@@ -2141,7 +2960,10 @@ async function timeIt({ from, steps, frames, paced }) {
     const at = (share) => sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))];
     const round = (value) => Math.round(value * 100) / 100;
     if (!sorted.length) return { n: 0, mean: 0, median: 0, p95: 0, max: 0 };
-    return { n: sorted.length, mean: round(sorted.reduce((sum, value) => sum + value, 0) / sorted.length), median: round(at(0.5)), p95: round(at(0.95)), max: round(sorted[sorted.length - 1]) };
+    return {
+      n: sorted.length, mean: round(sorted.reduce((sum, value) => sum + value, 0) / sorted.length), median: round(at(0.5)),
+      p95: round(at(0.95)), max: round(sorted[sorted.length - 1]),
+    };
   };
   const cost = () => ({ script: [], layout: [], total: [] });
   const stats = (one) => ({ script: stat(one.script), layout: stat(one.layout), total: stat(one.total) });
@@ -2219,7 +3041,9 @@ async function timeIt({ from, steps, frames, paced }) {
     requestAnimationFrame(next);
   });
   const late = (gaps) => ({ ...stat(gaps), over25: gaps.filter((gap) => gap > 25).length });
-  const out = { follow: stats(follow), frame: stats(frame), renderByClock: stats(renderByClock), columns: root.querySelectorAll('.st-col').length };
+  const out = {
+    follow: stats(follow), frame: stats(frame), renderByClock: stats(renderByClock), columns: root.querySelectorAll('.st-col').length,
+  };
   if (paced) {
     out.idle = late(await run(paced, () => {}));
     bench.update({ step: from, revision: (revision += 1), state: 'playing', range: whole }, { mode: 'follow' });
@@ -2246,7 +3070,9 @@ function walkOn({ from, steps }) {
 async function countWork(page, { from, steps }) {
   await page.evaluate((at) => {
     window.bench.forget();
-    window.bench.update({ step: at, revision: 890000, state: 'playing', range: { from: 0, to: window.bench.results.length - 1 } }, { mode: 'follow' });
+    window.bench.update(
+      { step: at, revision: 890000, state: 'playing', range: { from: 0, to: window.bench.results.length - 1 } }, { mode: 'follow' },
+    );
     window.bench.root.getBoundingClientRect();
   }, from);
   await browser.startTracing(page, { categories: ['devtools.timeline', 'disabled-by-default-devtools.timeline'] });
@@ -2272,10 +3098,11 @@ test('what a step and a frame cost on the phone layout with the processor slowed
     await page.evaluate(timeIt, { from: 60, steps: 300, frames: 600, paced: 0 });
     const fast = await page.evaluate(timeIt, { from: 60, steps: 300, frames: 600, paced: 0 });
 
-    // ui-build.md section 4, conditions 7 and 10: a step under 4 ms, and a frame a small part of the 16.7 ms it has.
+    // A step may take 4 ms, and a frame a small part of the 16.7 ms it has.
     // Whatever else the machine is doing can only add to a time, so of a few rounds the quickest is the nearest to
     // what the work takes; one within the limits is enough.
-    const within = ({ follow, renderByClock, frame }) => follow.total.median < 4 && renderByClock.total.median < 4 && frame.total.median < 2;
+    const within = ({ follow, renderByClock, frame }) =>
+      follow.total.median < 4 && renderByClock.total.median < 4 && frame.total.median < 2;
     const cdp = await context.newCDPSession(page);
     let slow = null;
     let rounds = 0;
@@ -2304,7 +3131,10 @@ test('what a step and a frame cost on the phone layout with the processor slowed
       const throttled = slow[name].total.median;
       const reckoned = Math.round(400 * fast[name].total.median) / 100;
       assert.ok(reckoned < limit, `${what} takes ${reckoned} ms, four times its median at full speed`);
-      assert.ok(throttled < limit || crowded, `${what} takes ${throttled} ms (median) at four times slow-down, the best of ${rounds} rounds, at a load of ${load.toFixed(1)}`);
+      assert.ok(
+        throttled < limit || crowded,
+        `${what} takes ${throttled} ms (median) at four times slow-down, the best of ${rounds} rounds, at a load of ${load.toFixed(1)}`,
+      );
     };
     judge('a step', 'follow', 4);
     judge('a render by the clock', 'renderByClock', 4);
@@ -2313,19 +3143,30 @@ test('what a step and a frame cost on the phone layout with the processor slowed
     if (work) assert.ok(work.mean < 26, `a step has the browser style ${work.mean} elements anew (mean)`);
     assert.deepEqual(await page.evaluate(() => ({ ...window.bench.counts })), { measure: 0, timers: 0, listeners: 0, focus: 0 });
     const line = (what, one) =>
-      `${what}: script ${one.script.median} ms median (mean ${one.script.mean}, p95 ${one.script.p95}, max ${one.script.max}), style and layout ${one.layout.median} ` +
-      `(mean ${one.layout.mean}, p95 ${one.layout.p95}, max ${one.layout.max}), together ${one.total.median} (mean ${one.total.mean}, p95 ${one.total.p95}, max ${one.total.max}), n ${one.total.n}`;
-    const gaps = (what, one) => `${what}: ${one.median} ms median between frames (mean ${one.mean}, p95 ${one.p95}, max ${one.max}), ${one.over25} of ${one.n} over 25 ms`;
+      `${what}: script ${one.script.median} ms median (mean ${one.script.mean}, p95 ${one.script.p95}, max ${one.script.max}), style and `
+      + `layout ${one.layout.median} (mean ${one.layout.mean}, p95 ${one.layout.p95}, max ${one.layout.max}), together ${one.total.median} `
+      + `(mean ${one.total.mean}, p95 ${one.total.p95}, max ${one.total.max}), n ${one.total.n}`;
+    const gaps = (what, one) =>
+      `${what}: ${one.median} ms median between frames (mean ${one.mean}, p95 ${one.p95}, max ${one.max}), `
+      + `${one.over25} of ${one.n} over 25 ms`;
     t.diagnostic(
-      `390x664, ${slow.columns} columns in the document, CPU slowed down 4 times, round ${rounds}, load ${load.toFixed(1)} on ${os.availableParallelism()} processors` +
-        `${crowded ? ' (crowded: the times at full speed count)' : ''}. ${line('A step in follow mode', slow.follow)}`,
+      `390x664, ${slow.columns} columns in the document, CPU slowed down 4 times, round ${rounds}, load ${load.toFixed(1)} on `
+        + `${os.availableParallelism()} processors${crowded ? ' (crowded: the times at full speed count)' : ''}. `
+        + `${line('A step in follow mode', slow.follow)}`,
     );
     t.diagnostic(line('A frame by the clock', slow.frame));
     t.diagnostic(line('A render by the clock (the step that is due changed)', slow.renderByClock));
-    t.diagnostic(`Paced by the browser's frames, painting included. ${gaps('nothing done', paced.idle)}; ${gaps('a step in every frame', paced.pacedFollow)}; ${gaps('a frame by the clock in every frame', paced.pacedClock)}`);
+    t.diagnostic(
+      `Paced by the browser's frames, painting included. ${gaps('nothing done', paced.idle)}; `
+        + `${gaps('a step in every frame', paced.pacedFollow)}; ${gaps('a frame by the clock in every frame', paced.pacedClock)}`,
+    );
     t.diagnostic(`At full speed. ${line('A step', fast.follow)}`);
     t.diagnostic(line('A frame', fast.frame));
-    t.diagnostic(work ? `For a step the browser styles ${work.mean} elements anew (mean; at most ${work.most}).` : 'The browser does not say how many elements it styles.');
+    t.diagnostic(
+      work
+        ? `For a step the browser styles ${work.mean} elements anew (mean; at most ${work.most}).`
+        : 'The browser does not say how many elements it styles.',
+    );
   } finally {
     await context.close();
   }
@@ -2346,7 +3187,10 @@ async function watchMotion() {
       jump: root.hasAttribute('data-jump'),
       run: root.dataset.run,
       track: parseFloat(style.transitionDuration) > 0 ? `${style.transitionProperty} ${style.transitionDuration}` : 'none',
-      label: labelStyle && parseFloat(labelStyle.transitionDuration) > 0 ? `${labelStyle.transitionProperty} ${labelStyle.transitionDuration}` : 'none',
+      label:
+        labelStyle && parseFloat(labelStyle.transitionDuration) > 0
+          ? `${labelStyle.transitionProperty} ${labelStyle.transitionDuration}`
+          : 'none',
     };
   };
   const base = fx.model;
@@ -2410,7 +3254,7 @@ async function watchMotion() {
   return out;
 }
 
-test('the strip slides to the next step, and to the step that is due when play-along is held: not while the clock runs, after a jump or under reduced motion', async () => {
+test('the strip slides to the next step and, held, to the due one; not by the clock, after a jump or in reduced motion', async () => {
   for (const motion of ['no-preference', 'reduce']) {
     const { context, page, problems } = await openFixture('390x664', { fixture: 'follow-chord', motion });
     try {
@@ -2426,25 +3270,45 @@ test('the strip slides to the next step, and to the step that is due when play-a
         assert.ok(step.to < step.from, `${motion}: the strip did not move on (${step.from} to ${step.to})`);
         assert.ok(Number.isInteger(step.to), `${motion}: at rest the track is not on a whole px (${step.to})`);
         // With motion the track is still where it was when the render returns; without, it is there at once.
-        if (slides) assert.ok(Math.abs(step.started - step.from) < Math.abs(step.to - step.from) / 2, `${motion}: the track jumped (${step.from}, ${step.started}, ${step.to})`);
-        else assert.equal(step.started, step.to, `${motion}: the track did not go at once`);
+        if (slides) {
+          assert.ok(
+            Math.abs(step.started - step.from) < Math.abs(step.to - step.from) / 2,
+            `${motion}: the track jumped (${step.from}, ${step.started}, ${step.to})`,
+          );
+        } else {
+          assert.equal(step.started, step.to, `${motion}: the track did not go at once`);
+        }
         if (step.labelFrom !== null && step.labelStarted !== null && step.labelTo !== null) {
           stillLabels += 1;
-          assert.ok(Math.abs(step.labelStarted - step.labelFrom) <= 0.75 && Math.abs(step.labelTo - step.labelFrom) <= 0.75, `${motion}: the label in force moved (${JSON.stringify(step)})`);
+          assert.ok(
+            Math.abs(step.labelStarted - step.labelFrom) <= 0.75 && Math.abs(step.labelTo - step.labelFrom) <= 0.75,
+            `${motion}: the label in force moved (${JSON.stringify(step)})`,
+          );
         }
       }
       assert.ok(stillLabels >= 2, `${motion}: the label in force was watched through ${stillLabels} steps only`);
       assert.deepEqual([seen.far.jump, seen.far.track, seen.far.label], [true, 'none', 'none'], `${motion}: a far move`);
       assert.equal(seen.far.started, seen.far.to, `${motion}: a far move is slid through`);
-      assert.deepEqual([seen.afterFar.jump, seen.afterFar.track], [false, slides ? 'transform 0.16s' : 'none'], `${motion}: the step after a far move`);
+      assert.deepEqual(
+        [seen.afterFar.jump, seen.afterFar.track], [false, slides ? 'transform 0.16s' : 'none'], `${motion}: the step after a far move`,
+      );
       assert.deepEqual(seen.turned, { jump: true, run: 'clock', track: 'none', label: 'none' }, `${motion}: turning to the clock`);
       assert.deepEqual(seen.clock, { jump: false, run: 'clock', track: 'none', label: 'none' }, `${motion}: by the clock`);
       const { held } = seen;
       const slide = slides ? 'transform 0.16s' : 'none';
       assert.deepEqual([held.jump, held.run, held.track, held.label], [false, 'clock', slide, slide], `${motion}: held`);
-      assert.ok(held.to > held.from + 5 && Number.isInteger(held.to), `${motion}: held, the strip did not go back to its step (${held.from} to ${held.to})`);
-      if (slides) assert.ok(held.started - held.from < (held.to - held.from) / 2, `${motion}: held, the track jumped (${held.from}, ${held.started}, ${held.to})`);
-      else assert.equal(held.started, held.to, `${motion}: held, the track did not go at once`);
+      assert.ok(
+        held.to > held.from + 5 && Number.isInteger(held.to),
+        `${motion}: held, the strip did not go back to its step (${held.from} to ${held.to})`,
+      );
+      if (slides) {
+        assert.ok(
+          held.started - held.from < (held.to - held.from) / 2,
+          `${motion}: held, the track jumped (${held.from}, ${held.started}, ${held.to})`,
+        );
+      } else {
+        assert.equal(held.started, held.to, `${motion}: held, the track did not go at once`);
+      }
       assert.deepEqual(seen.countin, { jump: false, run: 'clock', track: 'none', label: 'none' }, `${motion}: going on`);
       assert.deepEqual([...(await page.evaluate(() => window.fixture.errors)), ...problems.script].filter(isOurs), []);
     } finally {

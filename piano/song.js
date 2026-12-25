@@ -45,6 +45,7 @@ const MAX_PPQ = 32767; // the most a MIDI file header can say
 const MIN_BPM = 1;
 const MAX_BPM = 1000;
 const MAX_DENOMINATOR = 64;
+const PART_BARS = 8; // of a song without sections of its own: as long as a phrase or two
 
 /**
  * The most a song may hold. A file a visitor loads is not to be trusted, and everything that is
@@ -86,19 +87,27 @@ const MAX_PEDAL_SPANS = SONG_LIMITS.pedalSpans;
 /**
  * The bars of a song from tick 0 to its end, as its time signatures lay them out. A time
  * signature starts a new bar where it stands, cutting the bar before it short if need be.
+ *
+ * A pickup is recognised when the first time signature holds for exactly one bar, and that is
+ * shorter than a bar of the signature that follows: that bar is number 0. Otherwise bars count
+ * from 1.
  * @param {{ ppq: number, timeSignatures: Array<{ tick: number, num: number, den: number }>, endTick: number }} song
- * @returns {Array<{ tick: number, end: number, num: number, den: number }>} at least one bar;
- *   `end` is the tick the next bar starts at (the last bar is as long as its signature says,
- *   even when the song ends inside it)
+ * @returns {Array<{ number: number, tick: number, end: number, num: number, den: number }>} at
+ *   least one bar; `end` is the tick the next bar starts at (the last bar is as long as its
+ *   signature says, even when the song ends inside it)
  */
 export function songBars(song) {
   const bars = [];
   const songEnd = Math.max(song.endTick, 1);
-  song.timeSignatures.forEach(({ tick: start, num, den }, i) => {
-    const length = num * beatTicks(song.ppq, den);
+  const barTicks = ({ num, den }) => num * beatTicks(song.ppq, den);
+  const [first, second] = song.timeSignatures;
+  const pickup = second !== undefined && second.tick - first.tick === barTicks(first) && barTicks(first) < barTicks(second);
+  song.timeSignatures.forEach((signature, i) => {
+    const { tick: start, num, den } = signature;
+    const length = barTicks(signature);
     const next = i + 1 < song.timeSignatures.length ? song.timeSignatures[i + 1].tick : Infinity;
     for (let tick = start; tick < Math.min(next, songEnd); tick += length) {
-      bars.push({ tick, end: Math.min(tick + length, next), num, den });
+      bars.push({ number: bars.length + (pickup ? 0 : 1), tick, end: Math.min(tick + length, next), num, den });
     }
   });
   return bars;
@@ -388,12 +397,20 @@ const tempoOutOfRange = (bpm) =>
  * hands, and failing that all tracks are merged and split.
  *
  * Notes outside the piano (A0 to C8) and percussion are dropped. The pedal is that of the tracks
- * used. Sections come from the markers, re-cased to title case when written all in capitals or
- * all in lower case; without markers there is one section, 'Song'. When a whole note or more of
- * music comes before the first marker, an 'Intro' section is added in front. The key comes from
- * the first key signature (null without one); whether it is the major or the minor key of that
- * signature is decided from the notes, because many files flag every key as major. Chords come
- * from labelChords().
+ * used.
+ *
+ * Sections come from the markers, re-cased to title case when written all in capitals or all in
+ * lower case. When a whole note or more of music comes before the first marker, an 'Intro'
+ * section is added in front. A song without markers is cut into parts of eight bars, because a
+ * song is learnt part by part, and they are named by their bars: 'Bars 1\u20138'. The last part
+ * takes a rest of fewer than four bars along (rests after the last note are not counted). A song
+ * that is one such part has one section, 'Song'.
+ *
+ * The key comes from the first key signature. Whether it is the major or the minor key of that
+ * signature is decided from the notes, because many files flag every key as major. Without a
+ * signature the key is the one the notes fit best, and null when they fit none well; and since
+ * many programs write C major where nobody told them the key, that one gives way too where the
+ * notes fit another key far better. Chords come from labelChords().
  *
  * Ceilings (SONG_LIMITS). The file may come from anywhere, so what it can cost is bounded. It is
  * refused, before anything is built for it, when the tracks used hold more than 50000 notes
@@ -403,8 +420,9 @@ const tempoOutOfRange = (bpm) =>
  * 64th note of one another, the two hands counted as one), when it is longer than 50000 beats,
  * when it changes tempo more than 50000 times or has a tempo outside 1 to 1000 BPM, or when the
  * tracks used press the pedal more than 50000 times. Markers that would make more than 1000
- * sections are not the sections of a piece (some programs put one on every bar): none of them is
- * used then, and the song has its one section, 'Song'.
+ * sections are not the sections of a piece (some programs put one on every bar): the song is cut
+ * into parts then, as one without markers is. Parts are longer than eight bars, sixteen or more,
+ * in a song of more than 8000 bars.
  *
  * What it says. Whatever is wrong with the file is said of the file, for whoever chose it: a
  * plain Error whose message starts 'This MIDI file' and is short (160 characters at most for
@@ -506,7 +524,7 @@ export function songFromMidi(parsed, { id, title = 'Untitled', artist = '', cred
   if (beats > MAX_BEATS) throw tooLong(beats);
   checkFrame(song);
   song.key = keyOf(parsed.keySignatures[0], distinct);
-  song.sections = sectionsFrom(parsed.markers, distinct[0].tick, parsed.ppq, endTick);
+  song.sections = markedSections(parsed.markers, distinct[0].tick, parsed.ppq, endTick) ?? partsOf(song);
   song.pedal = mergeSpans([...new Set(parts.flatMap((part) => part.tracks))].flatMap((track) => track.pedal));
   if (song.pedal.length > MAX_PEDAL_SPANS) throw tooManyPedalSpans(song.pedal.length);
   checkContents(song);
@@ -628,8 +646,8 @@ function mergeSpans(spans) {
   return merged;
 }
 
-function sectionsFrom(markers, firstNoteTick, ppq, endTick) {
-  const whole = [{ label: 'Song', tick: 0 }];
+// The sections the markers of a file name, or null when they name none or too many.
+function markedSections(markers, firstNoteTick, ppq, endTick) {
   const sections = [];
   for (let i = 0; i < markers.length; i++) {
     const { tick, text } = markers[i];
@@ -644,12 +662,29 @@ function sectionsFrom(markers, firstNoteTick, ppq, endTick) {
     if (sections.length && sections[sections.length - 1].tick === tick) sections.pop();
     sections.push({ label, tick });
     // Markers by the thousand are not the sections of a piece; the rest need not be read.
-    if (sections.length > MAX_SECTIONS) return whole;
+    if (sections.length > MAX_SECTIONS) return null;
   }
-  if (sections.length === 0) return whole;
+  if (sections.length === 0) return null;
   // Less than a whole note before the first marker is a pickup into that section, not an intro.
   if (sections[0].tick - firstNoteTick >= 4 * ppq) sections.unshift({ label: 'Intro', tick: 0 });
-  return sections.length > MAX_SECTIONS ? whole : sections;
+  return sections.length > MAX_SECTIONS ? null : sections;
+}
+
+// The parts of a song that names no sections: eight bars each, as a pianist would count them, so
+// that a pickup goes with the first. The last takes a rest of less than half a part along.
+function partsOf(song) {
+  const bars = songBars(song).filter((bar) => bar.number > 0);
+  const lastStrike = song.notes[song.notes.length - 1].tick;
+  const played = countWhile(bars, (bar) => bar.tick <= lastStrike);
+  let size = PART_BARS;
+  while (played > size * MAX_SECTIONS) size *= 2;
+  const starts = [0];
+  for (let at = size; at + size / 2 <= played; at += size) starts.push(at);
+  if (starts.length === 1) return [{ label: 'Song', tick: 0 }];
+  return starts.map((from, i) => {
+    const to = (starts[i + 1] ?? bars.length) - 1;
+    return { label: `Bars ${bars[from].number}\u2013${bars[to].number}`, tick: i ? bars[from].tick : 0 };
+  });
 }
 
 // The label of a section from the text of a marker: in title case (see titleCase) and no longer
@@ -676,17 +711,43 @@ function titleCase(text) {
 const MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
 const MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
 
-// The key of a key signature. A signature fits a major key and the minor key three semitones
-// below it; the one whose profile correlates better with how long each pitch class sounds wins.
+const MAJOR_SCALE = [0, 2, 4, 5, 7, 9, 11];
+const MINOR_SCALE = [0, 2, 3, 5, 7, 8, 10, 11]; // the raised seventh is at home in it as well
+
+// How well notes have to fit a key to be in it at all: tunes come to 0.57 and more in their own key, a chromatic scale to
+// less than 0.
+const KEY_FIT = 0.55;
+// By how much they have to fit another key better for a C major not to be believed. Of made-up pieces in C major or A minor
+// that spend a third of their time in a neighbouring key, 1 in 100 loses its key this way; with half as much it is 3.
+const FAR_BETTER = 0.1;
+const SIGNATURES = Array.from({ length: 12 }, (_, i) => i - 6); // six flats to five sharps: every key once
+
+// The key of a song from its key signature, if it has one, and its notes. A signature fits a major
+// key and the minor key three semitones below it. Of several keys it is the one whose profile goes
+// best with how long each pitch class sounds, and whose scale leaves the least of that out: keys a
+// fifth apart have much the same profile, and it is one note that tells them apart.
 function keyOf(signature, notes) {
-  if (!signature) return null;
   const sounding = new Array(12).fill(0);
   for (const note of notes) sounding[pitchClass(note.midi)] += note.dur;
-  const major = keyFromSignature(signature.accidentals, false);
-  const minor = keyFromSignature(signature.accidentals, true);
-  const majorTonic = (((signature.accidentals * 7) % 12) + 12) % 12;
-  const fit = (profile, tonic) => correlation(profile, profile.map((_, degree) => sounding[(tonic + degree) % 12]));
-  return fit(MINOR_PROFILE, (majorTonic + 9) % 12) > fit(MAJOR_PROFILE, majorTonic) ? minor : major;
+  const all = sounding.reduce((sum, ticks) => sum + ticks);
+  const bestOf = (signatures) => {
+    let best = { fit: -Infinity };
+    for (const accidentals of signatures) {
+      for (const minor of [false, true]) {
+        const tonic = 7 * accidentals + (minor ? 9 : 0);
+        const degrees = sounding.map((_, degree) => sounding[pitchClass(tonic + degree)]);
+        const inScale = (minor ? MINOR_SCALE : MAJOR_SCALE).reduce((sum, degree) => sum + degrees[degree], 0);
+        const fit = correlation(minor ? MINOR_PROFILE : MAJOR_PROFILE, degrees) - (1 - inScale / all) / 2;
+        if (fit > best.fit) best = { fit, key: keyFromSignature(accidentals, minor) };
+      }
+    }
+    return best;
+  };
+  const said = signature ? bestOf([signature.accidentals]) : null;
+  if (said && (signature.accidentals !== 0 || signature.minor)) return said.key;
+  const heard = bestOf(SIGNATURES);
+  if (said) return heard.fit > said.fit + FAR_BETTER ? heard.key : said.key;
+  return heard.fit >= KEY_FIT ? heard.key : null;
 }
 
 function correlation(a, b) {
@@ -707,7 +768,7 @@ function correlation(a, b) {
 // ------------------------------------------------------------------------------ chord labels
 
 // Chord labelling works beat by beat. Each beat gets a weight for every pitch class sounding in
-// it, each candidate chord a score for how well it explains those weights (chordFit), and a
+// it, each candidate chord a score for how well it explains those weights (chordFitter), and a
 // best-path search picks one chord per beat, paying a price for every change so that a chord
 // needs real evidence to appear and a stray note cannot dislodge one.
 //
@@ -740,7 +801,7 @@ const PASSING_BASS_BEATS = 1.1;
 const LABEL_QUALITIES = CHORD_QUALITIES.filter((quality) => quality !== '5');
 const LABEL_TONES = LABEL_QUALITIES.map((quality) => parseChord(`C${quality}`).intervals);
 const STATES = LABEL_QUALITIES.length * 12;
-// The fit of every chord at once (theory.js chordFit): fits[state] for the state 12 * quality + root.
+// The fit of every chord at once (theory.js): fits[state] for the state 12 * quality + root.
 const fitChords = chordFitter(LABEL_QUALITIES);
 const NO_CHORD = 'N.C.';
 

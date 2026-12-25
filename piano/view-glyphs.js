@@ -3,7 +3,7 @@
 // that decides how the condensed label face is set on this machine.
 //
 // Everything here returns markup as text, so a part can build a whole strip with one innerHTML; only
-// setLettering() and measureLettering() touch the DOM, and only when they are called.
+// measureLettering() touches the DOM, and only when it is called.
 
 // Cap height is 100 units and the stems of the letters are 18 wide: a condensed poster grotesque. The
 // accidentals stand 8 units above the capitals, so every glyph lives in a box from y = -8 to y = 100.
@@ -84,7 +84,8 @@ function dashedRing(cx, cy, outer, inner, dashes, share) {
   for (let i = 0; i < dashes; i++) {
     const from = (i - share / 2) / dashes;
     const to = (i + share / 2) / dashes;
-    d += `M${point(outer, from)}A${outer} ${outer} 0 0 1 ${point(outer, to)}L${point(inner, to)}A${inner} ${inner} 0 0 0 ${point(inner, from)}Z`;
+    d += `M${point(outer, from)}A${outer} ${outer} 0 0 1 ${point(outer, to)}`;
+    d += `L${point(inner, to)}A${inner} ${inner} 0 0 0 ${point(inner, from)}Z`;
   }
   return d;
 }
@@ -245,7 +246,10 @@ export function textHtml(text) {
  * @returns {string} markup
  */
 export function chordHtml(symbol) {
-  return escapeHtml(symbol).replace(/(^|\/)([A-G])([b#])/g, (_, lead, letter, sign) => `${lead}${letter}${accidentalSvg(ACCIDENTAL_OF[sign])}`);
+  return escapeHtml(symbol).replace(
+    /(^|\/)([A-G])([b#])/g,
+    (_, lead, letter, sign) => `${lead}${letter}${accidentalSvg(ACCIDENTAL_OF[sign])}`,
+  );
 }
 
 /**
@@ -263,42 +267,8 @@ export function iconSvg(name, cls = '') {
   );
 }
 
-/**
- * The lettering for a text at a size: the one function for setting a note name or a chord name.
- * A note name ('Bb', 'F#', 'C') is drawn; a chord symbol ('Bbm', 'F/A') is set in the label face with drawn
- * accidentals. Which of the two a text is, is decided by its form unless `kind` says.
- * @param {string} text
- * @param {number} [size]  px. A name: its em size (capitals 0.72 of it). A chord: the `--fs` of its label.
- *   Without it both take their size from the CSS around them.
- * @param {{ kind?: 'name' | 'chord', label?: string | null }} [options]  `label` as for nameSvg
- * @returns {string} markup
- */
-export function lettering(text, size, { kind, label } = {}) {
-  const isName = kind ? kind === 'name' : readName(text) !== null;
-  if (isName) return nameSvg(text, { size, label });
-  const style = size ? ` style="--fs:${+size}px"` : '';
-  return `<span class="lbl sym"${style}>${chordHtml(text)}</span>`;
-}
-
-/**
- * Puts the lettering for a text into an element, replacing what was there. Nothing is touched when the
- * element already shows that text at that size, so it can be called on every step.
- * @param {Element} element
- * @param {string} text  a note name or a chord symbol; an empty text empties the element
- * @param {number} [size]  as for lettering
- * @param {{ kind?: 'name' | 'chord', label?: string | null }} [options]  as for lettering
- * @returns {void}
- */
-export function setLettering(element, text, size, options = {}) {
-  const key = `${options.kind ?? ''}|${size ?? ''}|${text}`;
-  if (element.dataset.lettering === key) return;
-  element.dataset.lettering = key;
-  element.innerHTML = text ? lettering(text, size, options) : '';
-}
-
 const SAMPLE = 'HAMBURGEFONSTIV 0123';
-const FAUX_FONT_SCALE = 0.84;
-const FAUX_STRETCH = 1.19;
+const FAUX_STRETCH = 1.19; // how much taller than its size style.css draws a label where no condensed face exists
 
 /**
  * Finds out how the label face can be set here, and says so to the CSS. Call it once, when the view is
@@ -361,27 +331,4 @@ export function measureLettering(root) {
   const capDy = sane ? +(((height / 2 - (baseline - cap / 2)) * (faux ? FAUX_STRETCH : 1)) / fontSize).toFixed(4) : 0;
   root.style.setProperty('--cap-dy', String(capDy));
   return { faux, capDy };
-}
-
-/**
- * The numbers measureLettering applies where no condensed face exists, for anyone who must know how wide
- * a label will be: the font size is multiplied by `fontScale` and the text is drawn `stretch` times as tall.
- * @type {Readonly<{ fontScale: number, stretch: number }>}
- */
-export const FAUX_LABEL = Object.freeze({ fontScale: FAUX_FONT_SCALE, stretch: FAUX_STRETCH });
-
-/**
- * Every glyph this module can draw, for the fixture that shows them all: the seven letters, the note
- * names with each accidental, and the names of the marks.
- * @returns {{ letters: string[], flats: string[], sharps: string[], naturals: string[], icons: string[] }}
- */
-export function glyphList() {
-  const letters = Object.keys(LETTERS);
-  return {
-    letters,
-    flats: letters.map((letter) => `${letter}b`),
-    sharps: letters.map((letter) => `${letter}#`),
-    naturals: letters.map((letter) => `${letter}♮`),
-    icons: Object.keys(ICONS),
-  };
 }

@@ -1,107 +1,42 @@
 /**
- * view-strip.js: THE PART STRIP. The band part read left to right against a fixed now-line: what comes next,
- * and what became of what was played.
+ * view-strip.js: the part strip. The band part, read from left to right against a line that stands still: what comes
+ * next, and what became of what was played.
  *
- * HOW IT IS BUILT. planStrip() turns a Display and a Layout into plain numbers: where every tile, bar line,
- * beat line, rail label and hold bar stands, in px along one axis. That is everything the Node tests check.
- * createStrip() puts those numbers into the document: one element, the track, holds whatever moves and is moved
- * by one transform; only what lies near the window is in it (a column for each step, see windowAt), so a step
- * costs a few class changes, at most a few new columns, and the transform.
+ * createStrip(root, { onAction }) -> { update(state), frame({ songTime }), destroy() }
+ * - `root`: an empty element that the view has placed at `layout.strip`. The strip fills it and sets data attributes
+ *   on it; the inline style is the view's.
+ * - `onAction({ type: 'seek', step })` is all that leaves it: a bar was tapped while play is paused, ready or
+ *   finished. `step` is the first of that bar: a bar is a target a finger can hit, a name is not.
+ * - `update(state)` shows a state: `state.model` is the Model (./model.js), of which the strip reads `practice`,
+ *   `settings` and `input.source`; `state.layout` the Layout (view-layout.js) and `state.display` the Display
+ *   (view-data.js). These two are the same objects for as long as nothing in them changes, which is how the strip
+ *   knows what it can keep. `practice.results` is one live array: `practice.revision` says when it changed.
+ * - `frame({ songTime })` moves the strip to a time of the song, on every animation frame while the clock runs. It
+ *   sets transforms and nothing else; only when the clock leaves what is in the document (a seek, a loop that comes
+ *   round) does it build the columns there, once, instead of showing an empty sheet until the next update.
  *
- * Where the contract below left a choice, this is what was chosen:
- * - "At most `lane.rows` names, the rest counted": the keys that are not named are counted with pips, one small
- *   mark of the hand's shape each, beside the lowest name. A numeral would have to be 25 px, and "+2" after a
- *   note name reads as a chord symbol. Where the next strike follows too closely for pips beside a name, they
- *   take the lowest row for themselves (one name fewer is written); a tile never reaches into the next one.
- * - "The count for a run": from three strikes on, under (or over) the names, where the lane has the room.
- * - A tap seeks to the first step of the bar that was tapped (a bar is a target a finger can hit).
- * - One mark of the past is always in sight: where the past zone is too narrow for the place of the step that
- *   was finished last, its mark stands pinned at the left end of the zone. With the strip at rest, whatever
- *   would stand there cut in two by the tag column is taken out of sight (a hold bar runs under the column, until
- *   only its end would be left). In play-along a step that is late comes into that zone itself, still due: its
- *   block pushes the pinned mark out (see pinPush).
- * - A bar is as wide as what is played in it, and some are narrower than all their label has to say (with one hand
- *   practised on a phone, most of all). There the rail says less, never smaller: a harmony it has just said goes
- *   first, then the bar number; a rehearsal letter and a new harmony stay. No two labels touch, and none stands
- *   across a bar line unless its bar is narrower than the little that is left (then the line stops under the rail).
- * - The loop is marked the way a chart marks a repeat, with the two dots in the rail, where nothing else is:
- *   in the lanes they would lie under names, marks and hold bars.
- * - Held, play-along stands at the step that is due, as in follow mode, wherever the clock was: that is the step it
- *   goes on with, counted in anew. Listening goes on from where it was held, and the strip stays there, whatever is
- *   set in the menu meanwhile; only a seek moves it, also one to the step play is at already (see wasMoved).
- * - frame() sets transforms and nothing else, with one exception: when the clock leaves the stretch that is in
- *   the document (a count-in that starts well before its step, a loop coming round), frame() builds the columns
- *   there, once, instead of showing an empty sheet until the next update.
+ * How it is built. planStrip() turns a Display and a Layout into plain numbers: where every tile, bar line, beat line,
+ * rail label and hold bar stands, in px along one axis. createStrip() puts those numbers into the document: one
+ * element, the track, holds whatever moves and is moved by one transform; only what lies near the window is in it (a
+ * column for each step), so a step costs a few class changes, at most a few new columns, and the transform. Nothing
+ * is measured in the document, no timer runs, and no size is decided by a media query.
  *
- * ---------------------------------------------------------------------------------------------------- contract
- *
- * export function createStrip(root, { onAction }) -> { update(state), frame({ songTime }), destroy() }
- *
- * WHAT IT IS GIVEN
- * - `root`: an empty element the view owns, class `part part-strip`, already placed and sized at `layout.strip`
- *   (position absolute, overflow hidden, `contain: strict`; its corner is the corner of `layout.strip`, so
- *   everything inside is measured from 0,0 and `layout.strip.w` x `layout.strip.h`). The part owns the children
- *   of root and may toggle classes and data- attributes on it; it never sets root's inline style.
- *   One thing lies over the strip that is not the strip's: where the sign is one low line (a phone on its side,
- *   `layout.count.inSign` false), the sign's count-in numeral covers the square `layout.count` at the far end
- *   of the lanes for as long as a count-in lasts. At least two thirds of `layout.strip.ahead` stay in sight.
- * - `onAction(action)`: the only way anything leaves the part. The strip may send `{ type: 'seek', step }` when
- *   a step is tapped while play is paused, ready or finished; nothing else.
- * - `update(state)` on every render while the practice screen shows (not while another screen shows; when the
- *   practice screen comes back, update is called before it is seen). Synchronous: when it returns, root shows
- *   the state. `state` is a new object each time:
- *     - `model`: the Model of ui-build.md 1.2, as the controller made it. Read `model.practice` (step, results,
- *       range, state, revision, lastAdvance), `model.settings` (mode, hands, loop) and `model.chart`.
- *       `practice.results` is a live array: compare `practice.revision`, not the array.
- *     - `layout`: the Layout (view-layout.js). THE SAME OBJECT until the window or the facts change, so
- *       `layout !== last` is the test for "rebuild sizes". The strip's own numbers are in `layout.strip`:
- *       `rail` (height of the top rail: bar numbers, rehearsal letters, harmony), `laneR` and `laneL`
- *       (`{ y, h, rows, context }` from the top of the strip; `rows` names of `name` px can be stacked, 0 means
- *       marks only; `context` true for a hand that is not practised: drawn faintly, small, never as large names),
- *       `name` (size of drawn names, 25 or more), `row` (height of one stacked name), `mark` (verdict marks),
- *       `label` (rail labels, 25 or more), `slot` (px a sixteenth takes), `tag` (width of the column at the left
- *       with the lanes' letters R and L and their shapes), `nowX` (x of the now-line), `nowGap` (from the
- *       now-line to the left edge of the names of the step that is due), `ahead`, `gapCap`. Those that the style
- *       sheet needs are on root's ancestors as custom properties: --strip-name, --strip-row, --strip-label,
- *       --strip-rail, --strip-tag (view-layout.js layoutProperties).
- *     - `display`: the Display (view-data.js buildDisplay), THE SAME OBJECT until the chart or the key windows
- *       change; never null on the practice screen. For the strip: `display.steps[i]` (`x` in slots, `R` and `L`
- *       with `keys`, `names`, `same` (draw the slash for "the same again", not the names), `run` (repeat count),
- *       `holdTo` (end of the hold bar, in slots), `chord`, `bar`, `section`), `display.x` (Float64Array of every
- *       step's x), `display.bars` and `display.beats` (lines, in slots), `display.sections` (rehearsal letters),
- *       `display.contextStrikes` (what the hand that is not practised plays, at its true places),
- *       `display.xAt(seconds)`, `display.stepsBetween(fromX, toX)` (which steps lie in a stretch of the axis:
- *       draw only those), `display.names[midi]`.
- *       A step's left edge is drawn at `layout.strip.nowX + layout.strip.nowGap + (step.x - here) * slot`, where
- *       `here` is the x of the step that is due (follow) or `display.xAt(songTime)` (by the clock).
- *     - `letters`: not used by the strip.
- * - `frame({ songTime })` on every animation frame while the song moves by the clock (play-along, listen,
- *   count-in): scroll to `display.xAt(songTime)`. Transform only: no layout, no text, no class changes.
- *
- * WHAT IT MUST DRAW (ui-build.md section 4; the bandstand mock-up is the model)
- * - The rail: boxed bar numbers, the rehearsal letter where a section starts, the harmony (`step.chord`, set
- *   with view-glyphs.js chordHtml) where it changes. Bar lines and beat lines from `display.bars`, `display.beats`.
- * - A lane for each hand (right above left), its tag at the left: the names of every step's keys stacked from
- *   the top key down (view-glyphs.js nameSvg at `layout.strip.name`; at most `lane.rows` of them, the rest
- *   counted), the slash for `same`, the count for a `run` ("x5"), hold bars to `holdTo`.
- * - The now-line at `nowX`, fixed; one past mark behind it is enough. What is past carries its verdict as a
- *   shape and not only a colour (view-glyphs.js STATUS_ICON: confirmed, moved on, not confirmed, early, late,
- *   missed) and a count of wrong keys where there were any.
- * - The stretch being practised (`practice.range`) set off from what lies outside it; the loop marked when on.
- * - Only the columns near the window (stepsBetween): the strip of 923 steps is never in the document whole.
- *
- * WHAT IT MUST NEVER DO
- * - Reach outside root, listen on document or window, set focus, start timers that outlive destroy().
- * - Measure the document on a step (no getBoundingClientRect, offsetWidth or getComputedStyle in update or
- *   frame): every size comes from `layout`, every position from `display`.
- * - Rebuild on a step what did not change: a step is classes, text and transforms (under 4 ms at 4x slowdown).
- * - Decide layout with media queries, or by reading the window: `layout` is the only source of sizes.
- * - Import another part (view-keys.js, view-sign.js, view-pages.js, view-menu.js) or view.js. It may import
- *   view-glyphs.js, view-layout.js, view-data.js and theory.js.
- * - Set any text read while playing under 25 px, or draw a hand by colour alone (shape, letter and place too).
- * - Animate when `prefers-reduced-motion` asks for none (style.css removes transitions; do not animate by script).
- *
- * CSS: view-strip.css, every selector under `.part-strip`. Tokens and shared classes come from style.css.
+ * What the player can rely on:
+ * - The next strike of each hand is written out in names. Only what repeats it, further on, is a slash.
+ * - A chord with more keys than its lane has rows sets its names side by side, low to high, as the flags over the keys
+ *   stand. Where the next strike is too near for that, the highest and the lowest name stay, and a pip counts each key
+ *   between them that is not named.
+ * - One mark of the past is always in sight: where the past zone is too narrow for the place of the step that was
+ *   finished last, its mark stands at the left end of the zone, unless a late step needs the room itself. At rest,
+ *   whatever would be cut in two by the tag column is taken out of sight.
+ * - A verdict is told by its shape, a hand by its lane, its letter and its shape; colour only says it again. Nothing is
+ *   set under 25 px.
+ * - While play is counted in, the first steps stand still in sight, and the strip begins to run in the last beat.
+ * - A loop is marked the way a chart marks a repeat, and behind the repeat sign stands its beginning again.
+ * - Held, play-along stands at the step that is due, wherever the clock was: that is the step it goes on with.
+ *   Listening goes on from where it was held, and the strip stays there, whatever is set in the menu meanwhile.
+ * - A bar is as wide as what is played in it, and some are narrower than all their label has to say. There the rail
+ *   says less, never smaller: the harmony goes first, then the number; a rehearsal letter stays.
  */
 
 import { CAP_HEIGHT, chordHtml, iconSvg, NAME_HEIGHT, nameSvg, nameWidth, STATUS_ICON } from './view-glyphs.js';
@@ -110,14 +45,13 @@ import { MIN_TEXT, STRIP_LANE_PAD } from './view-layout.js';
 const HANDS = ['R', 'L'];
 const SEEK_STATES = ['paused', 'ready', 'finished'];
 
-// The drawing, in px. Taken from the mock-up, where they were tuned against one another: a bar line stands just
-// before its downbeat so that it lies under the now-line when that step is due, a hold bar keeps clear of the
-// names on both sides, and so on.
+// The drawing, in px. They are tuned against one another: a bar line stands just before its downbeat so that it lies
+// under the now-line when that step is due, a hold bar keeps clear of the names on both sides, and so on.
 const BAR_LINE = 3; // width of a bar line
 const NOW_HALF = 3; // half the width of the now-line
 const RING = 5; // what the block of the step that is due adds round its names: RING_FILL of colour and a keyline
 const RING_FILL = 3;
-const TILE_CLEAR = 3; // what a tile leaves free before the next one: the keyline of its block and a px of air
+const NEXT_CLEAR = 6; // what a tile leaves free before the next one: the keyline of its block and 4 px of air
 const LINE_CLEAR = 4; // air between a name and the bar line after it
 const TAG_CLEAR = 2; // the least air between the tag column and what stands behind the now-line, at rest
 const BEAT_BEFORE = 5; // a beat line stands this far before its beat, so that it never runs through a name
@@ -135,15 +69,16 @@ const HOLD_LEAST = 12; // with less than this of it left beside the tag column, 
 const RUN_FROM = 3; // a run is counted from this many strikes on: two are seen at a glance
 const COUNT_CLEAR = RING + 1; // from the names to the count of their run: the block of the due step passes between
 const COUNT_NEAR = 2; // the least that may lie between them (the count then hides while its step is due)
-const PIP_GAP = 4; // between a name and the pips beside it
+const PIP_GAP = 3; // between a name and the pips beside it
+const PIP_LEAST = 3; // a pip is never smaller than this
 const PIP_ROW_GAP = 2; // between two pips
 const PIPS_MOST = 4; // more keys than this are not told apart as pips
 const CROSSES_MOST = 3; // more wrong keys than this are not told apart as crosses
 const CORNER_CROSS = 8; // a cross on the corner of a mark, and how far the row of them stands out at its right:
 const CORNER_OUT = 2; // both as in view-strip.css, .st-bad.over
-const PATCH_AFTER = 8; // the patch under the pinned mark reaches this far beyond it
 const FOOT = 4; // px under the lanes: the rule that closes the strip
 const WINDOW_SLOTS = 4; // slots built beyond the longest gap on each side of what is in sight
+const LEAD_SLOTS = 4; // while play is counted in, the first step waits this far after the now-line: a beat of a common bar
 const AWAY = 'translate3d(0,-9999px,0)'; // out of sight without a class change (frame may only set transforms)
 
 // The looks of a step, made once: stepLook() runs for every column in sight on every step.
@@ -184,16 +119,15 @@ function lastAtMost(list, key, value) {
  * that a strip with larger names has heavier hold bars and larger pips too.
  *
  * @param {import('./view-layout.js').Layout['strip']} strip
- * @returns {{ hold: number, dot: number, cross: number, count: number, box: number, mark: { R: number, L: number },
- *   past: number, pin: number, patch: number }}
- *   px: `hold` height of a hold bar; `dot` the mark that stands for a strike where a lane has no room for names,
- *   and for a strike of the hand that is not practised; `cross` one cross of the wrong-key count (three of them
- *   fit between the tag column and the now-line); `count` type size of a run's count (never under 25); `box`
- *   height of a boxed bar number in the rail; `mark` size of a verdict mark in each lane (`strip.mark`, less where
- *   the lane is lower than that); `past` the width of the zone between the tag column and the now-line; `pin`
- *   from the tag column to the mark that is pinned there (so that three crosses centred under it stay in the
- *   zone, with a little air on their left where the zone is wide enough for that); `patch` the width of the patch
- *   of sheet the pinned mark stands on, from the tag column
+ * @returns {{ gap: number, hold: number, dot: number, cross: number, count: number, box: number,
+ *   mark: { R: number, L: number }, past: number, pin: number }}
+ *   px: `gap` between two names side by side; `hold` height of a hold bar; `dot` the mark that stands for a strike
+ *   where a lane has no room for names, and for a strike of the hand that is not practised; `cross` one cross of the
+ *   wrong-key count (three of them fit between the tag column and the now-line); `count` type size of a run's count
+ *   (never under 25); `box` height of a boxed bar number in the rail; `mark` size of a verdict mark in each lane
+ *   (`strip.mark`, less where the lane is lower than that); `past` the width of the zone between the tag column and
+ *   the now-line; `pin` from the tag column to the mark that is pinned there (so that three crosses centred under it
+ *   stay in the zone, with a little air on their left where the zone is wide enough for that)
  */
 export function stripSizes(strip) {
   const markIn = (lane) => Math.max(6, Math.min(strip.mark, lane.h - 2));
@@ -202,6 +136,7 @@ export function stripSizes(strip) {
   const pin = Math.max(0, Math.min(Math.floor((past - strip.mark) / 2), Math.ceil((3 * cross + 2 - strip.mark) / 2) + TAG_CLEAR));
   const framed = Math.ceil(strip.label * CAP_HEIGHT) + RAIL_BOX_AIR;
   return {
+    gap: Math.round(strip.name * 0.28),
     hold: Math.max(5, Math.round(strip.name * 0.27)),
     dot: Math.max(6, Math.round(strip.name * 0.3)),
     cross,
@@ -210,7 +145,6 @@ export function stripSizes(strip) {
     mark: { R: markIn(strip.laneR), L: markIn(strip.laneL) },
     past,
     pin,
-    patch: Math.min(past, pin + strip.mark + PATCH_AFTER),
   };
 }
 
@@ -260,13 +194,13 @@ export function pitchHeight(keys, span) {
 /**
  * What one hand's strike shows in its lane, before it is placed.
  *
- * - `kind` 'names': the names of its keys from the top key down, at most `lane.rows` of them. `more` keys are
- *   not named; `pips` of them (four at most) are counted with pips of `pip` px: in a column beside the lowest
- *   name, or, where that would reach into the next tile (`room`), in a row of their own in place of the lowest
- *   name (`under`: one name fewer is written, so `more` is one more). In a lane of one row without that room
- *   the name stands alone (`pips` 0, `more` still says how many keys are not named).
- * - `kind` 'slash': the same keys again (`view.same`): one slash, `big` when it repeats a chord. Its box is the
- *   box the names would have had, so that the slash stands level with the names it repeats.
+ * - `kind` 'names': the names of its keys, in `rows` from the top down. One to a row where the lane has the rows for
+ *   it. The names of a larger chord stand several to a row, low to high, the lowest row filled first. Where that would
+ *   reach the hand's next tile (`room`) the names that do not fit go, but never the highest nor the lowest (in a lane of
+ *   a single row the highest gives way): `more` keys are not named, and `pips` of them (four at most) are counted with
+ *   pips of `pip` px beside the lowest name; `tight` when even those come closer to the next tile than they should.
+ * - `kind` 'slash': the same keys again (`view.same`): one slash, `big` when it stands for a stack. It has its names
+ *   too, for when it is the hand's next strike, and its box is as high as they are, so that it stands level with them.
  * - `kind` 'dot': the lane has no room for names (`lane.rows` 0): one mark of the hand's shape.
  * - `run`: the count to write with the names ("x5": this strike and the ones that repeat it), 0 for none. Never
  *   with a slash or a dot, and only from three strikes on.
@@ -275,52 +209,50 @@ export function pitchHeight(keys, span) {
  * @param {{ y: number, h: number, rows: number, context: boolean }} lane
  * @param {import('./view-layout.js').Layout['strip']} strip
  * @param {number} [room]  px from the left edge of this tile to the left edge of the hand's next one (no limit
- *   when left out); a tile with pips keeps 3 px of it free
- * @returns {{ kind: 'names' | 'slash' | 'dot', names: string[], more: number, pips: number, under: boolean, pip: number,
- *   run: number, big: boolean, w: number, h: number }} `w` and `h` in px: the box the tile takes in its lane (pips
- *   included, the count not)
+ *   when left out)
+ * @returns {{ kind: 'names' | 'slash' | 'dot', rows: string[][], more: number, pips: number, pip: number, tight: boolean,
+ *   run: number, big: boolean, w: number, h: number, block: number }} `w` and `h` in px: the box the tile takes in its
+ *   lane (pips included, the count not); `block` the width of what the block of the due step goes round: all of it but
+ *   pips that are `tight`
  */
 export function tilePlan(view, lane, strip, room = Infinity) {
   const { name, row } = strip;
-  const none = { names: [], more: 0, pips: 0, under: false, pip: 0, run: 0, big: false };
+  const sizes = stripSizes(strip);
   if (lane.rows < 1) {
-    const dot = Math.max(4, Math.min(stripSizes(strip).dot, lane.h - 4));
-    return { kind: 'dot', ...none, w: dot, h: dot };
+    const dot = Math.max(4, Math.min(sizes.dot, lane.h - 4));
+    return { kind: 'dot', rows: [], more: 0, pips: 0, pip: 0, tight: false, run: 0, big: false, w: dot, h: dot, block: dot };
   }
-  const shown = Math.min(view.keys.length, lane.rows);
-  const h = shown * row;
-  if (view.same) {
-    const big = shown > 1;
-    return { kind: 'slash', ...none, big, w: Math.round(name * (big ? 0.56 : 0.44)), h };
+  const names = view.names;
+  const widthOf = (line) => line.reduce((sum, one) => sum + nameWidth(one) * name, (line.length - 1) * sizes.gap);
+  const fits = (width) => Math.ceil(width) + NEXT_CLEAR <= room;
+  const abreast = Math.ceil(names.length / lane.rows);
+  let rows = [];
+  for (let i = 0; i < names.length; i += abreast) rows.unshift(names.slice(i, i + abreast));
+  if (abreast > 1 && !fits(Math.max(...rows.map(widthOf)))) {
+    const ends = [names[0], names[names.length - 1]];
+    const over = names.slice(names.length - lane.rows + 1).reverse();
+    if (lane.rows > 1) rows = [...over.map((one) => [one]), [names[0]]];
+    else rows = [fits(widthOf(ends)) ? ends : [names[0]]];
   }
-  const widest = (list) => list.reduce((most, one) => Math.max(most, nameWidth(one) * name), 0);
-  let names = view.names.slice(view.names.length - shown).reverse();
-  let more = view.keys.length - shown;
-  let w = widest(names);
-  let pips = 0;
+  const widest = Math.ceil(Math.max(...rows.map(widthOf)));
+  const more = names.length - rows.reduce((sum, line) => sum + line.length, 0);
+  const pips = Math.min(more, PIPS_MOST);
   let pip = 0;
-  let under = false;
-  if (more > 0) {
-    const whole = Math.round(name * 0.28);
-    pips = Math.min(more, PIPS_MOST);
-    pip = Math.max(3, Math.min(whole, Math.floor((NAME_HEIGHT * name - PIP_ROW_GAP * (pips - 1)) / pips)));
-    const beside = Math.max(w, nameWidth(names[shown - 1]) * name + PIP_GAP + pip);
-    if (Math.ceil(beside) + TILE_CLEAR <= room) {
-      w = beside;
-    } else if (shown > 1) {
-      under = true;
-      names = names.slice(0, shown - 1);
-      more += 1;
-      pip = Math.max(3, whole);
-      pips = Math.max(1, Math.min(more, PIPS_MOST, Math.floor((room - TILE_CLEAR + PIP_ROW_GAP) / (pip + PIP_ROW_GAP))));
-      w = Math.max(widest(names), pips * pip + (pips - 1) * PIP_ROW_GAP);
-    } else {
-      pips = 0;
-      pip = 0;
-    }
+  let w = widest;
+  if (pips) {
+    const lowest = widthOf(rows[rows.length - 1]) + PIP_GAP;
+    const high = Math.floor((NAME_HEIGHT * name - PIP_ROW_GAP * (pips - 1)) / pips);
+    pip = Math.max(PIP_LEAST, Math.min(Math.round(name * 0.28), high, Math.floor(room - NEXT_CLEAR - lowest)));
+    w = Math.max(widest, Math.ceil(lowest + pip));
+  }
+  const tight = w > widest && !fits(w);
+  const plan = { rows, more, pips, pip, tight, run: 0, big: false, w, h: rows.length * row, block: tight ? widest : w };
+  if (view.same) {
+    const big = rows.length > 1;
+    return { ...plan, kind: 'slash', big, w: Math.max(w, Math.round(name * (big ? 0.56 : 0.44))) };
   }
   const left = view.run.length - view.run.index;
-  return { kind: 'names', names, more, pips, under, pip, run: left >= RUN_FROM ? left : 0, big: false, w: Math.ceil(w), h };
+  return { ...plan, kind: 'names', run: left >= RUN_FROM ? left : 0 };
 }
 
 /**
@@ -438,16 +370,15 @@ export function railLabels(display) {
   return labels;
 }
 
-// The forms the label at a bar line may take, from all of it to the least that still says what is new. A harmony
-// that the rail says already (`told`) goes first, then the bar number: the numbers beside it and the sign say it
-// too. A rehearsal letter and a new harmony always stay. The label goes altogether (null) only when it has no more
-// than its number to say of a bar in which nothing is struck (`empty`): the axis squeezes long rests together.
-function labelForms(label, told, empty) {
-  const news = label.chord === told ? '' : label.chord;
+// The forms the label at a bar line may take, from all of it to the least that still tells the player where he is. The
+// harmony goes first (it is not what is played from, and the rail says it again at the next bar), then the number
+// beside a rehearsal letter, which always stays. The label goes altogether (null) only where it has no more than its
+// number to say of a bar in which nothing is struck (`empty`): the axis squeezes long rests together.
+function labelForms(label, empty) {
   const forms = [label];
-  if (label.chord && !news && (label.letter || label.number)) forms.push({ ...label, chord: '' });
-  if (label.number && (label.letter || news)) forms.push({ ...label, number: 0, chord: news });
-  if (empty && !label.letter && !news) forms.push(null);
+  if (label.chord && (label.letter || label.number)) forms.push({ ...label, chord: '' });
+  if (label.number && label.letter) forms.push({ ...label, number: 0, chord: '' });
+  if (empty && !label.letter) forms.push(null);
   return forms;
 }
 
@@ -461,13 +392,12 @@ function labelForms(label, told, empty) {
 function placeLabels(labels, bars, lines, barOf, slot, strip) {
   const placed = [];
   let free = -Infinity; // from where on nothing is written yet
-  let told = ''; // the harmony the rail says so far
   for (let i = 0, j; i < labels.length; i = j) {
     const k = labels[i].bar >= 0 ? labels[i].bar : barOf[labels[i].step];
     for (j = i + 1; j < labels.length && labels[j].bar < 0 && barOf[labels[j].step] === k; ) j += 1;
     const head = labels[i].bar >= 0 ? labels[i] : null;
     let inside = labels.slice(head ? i + 1 : i, j);
-    let forms = head ? labelForms(head, told, bars[k].firstStep > bars[k].lastStep) : [null];
+    let forms = head ? labelForms(head, bars[k].firstStep > bars[k].lastStep) : [null];
     if (free > lines[k + 1].px) {
       forms = [head && head.letter ? { ...head, number: 0, chord: '' } : null];
       inside = [];
@@ -501,7 +431,6 @@ function placeLabels(labels, bars, lines, barOf, slot, strip) {
     for (const label of row) {
       placed.push(label);
       free = label.px + label.w + RAIL_GAP;
-      if (label.chord) told = label.chord;
     }
   }
   return placed;
@@ -516,7 +445,7 @@ function placeLabels(labels, bars, lines, barOf, slot, strip) {
  * @param {import('./view-data.js').Display} display
  * @param {import('./view-layout.js').Layout['strip']} strip  the layout's strip
  * @returns {{
- *   tiles: Array<{ px: number, w: number, R: object | null, L: object | null }>,
+ *   tiles: Array<{ px: number, w: number, rolled: boolean, R: object | null, L: object | null }>,
  *   barOf: Int32Array,
  *   lines: Array<{ px: number, w: number, x: number, step: number, section: boolean, final: boolean }>,
  *   beats: Array<{ px: number }>,
@@ -526,11 +455,11 @@ function placeLabels(labels, bars, lines, barOf, slot, strip) {
  *   reach: { R: number, L: number, context: number },
  *   context: Array<{ px: number, top: number, w: number, h: number, hold: number, hand: 'R' | 'L' }>,
  * }}
- *   - `tiles[i]`: step i. `px` the left edge of its names, `w` the width of its widest tile, and for each hand
- *     that strikes there the tile of tilePlan() (given the room to the hand's next tile) placed by tilePlace():
- *     `{ kind, names, more, pips, under, pip, run, big, w, h, top, runAt, runY, runNear, cy, over }` (`cy` its
- *     middle, from the top of the strip; `over` how far the colour of its block may reach beyond it on the
- *     right when it is due, 3 px unless the next tile is nearer than that).
+ *   - `tiles[i]`: step i. `px` the left edge of its names, `w` the width of its widest tile, `rolled` whether its
+ *     chords are rolled, and for each hand that strikes there the tile of tilePlan() (given the room to the hand's
+ *     next tile) placed by tilePlace(), with `cy`, its middle from the top of the strip; `over`, how far the colour
+ *     of its block reaches beyond it on the right when it is due (3 px, less where the next tile is near); and
+ *     `runBack`, true where its count would run into the bar line after it and has to begin further left.
  *   - `barOf[i]`: the index into `lines` (and `display.bars`) of the bar step i is in.
  *   - `lines[k]`: the bar line that opens bar k of `display.bars`, and after the last bar one more, `final`, where
  *     the song ends. `px` its left edge: a little before the downbeat, moved right where the name before it
@@ -540,10 +469,10 @@ function placeLabels(labels, bars, lines, barOf, slot, strip) {
  *   - `labels`: railLabels() with their places and labelWidth(), 19 px apart at the least and 8 px clear of the
  *     next bar line. `px`: 11 px after its bar line; for one inside a bar at its step, or, where the label before
  *     it or the next bar line leaves no room there, as far beside it as they need. Where the labels of a bar do
- *     not fit into it, the one at its line says less: `chord` is '' where the rail says that harmony already,
- *     then `number` is 0 as well (or alone, beside a harmony that is new). Only a bar in which nothing is struck
- *     may be left without a label. What does not fit even so runs on over the next bar line and the labels after
- *     it wait; a bar that is run over from end to end keeps only its rehearsal letter.
+ *     not fit into it, the one at its line says less: `chord` is '', then, beside a rehearsal letter, `number` is 0
+ *     too. Only a bar in which nothing is struck may be left without a label. What does not fit even so runs on
+ *     over the next bar line and the labels after it wait; a bar that is run over from end to end keeps only its
+ *     rehearsal letter.
  *   - `holds`: the hold bars of each hand that are long enough to draw: from `px`, `w` long, `h` high, their top
  *     at `y`; `step` the step whose keys are held.
  *   - `reach`: the longest hold bar of each hand and the longest hold of the other hand's strikes, in px: how far
@@ -563,7 +492,7 @@ export function planStrip(display, strip) {
   const next = { R: Infinity, L: Infinity };
   for (let i = steps.length - 1; i >= 0; i--) {
     const step = steps[i];
-    const tile = { px: at(step.x), w: 0, R: null, L: null };
+    const tile = { px: at(step.x), w: 0, rolled: Boolean(display.chart.steps[i].rolled), R: null, L: null };
     for (const hand of HANDS) {
       const view = step[hand];
       const lane = laneOf(strip, hand);
@@ -571,8 +500,8 @@ export function planStrip(display, strip) {
       const room = next[hand] - tile.px;
       const plan = tilePlan(view, lane, strip, room);
       const place = tilePlace(plan, lane, strip, pitchHeight(view.keys, spans[step.section] && spans[step.section][hand]));
-      const over = Math.max(0, Math.min(RING_FILL, room - plan.w - TILE_CLEAR));
-      tile[hand] = { ...plan, ...place, cy: place.top + plan.h / 2, over };
+      const over = Math.max(0, Math.min(RING_FILL, room - plan.block - NEXT_CLEAR));
+      tile[hand] = { ...plan, ...place, cy: place.top + plan.h / 2, over, runBack: false };
       if (plan.w > tile.w) tile.w = plan.w;
       next[hand] = tile.px;
     }
@@ -593,10 +522,18 @@ export function planStrip(display, strip) {
   });
   const last = tiles[tiles.length - 1];
   const lastLine = lines[lines.length - 1];
-  const afterNames = last ? last.px + last.w + LINE_CLEAR : 0;
+  const afterNames = last ? last.px + last.w + RING + 1 : 0; // clear of its block, too
   const end = Math.max(at(display.length) - nowGap - 2, afterNames, lastLine ? lastLine.px + BAR_LINE + LINE_CLEAR : 0);
   lines.push({ px: end, w: 0, x: display.length, step: Math.max(0, steps.length - 1), section: false, final: true });
   for (let k = 0; k + 1 < lines.length; k++) lines[k].w = Math.max(0, lines[k + 1].px - lines[k].px);
+  tiles.forEach((tile, i) => {
+    for (const hand of HANDS) {
+      if (!tile[hand] || !tile[hand].runAt) continue;
+      const wide = labelEm(`\u00d7${tile[hand].run}`) * sizes.count;
+      const back = tile.px + tile[hand].w - wide;
+      tile[hand].runBack = tile.px + wide > lines[barOf[i] + 1].px && back > lines[barOf[i]].px + BAR_LINE;
+    }
+  });
 
   // The last bar is counted out in full, the sheet ends with its last sound: no beat lines after the end.
   const beats = display.beats.filter((beat) => beat.x < display.length).map((beat) => ({ px: at(beat.x) - BEAT_BEFORE }));
@@ -648,6 +585,83 @@ export function planStrip(display, strip) {
 }
 
 /**
+ * The plan of a strip on which a stretch is played round and round. Behind the line that closes the stretch stands its
+ * beginning again, once or as often as it takes, and nothing of what comes after it in the song: what is played next
+ * is in sight there too, and the strip runs on over the seam without a break.
+ *
+ * In `tiles` the strikes of the stretch follow its last step again (index `range.to + 1 + n` is step `range.from + n`
+ * once more), in `lines` its bars follow the closing line, each with the `step` a tap on it seeks to; `again` marks
+ * the lines at which a further round begins. Lists that are looked up by step or bar (`barOf`, `lines`) are the same
+ * as before up to the closing line.
+ *
+ * @param {ReturnType<typeof planStrip>} plan
+ * @param {{ from: number, to: number }} range  Model.practice.range
+ * @param {import('./view-layout.js').Layout['strip']} strip
+ * @param {number} reach  px to fill behind the closing line
+ * @returns {ReturnType<typeof planStrip>}
+ */
+export function loopPlan(plan, range, strip, reach) {
+  const { slot } = strip;
+  const ends = stretchLines(plan, range);
+  if (ends.from < 0) return plan;
+  const open = plan.lines[ends.from];
+  const close = plan.lines[ends.to];
+  const round = Math.round((close.x - open.x) * slot);
+  const first = plan.tiles[range.from];
+  const seam = { ...open, px: Math.min(close.px, first.px + round - RING - BAR_LINE), x: close.x, section: false, again: false };
+  const rounds = Math.ceil(reach / Math.max(1, round));
+  // The list as far as the closing line, and what of it lies in the stretch once more for every further round.
+  const repeated = (list, from, to, change = (one) => one) => {
+    const out = list.slice(0, to);
+    const once = list.slice(from, to).map((one, i) => change(one, from + i));
+    for (let n = 1; n <= rounds; n++) for (const one of once) out.push({ ...one, px: one.px + n * round });
+    return out;
+  };
+  const between = (list) => [firstAtLeast(list, 'px', open.px), firstAtLeast(list, 'px', close.px)];
+
+  const closed = plan.lines.slice(0, ends.to).concat(seam);
+  const lines = repeated(closed, ends.from + 1, ends.to + 1, (line, i) => ({ ...line, again: i === ends.to }));
+  // A key that is held at the end of the stretch is let go for its beginning.
+  const holds = Object.fromEntries(HANDS.map((hand) => {
+    const kept = plan.holds[hand].slice(0, between(plan.holds[hand])[1])
+      .map((hold) => ({ ...hold, w: Math.min(hold.w, seam.px - LINE_CLEAR - hold.px) })).filter((hold) => hold.w >= slot);
+    return [hand, repeated(kept, ...between(kept))];
+  }));
+  // The line at the seam may stand a few px beside the ones it stands for: left of the line that closed the stretch, or
+  // right of the one that opens it. The labels on both sides of it make way, and where one has not the room for that it
+  // leaves its harmony out.
+  const within = (label, px, to) => {
+    const said = px + label.w > to && (label.letter || label.number) ? { ...label, chord: '' } : label;
+    return { ...said, px, w: labelWidth(said, strip) };
+  };
+  const [firstLabel, behind] = between(plan.labels);
+  const labels = plan.labels.slice(0, behind);
+  if (behind > firstLabel) {
+    const label = labels.pop();
+    const before = labels[labels.length - 1];
+    const least = label.bar >= 0 || !before ? label.px : before.px + before.w + RAIL_GAP;
+    const to = seam.px - RAIL_BEFORE;
+    labels.push(within(label, Math.max(Math.min(label.px, to - label.w), least), to));
+  }
+  const late = Math.max(0, seam.px - round - open.px);
+  const relabelled = (label, i) => {
+    if (label.bar !== ends.from) return { ...label, step: Infinity };
+    const next = i + 1 < behind ? labels[i + 1].px - RAIL_GAP : Infinity;
+    const line = ends.from + 1 < ends.to ? plan.lines[ends.from + 1].px : seam.px;
+    return { ...within(label, label.px + late, Math.min(next, line - RAIL_BEFORE)), step: Infinity };
+  };
+  return {
+    ...plan,
+    tiles: repeated(plan.tiles, range.from, range.to + 1),
+    lines,
+    beats: repeated(plan.beats, ...between(plan.beats)),
+    labels: repeated(labels, firstLabel, behind, relabelled),
+    holds,
+    context: repeated(plan.context, ...between(plan.context)),
+  };
+}
+
+/**
  * How a step is drawn for a state of play, as the classes of its column:
  * - `'dim'`: outside the stretch that is practised: its names stay, fainter;
  * - `'dim gone'`: the same behind the now-line: before the stretch, or gone by without a verdict (as everything
@@ -691,17 +705,17 @@ export function restPosition(display, plan, practice) {
 }
 
 /**
- * How far the pinned mark is pushed to the left, under the tag column, by the block of the step that is due. It is
- * pushed when that step is late by the clock and has come into the past zone itself: what is still to be played is
- * not covered by the verdict on what was.
+ * Whether the past zone has room for the pinned mark beside the block of the step that is due. It has not when that step
+ * is late by the clock and has come into the zone itself: the verdict on what was gives way to what is still to be
+ * played.
  *
  * @param {import('./view-layout.js').Layout['strip']} strip
- * @param {{ patch: number }} sizes  from stripSizes
+ * @param {{ pin: number }} sizes  from stripSizes
  * @param {number} due  px from the left edge of the strip to the names of the step that is due
- * @returns {number} px: 0, or less down to where nothing of the mark and its patch is left in sight
+ * @returns {boolean}
  */
-export function pinPush(strip, sizes, due) {
-  return Math.max(-sizes.patch, Math.min(0, due - RING - (strip.tag + sizes.patch)));
+export function pinFits(strip, sizes, due) {
+  return due - RING >= strip.tag + sizes.pin + strip.mark;
 }
 
 /**
@@ -749,6 +763,15 @@ export function stretchLines(plan, range) {
   return { from: plan.barOf[clamp(range.from)], to: plan.barOf[clamp(range.to)] + 1 };
 }
 
+// For each hand: the index of its next strike from every step on, that step included (-1 after the last one).
+function strikesFrom(tiles) {
+  return Object.fromEntries(HANDS.map((hand) => {
+    const next = new Int32Array(tiles.length + 1).fill(-1);
+    for (let i = tiles.length - 1; i >= 0; i--) next[i] = tiles[i][hand] ? i : next[i + 1];
+    return [hand, next];
+  }));
+}
+
 // ---------------------------------------------------------------- markup
 
 const SLASH = '<svg class="st-s" viewBox="0 0 50 100" aria-hidden="true" focusable="false"><path d="M28 0H50L22 100H0Z"/></svg>';
@@ -780,25 +803,23 @@ function waveSvg(height) {
 function tileHtml(tile, hand, rolled) {
   const head = `<div class="st-t hand-${hand}`;
   if (tile.kind === 'dot') return `${head} dot" style="top:${tile.top}px;width:${tile.w}px;height:${tile.h}px"><i></i></div>`;
-  if (tile.kind === 'slash') {
-    return `${head} sl" style="top:${tile.top}px;width:${tile.w}px;height:${Math.round(tile.h)}px">${tile.big ? SLASH_BIG : SLASH}</div>`;
-  }
-  let inner = '';
-  const pips = tile.pips ? `<span class="st-p" style="--st-pip:${tile.pip}px">${'<i></i>'.repeat(tile.pips)}</span>` : '';
-  const last = tile.names.length - 1;
-  for (let i = 0; i <= last; i++) {
-    if (i === last && pips && !tile.under) inner += `<div class="st-r">${drawn(tile.names[i])}${pips}</div>`;
-    else inner += drawn(tile.names[i]);
-  }
-  if (pips && tile.under) inner += `<div class="st-r under">${pips}</div>`;
-  if (rolled && tile.names.length + tile.more > 1) inner += waveSvg(tile.h);
+  const slash = tile.kind === 'slash';
+  const near = tile.tight ? ' tight' : '';
+  const pips = tile.pips ? `<span class="st-p${near}" style="--st-pip:${tile.pip}px">${'<i></i>'.repeat(tile.pips)}</span>` : '';
+  let inner = slash ? (tile.big ? SLASH_BIG : SLASH) : '';
+  tile.rows.forEach((names, i) => {
+    const after = i === tile.rows.length - 1 ? pips : '';
+    const line = names.map(drawn).join('') + after;
+    inner += names.length > 1 || after ? `<div class="st-r">${line}</div>` : line;
+  });
+  if (rolled && !slash && tile.rows.flat().length + tile.more > 1) inner += waveSvg(tile.h);
   if (tile.runAt) {
-    const near = tile.runNear ? ' near' : '';
-    inner += `<span class="st-x${near}" style="top:${tile.runY}px"><span class="lbl">\u00d7${tile.run}</span></span>`;
+    const cls = `st-x${tile.runNear ? ' near' : ''}${tile.runBack ? ' back' : ''}`;
+    inner += `<span class="${cls}" style="top:${tile.runY}px"><span class="lbl">\u00d7${tile.run}</span></span>`;
   }
   // The block of the step that is due keeps out of the next tile.
   const over = tile.over < RING_FILL ? `;--st-or:${tile.over}px` : '';
-  return `${head}" style="top:${tile.top}px${over}">${inner}</div>`;
+  return `${head}${slash ? ' sl' : ''}" style="top:${tile.top}px;height:${Math.round(tile.h * 100) / 100}px${over}">${inner}</div>`;
 }
 
 // Nothing of a song that was imported gets into the markup unescaped: view-data.js makes the letters (A to Z),
@@ -845,9 +866,9 @@ export function createStrip(root, { onAction }) {
   all.setAttribute('aria-hidden', 'true');
   const veil = make(all, 'st-veil');
   const laneRule = make(all, 'st-mid');
-  // The line lies under what moves and its head over it: a block that is late is seen passing the line, and
-  // the place of the line is never lost under a block.
+  // Under what moves, its head too: a block that is late is seen passing the line, and nothing covers its names.
   const nowLine = make(all, 'st-now');
+  const nowHead = make(all, 'st-head');
   const track = make(all, 'st-track');
   const layer = {
     lines: make(track, 'st-layer'),
@@ -860,7 +881,6 @@ export function createStrip(root, { onAction }) {
   // device px it would take a part of the rule with it.
   const railRule = make(all, 'st-rule');
   const pins = { R: make(all, 'st-pin'), L: make(all, 'st-pin') };
-  const nowHead = make(all, 'st-head');
   const tags = make(all, 'st-tags');
   const tag = { R: make(tags, 'st-tag hand-R'), L: make(tags, 'st-tag hand-L') };
   for (const hand of HANDS) tag[hand].innerHTML = `<span class="lbl">${hand}</span><i></i>`;
@@ -872,7 +892,8 @@ export function createStrip(root, { onAction }) {
   let display = null;
   let strip = null;
   let sizes = null;
-  let plan = null;
+  let song = null; // the plan of the Display,
+  let plan = null; // and the one that is drawn: the same, or while a stretch is looped the one that goes round
   let practice = null;
 
   // What is on show, so that an update touches only what changed.
@@ -883,13 +904,16 @@ export function createStrip(root, { onAction }) {
   let shownTo = -1;
   let shownLoop = null;
   let shownRun = '';
-  let canSeek = null;
+  let shownState = '';
+  let shownEar = null;
+  let canSeek = false;
   let jumped = null;
   let ends = { from: -1, to: -1 };
   let offset = NaN;
   let viewLeft = 0; // px of the axis in sight before the place of the step that is due
   let viewRight = 0; // and after it
   let margin = 0;
+  let lead = 0; // px from the now-line to the first step while play is counted in
   const built = { from: 0, to: -1 }; // the stretch of the axis (px) whose columns are in the document
 
   // Whether the strip stands at a time of the song and not at the step that is due, and that time: the last frame's.
@@ -908,7 +932,11 @@ export function createStrip(root, { onAction }) {
   let pinOn = false; // whether the pinned mark is in sight (and the marks at their own place are not)
   let pinFilled = false; // whether the pins show the mark of `pinStep` (they are written only when needed)
   // What is written in the two pins, and whether they stand in sight.
-  const pinShows = { R: { cls: 'st-pin', html: '', at: null }, L: { cls: 'st-pin', html: '', at: null } };
+  const pinShows = { R: { cls: 'st-pin', html: '', on: false }, L: { cls: 'st-pin', html: '', on: false } };
+
+  // For each hand and step, its next strike from there on; and the slash that is written out because it is that one.
+  let strikes = { R: [], L: [] };
+  const told = { R: null, L: null };
 
   // A stretch [first, last] of one of the plan's lists, as elements under one parent. Two families may share a
   // parent, so each takes out its own elements one by one and never empties the parent.
@@ -968,15 +996,15 @@ export function createStrip(root, { onAction }) {
     if (line.section) cls += ' sec';
     if (shownLoop && k === ends.from) cls += ' rep-a';
     if (k === ends.to) cls += shownLoop ? ' rep-b' : ' end';
+    else if (line.again) cls += ' rep-b';
     return cls;
   }
 
   const cols = family(layer.cols, (i) => {
     const tile = plan.tiles[i];
-    const rolled = Boolean(display.chart && display.chart.steps[i] && display.chart.steps[i].rolled);
     const el = element('st-col', `left:${tile.px}px`);
     let html = '';
-    for (const hand of HANDS) if (tile[hand]) html += tileHtml(tile[hand], hand, rolled);
+    for (const hand of HANDS) if (tile[hand]) html += tileHtml(tile[hand], hand, tile.rolled);
     el.innerHTML = html;
     const rec = { el, i, look: '', judged: false, reach: 0, out: false, marks: null };
     applyLook(rec);
@@ -985,7 +1013,8 @@ export function createStrip(root, { onAction }) {
   const bars = family(layer.lines, (k) => {
     const line = plan.lines[k];
     const el = element(barClass(k), `left:${line.px}px;width:${line.w}px`);
-    if (!line.final) el.dataset.step = String(line.step);
+    if (line.final) el.innerHTML = '<span class="st-fine lbl">The end</span>';
+    else el.dataset.step = String(line.step);
     return { el };
   });
   const beats = family(layer.lines, (i) => ({ el: element('st-beat', `left:${plan.beats[i].px}px`) }));
@@ -1037,7 +1066,7 @@ export function createStrip(root, { onAction }) {
   }
 
   function applyLook(rec) {
-    const look = stepLook(practice, rec.i);
+    const look = shownLoop && rec.i > shownTo ? '' : stepLook(practice, rec.i); // behind the repeat sign all is still to come
     if (look === rec.look) return;
     rec.look = look;
     rec.judged = look.charCodeAt(0) === 118; // 'v': a verdict
@@ -1067,13 +1096,27 @@ export function createStrip(root, { onAction }) {
     }
   }
 
+  // A slash says "the same again" of a strike that may have gone by already: the next strike of each hand is written out.
+  function tell() {
+    for (const hand of HANDS) {
+      const i = practice.step < strikes[hand].length ? strikes[hand][practice.step] : -1;
+      const rec = i >= 0 && plan.tiles[i][hand].kind === 'slash' ? cols.recs.get(i) : undefined;
+      const el = rec ? rec.el.children[hand === 'L' && plan.tiles[i].R ? 1 : 0] : null;
+      if (el === told[hand]) continue;
+      if (told[hand]) told[hand].classList.remove('told');
+      if (el) el.classList.add('told');
+      told[hand] = el;
+    }
+  }
+
   // With the strip at rest, a name or a mark that stands half under the tag column would stay there cut in two:
   // its column is taken out of sight, and so is a hold bar of which only the end would be left. Not while the
-  // clock moves the strip: there it simply slides under. And every column that is in sight with a verdict gets
-  // its marks here: one that is finished straight into hiding (on a phone, most are: the pinned mark stands for
-  // them) never needs them.
+  // clock moves the strip: there it simply slides under. What was held before the first step is not shown while
+  // that is counted in. And every column that is in sight with a verdict gets its marks here: one that is finished
+  // straight into hiding (on a phone, most are: the pinned mark stands for them) never needs them.
   function dress(next) {
     const edge = strip.tag + TAG_CLEAR - next; // just right of the tag column, on the track's own axis
+    const first = practice.state === 'countin' ? practice.step : 0;
     for (const rec of cols.recs.values()) {
       const out = atRest && plan.tiles[rec.i].px - rec.reach < edge;
       if (out !== rec.out) {
@@ -1085,7 +1128,7 @@ export function createStrip(root, { onAction }) {
     for (const hand of HANDS) {
       const list = plan.holds[hand];
       for (const [i, rec] of holdBars[hand].recs) {
-        const out = atRest && list[i].px + list[i].w + next < strip.tag + HOLD_LEAST;
+        const out = list[i].step < first || (atRest && list[i].px + list[i].w + next < strip.tag + HOLD_LEAST);
         if (out !== rec.out) {
           rec.out = out;
           rec.el.classList.toggle('out', out);
@@ -1141,12 +1184,11 @@ export function createStrip(root, { onAction }) {
     if (shown.html !== html) pins[hand].innerHTML = shown.html = html;
   }
 
-  // `at` is how far the pin is pushed out (px, 0 or less), null for out of sight.
-  function showPin(hand, at) {
+  function showPin(hand, on) {
     const shown = pinShows[hand];
-    if (shown.at === at) return;
-    shown.at = at;
-    pins[hand].style.transform = at === null ? AWAY : at ? `translate3d(${at}px,0,0)` : '';
+    if (shown.on === on) return;
+    shown.on = on;
+    pins[hand].style.transform = on ? '' : AWAY;
   }
 
   // Moves the track, and with it the two things that do not simply ride on it: the rail label in force, which
@@ -1191,8 +1233,17 @@ export function createStrip(root, { onAction }) {
       if (on && !pinFilled) fillPin();
       if (pinRec.marks) for (const mark of pinRec.marks) mark.style.transform = on ? AWAY : '';
     }
-    const due = practice.step < plan.tiles.length ? plan.tiles[practice.step].px + next : Infinity;
-    for (const hand of HANDS) showPin(hand, on && plan.tiles[pinStep][hand] ? pinPush(strip, sizes, due) : null);
+    const room = on && (practice.step > shownTo || pinFits(strip, sizes, plan.tiles[practice.step].px + next));
+    for (const hand of HANDS) showPin(hand, room && Boolean(plan.tiles[pinStep][hand]));
+  }
+
+  // Where the strip stands at a time of the song, in slots; null for a clock that has not run yet. While play is counted
+  // in, the clock is a bar or more before the first step: that step waits near the now-line with the next ones behind it,
+  // until the clock has come that near itself. In a loop the strip waits at the closing line for the song to come round.
+  function placeAt(songTime) {
+    let x = songTime === null ? -Infinity : display.xAt(songTime);
+    if (practice.state === 'countin') x = Math.max(x, (plan.tiles[practice.step].px - lead) / strip.slot);
+    return shownLoop ? Math.min(x, plan.lines[ends.to].x) : x;
   }
 
   // Brings into the document what lies near an axis position (px), and takes out what no longer does.
@@ -1232,7 +1283,10 @@ export function createStrip(root, { onAction }) {
     pinStep = -1;
     pinOn = false;
     pinFilled = false;
-    for (const hand of HANDS) showPin(hand, null);
+    for (const hand of HANDS) {
+      showPin(hand, false);
+      told[hand] = null;
+    }
     shownStep = -1;
     shownRevision = -1;
     shownResults = null;
@@ -1248,9 +1302,8 @@ export function createStrip(root, { onAction }) {
     sizes = stripSizes(strip);
     const { rail, tag: tagWidth, nowX, w, h } = strip;
     all.style.cssText =
-      `--st-h:${h}px;--st-hold:${sizes.hold}px;--st-dot:${sizes.dot}px;--st-cross:${sizes.cross}px;--st-count:${sizes.count}px;` +
-      `--st-box:${sizes.box}px;--st-mark-r:${sizes.mark.R}px;--st-mark-l:${sizes.mark.L}px;` +
-      `--st-pin:${sizes.pin}px;--st-patch:${sizes.patch}px`;
+      `--st-h:${h}px;--st-gap:${sizes.gap}px;--st-hold:${sizes.hold}px;--st-dot:${sizes.dot}px;--st-cross:${sizes.cross}px;` +
+      `--st-count:${sizes.count}px;--st-box:${sizes.box}px;--st-mark-r:${sizes.mark.R}px;--st-mark-l:${sizes.mark.L}px`;
     const lanes = Math.max(0, h - rail - FOOT);
     veil.style.cssText = `left:${tagWidth}px;top:${rail}px;width:${sizes.past}px;height:${lanes}px`;
     railRule.style.top = `${rail - 2}px`;
@@ -1269,6 +1322,7 @@ export function createStrip(root, { onAction }) {
     viewLeft = nowX + strip.nowGap;
     viewRight = w - viewLeft;
     margin = (strip.gapCap + WINDOW_SLOTS) * strip.slot;
+    lead = Math.round(Math.min(LEAD_SLOTS * strip.slot, strip.ahead / 3));
   }
 
   function onClick(event) {
@@ -1294,9 +1348,23 @@ export function createStrip(root, { onAction }) {
       }
       if (fresh || state.display !== display) {
         display = state.display;
-        plan = planStrip(display, strip);
+        song = planStrip(display, strip);
+        fresh = true;
+      }
+      const range = practice.range || { from: 0, to: display.steps.length - 1 };
+      const loop = Boolean(settings.loop);
+      const stretched = range.from !== shownFrom || range.to !== shownTo || loop !== shownLoop;
+      if (fresh || (stretched && (loop || shownLoop))) {
+        plan = loop ? loopPlan(song, range, strip, viewRight + margin) : song;
+        strikes = strikesFrom(plan.tiles);
         clearAll();
         fresh = true;
+      }
+      if (fresh || stretched) {
+        shownFrom = range.from;
+        shownTo = range.to;
+        shownLoop = loop;
+        ends = stretchLines(plan, range);
       }
 
       const clock = settings.mode !== 'follow';
@@ -1308,10 +1376,16 @@ export function createStrip(root, { onAction }) {
         clockTime = null;
         root.dataset.run = run;
       }
-      const seek = SEEK_STATES.includes(practice.state);
-      if (seek !== canSeek) {
-        canSeek = seek;
-        root.toggleAttribute('data-seek', seek);
+      if (practice.state !== shownState) {
+        shownState = practice.state;
+        root.dataset.state = shownState;
+        canSeek = SEEK_STATES.includes(shownState);
+        root.toggleAttribute('data-seek', canSeek);
+      }
+      const ear = state.model.input.source === 'mic';
+      if (ear !== shownEar) {
+        shownEar = ear;
+        root.toggleAttribute('data-ear', ear);
       }
 
       // Where the strip stands: at the step that is due, and by the clock where the last frame put it. Held,
@@ -1319,7 +1393,8 @@ export function createStrip(root, { onAction }) {
       atRest = !(clock && running);
       byClock = clock && !(atRest && settings.mode === 'along');
       if (!byClock || (atRest && wasMoved(last, practice))) clockTime = null;
-      const here = clockTime !== null ? display.xAt(clockTime) : restPosition(display, plan, practice);
+      const timed = clockTime !== null || practice.state === 'countin';
+      const here = timed ? placeAt(clockTime) : restPosition(display, plan, practice);
       const next = trackOffset(strip, here, atRest || clockTime === null);
 
       // A move further than what was in sight is not slid through: the sheet between is not in the document.
@@ -1329,14 +1404,7 @@ export function createStrip(root, { onAction }) {
         root.toggleAttribute('data-jump', jump);
       }
 
-      const range = practice.range || { from: 0, to: display.steps.length - 1 };
-      const loop = Boolean(settings.loop);
-      const stretched = range.from !== shownFrom || range.to !== shownTo || loop !== shownLoop;
-      if (stretched) {
-        shownFrom = range.from;
-        shownTo = range.to;
-        shownLoop = loop;
-        ends = stretchLines(plan, range);
+      if (stretched && !fresh) {
         for (const [k, rec] of bars.recs) rec.el.className = barClass(k);
         for (const hand of HANDS) {
           for (const [i, rec] of holdBars[hand].recs) rec.el.className = holdClass(hand, plan.holds[hand][i], rec.out);
@@ -1353,6 +1421,7 @@ export function createStrip(root, { onAction }) {
         shownResults = practice.results;
         for (const rec of cols.recs.values()) applyLook(rec);
       }
+      tell();
       dress(next);
       setPin();
       scrollTo(next);
@@ -1363,7 +1432,7 @@ export function createStrip(root, { onAction }) {
       const songTime = time.songTime;
       if (typeof songTime !== 'number' || Number.isNaN(songTime)) return;
       clockTime = songTime;
-      const here = display.xAt(songTime);
+      const here = placeAt(songTime);
       const px = here * strip.slot;
       const next = trackOffset(strip, here, atRest);
       // Only when the clock has left what is in the document (see the head of this file): never in steady play,
@@ -1371,6 +1440,7 @@ export function createStrip(root, { onAction }) {
       const rebuilt = px - viewLeft < built.from || px + viewRight > built.to;
       if (rebuilt) windowAt(px);
       // A frame while nothing runs (a position that is set once, on a page that is paused) is a state at rest.
+      if (rebuilt) tell();
       if (rebuilt || atRest) dress(next);
       if (rebuilt) setPin();
       scrollTo(next);
@@ -1381,9 +1451,10 @@ export function createStrip(root, { onAction }) {
       dead = true;
       root.removeEventListener('click', onClick);
       root.replaceChildren();
-      for (const name of ['data-run', 'data-seek', 'data-jump']) root.removeAttribute(name);
+      for (const name of ['data-run', 'data-state', 'data-seek', 'data-ear', 'data-jump']) root.removeAttribute(name);
       layout = null;
       display = null;
+      song = null;
       plan = null;
       practice = null;
       shownResults = null;

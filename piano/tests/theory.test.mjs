@@ -3,18 +3,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CHORD_QUALITIES,
-  chordFit,
   chordFitter,
   chordSymbol,
-  freqToMidi,
   isBlackKey,
   keyFromSignature,
   keyPrefersFlats,
   midiToFreq,
-  nameChord,
   noteName,
   parseChord,
-  parseNoteName,
   pitchClass,
   transposeKey,
   transposeSymbol,
@@ -26,22 +22,14 @@ const close = (actual, expected, tolerance, label) => {
 
 // ------------------------------------------------------------ pitches
 
-test('midiToFreq and freqToMidi follow equal temperament and undo each other', () => {
+test('midiToFreq follows equal temperament', () => {
   assert.equal(midiToFreq(69), 440);
   close(midiToFreq(60), 261.6256, 1e-3, 'middle C');
   close(midiToFreq(21), 27.5, 1e-9, 'A0');
   close(midiToFreq(108), 4186.009, 1e-3, 'C8');
   assert.equal(midiToFreq(69, 442), 442);
   close(midiToFreq(81, 415), 830, 1e-9, 'A5 at baroque pitch');
-  assert.equal(freqToMidi(440), 69);
-  assert.equal(freqToMidi(880), 81);
-  close(freqToMidi(442, 442), 69, 1e-12, 'A4 at 442');
-  for (let midi = 0; midi <= 127; midi += 0.25) close(freqToMidi(midiToFreq(midi)), midi, 1e-9, `round trip of ${midi}`);
-  close(freqToMidi(446.4), 69.25, 0.01, 'a quarter tone sharp is a fraction');
-});
-
-test('freqToMidi gives NaN for what is not a frequency', () => {
-  for (const hz of [0, -440, NaN, undefined, null, 'x']) assert.ok(Number.isNaN(freqToMidi(hz)), `freqToMidi(${hz})`);
+  close(midiToFreq(69.5), 452.893, 1e-3, 'a quarter tone sharp');
 });
 
 test('pitchClass counts from C and copes with negative and fractional numbers', () => {
@@ -80,30 +68,6 @@ test('noteName spells notes with flats or sharps, with or without the octave', (
   assert.equal(noteName(10, { octave: false }), 'Bb', 'a pitch class works as well as a key');
 });
 
-test('parseNoteName reads both spellings and refuses everything else', () => {
-  assert.equal(parseNoteName('Bb4'), 70);
-  assert.equal(parseNoteName('A#4'), 70);
-  assert.equal(parseNoteName('C4'), 60);
-  assert.equal(parseNoteName('c4'), 60);
-  assert.equal(parseNoteName(' A0 '), 21);
-  assert.equal(parseNoteName('C-1'), 0);
-  assert.equal(parseNoteName('G9'), 127);
-  assert.equal(parseNoteName('Cb4'), 59);
-  assert.equal(parseNoteName('B#3'), 60);
-  assert.equal(parseNoteName('F##4'), 67);
-  assert.equal(parseNoteName('Ebb4'), 62);
-  for (const text of ['', 'H4', 'Bb', '4', 'C 4', 'Cx4', 'C4.5', 'G#9', 'C-2', 'C10', 'Bb4 extra', null, undefined, 70]) {
-    assert.equal(parseNoteName(text), null, `parseNoteName(${JSON.stringify(text)})`);
-  }
-});
-
-test('noteName and parseNoteName undo each other over the whole MIDI range', () => {
-  for (let midi = 0; midi <= 127; midi++) {
-    assert.equal(parseNoteName(noteName(midi)), midi);
-    assert.equal(parseNoteName(noteName(midi, { flats: false })), midi);
-  }
-});
-
 // --------------------------------------------------------------- keys
 
 test('keyFromSignature names the major and the minor key of a signature', () => {
@@ -119,10 +83,10 @@ test('keyFromSignature names the major and the minor key of a signature', () => 
 
 test('the minor key of every signature is three semitones below the major one', () => {
   for (let accidentals = -7; accidentals <= 7; accidentals++) {
-    const major = parseNoteName(`${keyFromSignature(accidentals, false).tonic}4`);
-    const minor = parseNoteName(`${keyFromSignature(accidentals, true).tonic}4`);
-    assert.equal(pitchClass(major - 3), pitchClass(minor), `${accidentals} accidentals`);
-    assert.equal(pitchClass(major), pitchClass(accidentals * 7), `${accidentals} accidentals: fifths from C`);
+    const major = parseChord(keyFromSignature(accidentals, false).tonic).root;
+    const minor = parseChord(keyFromSignature(accidentals, true).tonic).root;
+    assert.equal(pitchClass(major - 3), minor, `${accidentals} accidentals`);
+    assert.equal(major, pitchClass(accidentals * 7), `${accidentals} accidentals: fifths from C`);
   }
 });
 
@@ -202,97 +166,50 @@ test('parseChord knows "no chord" and refuses what is not a chord symbol', () =>
   }
 });
 
-test('nameChord names triads and sevenths in any octave and order', () => {
-  assert.equal(nameChord([60, 64, 67]).symbol, 'C');
-  assert.equal(nameChord([67, 48, 76, 60]).symbol, 'C');
-  assert.equal(nameChord([0, 4, 7]).symbol, 'C', 'pitch classes work as well as keys');
-  assert.equal(nameChord([58, 61, 65]).symbol, 'Bbm');
-  assert.equal(nameChord([58, 61, 65], { flats: false }).symbol, 'A#m');
-  assert.equal(nameChord([60, 63, 66]).symbol, 'Cdim');
-  assert.equal(nameChord([60, 64, 68]).symbol, 'Caug');
-  assert.equal(nameChord([55, 59, 62, 65]).symbol, 'G7');
-  assert.equal(nameChord([60, 64, 67, 71]).symbol, 'Cmaj7');
-  assert.equal(nameChord([62, 65, 69, 72]).symbol, 'Dm7');
-  assert.equal(nameChord([59, 62, 65, 69]).symbol, 'Bm7b5');
-  assert.equal(nameChord([60, 65, 67]).symbol, 'Csus4');
-  assert.equal(nameChord([60, 62, 67], { bass: 60 }).symbol, 'Csus2');
-  assert.equal(nameChord([60, 62, 67]).symbol, 'Gsus4', 'the same notes without a bass: the commoner name wins');
-  assert.equal(nameChord([60, 67]).symbol, 'C5');
-  assert.equal(nameChord([48, 55, 60, 67]).symbol, 'C5', 'doublings change nothing');
-  assert.equal(nameChord([60, 64, 67, 70, 74]).symbol, 'C9');
-  assert.equal(nameChord([60, 64, 67, 74]).symbol, 'Cadd9');
-  assert.deepEqual(nameChord([60, 64, 67]), { symbol: 'C', root: 0, quality: '', score: 1 });
-});
+// Twelve weights from pairs of a pitch class and its weight.
+const weighted = (entries) => {
+  const list = new Array(12).fill(0);
+  for (const [pc, weight] of entries) list[pc] = weight;
+  return list;
+};
+// The fit of one chord.
+const chordFit = (weights, root, quality, bass = null) => {
+  const fits = [];
+  chordFitter([quality])(weights, bass, fits);
+  return fits[root];
+};
 
-test('nameChord names every chord it can spell, on every root', () => {
-  for (let root = 0; root < 12; root++) {
-    for (const quality of ['', 'm', 'dim', '7', 'm7', 'maj7', 'm7b5', '5', '9', 'm9', 'maj9', 'add9', '7sus4']) {
-      const symbol = `${noteName(root, { octave: false })}${quality}`;
-      const named = nameChord(parseChord(symbol).pitchClasses, { bass: root });
-      assert.equal(named.symbol, symbol);
-      assert.equal(named.root, root);
-      assert.equal(named.quality, quality);
-    }
-  }
-});
-
-test('nameChord prefers the simplest symbol and lets the bass decide between equals', () => {
-  assert.equal(nameChord([60, 64, 67, 69]).symbol, 'Am7', 'without a bass the seventh chord is the plainer reading');
-  assert.equal(nameChord([60, 64, 67, 69], { bass: 60 }).symbol, 'C6');
-  assert.equal(nameChord([60, 64, 67, 69], { bass: 57 }).symbol, 'Am7');
-  assert.equal(nameChord([60, 65, 67], { bass: 65 }).symbol, 'Fsus2');
-  assert.equal(nameChord([60, 64], { bass: 60 }).symbol, 'C', 'a third alone is the triad without its fifth');
-});
-
-test('nameChord writes a slash only for a bass that is given and is not the root', () => {
-  assert.equal(nameChord([64, 67, 72]).symbol, 'C');
-  assert.equal(nameChord([64, 67, 72], { bass: 64 }).symbol, 'C/E');
-  assert.equal(nameChord([64, 67, 72], { bass: 4 }).symbol, 'C/E', 'the bass may be a pitch class');
-  assert.equal(nameChord([60, 64, 67], { bass: 48 }).symbol, 'C');
-  assert.equal(nameChord([57, 65, 69, 72], { bass: 57 }).symbol, 'F/A');
-  assert.equal(nameChord([61, 66, 70], { bass: 61, flats: false }).symbol, 'F#/C#');
-  assert.equal(nameChord([60, 64, 67], { bass: null }).symbol, 'C');
-});
-
-test('nameChord scores a full chord above a doubtful one and gives null when there is no chord', () => {
-  const full = nameChord([60, 64, 67]);
-  const clouded = nameChord([60, 64, 67, 61]);
-  assert.equal(full.score, 1);
-  assert.ok(clouded.score > 0 && clouded.score < full.score, `a wrong note lowers the score: ${clouded.score}`);
-  assert.equal(nameChord([]), null);
-  assert.equal(nameChord([60]), null);
-  assert.equal(nameChord([48, 60, 72]), null, 'octaves are one note');
-  assert.equal(nameChord([60, 61, 62, 63, 64, 65]), null, 'a cluster is not a chord');
-  assert.equal(nameChord(new Set([60, 64, 67])).symbol, 'C', 'any iterable will do');
-});
-
-test('chordFit measures how well a chord explains weighted notes', () => {
-  const weights = (entries) => {
-    const list = new Array(12).fill(0);
-    for (const [pc, weight] of entries) list[pc] = weight;
-    return list;
-  };
-  const cMajor = weights([[0, 2], [4, 1], [7, 1]]);
+test('the fit of a chord says how well it explains weighted notes', () => {
+  const cMajor = weighted([[0, 2], [4, 1], [7, 1]]);
   assert.equal(chordFit(cMajor, 0, ''), 1);
-  close(chordFit(cMajor, 0, '', { bass: 0 }), 1.15, 1e-12, 'root in the bass');
-  assert.equal(chordFit(cMajor, 0, '', { bass: 4 }), 1);
+  close(chordFit(cMajor, 0, '', 0), 1.15, 1e-12, 'root in the bass');
+  assert.equal(chordFit(cMajor, 0, '', 4), 1);
   assert.ok(chordFit(cMajor, 0, '7') < chordFit(cMajor, 0, ''), 'a seventh that is not there costs something');
   assert.ok(chordFit(cMajor, 9, 'm') < 0.6, 'A minor explains only part of it');
+  assert.equal(chordFit(weighted([[0, 1], [7, 1]]), 0, ''), 1, 'a chord need not be all there');
   assert.equal(chordFit(new Array(12).fill(0), 0, ''), 0);
-  assert.equal(chordFit(weights([[0, 1], [6, 1]]), 0, ''), 0, 'as much unexplained as explained');
-  assert.ok(chordFit(weights([[1, 1], [6, 3]]), 0, '') < 0, 'nothing explained');
+  assert.equal(chordFit(weighted([[0, 1], [6, 1]]), 0, ''), 0, 'as much unexplained as explained');
+  assert.ok(chordFit(weighted([[1, 1], [6, 3]]), 0, '') < 0, 'nothing explained');
   // The seventh is named once it carries more than a tenth of what sounds.
-  assert.ok(chordFit(weights([[0, 1], [4, 1], [7, 1], [10, 0.3]]), 0, '') > chordFit(weights([[0, 1], [4, 1], [7, 1], [10, 0.3]]), 0, '7'));
-  assert.ok(chordFit(weights([[0, 1], [4, 1], [7, 1], [10, 0.4]]), 0, '7') > chordFit(weights([[0, 1], [4, 1], [7, 1], [10, 0.4]]), 0, ''));
-  // Taken as the whole chord, missing notes count: the third a lot, the fifth hardly.
-  const open = weights([[0, 1], [7, 1]]);
-  assert.equal(chordFit(open, 0, ''), 1);
-  close(chordFit(open, 0, '', { complete: true }), 0.6, 1e-12, 'no third');
-  close(chordFit(weights([[0, 1], [4, 1]]), 0, '', { complete: true }), 0.9, 1e-12, 'no fifth');
-  assert.throws(() => chordFit(cMajor, 0, 'minor'), RangeError);
+  const seventh = (weight) => weighted([[0, 1], [4, 1], [7, 1], [10, weight]]);
+  assert.ok(chordFit(seventh(0.3), 0, '') > chordFit(seventh(0.3), 0, '7'));
+  assert.ok(chordFit(seventh(0.4), 0, '7') > chordFit(seventh(0.4), 0, ''));
 });
 
-test('chordFitter gives the fit of every chord at once, each the very number chordFit gives', () => {
+test('chordFitter gives the fit of every chord at once', () => {
+  // The definition, plainly: what is explained, less what is not, less what the quality costs, and the bass.
+  const costs = new Map(CHORD_QUALITIES.map((quality) => {
+    const { root, pitchClasses } = parseChord(`C${quality}`);
+    return [quality, 1 - chordFit(weighted(pitchClasses.map((pc) => [pc, 1])), root, quality)];
+  }));
+  assert.equal(costs.get(''), 0);
+  assert.ok(costs.get('m7') > 0 && costs.get('m9') > costs.get('m7'), 'richer chords cost more');
+  const plainly = (weights, root, quality, bass) => {
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    if (total === 0) return 0;
+    const explained = parseChord(`C${quality}`).pitchClasses.reduce((sum, pc) => sum + weights[(root + pc) % 12], 0);
+    return (2 * explained) / total - 1 - costs.get(quality) + (bass === root ? 0.15 : 0);
+  };
   // A small seeded generator, so that a failing case can be run again.
   let seed = 20240607;
   const random = () => {
@@ -324,10 +241,7 @@ test('chordFitter gives the fit of every chord at once, each the very number cho
         fit(weights, bass, fits);
         qualities.forEach((quality, q) => {
           for (let root = 0; root < 12; root++) {
-            const expected = chordFit(weights, root, quality, { bass });
-            // To the last bit: a tie between two chords must fall the same way with either.
-            const found = fits[12 * q + root];
-            assert.ok(Object.is(found, expected), `weights of kind ${m}, round ${round}, ${root} "${quality}": ${found} is not ${expected}`);
+            close(fits[12 * q + root], plainly(weights, root, quality, bass), 1e-12, `weights of kind ${m}, round ${round}, ${root} "${quality}"`);
             compared++;
           }
         });
@@ -338,15 +252,13 @@ test('chordFitter gives the fit of every chord at once, each the very number cho
 
   // The weights may be twelve of a longer list, and the fits may go to a plain list.
   const fit = chordFitter(few);
-  const long = Float64Array.from({ length: 48 }, () => random());
+  const long = Array.from({ length: 48 }, () => random());
   const plain = [];
   fit(long, 7, plain, 24);
   assert.equal(plain.length, 36);
-  few.forEach((quality, q) => {
-    for (let root = 0; root < 12; root++) {
-      assert.ok(Object.is(plain[12 * q + root], chordFit(long.subarray(24, 36), root, quality, { bass: 7 })), `${root} "${quality}"`);
-    }
-  });
+  const alone = [];
+  fit(long.slice(24, 36), 7, alone);
+  assert.deepEqual(plain, alone);
   // A fitter is used again and again: what it was given before leaves no trace.
   const silence = new Float64Array(36).fill(NaN);
   fit(new Array(12).fill(0), 0, silence);
@@ -378,8 +290,6 @@ test('a slash bass is spelled as a note of its chord, whatever the key prefers',
   const up = (symbol, flats) => Array.from({ length: 12 }, (_, semitones) => transposeSymbol(symbol, semitones, { flats })).join(' ');
   assert.equal(up('F/A', true), 'F/A Gb/Bb G/B Ab/C A/C# Bb/D B/D# C/E Db/F D/F# Eb/G E/G#');
   assert.equal(up('F/A', false), 'F/A F#/A# G/B G#/B# A/C# A#/D B/D# C/E C#/E# D/F# D#/G E/G#');
-  assert.equal(nameChord([52, 56, 59], { bass: 56 }).symbol, 'E/G#', 'named from notes, with flats preferred');
-  assert.equal(nameChord([50, 54, 57], { bass: 54 }).symbol, 'D/F#');
   // Minor thirds and fifths.
   assert.equal(up('Bbm/Db', true), 'Bbm/Db Bm/D Cm/Eb Dbm/Fb Dm/F Ebm/Gb Em/G Fm/Ab Gbm/A Gm/Bb Abm/Cb Am/C');
   assert.equal(up('Bbm/F', false), 'A#m/E# Bm/F# Cm/G C#m/G# Dm/A D#m/A# Em/B Fm/C F#m/C# Gm/D G#m/D# Am/E');
@@ -440,12 +350,10 @@ test('with a key, a root in its scale is written as the key signature writes it'
   // A key that has no signature is no help.
   assert.equal(chordSymbol(11, '', { key: { tonic: 'Fb', mode: 'major' } }), 'B');
   assert.equal(chordSymbol(11, '', { key: { tonic: 'H', mode: 'major' } }), 'B');
-  // transposeSymbol and nameChord spell the same way.
+  // transposeSymbol spells the same way.
   assert.equal(transposeSymbol('Gb', 5, { key: eFlatMinor }), 'Cb');
   assert.equal(transposeSymbol('F/A', 5, { key: eFlatMinor }), 'Bb/D');
   assert.equal(transposeSymbol('N.C.', 5, { key: eFlatMinor }), 'N.C.');
-  assert.equal(nameChord([59, 63, 66], { key: gFlat }).symbol, 'Cb');
-  assert.equal(nameChord([59, 63, 66], { bass: 63, key: gFlat }).symbol, 'Cb/Eb');
 });
 
 test('in keys of up to five flats or sharps the key names every root as the lists do', () => {

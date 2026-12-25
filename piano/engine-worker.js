@@ -35,8 +35,9 @@
 //                                          zeroFrames: length of the run of exact zeros at that point; failures:
 //                                          exceptions from the engine so far; cpu: engine time per second of
 //                                          audio since the last stats; lag: seconds the engine is behind the audio
-//                                          because it is too slow (what else holds the audio up is not in it), as it
-//                                          took a block: the least since the last stats, since one says nothing
+//                                          because it is too slow (what else holds a block up is not in it, unless the
+//                                          engine does not make up for it within seconds), as it took a block: the
+//                                          least since the last stats, since one says nothing
 //   { type: 'profile', requestId, profile }
 //   { type: 'error', code, message, count, fatal }   code: 'engine-load' (fatal, instead of 'ready') or 'engine-threw'
 
@@ -48,6 +49,7 @@ const FAILURE_WINDOW = 10; // ... within this many seconds of audio end the sess
 const MAX_LATENCY = 5; // seconds. No decision delay is longer; what engine.latency says is kept within 0 and this.
 const BEHIND = 2; // seconds. An engine further behind the audio than this is not fed again ...
 const CAUGHT_UP = 0.2; // ... until it is no further behind than this
+const STRETCH = 3000; // milliseconds. An engine that had no fresh block in one of these, and none since, is behind.
 
 /**
  * Creates the engine and feeds it. Pure logic: no Worker, no DOM, so it runs in a Worker, on a page and in Node.
@@ -73,7 +75,8 @@ export function createEngineHost({
   let reached = 0; // context frame after the last block received, fed or not
   let paused = false;
   let dead = false; // the engine failed for good
-  let excused = false; // blocks were held back on purpose: the hole they leave is not a loss
+  let excused = false; // the engine was paused in the present hole: only what it had dropped as well is a loss
+  let dropped = 0; // blocks of the present hole that were dropped because the engine was behind
   let lostBlocks = 0;
   let lostTold = 0; // lostBlocks in the last stats message
   let zeroFrames = 0; // length of the current run of exact zeros
@@ -86,6 +89,9 @@ export function createEngineHost({
   let lag = 0; // seconds the engine is behind the audio, because blocks took it longer than they last
   let least = Infinity; // the smallest `lag` with which a block was taken since the last stats message
   let drop = false; // the engine is too far behind: blocks are dropped until it has caught up
+  let youngest = 0; // the smallest age of a block in the present stretch, in seconds ...
+  let before = 0; // ... and in the one before it; zero at first: nothing is known yet
+  let turned = -Infinity; // date() when the present stretch began
 
   const latency = () => {
     const seconds = Number(engine.latency);
@@ -144,7 +150,7 @@ export function createEngineHost({
   function feed(frame, samples) {
     const gap = expected < 0 ? 0 : frame - expected;
     if (gap !== 0) {
-      if (!excused) lostBlocks += Math.max(1, Math.round(Math.abs(gap) / Math.max(1, samples.length)));
+      lostBlocks += excused ? dropped : Math.max(1, Math.round(Math.abs(gap) / Math.max(1, samples.length)));
       if (gap < 0 || gap >= GAP_LIMIT * sampleRate) restart(frame);
       else {
         expected = frame; // where the clock stands if the engine fails on the zeros
@@ -152,6 +158,7 @@ export function createEngineHost({
       }
     }
     excused = false;
+    dropped = 0;
     if (frame0 < 0) frame0 = frame;
     expected = frame + samples.length;
     run(samples);
@@ -161,15 +168,27 @@ export function createEngineHost({
   // it says comes later and later. Once it is two seconds behind, however slow it is, the blocks that follow are
   // dropped until it has caught up; feed() then finds the hole, counts it and restarts the engine. An engine that
   // was held up once for less than that catches up by itself and loses nothing.
-  // `lag` is only a sum of what the blocks cost. When the computer sleeps while the engine is in the middle of one, the
-  // whole night goes into it, although no sound has piled up. The block in hand shows it: the engine is never
-  // further behind than that block is old. (An old block alone proves nothing: a busy page may have held it up.)
-  // While blocks are dropped the age is all that counts. It ends when the sound is fresh, so what the sum misses,
-  // the moments between two blocks, does not add up over the hours.
+  // `lag` is only a sum of what the blocks cost, and their age sets it right in both directions:
+  // - When the computer sleeps while the engine is in the middle of a block, the whole night goes into the sum, although
+  //   no sound has piled up. But the engine is never further behind than the block in hand is old.
+  // - The moments between two blocks are not in the sum, and an engine that needs nearly as long as the sound lasts
+  //   falls behind by them alone, seconds within minutes. One old block proves nothing, a busy page may have held it
+  //   up. But an engine that had no fresh block for three to six seconds is as far behind as the youngest was old.
+  // While blocks are dropped the age is all that counts: that ends when the sound is fresh.
+  // So the delay is bounded, however slow the engine is: two seconds and what one block costs it, plus about half a
+  // second where each of those moments takes a millisecond, or a second and a half where it takes five.
   function dropping(sent) {
     if (sent !== undefined) {
-      const age = Math.max(0, date() - sent) / 1000; // below zero when somebody has set the clock back
-      lag = drop ? age : Math.min(lag, age);
+      const at = date();
+      const age = Math.max(0, at - sent) / 1000; // below zero when somebody has set the clock back
+      if (Math.abs(at - turned) >= STRETCH) {
+        before = youngest;
+        youngest = Infinity;
+        turned = at;
+      }
+      youngest = Math.min(youngest, age);
+      const floor = Math.min(youngest, before);
+      lag = drop ? age : Math.min(Math.max(lag, floor > CAUGHT_UP ? floor : 0), age);
     }
     if (lag > BEHIND) drop = true;
     else if (lag < CAUGHT_UP) drop = false;
@@ -199,8 +218,10 @@ export function createEngineHost({
     zeroFrames = zeros ? zeroFrames + samples.length : 0;
     const was = silent;
     silent = zeroFrames > SILENT_AFTER * sampleRate;
+    const late = dropping(sent);
     if (paused || dead) excused = true;
-    const held = dropping(sent) || paused || dead;
+    else if (late) dropped++;
+    const held = late || paused || dead;
     least = Math.min(least, lag); // as the block is taken: after it, one that took long would count as much as one that is late
     if (held) lag = Math.max(0, lag - samples.length / sampleRate); // not fed: it costs no time
     else feed(frame, samples);

@@ -259,7 +259,7 @@ test('a key that occurs twice in a step is one note of it', () => {
     [[60, 'L', 0, 400], [64, 'R', 0, 300]],
     [[72, 'R', BEAT, 320], [76, 'R', BEAT + 20, 300]],
   ]);
-  assert.deepEqual(targetFor(chart, 0).notes, [60, 64]);
+  assert.deepEqual(targetFor(chart, 0, 0).notes, [60, 64]);
 });
 
 // --------------------------------------------------------------- held
@@ -580,7 +580,7 @@ test('transposing moves every note, the key and the chord symbols', () => {
   assert.deepEqual(up.song.chords, [{ tick: 0, symbol: 'Cm' }, { tick: BEAT, symbol: 'G/B' }, { tick: 2 * BEAT, symbol: 'N.C.' }]);
   assert.deepEqual(up.song.notes.map((note) => note.midi), [48, 51, 72, 75]);
   assert.deepEqual(up.range, { low: 48, high: 75 });
-  assert.deepEqual(targetFor(up, 0).notes, [48, 51, 72]);
+  assert.deepEqual(targetFor(up, 0, 0).notes, [48, 51, 72]);
   assert.deepEqual(song, untouched, 'the song itself is left alone');
   assert.notEqual(up.song, song);
   assert.equal(up.song.title, song.title);
@@ -809,7 +809,7 @@ test('targetFor gives the keys to strike, the keys ringing and the targets that 
   const song = makeSong([[0, BAR, 48, 'L'], [0, BEAT, 76, 'R'], [0, BEAT, 72, 'R'], ...[1, 2, 3, 4, 5, 6].map((i) => [i * BEAT, 240, 72 + i, 'R'])]);
   const chart = buildChart(song);
   assert.equal(chart.steps.length, 7);
-  assert.deepEqual(targetFor(chart, 0), {
+  assert.deepEqual(targetFor(chart, 0, 4), {
     id: 0,
     notes: [48, 72, 76],
     held: [],
@@ -828,28 +828,28 @@ test('targetFor gives the keys to strike, the keys ringing and the targets that 
     also: [],
     then: [{ id: 3, notes: [75], held: [48], also: [] }, { id: 4, notes: [76], held: [], also: [] }],
   });
-  assert.deepEqual(targetFor(chart, 4).then.map((target) => target.id), [5, 6], 'fewer near the end');
-  assert.deepEqual(targetFor(chart, 6), { id: 6, notes: [78], held: [], also: [], then: [] });
+  assert.deepEqual(targetFor(chart, 4, 4).then.map((target) => target.id), [5, 6], 'fewer near the end');
+  assert.deepEqual(targetFor(chart, 6, 4), { id: 6, notes: [78], held: [], also: [], then: [] });
   assert.deepEqual(targetFor(chart, 0, 0).then, []);
   assert.deepEqual(targetFor(chart, 0, 100).then.length, 6);
-  for (const index of [-1, 7, 1.5, NaN, Infinity, undefined, null, '0', '0x']) assert.equal(targetFor(chart, index), null, `step ${index}`);
+  for (const index of [-1, 7, 1.5, NaN, Infinity, undefined, null, '0', '0x']) assert.equal(targetFor(chart, index, 4), null, `step ${index}`);
 });
 
 test('a target can be changed without changing the chart', () => {
   const chart = buildChart(makeSong([[0, BAR, 48, 'L'], [BEAT, BEAT, 72, 'R'], [2 * BEAT, BEAT, 74, 'R']]));
-  const target = targetFor(chart, 1);
+  const target = targetFor(chart, 1, 4);
   target.notes.push(99);
   target.held.length = 0;
   target.also.push(2);
   target.then[0].held.push(1);
   target.then[0].also.push(3);
-  assert.deepEqual(targetFor(chart, 1), { id: 1, notes: [72], held: [48], also: [], then: [{ id: 2, notes: [74], held: [48], also: [] }] });
+  assert.deepEqual(targetFor(chart, 1, 4), { id: 1, notes: [72], held: [48], also: [], then: [{ id: 2, notes: [74], held: [48], also: [] }] });
   // The same for the keys of the other hand, which a chart of one hand has.
   const right = buildChart(makeSong([[0, BAR, 48, 'L'], [0, BEAT, 72, 'R'], [BEAT, BEAT, 50, 'L'], [BEAT, BEAT, 74, 'R']]), { hands: 'right' });
-  const first = targetFor(right, 0);
+  const first = targetFor(right, 0, 4);
   first.also.length = 0;
   first.then[0].also.push(1);
-  assert.deepEqual(targetFor(right, 0), { id: 0, notes: [72], held: [], also: [48], then: [{ id: 1, notes: [74], held: [], also: [48, 50] }] });
+  assert.deepEqual(targetFor(right, 0, 4), { id: 0, notes: [72], held: [], also: [48], then: [{ id: 1, notes: [74], held: [], also: [48, 50] }] });
   assert.deepEqual(right.steps.map((step) => step.also), [[48], [48, 50]]);
 });
 
@@ -867,7 +867,7 @@ test('targets carry the keys of the other hand, and none where the chart names n
   });
   // A chart put together by hand, as tests of other modules do, may have steps without the list.
   const byHand = { steps: [{ index: 0, notes: [{ midi: 60 }], held: [] }, { index: 1, notes: [{ midi: 62 }], held: [60], also: [48] }] };
-  assert.deepEqual(targetFor(byHand, 0), { id: 0, notes: [60], held: [], also: [], then: [{ id: 1, notes: [62], held: [60], also: [48] }] });
+  assert.deepEqual(targetFor(byHand, 0, 4), { id: 0, notes: [60], held: [], also: [], then: [{ id: 1, notes: [62], held: [60], also: [48] }] });
 });
 
 // ------------------------------------------------- songs made by hand
@@ -1004,7 +1004,7 @@ test('a song without notes gives an empty chart that still works', () => {
   assert.equal(chart.duration, 0);
   assert.equal(chart.bars.length, 2);
   assert.equal(chart.stepAt(1), 0);
-  assert.equal(targetFor(chart, 0), null);
+  assert.equal(targetFor(chart, 0, 4), null);
   near(chart.tickToTime(BAR), 2, 'tickToTime');
 });
 
@@ -1032,7 +1032,7 @@ test('the committed song charts as expected with both hands', () => {
   assert.deepEqual([downbeat.tick, downbeat.bar, downbeat.beat, downbeat.chord], [480, 1, 1, 'Bbm']);
   assert.deepEqual(keys(downbeat), [46, 49, 53, 70]);
   assert.deepEqual(chart.steps[2].held, [46, 49, 53], 'the left-hand chord is held under the melody');
-  assert.deepEqual(targetFor(chart, 0), {
+  assert.deepEqual(targetFor(chart, 0, 4), {
     id: 0,
     notes: [53, 65, 69, 72, 77],
     held: [],
@@ -1121,8 +1121,8 @@ test('the committed song names the keys of the other hand around every step', ()
     );
     // Every key the other hand ever strikes is in the list of some step.
     assert.deepEqual([...new Set(lists.flat())].sort((a, b) => a - b), [...new Set(chart.context.map((note) => note.midi))].sort((a, b) => a - b));
-    assert.deepEqual(targetFor(chart, 0).also, numbers.first);
-    assert.deepEqual(targetFor(chart, 0).then.map((target) => target.also), lists.slice(1, 5));
+    assert.deepEqual(targetFor(chart, 0, 0).also, numbers.first);
+    assert.deepEqual(targetFor(chart, 0, 4).then.map((target) => target.also), lists.slice(1, 5));
   }
 });
 

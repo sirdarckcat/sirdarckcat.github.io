@@ -104,9 +104,7 @@ const DEFAULT_SECTIONS = [{ label: 'Song', tick: 0 }];
  * the step is `rolled` when the onsets differ. A key that occurs twice in a step is one note
  * of it, from its first onset to its last release.
  *
- * Bars. A pickup is recognised when the first time-signature segment is exactly one bar long
- * and shorter than a bar of the signature that follows; that bar is number 0. Otherwise bars
- * count from 1.
+ * Bars are those of song.js songBars, and so are their numbers: from 1, with a pickup as bar 0.
  *
  * Held keys use the written note lengths and the pedal: a note sounding when the pedal goes
  * down, or struck while it is down, rings until the pedal comes up, or until its key is struck
@@ -165,7 +163,7 @@ export function buildChart(song, { hands = 'both', transpose = 0 } = {}) {
 
   const { tickToTime, timeToTick } = tempoMap(source.tempo?.length ? source.tempo : DEFAULT_TEMPO, ppq);
   const timeSignatures = source.timeSignatures?.length ? source.timeSignatures : DEFAULT_TIME_SIGNATURES;
-  const bars = numberedBars({ ppq, timeSignatures, endTick });
+  const bars = songBars({ ppq, timeSignatures, endTick });
   const barAt = (tick) => bars[Math.max(0, countWhile(bars, (bar) => bar.tick <= tick) - 1)];
   const chartNote = ({ midi, hand, tick, dur }) => {
     const time = tickToTime(tick);
@@ -277,16 +275,18 @@ export function buildChart(song, { hands = 'both', transpose = 0 } = {}) {
 
 /**
  * The target for one step of a chart, with the targets that follow it, as every input source
- * takes them (setTarget). The target and every entry of `then` carry the `held` and the `also`
- * keys of their own step, as copies: changing a target does not change the chart.
+ * takes them (setTarget). The page has them from its session (session.js); this is for playing a
+ * chart to an input without one, as the benchmark of the microphone engine does. The target and
+ * every entry of `then` carry the `held` and the `also` keys of their own step, as copies:
+ * changing a target does not change the chart.
  * @param {Chart} chart  as buildChart returns it. A chart put together by hand may leave `also`
  *   out of its steps: its targets then have an empty one.
  * @param {number} stepIndex
- * @param {number} [lookahead=4]  how many following steps to list in `then`; fewer are listed
- *   near the end of the chart
+ * @param {number} lookahead  how many following steps to list in `then`; fewer are listed near
+ *   the end of the chart
  * @returns {Target | null} null when the chart has no step with that index
  */
-export function targetFor(chart, stepIndex, lookahead = 4) {
+export function targetFor(chart, stepIndex, lookahead) {
   const step = Number.isInteger(stepIndex) ? chart.steps[stepIndex] : undefined;
   if (!step) return null;
   const target = ({ index, notes, held, also = [] }) => {
@@ -416,14 +416,6 @@ function tempoMap(tempo, ppq) {
       return ticks[mark] + (seconds - times[mark]) * (1 / secondsPerTick[mark]);
     },
   };
-}
-
-// The bars of a song with their numbers: from 0 when the song starts with a pickup, else from 1.
-function numberedBars(song) {
-  const [first, second] = song.timeSignatures;
-  const barLength = ({ num, den }) => (num * 4 * song.ppq) / den;
-  const pickup = second !== undefined && second.tick - first.tick === barLength(first) && barLength(first) < barLength(second);
-  return songBars(song).map((bar, i) => ({ ...bar, number: pickup ? i : i + 1 }));
 }
 
 // A unique name for each section label, in order (see ChartSection).

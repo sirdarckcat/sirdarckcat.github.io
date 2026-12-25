@@ -14,7 +14,7 @@
 // and open `tests/views.html?fixture=<owner>:wide-chord` (the shots tool takes the same name). `tools` is what
 // fixtureTools() returns below: the song, its charts, and the builders this file uses itself.
 //
-// The Models here follow ui-build.md 1.2 and pass the controller's own checker (tests/fixtures/fake-view.js
+// The Models here are as model.js describes them and pass the controller's own checker (tests/fixtures/fake-view.js
 // checkModel). The sentences are the controller's (words.js, mic.js) as they stood when this was written; they
 // are copied, not imported, so that a fixture never changes under a part's test.
 
@@ -23,8 +23,7 @@ import { describeError } from '../../mic.js';
 import { decodeSong } from '../../song.js';
 import { keyPrefersFlats, noteName } from '../../theory.js';
 import { rehearsalLetter } from '../../view-data.js';
-import { chordHtml, glyphList, iconSvg, lettering, nameSvg, STATUS_ICON, textHtml } from '../../view-glyphs.js';
-import { retryHint } from '../../words.js';
+import { chordHtml, iconSvg, ICONS, nameSvg, STATUS_ICON, textHtml } from '../../view-glyphs.js';
 
 /** The error codes of mic.js (describeError), each of which has a fixture `trouble-<code>`. */
 export const MIC_ERROR_CODES = Object.freeze([
@@ -49,6 +48,8 @@ const SETTINGS = Object.freeze({
 const NO_SONG = Object.freeze({ id: '', title: '', artist: '', keyName: '', bpm: 0, builtIn: true });
 const NOT_RETRYABLE = ['insecure-context', 'unsupported', 'blocked-by-embedder', 'midi-unsupported'];
 const CONFIRMED = ['hit', 'early', 'late'];
+const FILTERED =
+  'Your browser is filtering the microphone for speech. Held notes may fade and be missed. Another browser or microphone may work better.';
 const FLAT = '\u266d';
 const SHARP = '\u266f';
 
@@ -74,7 +75,7 @@ const SHARP = '\u266f';
  *   - `input(source = 'mic', status = 'listening', more)`: Model.input.
  *   - `menu(chart, practice, overrides)`: a Menu with the chart's sections.
  *   - `summary(chart, practice, more)`: a SummaryView of the practice's stretch, counted from its results, with
- *     `more.timed`, `more.title`, `more.next`, `more.best`.
+ *     `more.input` ('mic': what the pass was judged by), `more.timed`, `more.title`, `more.next`, `more.best`.
  *   - `trouble(error, kind = 'mic', midiAvailable = true)`: a Trouble from { code, message, hint, detail }.
  */
 export function fixtureTools(songJson) {
@@ -99,7 +100,9 @@ export function fixtureTools(songJson) {
     };
   };
   const stepIn = (one, bar, nth = 0) => one.steps.findIndex((step) => step.bar === bar) + nth;
-  const input = (source = 'mic', status = 'listening', more = {}) => ({ source, status, warnings: [], device: '', midiAvailable: true, ...more });
+  const input = (source = 'mic', status = 'listening', more = {}) => (
+    { source, status, warnings: [], device: '', midiAvailable: true, ...more }
+  );
 
   function model(overrides = {}) {
     const settings = { ...SETTINGS, ...(overrides.settings || {}) };
@@ -123,25 +126,9 @@ export function fixtureTools(songJson) {
     };
   }
 
-  function statsOf(results) {
-    const stats = { hits: 0, early: 0, late: 0, misses: 0, skipped: 0, unconfirmed: 0, wrong: 0, streak: 0, bestStreak: 0, accuracy: 1 };
-    let judged = 0;
-    for (const result of results) {
-      stats.wrong += result.wrong;
-      if (result.status === 'pending') continue;
-      judged += 1;
-      if (result.status === 'hit') stats.hits += 1;
-      else if (result.status === 'miss') stats.misses += 1;
-      else stats[result.status] += 1;
-      stats.streak = CONFIRMED.includes(result.status) ? stats.streak + 1 : 0;
-      stats.bestStreak = Math.max(stats.bestStreak, stats.streak);
-    }
-    if (judged) stats.accuracy = (stats.hits + stats.early + stats.late) / judged;
-    return stats;
-  }
-
   function practice(one, options) {
-    const { step, state = 'playing', played = 'hit', marks = {}, message = '', countIn = null, autoAdvance = SETTINGS.autoAdvance, finished = false } = options;
+    const { step, state = 'playing', played = 'hit', marks = {}, message = '', countIn = null, finished = false } = options;
+    const { autoAdvance = SETTINGS.autoAdvance } = options;
     const section = one.sections[one.steps[Math.min(step, one.steps.length - 1)].section];
     const range = options.range || { from: section.firstStep, to: section.lastStep };
     const results = one.steps.map(() => ({ status: 'pending', offset: null, wrong: 0, unclear: 0 }));
@@ -158,10 +145,11 @@ export function fixtureTools(songJson) {
       section: one.steps[finished ? range.to : step].section,
       state: finished ? 'finished' : state,
       countIn,
-      verdict: { kind: moving && !finished ? 'waiting' : 'none', have: [], missing: [], wrong: [], tries: 0, of: autoAdvance, ...(options.verdict || {}) },
+      verdict: {
+        kind: moving && !finished ? 'waiting' : 'none', have: [], missing: [], wrong: [], tries: 0, of: autoAdvance, ...options.verdict,
+      },
       lastAdvance: 'lastAdvance' in options ? options.lastAdvance : advanced,
       message,
-      stats: statsOf(results),
     };
   }
 
@@ -175,7 +163,7 @@ export function fixtureTools(songJson) {
         name: section.name,
         from: section.firstStep,
         to: section.lastStep,
-        bars: Math.max(1, section.firstBar) === section.lastBar ? String(section.lastBar) : `${Math.max(1, section.firstBar)}\u2013${section.lastBar}`,
+        bars: [...new Set([Math.max(1, section.firstBar), section.lastBar])].join('\u2013'),
         done: done[index] || 0,
         current: index === current,
       })),
@@ -185,13 +173,15 @@ export function fixtureTools(songJson) {
       tuning: 'The piano is 18 cents flat. Adjusted.',
       version: '1.0',
       storage: '',
+      noHand: '',
+      screenNote: '',
       ...overrides,
     };
   }
 
   // Counts a stretch as the controller does (app.js summarizePass): the marks bar by bar, and up to three hard
   // spots of one or two bars, the costliest first.
-  function summary(one, play, { timed = false, title = '', next = null, best = null } = {}) {
+  function summary(one, play, { input = 'mic', timed = false, title = '', next = null, best = null } = {}) {
     const counts = { confirmed: 0, unconfirmed: 0, moved: 0, missed: 0, early: 0, late: 0, wrong: 0 };
     const tally = (into, mark) => {
       if (CONFIRMED.includes(mark.status)) into.confirmed += 1;
@@ -202,13 +192,15 @@ export function fixtureTools(songJson) {
       if (mark.status === 'miss') into.missed += 1;
       into.wrong += mark.wrong;
     };
-    const costOf = (mark) => (['skipped', 'unconfirmed', 'miss'].includes(mark.status) ? 2 : ['early', 'late'].includes(mark.status) ? 1 : 0) + mark.wrong;
+    const COST = { skipped: 2, unconfirmed: 2, miss: 2, early: 1, late: 1 };
+    const costOf = (mark) => (COST[mark.status] || 0) + mark.wrong;
     const bars = [];
     for (let index = play.range.from; index <= play.range.to; index++) {
       const step = one.steps[index];
       const mark = { step: index, status: play.results[index].status, wrong: play.results[index].wrong };
       tally(counts, mark);
-      if (!bars.length || bars[bars.length - 1].bar !== step.bar) bars.push({ bar: step.bar, label: step.bar === 0 ? 'P' : String(step.bar), steps: [] });
+      const opens = !bars.length || bars[bars.length - 1].bar !== step.bar;
+      if (opens) bars.push({ bar: step.bar, label: step.bar === 0 ? 'P' : String(step.bar), steps: [] });
       bars[bars.length - 1].steps.push(mark);
     }
     const groups = [];
@@ -232,7 +224,7 @@ export function fixtureTools(songJson) {
       const bits = [];
       if (spot.moved) bits.push(`${spot.moved} moved on`);
       if (spot.unconfirmed) bits.push(`${spot.unconfirmed} not confirmed`);
-      if (spot.missed) bits.push(`${spot.missed} missed`);
+      if (spot.missed) bits.push(`${spot.missed} ${input === 'mic' ? 'not heard' : 'missed'}`);
       if (spot.wrong) bits.push(`${spot.wrong} wrong ${spot.wrong === 1 ? 'key' : 'keys'}`);
       if (spot.late) bits.push(`${spot.late} late`);
       if (spot.early) bits.push(`${spot.early} early`);
@@ -245,13 +237,13 @@ export function fixtureTools(songJson) {
         to: marks[marks.length - 1].step,
       };
     });
-    return { title, steps: play.range.to - play.range.from + 1, ...counts, timed, bars, spots, next, best };
+    return { title, input, steps: play.range.to - play.range.from + 1, ...counts, timed, bars, spots, next, best };
   }
 
   const trouble = (error, kind = 'mic', midiAvailable = true) => ({
     code: error.code,
     message: error.message,
-    hint: retryHint(error.hint),
+    hint: error.hint,
     detail: error.detail,
     canRetry: !NOT_RETRYABLE.includes(error.code),
     ways: (kind === 'midi' ? ['mic', 'keys', 'listen'] : ['midi', 'keys', 'listen']).filter((way) => way !== 'midi' || midiAvailable),
@@ -286,7 +278,11 @@ export function fixtures(tools) {
   all['follow-melody'] = { model: model({ practice: practice(both, { step: 14 }) }), heard: heard(-30, 82, 49) };
   // Bar 6, beat 1: six keys, three of them heard so far.
   all.building = {
-    model: model({ practice: practice(both, { step: 39, verdict: { kind: 'building', have: [49, 53, 56], missing: [61, 65, 70] }, message: 'Three of six keys so far.' }) }),
+    model: model({
+      practice: practice(both, {
+        step: 39, verdict: { kind: 'building', have: [49, 53, 56], missing: [61, 65, 70] }, message: 'Three of six keys so far.',
+      }),
+    }),
     heard: heard(-26, 49, 53, 56),
   };
   // Bar 2: A was struck where A flat is wanted.
@@ -340,7 +336,9 @@ export function fixtures(tools) {
       settings: { mode: 'along', tempo: 0.8, accompany: true },
       practice: practice(both, {
         step: 46,
-        marks: { 40: { status: 'early', offset: -0.09 }, 42: { status: 'late', offset: 0.11 }, 44: 'miss', 45: { status: 'hit', offset: 0.02 } },
+        marks: {
+          40: { status: 'early', offset: -0.09 }, 42: { status: 'late', offset: 0.11 }, 44: 'miss', 45: { status: 'hit', offset: 0.02 },
+        },
       }),
     }),
     songTime: both.steps[46].time - 0.4 * beat,
@@ -350,7 +348,7 @@ export function fixtures(tools) {
     model: model({
       settings: { mode: 'listen' },
       input: noInput,
-      practice: practice(both, { step: 120, played: 'pending', verdict: { kind: 'none' } }),
+      practice: practice(both, { step: 120, range: whole, played: 'pending', verdict: { kind: 'none' } }),
     }),
     songTime: both.steps[120].time + 0.1 * beat,
   };
@@ -365,8 +363,14 @@ export function fixtures(tools) {
 
   // ---- one hand, the densest passage, the end
 
-  all['right-hand-only'] = { model: model({ settings: { hands: 'right' }, practice: practice(right, { step: stepIn(right, 2) }) }), heard: heard(-31, 70) };
-  all['left-hand-only'] = { model: model({ settings: { hands: 'left' }, practice: practice(left, { step: stepIn(left, 2) }) }), heard: heard(-36, 49, 53) };
+  all['right-hand-only'] = {
+    model: model({ settings: { hands: 'right' }, practice: practice(right, { step: stepIn(right, 2) }) }),
+    heard: heard(-31, 70),
+  };
+  all['left-hand-only'] = {
+    model: model({ settings: { hands: 'left' }, practice: practice(left, { step: stepIn(left, 2) }) }),
+    heard: heard(-36, 49, 53),
+  };
   // The bar of the Bridge with the most keys to strike.
   const bridge = both.sections.findIndex((section) => section.name === 'Bridge');
   const load = new Map();
@@ -389,7 +393,11 @@ export function fixtures(tools) {
     heard: heard(-33, 83),
   };
   all.notice = {
-    model: model({ settings: { loop: true }, practice: practice(both, { step: 0, lastAdvance: null, message: 'Play all five keys.' }), notice: { id: 1, text: 'Round 2: 64 of 71 confirmed.' } }),
+    model: model({
+      settings: { loop: true },
+      practice: practice(both, { step: 0, lastAdvance: null, message: 'Play all five keys.' }),
+      notice: { id: 1, text: 'Round 2: 64 of 71 confirmed.' },
+    }),
   };
 
   // ---- the pages
@@ -410,7 +418,10 @@ export function fixtures(tools) {
     model: model({
       screen: 'soundcheck',
       soundcheck: {
-        keys: [{ midi: 34, state: 'done', tries: 0 }, { midi: 58, state: 'now', tries: 1 }, { midi: 73, state: 'todo', tries: 0 }, { midi: 80, state: 'todo', tries: 0 }],
+        keys: [
+          { midi: 34, state: 'done', tries: 0 }, { midi: 58, state: 'now', tries: 1 },
+          { midi: 73, state: 'todo', tries: 0 }, { midi: 80, state: 'todo', tries: 0 },
+        ],
         level: 'good',
         findings: [{ label: 'Low notes', text: 'Low notes come through.' }],
         devices: [],
@@ -423,19 +434,24 @@ export function fixtures(tools) {
     model: model({
       screen: 'soundcheck',
       input: input('mic', 'listening', {
-        warnings: [{ code: 'processing-on', message: 'Your browser is filtering the microphone for speech. Held notes may fade and be missed. Another browser or microphone may work better.' }],
+        warnings: [{ code: 'processing-on', message: FILTERED }],
         device: 'Built-in microphone',
       }),
       soundcheck: {
-        keys: [{ midi: 34, state: 'missed', tries: 3 }, { midi: 58, state: 'done', tries: 0 }, { midi: 73, state: 'done', tries: 1 }, { midi: 80, state: 'done', tries: 0 }],
+        keys: [
+          { midi: 34, state: 'missed', tries: 3 }, { midi: 58, state: 'done', tries: 0 },
+          { midi: 73, state: 'done', tries: 1 }, { midi: 80, state: 'done', tries: 0 },
+        ],
         level: 'quiet',
         findings: [
           { label: 'Level', text: 'The piano arrives quietly. Move the device closer if keys are missed.' },
           { label: 'Tuning', text: '18 cents flat. I have tuned my ear to it.' },
           { label: 'Low notes', text: `Low B${FLAT} was not heard. Move the device nearer the low keys.` },
-          { label: 'Microphone', text: 'Your browser is filtering the microphone for speech. Held notes may fade and be missed. Another browser or microphone may work better.' },
+          { label: 'Microphone', text: FILTERED },
         ],
-        devices: [{ id: 'default', label: 'Built-in microphone', selected: true }, { id: 'usb-1', label: 'USB audio interface', selected: false }],
+        devices: [
+          { id: 'default', label: 'Built-in microphone', selected: true }, { id: 'usb-1', label: 'USB audio interface', selected: false },
+        ],
         finished: true,
       },
     }),
@@ -446,7 +462,8 @@ export function fixtures(tools) {
     model: model({ screen: 'trouble', input: input('none', 'off', { midiAvailable }), trouble: trouble(error, kind, midiAvailable) }),
   });
   for (const code of MIC_ERROR_CODES) {
-    const cause = code === 'permission-denied' ? 'NotAllowedError: Permission denied' : code === 'unknown' ? 'AbortError: Starting videoinput failed' : '';
+    const causes = { 'permission-denied': 'NotAllowedError: Permission denied', unknown: 'AbortError: Starting videoinput failed' };
+    const cause = causes[code] || '';
     all[`trouble-${code}`] = troubled(describeError(code, cause));
   }
   all['trouble-engine-failed-stopped'] = troubled(describeError('engine-failed', '', 'stopped'));
@@ -474,7 +491,8 @@ export function fixtures(tools) {
     range: sectionOf(both, 0),
     played: 'hit',
     marks: {
-      [sectionOf(both, 0).to]: 'hit', 11: { status: 'hit', wrong: 2 }, 12: 'unconfirmed', 19: 'skipped', 39: { status: 'unconfirmed', wrong: 1 }, 40: 'skipped',
+      [sectionOf(both, 0).to]: 'hit',
+      11: { status: 'hit', wrong: 2 }, 12: 'unconfirmed', 19: 'skipped', 39: { status: 'unconfirmed', wrong: 1 }, 40: 'skipped',
       46: { status: 'skipped', wrong: 1 }, 47: { status: 'hit', wrong: 1 },
     },
   });
@@ -482,7 +500,9 @@ export function fixtures(tools) {
     model: model({
       screen: 'summary',
       practice: chorus,
-      summary: summary(both, chorus, { title: both.sections[0].name, next: { section: 1, name: both.sections[1].name }, best: { confirmed: 58, steps: 71 } }),
+      summary: summary(both, chorus, {
+        title: both.sections[0].name, next: { section: 1, name: both.sections[1].name }, best: { confirmed: 58, steps: 71 },
+      }),
     }),
   };
   // Verse 1 played along at 70 percent: early, late and missed steps.
@@ -529,7 +549,10 @@ export function fixtures(tools) {
       practice: under,
       menu: menu(both, under, {
         importError: 'That is not a MIDI file. Choose a file that ends in .mid or .midi.',
-        songs: [{ id: tools.song.id, title: tools.song.title, builtIn: true, current: true }, { id: 'imported', title: 'Prelude in C', builtIn: false, current: false }],
+        songs: [
+          { id: tools.song.id, title: tools.song.title, builtIn: true, current: true },
+          { id: 'imported', title: 'Prelude in C', builtIn: false, current: false },
+        ],
         tuning: '',
         storage: 'This browser keeps nothing for this page. Settings last until the page is closed.',
       }),
@@ -538,7 +561,10 @@ export function fixtures(tools) {
 
   all.loading = { model: model({ screen: 'loading', chart: null, input: noInput }) };
   all.failed = {
-    model: model({ screen: 'failed', chart: null, input: noInput, failed: { message: 'The song could not be loaded.', hint: 'Check the connection, then try again.' } }),
+    model: model({
+      screen: 'failed', chart: null, input: noInput,
+      failed: { message: 'The song could not be loaded.', hint: 'Check the connection, then try again.' },
+    }),
   };
 
   all.glyphs = { draw: drawGlyphs };
@@ -548,63 +574,66 @@ export function fixtures(tools) {
 const SPECIMEN_SIZES = [25, 61, 110]; // the smallest name of the strip, a flag whose capitals are 44 px, a large single flag
 const SPECIMEN_CSS = `
 .specimen{position:absolute;inset:0;overflow:auto;padding:16px;background:var(--ground);color:var(--ink)}
-.specimen h2{margin:18px 0 6px;font:700 15px/1.2 var(--font-body);color:var(--ink-2)}
+.specimen h2{margin:18px 0 6px;font:700 15px/1.2 var(--font-plain);color:var(--ink-2)}
 .specimen .row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 18px;padding:8px 10px;background:var(--sheet)}
 .specimen .row.band{background:var(--band);color:var(--band-ink)}
 .specimen .cell{display:flex;align-items:center;justify-content:center}
 .specimen .sw{display:grid;grid-template-columns:repeat(6,auto);gap:4px;align-items:center;justify-content:start}
 .specimen .sw i{display:flex;align-items:center;justify-content:center;width:64px;height:34px}
 .specimen .sw b{display:block;width:30px;height:18px}
-.specimen .sw span{font:700 13px/1 var(--font-body);padding:0 8px}
 `;
 
 // The specimen sheet: every drawn glyph at three sizes, the label face, the marks, the shared classes and the inks
 // on every surface they are used on.
 function drawGlyphs(root) {
   const doc = root.ownerDocument;
-  const list = glyphList();
+  const icons = Object.keys(ICONS);
   const style = doc.createElement('style');
   style.textContent = SPECIMEN_CSS;
   const sheet = doc.createElement('div');
   sheet.className = 'specimen';
   const section = (title, html, cls = '') => `<h2>${title}</h2><div class="row ${cls}">${html}</div>`;
-  const namesAt = (names, size) => names.map((name) => `<span class="cell" style="font-size:${size}px">${nameSvg(name, { size })}</span>`).join('');
+  const each = (items, html) => items.map(html).join('');
+  const cell = (html, style = '') => `<span class="cell" style="${style}">${html}</span>`;
+  const label = (text, size) => `<span class="lbl" style="--fs:${size}px">${text}</span>`;
+  const button = (text, cls = '', more = '') => `<button class="btn ${cls}" type="button" ${more}>${label(text, 28)}</button>`;
   let html = '';
   for (const size of SPECIMEN_SIZES) {
+    const names = ['', FLAT, SHARP, '\u266e'].flatMap((sign) => [...'ABCDEFG'].map((letter) => letter + sign));
     html += section(`Drawn note names at ${size} px (capitals ${Math.round(size * 0.72)} px): letters, flats, sharps, naturals`,
-      namesAt([...list.letters, ...list.flats, ...list.sharps, ...list.naturals], size));
+      each(names, (name) => cell(nameSvg(name, { size }), `font-size:${size}px`)));
   }
-  html += section('The one function, lettering(text, size): a note name is drawn, a chord symbol is set in the label face',
-    ['Bb', 'F#', 'C'].map((name) => `<span class="cell">${lettering(name, 61)}</span>`).join('')
-      + [`B${FLAT}m`, `D${FLAT}`, 'F/A', `E${FLAT}7`, `F${SHARP}m7${FLAT}5`].map((symbol) => `<span class="cell">${lettering(symbol, 44, { kind: 'chord' })}</span>`).join(''));
   html += section('Chord symbols in the rail (chordHtml) and names in a sentence (textHtml)',
-    `<span class="lbl sym" style="--fs:32px">${chordHtml(`B${FLAT}m`)} &nbsp; ${chordHtml(`G${FLAT}/B${FLAT}`)} &nbsp; ${chordHtml(`C${SHARP}7`)}</span>`
+    `<span class="lbl sym" style="--fs:32px">${[`B${FLAT}m`, `G${FLAT}/B${FLAT}`, `C${SHARP}7`].map(chordHtml).join(' &nbsp; ')}</span>`
       + `<span class="txt">${textHtml(`That was A. Play A${FLAT}. Then F${SHARP}, and C\u266e again.`)}</span>`);
-  html += section('The label face at 25, 32 and 48 px', [25, 32, 48].map((size) => `<span class="lbl" style="--fs:${size}px">Chorus 1 · Bar 12 · Listening</span>`).join(''));
-  html += section('The same on the band', [25, 32, 48].map((size) => `<span class="lbl" style="--fs:${size}px">Pre-Chorus 2 · 116 BPM</span>`).join(''), 'band');
-  const icons = list.icons.map((name) => `<span class="cell" title="${name}">${iconSvg(name)}</span>`).join('');
-  html += section(`Marks (iconSvg) at 28 px: ${list.icons.join(', ')}`, icons);
-  html += section('The same at 56 px on the band', list.icons.map((name) => `<span class="cell" style="width:56px;height:56px">${iconSvg(name).replace('class="ic"', 'class="ic" style="width:56px;height:56px"')}</span>`).join(''), 'band');
+  const sizes = [25, 32, 48];
+  html += section('The label face at 25, 32 and 48 px', each(sizes, (size) => label('Chorus 1 · Bar 12 · Listening', size)));
+  html += section('The same on the band', each(sizes, (size) => label('Pre-Chorus 2 · 116 BPM', size)), 'band');
+  html += section(`Marks (iconSvg) at 28 px: ${icons.join(', ')}`, each(icons, (name) => cell(iconSvg(name))));
+  const large = (name) => iconSvg(name).replace('class="ic"', 'class="ic" style="width:56px;height:56px"');
+  html += section('The same at 56 px on the band', each(icons, (name) => cell(large(name))), 'band');
   html += section('What became of a step, by shape (STATUS_ICON)',
-    Object.entries(STATUS_ICON).map(([status, name]) => `<span class="cell" style="gap:6px">${iconSvg(name)}<span class="txt">${status}</span></span>`).join(''));
-  html += section('Blocks and boxes',
-    ['', 'lh', 'rh', 'bad', 'brass'].map((cls) => `<span class="block ${cls}" style="font-size:32px"><span class="lbl" style="--fs:32px">${cls || 'band'} 12</span></span>`).join('')
-      + '<span class="boxed" style="font-size:32px"><span class="lbl" style="--fs:32px">A</span></span>');
-  html += section('Buttons: plain, main, brass, quiet, pressed, disabled',
-    '<button class="btn" type="button"><span class="lbl" style="--fs:28px">Back</span></button>'
-      + '<button class="btn main" type="button"><span class="lbl" style="--fs:28px">I played it</span></button>'
-      + '<button class="btn brass" type="button"><span class="lbl" style="--fs:28px">Start</span></button>'
-      + '<button class="btn quiet" type="button"><span class="lbl" style="--fs:28px">Skip</span></button>'
-      + '<button class="btn" type="button" aria-pressed="true"><span class="lbl" style="--fs:28px">Follow</span></button>'
-      + '<button class="btn" type="button" disabled><span class="lbl" style="--fs:28px">Next</span></button>');
+    each(Object.entries(STATUS_ICON), ([status, name]) => cell(`${iconSvg(name)}<span class="txt">${status}</span>`, 'gap:6px')));
+  const block = ([cls, text]) => `<span class="${cls}" style="font-size:32px">${label(text, 32)}</span>`;
+  html += section('Blocks and a box', each([['block', 'band'], ['block bad', 'bad'], ['boxed', 'A']], block));
+  const buttons = [['Back'], ['I played it', 'main'], ['Start', 'brass'], ['Follow', '', 'aria-pressed="true"'], ['Next', '', 'disabled']];
+  html += section('Buttons: plain, main, brass, pressed, disabled', each(buttons, (one) => button(...one)));
   const surfaces = ['--ground', '--sheet', '--key-w', '--key-b', '--band', '--felt'];
-  const inks = ['--lh', '--rh', '--bad', '--ink', '--ink-2', '--hair', '--lh-text', '--rh-text', '--bad-text', '--brass', '--band-lh', '--band-rh', '--band-bad', '--lamp'];
-  html += `<h2>The inks as marks on every surface: ${surfaces.join(', ')}</h2><div class="sw">${inks.map((ink) => surfaces.map((surface) => `<i style="background:var(${surface})" data-ink="${ink}" data-surface="${surface}"><b style="background:var(${ink})"></b></i>`).join('')).join('')}</div>`;
-  html += section('Text on its ground', [
-    ['--ink', '--sheet'], ['--ink-2', '--sheet'], ['--ink', '--ground'], ['--ink-2', '--ground'], ['--lh-text', '--sheet'], ['--rh-text', '--sheet'], ['--bad-text', '--sheet'],
-    ['--band-ink', '--band'], ['--band-2', '--band'], ['--band-lh', '--band'], ['--band-rh', '--band'], ['--band-bad', '--band'], ['--brass', '--band'],
-    ['--lh-ink', '--lh'], ['--rh-ink', '--rh'], ['--bad-ink', '--bad'], ['--brass-ink', '--brass'], ['--tint-ink', '--lh-tint'], ['--tint-ink', '--rh-tint'],
-  ].map(([ink, ground]) => `<span class="txt" data-text="${ink}" data-on="${ground}" style="color:var(${ink});background:var(${ground});padding:4px 8px">${ink.slice(2)} on ${ground.slice(2)}</span>`).join(''));
+  const inks = [
+    '--lh', '--rh', '--bad', '--ink', '--ink-2', '--hair', '--lh-text', '--rh-text', '--brass', '--band-lh', '--band-rh', '--lamp',
+  ];
+  const swatch = (ink, surface) => `<i style="background:var(${surface})"><b style="background:var(${ink})"></b></i>`;
+  html += `<h2>The inks as marks on every surface: ${surfaces.join(', ')}</h2>`
+    + `<div class="sw">${each(inks, (ink) => each(surfaces, (surface) => swatch(ink, surface)))}</div>`;
+  const texts = [
+    ['--ink', '--sheet'], ['--ink-2', '--sheet'], ['--ink', '--ground'], ['--ink-2', '--ground'], ['--lh-text', '--sheet'],
+    ['--rh-text', '--sheet'], ['--band-ink', '--band'], ['--band-2', '--band'], ['--band-lh', '--band'], ['--band-rh', '--band'],
+    ['--brass', '--band'], ['--lh-ink', '--lh'], ['--rh-ink', '--rh'], ['--bad-ink', '--bad'], ['--brass-ink', '--brass'],
+    ['--tint-ink', '--lh-tint'], ['--tint-ink', '--rh-tint'],
+  ];
+  html += section('Text on its ground', each(texts, ([ink, ground]) => (
+    `<span class="txt" style="color:var(${ink});background:var(${ground});padding:4px 8px">${ink.slice(2)} on ${ground.slice(2)}</span>`
+  )));
   sheet.innerHTML = html;
   root.replaceChildren(style, sheet);
 }

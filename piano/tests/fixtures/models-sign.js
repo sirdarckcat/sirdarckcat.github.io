@@ -14,7 +14,7 @@ const FLAT = '\u266d';
 export const SIGN_FIXTURE_NAMES = Object.freeze([
   'long-name', 'last-section', 'short-section', 'pickup', 'loop-spot', 'left-rest-bars',
   'hears-three', 'loud', 'silent', 'building-wide', 'building-two', 'wrong-chord', 'unsure-2', 'unsure-never', 'unsure-5',
-  'follow-unsure-ring', 'moved-unconfirmed', 'along-missed',
+  'follow-unsure-ring', 'moved-unconfirmed', 'along-missed', 'along-missed-midi', 'along-early', 'along-late', 'along-slow',
   'mic-starting', 'mic-recovering', 'mic-error', 'mic-held', 'off', 'warn-no-sound', 'warn-interrupted', 'warn-processing',
   'warn-low-sample-rate', 'warn-lossy-path', 'warn-main-thread-engine', 'warn-blocks-lost', 'warn-cannot-keep-up',
   'warn-processing-message', 'midi', 'midi-no-keyboard', 'keys-live',
@@ -40,8 +40,9 @@ export function fixtures(tools) {
   const warning = (code, message) => ({ code, message });
   const WARNINGS = {
     'no-sound': 'The microphone is sending no sound. It may be muted by a switch on the device or the headset, or in your sound settings.',
-    interrupted: 'Listening is paused because something else is using the microphone (a call, Siri, another app). It continues when that ends.',
-    'processing-on': 'Your browser is filtering the microphone for speech. Held notes may fade and be missed. Another browser or microphone may work better.',
+    interrupted: 'Listening is paused while the microphone is muted (by a key or in your sound settings) or used by a call or another app.',
+    'processing-on': 'Your browser is filtering the microphone for speech. Held notes may fade and be missed. '
+      + 'Another browser or microphone may work better.',
     'no-midi-keyboard': 'No MIDI keyboard is connected. Plug one in and it is used at once.',
   };
   const all = {};
@@ -165,12 +166,21 @@ export function fixtures(tools) {
     }),
     heard: heard(-50),
   };
-  // Play-along: the step before was missed.
-  all['along-missed'] = {
-    model: model({ settings: { mode: 'along' }, practice: practice(both, { step: 46, marks: { 45: 'miss' } }) }),
+  // Play-along has just gone by a step that did not come in time: what the sign says of it stands for a second.
+  const alongAfter = (status, { more = {}, at = input(), names = [] } = {}) => ({
+    model: model({
+      settings: { mode: 'along', input: at.source, ...more }, input: at,
+      practice: practice(both, { step: 46, marks: { 45: status } }),
+    }),
     songTime: both.steps[46].time - 0.2,
-    heard: heard(-46),
-  };
+    heard: heard(-46, ...names),
+  });
+  all['along-missed'] = alongAfter('miss');
+  all['along-missed-midi'] = alongAfter('miss', { at: input('midi', 'listening', { device: 'Digital Piano' }) });
+  all['along-early'] = alongAfter('early', { names: [70, 58] });
+  all['along-late'] = alongAfter('late', { names: [70, 58] });
+  // Slower than the song, with nothing to say of the step before.
+  all['along-slow'] = alongAfter('hit', { more: { tempo: 0.6 }, names: [70] });
 
   // ---------------------------------------------------------------- the input and its troubles
 
@@ -281,12 +291,13 @@ export function fixtures(tools) {
     }),
     songTime: both.steps[46].time - 0.2,
   };
+  // Listen mode plays on through the song: that is its stretch, whichever section it was started in.
   const noInput = input('none', 'off');
   all['listen-ready'] = {
     model: model({
       settings: { mode: 'listen' }, input: noInput,
       practice: practice(both, {
-        step: 71, state: 'ready', played: 'pending',
+        step: 71, range: whole, state: 'ready', played: 'pending',
         message: 'Press play to hear it.',
       }),
     }),
@@ -296,7 +307,7 @@ export function fixtures(tools) {
     model: model({
       settings: { mode: 'listen' }, input: noInput,
       practice: practice(both, {
-        step: 120, state: 'paused', played: 'pending',
+        step: 120, range: whole, state: 'paused', played: 'pending',
         message: 'Paused.',
       }),
     }),

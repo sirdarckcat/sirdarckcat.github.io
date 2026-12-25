@@ -1,5 +1,6 @@
 // What the app keeps between visits: the settings, what the engine learned about the piano, the place in each
-// song, the best pass of each stretch, one imported song, and whether the sound check has been done.
+// song, the best pass of each stretch, one imported song, the microphone picked, whether the sound check has been
+// done, and whether the person has been told that the screen may go dark.
 //
 // Everything lives in memory first and is only copied to localStorage. Storage may be missing (a sandboxed frame
 // throws on the very first touch), full, or hold anything at all (an older version, another page of the site, a
@@ -10,7 +11,7 @@
 import { decodeSong, encodeSong } from './song.js';
 
 const PREFIX = 'piano-follow:v1:';
-const NAMES = ['settings', 'profile', 'places', 'best', 'song', 'current', 'checked'];
+const NAMES = ['settings', 'profile', 'places', 'best', 'song', 'current', 'checked', 'device', 'noted'];
 
 const MODES = ['follow', 'along', 'listen'];
 const HANDS = ['both', 'right', 'left'];
@@ -26,6 +27,7 @@ const AUTO_ADVANCE_MAX = 10;
 const PROFILE_MAX_CHARS = 200000;
 const ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ID_MAX = 64;
+const DEVICE_MAX = 256; // characters of a browser's name for a microphone: four times what any gives
 const BEST_MAX = 600; // stretches remembered: ten sections, three hand choices and two modes are sixty
 const BEST_KEY_MAX = 200;
 const PLACES_MAX = 8;
@@ -55,6 +57,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isId = (value) => typeof value === 'string' && value.length <= ID_MAX && ID_PATTERN.test(value);
+const isDevice = (value) => typeof value === 'string' && value.length <= DEVICE_MAX;
 // A number as a menu may hand it over: itself, or the text of one (the value of a select).
 const numberOf = (value) => (typeof value === 'string' && value.trim() !== '' ? Number(value) : value);
 
@@ -80,7 +83,7 @@ export function cleanSetting(key, value) {
 
 /**
  * A whole set of settings, made valid: every key of DEFAULT_SETTINGS and no other, each with a valid value.
- * @param {*} raw  anything: what was stored, or settings with one value changed
+ * @param {*} raw  anything: what was stored
  * @returns {Readonly<object>} frozen; values that cannot be used are replaced by the defaults
  */
 export function cleanSettings(raw) {
@@ -149,7 +152,8 @@ function cleanSong(raw) {
  *   to give. It is only ever touched inside try/catch.
  * @returns {{
  *   status: 'ok' | 'missing' | 'full',
- *   settings: Readonly<object>, setSettings: (settings: object) => Readonly<object>,
+ *   settings: Readonly<object>, setSetting: (key: string, value: *) => Readonly<object>,
+ *   playMode: 'follow' | 'along',
  *   profile: object | null, setProfile: (profile: object | null) => void,
  *   place: (songId: string) => { tick: number } | null, setPlace: (songId: string, tick: number) => void,
  *   best: (key: string) => { confirmed: number, steps: number } | null,
@@ -157,14 +161,19 @@ function cleanSong(raw) {
  *   song: object | null, setSong: (song: object | null) => boolean,
  *   current: string, setCurrent: (songId: string) => void,
  *   checked: boolean, setChecked: (done: boolean) => void,
+ *   device: string, setDevice: (id: string) => void,
+ *   noted: boolean, setNoted: (told: boolean) => void,
  *   returning: boolean,
  *   forget: (songId: string) => void }}
  *
  * - `status` (a getter): 'missing' when there is no storage or it cannot be read at all, 'full' when the latest
  *   write of something failed (it is tried again with every later change), 'ok' otherwise. Nothing else tells:
  *   no call here throws, and what could not be written is still held in memory until the page goes.
- * - `settings` is always a complete, valid, frozen Settings object. `setSettings` cleans what it is given
- *   (cleanSettings) and returns what is now in force.
+ * - `settings` is always a complete, valid, frozen Settings object. `setSetting` changes one of them, if the value can
+ *   be one (cleanSetting), and returns what is now in force. Two are kept in another way than they are told:
+ *   `keySounds` is kept once for a MIDI keyboard, false at first, and once for the other inputs, and told and set for
+ *   the one that `input` names; and listen mode is a visit, so that the `mode` a later visit begins with, and
+ *   `playMode` at any time, is the last one that was not 'listen'.
  * - `profile` is what the engine's getProfile() returned, as plain JSON data, or null. `setProfile(null)` keeps
  *   the one there is: an engine that has nothing to say has not unlearned the piano.
  * - `place(songId)` is where play was left in a song, as the tick of the step, or null.
@@ -174,6 +183,8 @@ function cleanSong(raw) {
  *   encodeSong writes it and answers whether it could be encoded; `setSong(null)` removes it.
  * - `current` is the id of the song that was in use last ('' when none was noted).
  * - `checked`: whether a sound check has been finished or skipped once.
+ * - `device`: the microphone the person picked, by the browser's id for it; '' leaves the choice to the browser.
+ * - `noted`: whether the person has been told once that the screen may go dark here.
  * - `returning`: whether an earlier visit practised here, that is, whether a place, a best pass or a finished
  *   sound check was stored when the store was opened. What this visit does to it changes nothing.
  * - `forget(songId)` drops the place and the best passes of a song (keys that start with the id and a bar).
@@ -209,13 +220,26 @@ export function createStore(storage) {
     }
   }
 
-  let settings = cleanSettings(read('settings'));
+  // The settings as they are written down: see `settings` above for what differs from those in force.
+  const written = read('settings');
+  const kept = { ...cleanSettings(written), midiSounds: isObject(written) && written.midiSounds === true };
+  if (kept.mode === 'listen') kept.mode = DEFAULT_SETTINGS.mode;
+  let listening = false;
+  function inForce() {
+    const { midiSounds, ...told } = kept;
+    if (listening) told.mode = 'listen';
+    if (kept.input === 'midi') told.keySounds = midiSounds;
+    return Object.freeze(told);
+  }
+  let settings = inForce();
   let profile = cleanProfile(read('profile'));
   const places = cleanPlaces(read('places'));
   const best = cleanBest(read('best'));
   let song = cleanSong(read('song'));
   let current = ((id) => (isId(id) ? id : ''))(read('current'));
   let checked = read('checked') === true;
+  let device = ((id) => (isDevice(id) ? id : ''))(read('device'));
+  let noted = read('noted') === true;
   const returning = checked || Object.keys(places).length > 0 || Object.keys(best).length > 0;
 
   return {
@@ -226,10 +250,17 @@ export function createStore(storage) {
     get settings() {
       return settings;
     },
-    setSettings(next) {
-      settings = cleanSettings(next);
-      write('settings', settings);
+    setSetting(key, value) {
+      const clean = cleanSetting(key, value);
+      if (clean === undefined) return settings;
+      if (key === 'mode') listening = clean === 'listen';
+      if (clean !== 'listen') kept[key === 'keySounds' && kept.input === 'midi' ? 'midiSounds' : key] = clean;
+      settings = inForce();
+      write('settings', kept);
       return settings;
+    },
+    get playMode() {
+      return kept.mode;
     },
     get profile() {
       return profile;
@@ -297,6 +328,21 @@ export function createStore(storage) {
     setChecked(done) {
       checked = done === true;
       write('checked', checked ? true : null);
+    },
+    get device() {
+      return device;
+    },
+    setDevice(id) {
+      if (!isDevice(id) || id === device) return;
+      device = id;
+      write('device', device || null);
+    },
+    get noted() {
+      return noted;
+    },
+    setNoted(told) {
+      noted = told === true;
+      write('noted', noted ? true : null);
     },
     forget(songId) {
       if (Object.hasOwn(places, songId)) {

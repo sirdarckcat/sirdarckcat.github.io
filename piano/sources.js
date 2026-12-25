@@ -233,18 +233,6 @@ export function createMidiSource({ clock, octaves = false, onEvent, onState, onN
   };
 }
 
-// `target` with some of its properties replaced. Its methods are called on the target itself: the browser's own
-// objects refuse to be called on anything else.
-function standingFor(target, replaced) {
-  return new Proxy(target, {
-    get(real, name) {
-      if (Object.hasOwn(replaced, name)) return replaced[name];
-      const value = real[name];
-      return typeof value === 'function' ? value.bind(real) : value;
-    },
-  });
-}
-
 const STATUS_OF_MIC = {
   idle: 'off', starting: 'starting', listening: 'listening', paused: 'paused', recovering: 'recovering', error: 'error',
 };
@@ -266,30 +254,13 @@ const STATUS_OF_MIC = {
  *   state reached, 'listening' or 'error' (`error` is mic.js's: code, message, hint, detail), and never rejects.
  *   `getProfile()` resolves with the engine's profile, or null.
  *   `devices()` resolves with the microphones there are to choose from, `[{ id, label, selected }]`: empty when
- *   the browser names fewer than two (it names none before the microphone was allowed).
+ *   the browser names fewer than two (it names none before the microphone was allowed). `selected` is the one in
+ *   use, which is not the one picked when that has gone.
  *   `choose(id)` picks one of them for every stream asked for from now on; the caller restarts the source.
  */
 export function createMicSource(options) {
   const { audioContext, octaves = false, profile = null, onEvent, onState, createMicInput = realMicInput, urls, env } = options;
   const report = createReporter(onState);
-  const lookup = (name) => (env && name in env ? env[name] : globalThis[name]);
-  const media = () => (lookup('navigator') || {}).mediaDevices;
-  let chosen = ''; // the device the player picked; '' leaves the choice to the browser
-
-  // mic.js asks for "the microphone". Which one that is, is the player's to say: the request passes through here
-  // and takes the chosen device along, as a wish and not a demand, so that a device that has gone is no error.
-  // Everything else mic.js may ever read from the navigator is the browser's own, untouched.
-  function navigatorForMic() {
-    const real = lookup('navigator');
-    const devices = real && real.mediaDevices;
-    if (!devices || typeof devices.getUserMedia !== 'function') return real;
-    const getUserMedia = (constraints) => {
-      const audio = constraints && typeof constraints.audio === 'object' ? constraints.audio : {};
-      return devices.getUserMedia(chosen ? { ...constraints, audio: { ...audio, deviceId: chosen } } : constraints);
-    };
-    return standingFor(real, { mediaDevices: standingFor(devices, { getUserMedia }) });
-  }
-
   const mic = createMicInput({
     onEvent,
     onState: (state) => {
@@ -299,7 +270,7 @@ export function createMicSource(options) {
     audioContext,
     engineOptions: { octaveTolerant: Boolean(octaves), profile: profile || null },
     urls: urls || {},
-    env: { ...(env || {}), navigator: navigatorForMic() },
+    env: env || {},
   });
 
   return {
@@ -315,13 +286,14 @@ export function createMicSource(options) {
     getProfile: () => Promise.resolve(mic.getProfile()).catch(() => null),
     async devices() {
       try {
-        const all = await media().enumerateDevices();
+        const { navigator } = env && 'navigator' in env ? env : globalThis;
+        const all = await navigator.mediaDevices.enumerateDevices();
         // 'communications' is a second name some systems give to one of the microphones already in the list.
         const named = (device) => device.kind === 'audioinput' && device.deviceId && device.label;
         const inputs = all.filter((device) => named(device) && device.deviceId !== 'communications');
         if (inputs.length < 2) return [];
         const current =
-          inputs.find((device) => device.deviceId === chosen) ||
+          inputs.find((device) => device.deviceId === mic.state.deviceId) ||
           inputs.find((device) => device.label === report.state.device) ||
           inputs.find((device) => device.deviceId === 'default') ||
           inputs[0];
@@ -330,9 +302,7 @@ export function createMicSource(options) {
         return []; // no list, no choice
       }
     },
-    choose(id) {
-      chosen = typeof id === 'string' ? id : '';
-    },
+    choose: (id) => mic.setDevice(id),
     get state() {
       return report.state;
     },

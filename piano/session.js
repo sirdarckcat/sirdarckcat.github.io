@@ -22,7 +22,9 @@
 //   it is not counted as a wrong one, and it adds to the measure of the delay (comesLate).
 // - The count-in is counted in the bar: from a bar line, on every beat up to the step play
 //   starts at (countInTo). Its beats are announced before they fall, because a click lands on
-//   its beat only when it is put on the audio clock ahead of time.
+//   its beat only when it is put on the audio clock ahead of time. Whoever finds the first chord
+//   or tries it out while the beats are counted is not playing yet: what is struck before the
+//   first step can be on time is not judged, and moves nothing on (opensAt).
 // - A loop comes round to a new count-in. When none is asked for, it is played round in time
 //   instead, as the whole bars its steps span (seamOf, comeRound).
 //
@@ -31,11 +33,14 @@
 // moved on, past steps it never confirmed (a 'match' that lists them as `skipped`). The player in
 // turn can say "I played it" (pass). None of these is a step struck and none is a step missed, so
 // such a step ends as 'unconfirmed': finished, no hit, and without a wrong strike to its name.
-// - An unclear strike is counted and shown, and costs nothing: when the app cannot make out a
-//   piano, that is not the player's mistake.
+// - An unclear strike is shown, and costs nothing: when the app cannot make out a piano, that is
+//   not the player's mistake.
 // - In wait mode nothing else would ever move play on, so the session can do it by itself once a
 //   step has had so many unclear strikes (autoAdvance): a learner must not be stuck at a step for
 //   what the microphone cannot hear. Wrong strikes never do that; those the player can put right.
+//   But a page that runs away from somebody who is reading, or talking, is worse than one that
+//   waits: only strikes that may well have been the step are tries at it, and none that follows
+//   another so closely that it can only be the same one (countsAsTry).
 // - Play can be paused. Nothing is finished or counted meanwhile and the song stands still, and
 //   play-along takes the step up again behind a count-in, as it starts anywhere (pause, resume).
 //
@@ -47,7 +52,8 @@
 // and a key both hands strike there goes to the step played next, as the chart has such keys go
 // to the step after (alsoRound).
 
-const LOOKAHEAD = 4; // targets queued behind the current one, as chart.targetFor() does by default
+// Targets queued behind the current one: so far a source can follow a player who has moved on.
+const LOOKAHEAD = 8;
 
 const WINDOW_SHARE = 0.45; // of the gap to the nearer neighbouring step
 const WINDOW_MIN = 0.06; // s
@@ -70,6 +76,11 @@ const REPORT_LIMIT = 1; // s: a longer claim is taken for a mistake in the event
 const REPORT_EVENTS = 15; // match events the median runs over
 const REPORT_MIN_EVENTS = 3;
 
+// An unclear strike is a try at the step when the source gives it at least this chance of having
+// been the step, and when so much time has passed since the last one that was.
+const TRY_CHANCE = 0.1;
+const TRY_GAP = 0.4; // s
+
 const TEMPO_MIN = 0.1;
 const TEMPO_MAX = 4;
 const COUNT_IN_MAX = 32; // beats that can be asked for
@@ -78,7 +89,7 @@ const BAR_MAX = 255; // beats in a bar: as many as a MIDI file can say
 // once it has come plays the click a frame late, and every click late by a different amount;
 // this is notice enough to schedule it even at 30 frames a second with a few of them dropped.
 // The count-in itself begins this long after play is started, so that its first beat gets the
-// same notice.
+// same notice, and so does the source of the step the count-in leads to.
 const COUNT_IN_NOTICE = 0.15; // s
 // The furthest from 0 a time passed in is taken to be. No clock comes anywhere near it, whatever
 // it counts in, but a number can: and the difference of two times much further out, or the song
@@ -184,6 +195,21 @@ function accuracyOf(hits, finished, wrong) {
 }
 
 /**
+ * Whether a strike that did not match counts as a try at what is asked for. An unclear one does not when its source
+ * gives it less than one chance in ten of having been what is asked for (`confidence`; a source that names none is
+ * taken at its word that something was struck). Nor does any strike made less than 0.4 s after the last one that
+ * counted: a source may report one strike twice, and nobody listens, looks and tries again that soon.
+ *
+ * @param {object} event  an 'unclear' or a 'wrong' event of a source
+ * @param {number} since  seconds from the last strike that counted to this one, by when they were made
+ * @returns {boolean}
+ */
+export function countsAsTry(event, since) {
+  const unlikely = event.type === 'unclear' && Number.isFinite(event.confidence) && event.confidence < TRY_CHANCE;
+  return !unlikely && since >= TRY_GAP - 1e-6; // (a difference of two times is not exact)
+}
+
+/**
  * What an input source is asked to wait for (the protocol of the audio engine and the note matcher).
  * @typedef {object} Target
  * @property {number} id  the step index
@@ -192,8 +218,10 @@ function accuracyOf(hits, finished, wrong) {
  * @property {number[]} also  keys that may be struck with the step or around it without being part of it: those of
  *   the hand that is not being practised. Never required and never wrong. Ascending, each once; empty when the chart
  *   names none. The chart's list for the step; in a loop some have more, its first step as a rule (see createSession)
+ * @property {boolean} [timed]  true in play-along mode, where the clock moves play on, and left out otherwise: the note
+ *   matcher then wants the keys of a chord struck together, and follows nobody who has moved on
  * @property {{ id: number, notes: number[], held: number[], also: number[] }[]} then  the next targets in order, at
- *   most four
+ *   most eight
  */
 
 /**
@@ -268,13 +296,14 @@ function accuracyOf(hits, finished, wrong) {
  *   setAutoAdvance: (tries: number) => void,
  *   state: object }}
  *
- * `target()` is what the input source should be waiting for now: the current step, with the next four in
+ * `target()` is what the input source should be waiting for now: the current step, with the next eight in
  * `then`, which carries on at the start of the loop after its last step and ends with the chart otherwise. Each of
  * them has the keys of its step in `notes`, and the step's `held` and `also` lists as the chart gives them, put in
  * order (`also` is the keys of the hand that is not being practised; a step the chart gives no such list has none);
  * in a loop a target may have more in `also` than the chart gives its step, see below.
- * It is null before `start`, while paused and once done. Pass it to the source whenever it may have changed: after
- * `start`, `seek`, `setLoop`, `pause`, `resume` and every call that returned events.
+ * It is null before `start`, while paused, once done, and during a count-in until 0.15 s before the first strike
+ * that can count (see `handle`). Pass it to the source whenever it may have changed: after `start`, `seek`,
+ * `setLoop`, `pause`, `resume` and every call that returned events.
  *
  * The first step of a loop. The chart's `also` is made for the song played through: what the other hand strikes
  * from the step before a step until the step after it. Round a loop, the step before its first step is its
@@ -306,18 +335,17 @@ function accuracyOf(hits, finished, wrong) {
  * strikes between a strike that counted for a step ahead of its time and that time is not listed with the step
  * after.
  *
- * A target none of this gives more is as the chart has it, so the targets of a session without a loop are those
- * of chart.js targetFor. `setLoop` changes the lists with the loop, even where it moves nothing else.
+ * A target none of this gives more is as the chart has it. `setLoop` changes the lists with the loop, even where it
+ * moves nothing else.
  *
- * `start(now)` starts play at the current step: at once in wait mode, after the count-in in play-along mode
- * (the target is the first step all through the count-in). On an empty chart the session is done there and
- * then, and the next call that returns events delivers 'done'.
+ * `start(now)` starts play at the current step: at once in wait mode, after the count-in in play-along mode.
+ * On an empty chart the session is done there and then, and the next call that returns events delivers 'done'.
  *
  * `handle(event, now)` takes an event of the input source and returns what follows from it. `now` is the time
  * of the call, not of the strike; the event's own times are on the source's clock and only their difference is
  * used. Events before `start`, while paused and after the end are ignored, as are events of other types than
  * these:
- * - 'match' for the current step finishes it and moves on. A match for a step up to four ahead, which the source
+ * - 'match' for the current step finishes it and moves on. A match for a step up to eight ahead, which the source
  *   can only have reached through its queue, finishes the steps before it too. It is taken to have matched those
  *   on the way, and they are hits, but for the ones the match lists in `skipped`: these the source says it jumped
  *   over, following a player who had moved on, so nothing confirmed them and they are finished as 'unconfirmed'.
@@ -325,24 +353,32 @@ function accuracyOf(hits, finished, wrong) {
  *   the current one up to the one before the step matched can be skipped: whatever else the list names is
  *   ignored, the step matched included, and so is a `skipped` that is not a list. Any other match is stale and
  *   ignored, whatever it lists. After a `seek`, or a `setLoop` that moved play, the source may still be reporting
- *   from where play was: until a match has come for the very step play was moved to, or one for a step up to four
+ *   from where play was: until a match has come for the very step play was moved to, or one for a step up to eight
  *   ahead whose `skipped` shows that the source was listening for that step and jumped over it, every other match
  *   is ignored as well. Such a list names the step play was moved to and nothing but steps that can be skipped
  *   (in a loop, in the order they are played). A source that jumped from where play was lists the step it was
  *   listening for, which is none of those, so its match is not believed even when its list names the step play
  *   was moved to; nor is one whose list holds anything else that is no such step.
- * - 'wrong' counts against the current step and ends the streak, unless it names another step. In play-along
- *   mode a strike is let off when it is a step coming late: keys of one of the steps given up in a row just
- *   before the current one, each key once, while a delay of up to 0.35 s could still explain the time. That
- *   step stays a miss, nothing is counted and no event is returned; its first key adds to the measure of the
- *   delay.
- * - 'unclear' (a strike was heard that neither completed the step nor is clearly wrong) is counted for the
- *   current step, unless it names another step. It costs nothing: the streak goes on and the accuracy stands. In
- *   wait mode the step is finished as 'unconfirmed', and play moves on, when that makes as many unclear strikes
- *   at it as `setAutoAdvance` says.
+ * - 'wrong' counts against the current step and ends the streak, unless it names another step. One that says
+ *   `counted: false` (the note matcher's word for a key that may be the player going on with the song) is passed
+ *   on with that mark, and costs nothing. In play-along mode a strike is let off when it is a step coming late:
+ *   keys of one of the steps given up in a row just before the current one, each key once, while a delay of up to
+ *   0.35 s could still explain the time. That step stays a miss, nothing is counted and no event is returned; its
+ *   first key adds to the measure of the delay.
+ * - 'unclear' (a strike was heard that neither completed the step nor is clearly wrong) is a try at the current
+ *   step, unless it names another step. It costs nothing: the streak goes on and the accuracy stands. It is counted
+ *   when its `confidence`, the chance the source gives the strike of having been the step, is at least 0.1 or is not
+ *   given, and when it was struck at least 0.4 s after the last one that was counted at this step on this go; one
+ *   that is not counted is passed on, marked as such. In wait mode the step is finished as 'unconfirmed', and play
+ *   moves on, when one that is counted makes as many at the step as `setAutoAdvance` says.
+ * After a count-in none of these counts for anything, and none is passed on, when its strike was made more than
+ * 0.18 s before the step counted in to falls due. (No window is wider, and that step has none before it that would
+ * make its own narrower on this side.) A 'match' among them has taken the source on to the next step: it is called
+ * back by a target() that is null until the next call that returns events, and is then as it was.
  *
  * `tick(now)` lets time pass; call it every frame. In play-along mode it announces the beats of the count-in
- * and gives up ('miss') the steps whose time has gone by. In wait mode it returns nothing.
+ * and that the source is to listen, and gives up ('miss') the steps whose time has gone by. In wait mode it returns
+ * nothing.
  *
  * The count-in (play-along). Play is counted in at the tempo being played, in the time signature where it
  * starts, and in the bar: there is a beat on every beat from a bar line up to the step play starts at, the beat
@@ -370,8 +406,9 @@ function accuracyOf(hits, finished, wrong) {
  * the next step leaves room, a strike counts until 100 ms after the window, but not into the window of the next
  * step. Where it leaves less than the window, a strike counts until three fifths of the slack after the step
  * was due (at most the window), the slack being the gap to the next step less the reporting time. `handle`
- * gives nothing up: a match for the current step counts however early or late it comes, even during the
- * count-in.
+ * gives nothing up: a match for the current step counts however early or late it comes, but for what is struck
+ * during a count-in (see there; the delay is taken off for that as far as it is known, and not at all while it is
+ * a guess).
  *
  * Loops in play-along mode. The loop comes round when its last step is finished. With a count-in, play then
  * starts afresh: the count-in to its first step begins 0.15 s later. With `countInBeats` 0 the song keeps time
@@ -387,11 +424,11 @@ function accuracyOf(hits, finished, wrong) {
  *
  * `setAutoAdvance(tries)` sets after how many unclear strikes at a step wait mode moves on without the step
  * confirmed: 0 is never, and any other number is that many, fractions dropped (2.9 is 2, and less than 1 is
- * never). Anything that is not a finite number from 0 up is ignored. The strikes counted are those of the
+ * never). Anything that is not a finite number from 0 up is ignored. The strikes are those counted on the
  * current go at the step, `results[i].unclear`: the `handle` that takes the one which brings them to the number
  * returns its 'unclear' event and then the 'advance' with status 'unconfirmed'. A number set while a step is
- * being tried holds from that step's next unclear strike, which moves play on if the step has had as many by
- * then, more included. Wrong strikes never count towards it, and play-along mode, where the clock moves play on,
+ * being tried holds from that step's next strike that is counted, which moves play on if the step has had as many
+ * by then, more included. Wrong strikes never count towards it, and play-along mode, where the clock moves play on,
  * never does this.
  *
  * `pause(now)` stops play where it is and `resume(now)` takes it up again at the same step. While paused,
@@ -436,8 +473,9 @@ function accuracyOf(hits, finished, wrong) {
  *   'hit', 'early', 'late', 'miss', 'skipped' or 'unconfirmed'; in wait mode a matched step is always a 'hit'.
  *   `offset` is how far from its time the step was struck in play-along mode, in real seconds after the delay is
  *   taken off (negative is early), and null when that is unknown: wait mode, steps not matched. `wrong` counts
- *   the wrong strikes and `unclear` the unclear ones made while it was the current step. A step about to be
- *   played again (after a `seek`, or when the loop comes round) is 'pending' again, with nothing counted.
+ *   the wrong strikes made while it was the current step, and `unclear` the unclear ones that were tries. A step
+ *   about to be played again (after a `seek`, or when the loop comes round) is 'pending' again, with nothing
+ *   counted.
  * - `stats`: `{ hits, early, late, misses, skipped, unconfirmed, wrong, streak, bestStreak, accuracy }`. The
  *   counts are always the tally of `results`: in a loop they hold the pass being played, not the ones before it.
  *   `streak` is the hits in a row since the last wrong strike, the last step mistimed, missed, skipped or left
@@ -455,9 +493,12 @@ function accuracyOf(hits, finished, wrong) {
  *   unclear strike that made as many as `setAutoAdvance` says, or by a match that lists it as skipped).
  * - `{ type: 'miss', step }`: the step's time went by unmatched (play-along), and play moved on.
  * - `{ type: 'wrong', step, notes }`: a wrong strike against the step; `notes` is the source's guess at the keys.
+ *   With `counted: false` it was not the step, but it was not counted against it either (see `handle`).
  * - `{ type: 'unclear', step, notes, tries }`: an unclear strike at the step; `notes` is the source's guess at
- *   the keys, which may be none, and `tries` how many unclear strikes the step has had on this go, this one
- *   included (`results[step].unclear`).
+ *   the keys, which may be none, and `tries` how many the step has had on this go (`results[step].unclear`), this
+ *   one included. With `counted: false` this one is not: it was no try, for all the source can tell.
+ * - `{ type: 'target', step }`: `target()` is another one although play has not moved: the count-in to `step` has
+ *   come so far that the source is to listen for it, or the source has to be called back (see `handle`).
  * - `{ type: 'loop', step, pass, summary }`: the loop came round to its first step `step` for the `pass`-th
  *   time; `summary` is the Summary of the pass just finished.
  * - `{ type: 'done', step, summary }`: the last step `step` (null for an empty chart) was finished and the
@@ -533,6 +574,7 @@ export function createSession(chart, options) {
   // num (beats in a bar), of (beats counted), start (song time of the first), next (beats made into
   // events so far), fallen (the events of beats that fell before a change of tempo, yet to be returned) }.
   let lead = null;
+  let deaf = false; // whether the source is without a target because a count-in has still some way to go
   // After a jump the source may still report strikes from where play was: until a match has come
   // that shows it listening for the very step play is on, by naming that step or by listing it as
   // the one it jumped over, no other match is believed.
@@ -541,6 +583,7 @@ export function createSession(chart, options) {
   // their strikes may still come late (see comesLate): { step, due (when it fell due, on the clock
   // of `now`), keys (those not heard since), timed (one of them has measured the delay) }.
   let gone = [];
+  let lastTry = -Infinity; // when the strike was made that counted last as a try at the current step
   const owed = []; // events from calls that return nothing, for the next call that does
 
   // The time of a call: never backwards, never NaN and never beyond CLOCK_MAX, whatever is passed in.
@@ -778,6 +821,7 @@ export function createSession(chart, options) {
   // when its count-in has run.
   function cue(index, t) {
     lead = countIn ? countInTo(index) : null;
+    deaf = lead !== null;
     anchorNow = t;
     anchorSong = lead ? lead.start - COUNT_IN_NOTICE * scale : times[index];
     state.songTime = anchorSong;
@@ -787,6 +831,7 @@ export function createSession(chart, options) {
   // on ever holds a result, which is what keeps the stats the tally of the results.
   function place(index) {
     state.position = index;
+    lastTry = -Infinity;
     for (let i = index; i < count; i++) clear(i);
     rate();
   }
@@ -833,6 +878,7 @@ export function createSession(chart, options) {
   function moveOn(out, t) {
     if (state.position < last) {
       state.position += 1;
+      lastTry = -Infinity;
       if (!timed) state.songTime = times[state.position];
     } else if (looping) {
       passes += 1;
@@ -977,25 +1023,38 @@ export function createSession(chart, options) {
     if (event.id != null && event.id !== state.position) return;
     if (comesLate(event, t)) return;
     const step = state.position;
+    const wrong = { type: 'wrong', step, notes: keyList(event.notes) };
+    if (event.counted === false) {
+      out.push({ ...wrong, counted: false });
+      return;
+    }
     state.results[step].wrong += 1;
     trouble[step].wrong += 1;
     stats.wrong += 1;
     stats.streak = 0;
     rate();
-    out.push({ type: 'wrong', step, notes: keyList(event.notes) });
+    out.push(wrong);
   }
 
   // A strike the source could make nothing of: heard while the step was current, not the step for
-  // all it can tell, and not clearly anything else either. It is counted where the page can show
-  // it and held against nobody. In wait mode, where only a match moves play on, a step that has
-  // had as many of these as were asked for is left unconfirmed, and play moves on by itself.
+  // all it can tell, and not clearly anything else either. It is held against nobody, and it is a
+  // try at the step only if it may well have been one (countsAsTry). In wait mode, where only a
+  // match moves play on, a step that has had as many tries as were asked for is left unconfirmed,
+  // and play moves on by itself.
   function onUnclear(event, t, out) {
     // As with a wrong strike: one judged against a target play has left says nothing about the step play is on.
     if (event.id != null && event.id !== state.position) return;
     const step = state.position;
     const result = state.results[step];
+    const notes = keyList(event.notes);
+    const struck = strikeTime(event, t);
+    if (!countsAsTry(event, struck - lastTry)) {
+      out.push({ type: 'unclear', step, notes, tries: result.unclear, counted: false });
+      return;
+    }
+    lastTry = struck;
     result.unclear += 1;
-    out.push({ type: 'unclear', step, notes: keyList(event.notes), tries: result.unclear });
+    out.push({ type: 'unclear', step, notes, tries: result.unclear });
     if (!timed && state.autoAdvance && result.unclear >= state.autoAdvance) complete('unconfirmed', null, out, t);
   }
 
@@ -1027,6 +1086,18 @@ export function createSession(chart, options) {
     if (lead) out.push(...lead.fallen.splice(0), ...beatsWithin(COUNT_IN_NOTICE, t));
   }
 
+  // From when on strikes count after a count-in, as the source reports them: the widest window there
+  // is before the step counted in to, for nothing comes before that step on this go. While the delay
+  // is not known, strikes get the benefit of the doubt again, as if there were none.
+  const opensAt = () => clockOf(times[lead.step]) - WINDOW_MAX + (state.latencyKnown ? state.latency : 0);
+  const tooSoon = (event, t) => lead !== null && strikeTime(event, t) < opensAt() - 1e-9;
+
+  // Says that target() is another one: what the source is to listen for, or nothing while `quiet`.
+  function hush(quiet, out) {
+    deaf = quiet;
+    out.push({ type: 'target', step: state.position });
+  }
+
   // One call that returns events: `act(t, out)` does the call's own part. While play is not under
   // way there is no part to do, and the time of the call is not taken either.
   function report(now, act) {
@@ -1036,6 +1107,9 @@ export function createSession(chart, options) {
     if (timed) {
       state.songTime = songAt(t);
       countBeats(out, t);
+      // The source is told of the step before strikes at it count, because one that finds nobody
+      // listening is lost, and this is called once a frame at best.
+      if (deaf && t >= opensAt() - COUNT_IN_NOTICE) hush(false, out);
     }
     act(t, out);
     // When the loop has just come round to a count-in, the first beat of that is to be announced at once.
@@ -1050,12 +1124,13 @@ export function createSession(chart, options) {
 
   return {
     target() {
-      if (!playing()) return null;
+      if (!playing() || deaf) return null;
       const then = [];
       for (let index = following(state.position); index >= 0 && then.length < LOOKAHEAD; index = following(index)) {
         then.push(targetOf(index));
       }
-      return { ...targetOf(state.position), then };
+      const target = { ...targetOf(state.position), then };
+      return timed ? { ...target, timed } : target;
     },
 
     start(now) {
@@ -1072,7 +1147,10 @@ export function createSession(chart, options) {
     handle(event, now) {
       return report(now, (t, out) => {
         if (!event) return;
-        if (event.type === 'match') onMatch(event, t, out);
+        if (tooSoon(event, t)) {
+          // A source that took the strike for the step has gone on to the next one.
+          if (event.type === 'match' && !deaf) hush(true, out);
+        } else if (event.type === 'match') onMatch(event, t, out);
         else if (event.type === 'wrong') onWrong(event, t, out);
         else if (event.type === 'unclear') onUnclear(event, t, out);
       });

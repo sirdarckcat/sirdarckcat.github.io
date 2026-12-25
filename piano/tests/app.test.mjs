@@ -1,7 +1,7 @@
 // The controller, driven as a person would drive it: actions sent through the fake view, with stand-ins for
 // everything taken from the browser. No microphone, no real view, no detector: nothing here depends on how well
-// anything hears. Every Model the controller renders is checked against ui-build.md 1.2 by the fake view, and
-// every test ends by asking it whether one was unsound.
+// anything hears. Every Model the controller renders is checked against model.js by the fake view, and every test
+// ends by asking it whether one was unsound.
 // Run: node --test piano/tests/app.test.mjs      (a few seconds)
 
 import assert from 'node:assert/strict';
@@ -15,7 +15,6 @@ import { createPlayback } from '../playback.js';
 import { decodeSong } from '../song.js';
 import { createKeysSource, createMicSource, createMidiSource } from '../sources.js';
 import { createTransport } from '../transport.js';
-import { retryHint } from '../words.js';
 import { checkModel, createFakeView } from './fixtures/fake-view.js';
 
 const SONG_TEXT = fs.readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8');
@@ -63,8 +62,8 @@ const stored = (storage, name) => {
   return text === undefined ? undefined : JSON.parse(text);
 };
 
-// A world for one app: one clock that the audio context, the wall clock and the animation frames all follow, a
-// synth that writes down what it is told, and fakes for storage, visibility, the wake lock and the microphone.
+// A world for one app: one clock that the audio context, the wall clock, the timers and the animation frames all
+// follow, a synth that writes down what it is told, and fakes for storage, visibility, the wake lock and the microphone.
 function createWorld(options = {}) {
   const world = {
     time: 0,
@@ -82,27 +81,47 @@ function createWorld(options = {}) {
   };
   const frames = new Map();
   let frameIds = 0;
+  const timers = new Map(); // id -> { at, run }
+  let timerIds = 0;
 
+  // Its clock starts at another number than the wall clock, so that mixing the two up shows, and only runs while the
+  // state is 'running'. While `world.soundHeld` says so the browser keeps the sound for somebody else.
   class AudioContextStandIn {
     constructor() {
       if (options.audio === 'throws') throw new Error('no audio hardware');
-      this.state = 'running';
+      this.state = world.soundHeld ? 'suspended' : 'running';
       this.sampleRate = 48000;
-      this.madeAt = world.time;
+      this.since = world.time;
+      this.ran = 10;
       this.resumes = 0;
+      this.listeners = new Set();
       world.contexts.push(this);
     }
-    // Starts at another number than the wall clock, so that mixing the two up shows.
     get currentTime() {
-      return 10 + world.time - this.madeAt;
+      return this.ran + (this.state === 'running' ? world.time - this.since : 0);
+    }
+    turn(state) {
+      if (state === this.state) return;
+      this.ran = this.currentTime;
+      this.since = world.time;
+      this.state = state;
+      for (const listener of [...this.listeners]) listener();
+    }
+    addEventListener(type, listener) {
+      if (type === 'statechange') this.listeners.add(listener);
     }
     resume() {
       this.resumes += 1;
-      this.state = 'running';
+      if (world.soundHeld) return new Promise(() => {});
+      this.turn('running');
+      return Promise.resolve();
+    }
+    suspend() {
+      this.turn('suspended');
       return Promise.resolve();
     }
     close() {
-      this.state = 'closed';
+      this.turn('closed');
       return Promise.resolve();
     }
   }
@@ -127,6 +146,17 @@ function createWorld(options = {}) {
     },
     removeEventListener(type, listener) {
       listeners.delete(listener);
+    },
+    // What a frame may use, as Chromium tells it: everything but the features named.
+    ...(options.forbidden ? { featurePolicy: { allowsFeature: (feature) => !options.forbidden.includes(feature) } } : {}),
+  };
+  const leaving = new Set();
+  const window = {
+    addEventListener(type, listener) {
+      if (type === 'pagehide') leaving.add(listener);
+    },
+    removeEventListener(type, listener) {
+      leaving.delete(listener);
     },
   };
 
@@ -156,11 +186,14 @@ function createWorld(options = {}) {
   };
 
   // A microphone with mic.js's interface that does what the test says: its start() ends as `micOutcome` says
-  // ('listening', or an error code of mic.js), and the test makes it report events and states.
+  // ('listening', or an error code of mic.js), once `micAnswer` has resolved if the test holds the browser's question
+  // open, and the test makes it report events and states.
   const createMicInput = (config) => {
+    let paused = false;
     let state = Object.freeze({ status: 'idle', error: null, warnings: Object.freeze([]), deviceLabel: '', level: -120 });
     const mic = {
       config,
+      device: '',
       targets: [],
       options: [],
       target: null,
@@ -176,14 +209,14 @@ function createWorld(options = {}) {
       emit(event) {
         config.onEvent(event);
       },
-      // The engine heard the target, as engine.md has it: decided a little after the strike.
+      // The engine heard the target. As it does with a real piano, it decides a little after the strike.
       match(more = {}) {
         const now = config.audioContext.currentTime;
         mic.emit({ type: 'match', id: mic.target.id, time: now, onsetTime: now - 0.05, confidence: 0.9, ...more });
       },
-      unclear(notes = []) {
+      unclear(notes = [], more = {}) {
         const now = config.audioContext.currentTime;
-        mic.emit({ type: 'unclear', id: mic.target.id, time: now, onsetTime: now - 0.05, notes });
+        mic.emit({ type: 'unclear', id: mic.target.id, time: now, onsetTime: now - 0.05, notes, ...more });
       },
       wrong(notes = []) {
         const now = config.audioContext.currentTime;
@@ -192,9 +225,11 @@ function createWorld(options = {}) {
       start() {
         mic.starts += 1;
         mic.set({ status: 'starting', error: null });
-        return Promise.resolve().then(() => {
+        return Promise.resolve(world.micAnswer).then(() => {
+          if (state.status !== 'starting') return state; // stopped meanwhile
           const outcome = world.micOutcome || 'listening';
-          if (outcome === 'listening') mic.set({ status: 'listening', deviceLabel: 'Stand-in microphone' });
+          const deviceLabel = mic.device ? `Microphone ${mic.device}` : 'Stand-in microphone';
+          if (outcome === 'listening') mic.set({ status: paused ? 'paused' : 'listening', deviceLabel });
           else mic.set({ status: 'error', error: describeError(outcome, world.micCause || '', world.micVariant || '') });
           return state;
         });
@@ -205,9 +240,11 @@ function createWorld(options = {}) {
       },
       pause() {
         mic.pauses += 1;
+        paused = true;
         if (state.status === 'listening') mic.set({ status: 'paused' });
       },
       resume() {
+        paused = false;
         if (state.status === 'paused') mic.set({ status: 'listening' });
       },
       setTarget(target) {
@@ -216,6 +253,9 @@ function createWorld(options = {}) {
       },
       setOptions(more) {
         mic.options.push(more);
+      },
+      setDevice(id) {
+        mic.device = id;
       },
       resetEngine() {},
       getProfile() {
@@ -234,9 +274,10 @@ function createWorld(options = {}) {
   };
 
   const env = {
-    fetch(url) {
+    fetch(url, { signal }) {
       world.fetches += 1;
       world.fetched = url;
+      if (world.fetchHangs) return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
       if (world.fetchFails) return Promise.resolve({ ok: false, status: 404, json: () => Promise.reject(new Error('not found')) });
       return Promise.resolve({ ok: true, json: () => Promise.resolve(JSON.parse(options.songText || SONG_TEXT)) });
     },
@@ -248,6 +289,12 @@ function createWorld(options = {}) {
     ...(options.navigator === 'global' ? {} : { navigator: options.navigator || {} }),
     wakeLock: options.wakeLock === 'missing' ? undefined : wakeLock,
     document,
+    window,
+    setTimeout(run, ms) {
+      timers.set(++timerIds, { at: world.time + ms / 1000, run });
+      return timerIds;
+    },
+    clearTimeout: (id) => timers.delete(id),
     requestAnimationFrame(callback) {
       frames.set(++frameIds, callback);
       return frameIds;
@@ -277,12 +324,17 @@ function createWorld(options = {}) {
       return world.contexts[0].currentTime;
     },
     pendingFrames: () => frames.size,
+    pendingTimers: () => timers.size,
     heldLocks: () => world.locks.filter((lock) => !lock.released),
-    // Lets `seconds` go by, an animation frame at a time.
+    // Lets `seconds` go by, an animation frame at a time. A timer that has come due runs before the frame.
     run(seconds, fps = 60) {
       const count = Math.max(1, Math.round(seconds * fps));
       for (let i = 0; i < count; i++) {
         world.time += 1 / fps;
+        for (const [id, timer] of [...timers]) {
+          if (timer.at > world.time + 1e-9 || !timers.delete(id)) continue;
+          timer.run();
+        }
         const due = [...frames.values()];
         frames.clear();
         for (const callback of due) callback(world.time * 1000);
@@ -303,9 +355,13 @@ function createWorld(options = {}) {
     async settle() {
       for (let turn = 0; turn < 3; turn++) {
         await world.app.settled();
-        await new Promise((resolve) => setImmediate(resolve));
+        await world.turn();
       }
     },
+    // Lets the promises that can go on do so, whatever else is still waited for.
+    turn: () => new Promise((resolve) => setImmediate(resolve)),
+    // The microphones that have been asked for and not been let go.
+    liveMics: () => world.mics.filter((mic) => mic.starts > 0 && !['idle', 'error'].includes(mic.state.status)),
     hide() {
       document.visibilityState = 'hidden';
       for (const lock of world.heldLocks()) lock.release(); // as a browser does
@@ -315,7 +371,17 @@ function createWorld(options = {}) {
       document.visibilityState = 'visible';
       for (const listener of [...listeners]) listener();
     },
-    listeners: () => listeners.size,
+    // The page is left for another one; show() is then the way back to it, out of the browser's memory.
+    leave() {
+      for (const listener of [...leaving]) listener();
+      world.hide();
+    },
+    // Another app takes the sound (a call): the clock stands still until it is given back.
+    holdSound() {
+      world.soundHeld = true;
+      world.contexts[0].turn('interrupted');
+    },
+    listeners: () => listeners.size + leaving.size,
     // The keys of the step waited for.
     keys() {
       return world.chart.steps[world.practice.step].notes.map((note) => note.midi);
@@ -341,7 +407,8 @@ function createWorld(options = {}) {
       );
       world.app.destroy();
       assert.equal(world.view.destroyed, true);
-      assert.equal(world.listeners(), 0, 'destroy() takes the visibility listener away');
+      assert.equal(world.listeners(), 0, 'destroy() takes its listeners away');
+      assert.equal(world.pendingTimers(), 0, 'and its timer');
     },
   };
   Object.defineProperties(world, Object.getOwnPropertyDescriptors(more));
@@ -434,6 +501,54 @@ describe('starting up', () => {
     assert.equal(world.model.screen, 'start');
     assert.equal(world.fetches, 2);
     world.end();
+  });
+
+  test('a request that is never answered is given up after a while', async () => {
+    const world = createWorld();
+    world.fetchHangs = true;
+    const booted = world.boot();
+    await world.turn();
+    assert.equal(world.model.screen, 'loading');
+    world.run(14);
+    await world.turn();
+    assert.equal(world.model.screen, 'loading');
+    world.run(1.5);
+    await booted;
+    assert.equal(world.model.screen, 'failed');
+    world.fetchHangs = false;
+    await world.act({ type: 'retry' });
+    assert.equal(world.model.screen, 'start');
+    assert.equal(world.pendingTimers(), 0);
+    world.end();
+  });
+
+  test('where the song cannot be loaded, the menu still takes one of the person\'s own', async () => {
+    const world = createWorld();
+    world.fetchFails = true;
+    await world.boot();
+    await world.act({ type: 'menu', open: true });
+    assert.deepEqual([world.model.screen, world.model.chart, world.model.menu.sections, world.model.menu.songs], ['failed', null, [], []]);
+    await world.act({ type: 'set', key: 'theme', value: 'dark' });
+    await world.act({ type: 'loop-spot', from: 1, to: 2 });
+    await world.act({ type: 'import', file: fileOf(tuneBytes()) });
+    assert.deepEqual([world.model.screen, world.model.song.title, world.model.failed], ['start', 'My Tune', null]);
+    await world.act({ type: 'menu', open: false });
+    await world.act({ type: 'start', input: 'keys' });
+    world.play(2);
+    assert.equal(world.practice.step, 2);
+    world.end();
+    // The same while the request is still on its way: what comes of it later takes nothing away.
+    const slow = createWorld();
+    slow.fetchHangs = true;
+    const booted = slow.boot();
+    await slow.turn();
+    slow.view.send({ type: 'import', file: fileOf(tuneBytes()) });
+    await slow.turn();
+    assert.deepEqual([slow.model.screen, slow.model.song.title], ['start', 'My Tune']);
+    slow.run(16);
+    await booted;
+    assert.equal(slow.model.screen, 'start');
+    slow.end();
   });
 
   test('song data that is not a song fails the same way', async () => {
@@ -598,17 +713,22 @@ describe('follow mode: wrong and unsure strikes, pass or skip', () => {
     world.run(0.6);
     assert.equal(world.practice.verdict.kind, 'waiting');
     assert.equal(world.practice.message, 'Play all five keys.');
-    assert.equal(world.pendingFrames(), 0, 'and no more frames are asked for');
+    assert.equal(world.pendingFrames(), 0, 'and no frames are asked for');
+    assert.equal(world.pendingTimers(), 0, 'nor a timer');
     // The next strike is judged afresh: the chord, built up while held.
     world.view.send({ type: 'key', midi: 53, down: true, velocity: 0.7 });
     world.view.send({ type: 'key', midi: 65, down: true, velocity: 0.7 });
+    world.run(0.6);
     assert.deepEqual(world.practice.verdict, { kind: 'building', have: [53, 65], missing: [69, 72, 77], wrong: [], tries: 0, of: 3 });
     assert.equal(world.practice.message, 'Two of five keys so far.');
-    world.view.send({ type: 'key', midi: 61, down: true, velocity: 0.7 }); // a slip in the middle of the chord
-    assert.deepEqual(world.practice.verdict, { kind: 'wrong', have: [53, 65], missing: [69, 72, 77], wrong: [61], tries: 0, of: 3 });
+    // A slip in the middle of the chord: the right keys that were struck with it are ticked, and do not hide it.
+    world.view.send({ type: 'key', midi: 61, down: true, velocity: 0.7 });
     world.view.send({ type: 'key', midi: 69, down: true, velocity: 0.7 });
+    assert.deepEqual(world.practice.verdict, { kind: 'wrong', have: [53, 65, 69], missing: [72, 77], wrong: [61], tries: 0, of: 3 });
+    world.run(0.6);
+    assert.equal(world.practice.verdict.kind, 'wrong');
     world.view.send({ type: 'key', midi: 72, down: true, velocity: 0.7 });
-    assert.equal(world.practice.verdict.kind, 'building', 'the next key judged takes the wrong verdict away');
+    assert.equal(world.practice.verdict.kind, 'building', 'the next strike that is right takes the wrong verdict away');
     assert.equal(world.practice.message, 'One more: high F.');
     world.view.send({ type: 'key', midi: 77, down: true, velocity: 0.7 });
     assert.deepEqual(world.practice.lastAdvance, { step: 0, status: 'hit' });
@@ -660,7 +780,7 @@ describe('follow mode: wrong and unsure strikes, pass or skip', () => {
     world.end();
   });
 
-  test('what is heard of a chord being built grows at once and shrinks after a moment', async () => {
+  test('what is heard of a chord being built shows after half a second, then grows at once and shrinks after a moment', async () => {
     const world = await started('mic', { storage: createStorage({ [`${STORE}checked`]: 'true' }) });
     const progress = (have) => {
       const missing = world.keys().filter((midi) => !have.includes(midi));
@@ -669,7 +789,16 @@ describe('follow mode: wrong and unsure strikes, pass or skip', () => {
     const shown = () => [world.practice.verdict.kind, world.practice.verdict.have, world.practice.message];
     progress([]);
     assert.equal(world.practice.verdict.kind, 'waiting');
+    // A key heard and gone within half a second was no chord being built.
     progress([65]);
+    world.run(0.3);
+    progress([]);
+    world.run(0.5);
+    assert.deepEqual(shown(), ['waiting', [], 'Play all five keys.']);
+    progress([65]);
+    world.run(0.45);
+    assert.deepEqual(shown(), ['waiting', [], 'Play all five keys.']);
+    world.run(0.1);
     assert.deepEqual(shown(), ['building', [65], 'One of five keys so far.']);
     progress([65, 69]);
     assert.deepEqual(shown(), ['building', [65, 69], 'Two of five keys so far.']);
@@ -687,7 +816,7 @@ describe('follow mode: wrong and unsure strikes, pass or skip', () => {
     // Gone for six tenths of a second since the first loss that lasted: gone.
     world.run(0.1);
     assert.equal(world.practice.verdict.kind, 'waiting');
-    assert.equal(world.pendingFrames(), 0, 'and nothing is left running');
+    assert.equal(world.pendingFrames() + world.pendingTimers(), 0, 'and nothing is left running');
     // A verdict stays its time, whatever fades meanwhile; what is heard after it is shown at once.
     progress([53, 65, 69]);
     world.mic.unclear([]);
@@ -698,7 +827,9 @@ describe('follow mode: wrong and unsure strikes, pass or skip', () => {
     world.run(1.1);
     assert.equal(world.practice.verdict.kind, 'waiting');
     world.mic.wrong([60]);
+    world.run(1);
     progress([65]);
+    world.run(0.6);
     assert.equal(world.practice.verdict.kind, 'building');
     // Paused in the middle of it: the sign says so, and stays saying so.
     progress([]);
@@ -715,9 +846,10 @@ describe('follow mode: wrong and unsure strikes, pass or skip', () => {
     assert.equal(world.model.screen, 'practice');
     assert.equal(world.mic.target.id, 0, 'the engine is told the step');
     assert.deepEqual(world.mic.target.notes, [53, 65, 69, 72, 77]);
-    assert.equal(world.mic.target.then.length, 4);
+    assert.ok(world.mic.target.then.length >= 4, 'and those that follow');
     // The engine says which keys of the chord it has.
     world.mic.emit({ type: 'progress', id: 0, have: [65, 69, 72, 77], missing: [53] });
+    world.run(0.6);
     assert.equal(world.practice.verdict.kind, 'building');
     assert.equal(world.practice.message, 'One more: low F.');
     world.mic.unclear([65, 69, 72, 77]);
@@ -737,10 +869,12 @@ describe('follow mode: wrong and unsure strikes, pass or skip', () => {
     assert.equal(world.practice.verdict.kind, 'waiting');
     assert.equal(world.practice.verdict.tries, 1, 'the tries stand');
     // The engine's guess says which keys of the step it did hear.
+    world.run(1);
     world.mic.unclear([49, 53, 70]);
     assert.deepEqual(world.practice.verdict, { kind: 'unsure', have: [49, 53, 70], missing: [46], wrong: [], tries: 2, of: 3 });
     assert.equal(world.practice.message, 'Low B\u266d not heard. Again?');
     // The third unsure try moves on by itself, and says so.
+    world.run(1);
     world.mic.unclear([49, 53, 70]);
     assert.deepEqual(world.practice.lastAdvance, { step: 1, status: 'unconfirmed' });
     assert.equal(world.practice.step, 2);
@@ -779,11 +913,140 @@ describe('follow mode: wrong and unsure strikes, pass or skip', () => {
     for (let i = 1; i <= 6; i++) {
       world.mic.unclear([]);
       assert.deepEqual([world.practice.step, world.practice.verdict.tries, world.practice.verdict.of], [0, i, 0]);
+      world.run(1);
     }
     world.view.send({ type: 'set', key: 'autoAdvance', value: 2 });
     assert.equal(world.practice.verdict.of, 2);
     world.mic.unclear([]);
     assert.deepEqual(world.practice.lastAdvance, { step: 0, status: 'unconfirmed' });
+    world.end();
+  });
+});
+
+describe('follow mode: the sign keeps still', () => {
+  const checked = () => createStorage({ [`${STORE}checked`]: 'true' });
+
+  test('a chord whose keys land one after the other changes neither the message nor the state', async () => {
+    const midi = midiStandIn(['Stage Piano']);
+    const world = await started('midi', { navigator: { requestMIDIAccess() {} }, env: { openMidiInput: midi.open } });
+    let chords = 0;
+    while (world.practice.step < 40) {
+      const { step, message } = world.practice;
+      const keys = world.keys();
+      const mark = world.view.models.length;
+      for (const key of keys) {
+        midi.key(key, true);
+        world.run(0.04, 100);
+      }
+      chords += keys.length > 1 ? 1 : 0;
+      assert.equal(world.view.heard[world.view.heard.length - 1].notes.length, keys.length, 'what is heard shows at once');
+      const during = world.view.models.slice(mark).filter((model) => model.practice.step === step);
+      assert.deepEqual(during.map(({ practice }) => [practice.message, practice.verdict.kind]).filter(
+        ([line, kind]) => line !== message || kind !== 'waiting',
+      ), [], `step ${step}`);
+      for (const key of keys) midi.key(key, false);
+      world.run(0.05);
+    }
+    assert.ok(chords > 10);
+    // A chord taken apart: after half a second the sign says what is there, and goes on saying it until the step is done.
+    while (world.keys().length < 4) {
+      for (const key of world.keys()) midi.key(key, true);
+      for (const key of [...world.keys(), 0]) midi.key(key, false);
+      world.run(0.3);
+    }
+    const [first, ...others] = world.keys();
+    midi.key(first, true);
+    world.run(0.45, 100);
+    assert.equal(world.practice.verdict.kind, 'waiting');
+    world.run(0.1, 100);
+    assert.deepEqual([world.practice.verdict.kind, world.practice.verdict.have], ['building', [first]]);
+    others.forEach((key, i) => {
+      midi.key(key, true);
+      const done = i === others.length - 1;
+      assert.equal(world.practice.verdict.kind, done ? 'waiting' : 'building', 'from then on every key shows as it lands');
+      if (!done) assert.equal(world.practice.verdict.have.length, i + 2);
+      world.run(1);
+    });
+    assert.equal(world.practice.lastAdvance.status, 'hit');
+    world.end();
+  });
+
+  test('a listener that jumps ahead says so for a moment, when it was more than a step', async () => {
+    const world = await started('mic', { storage: checked() });
+    const jump = (id) => {
+      const skipped = Array.from({ length: id - world.practice.step }, (_, i) => world.practice.step + i);
+      world.mic.emit({ type: 'match', id, time: world.audioTime, onsetTime: world.audioTime - 0.05, confidence: 0.8, skipped });
+    };
+    jump(1);
+    assert.deepEqual([world.practice.step, world.practice.message], [2, '']);
+    jump(5);
+    assert.deepEqual([world.practice.step, world.practice.message], [6, 'Caught up: three steps on.']);
+    world.run(1.9);
+    assert.equal(world.practice.message, 'Caught up: three steps on.');
+    world.run(0.2);
+    assert.equal(world.practice.message, '');
+    world.end();
+  });
+
+  test('a key of the next step is said like any other that is not in this one, and held against nobody', async () => {
+    const world = await started('keys', {}, { hands: 'right' });
+    const { steps } = world.chart;
+    const [own, next] = [4, 5].map((ahead) => steps[ahead].notes.map((note) => note.midi));
+    assert.ok(own.every((key) => !next.includes(key)));
+    world.play(4);
+    const { revision } = world.practice;
+    world.strike(next.slice(0, 1));
+    assert.deepEqual([world.practice.step, world.practice.verdict.kind, world.practice.verdict.wrong], [4, 'wrong', next.slice(0, 1)]);
+    assert.deepEqual([world.practice.results[4].wrong, world.practice.revision], [0, revision], 'it may be the song going on');
+    world.strike([108]);
+    assert.deepEqual([world.practice.results[4].wrong, world.practice.revision], [1, revision + 1]);
+    world.end();
+  });
+
+  test('a sound too faint to be a try is mentioned for a moment, and moves nothing', async () => {
+    const world = await started('mic', { storage: checked() });
+    const faint = () => {
+      world.mic.unclear([], { confidence: 0.03 });
+      world.run(0.5);
+    };
+    faint();
+    assert.deepEqual([world.practice.verdict.kind, world.practice.message], ['unsure', 'Not sure that was it. Again?']);
+    const drawn = world.view.models.length;
+    for (let i = 0; i < 12; i++) faint();
+    assert.deepEqual([world.practice.step, world.practice.verdict.tries, world.practice.results[0].unclear], [0, 0, 0]);
+    assert.equal(world.practice.verdict.kind, 'unsure');
+    const lines = new Set(world.view.models.slice(drawn).map((model) => model.practice.message));
+    assert.ok(lines.size <= 1, 'the line stands, it does not blink');
+    world.run(1.7);
+    assert.deepEqual([world.practice.verdict.kind, world.practice.message], ['waiting', 'Play all five keys.']);
+    // It takes the place of nothing surer.
+    world.mic.unclear([], { confidence: 0.5 });
+    assert.equal(world.practice.verdict.tries, 1);
+    world.run(1);
+    faint();
+    world.run(2);
+    assert.equal(world.practice.verdict.kind, 'unsure', 'the try before has its four seconds');
+    world.run(1);
+    assert.equal(world.practice.verdict.kind, 'waiting');
+    world.mic.wrong([60]);
+    faint();
+    assert.equal(world.practice.verdict.kind, 'wrong');
+    world.end();
+  });
+
+  test('what passes by itself goes by one timer: no frame is asked for in follow mode', async () => {
+    const world = await started('mic', { storage: checked() });
+    const none = () => assert.deepEqual([world.pendingFrames(), world.pendingTimers()], [0, 0]);
+    none();
+    world.mic.wrong([60]);
+    world.mic.wrong([61]);
+    assert.deepEqual([world.pendingFrames(), world.pendingTimers()], [0, 1]);
+    world.run(4.1);
+    none();
+    assert.equal(world.practice.verdict.kind, 'waiting');
+    world.mic.wrong([60]);
+    await world.act({ type: 'menu', open: true });
+    none();
     world.end();
   });
 });
@@ -910,6 +1173,17 @@ describe('follow mode: back, pause and the menu', () => {
     world.end();
   });
 
+  test('what went wrong with a file is no news when the menu is opened again', async () => {
+    const world = await started('keys');
+    await world.act({ type: 'menu', open: true });
+    await world.act({ type: 'import', file: fileOf(Uint8Array.from([1, 2, 3])) });
+    assert.notEqual(world.model.menu.importError, '');
+    await world.act({ type: 'menu', open: false });
+    await world.act({ type: 'menu', open: true });
+    assert.equal(world.model.menu.importError, '');
+    world.end();
+  });
+
   test('the song map and the part: section and seek move the place and the stretch', async () => {
     const world = await started('keys');
     const chart = world.chart;
@@ -1013,7 +1287,8 @@ describe('play-along: counted in, timed, at several tempos', () => {
       const world = await started('keys', {}, { mode: 'along', hands: 'left', tempo });
       const chart = world.chart;
       assert.equal(world.practice.state, 'ready', 'play-along waits for the big button');
-      assert.equal(world.practice.message, 'Start when ready. You are counted in.');
+      const speed = { 1: '100%, 116 BPM', 0.75: '75%, 87 BPM', 0.5: '50%, 58 BPM' };
+      assert.equal(world.practice.message, `${speed[tempo]}. You are counted in.`, 'and says how fast it will go');
       assert.equal(world.practice.countIn, null);
       assert.equal(world.practice.verdict.kind, 'none');
       assert.equal(world.pendingFrames(), 0);
@@ -1105,31 +1380,31 @@ describe('play-along: counted in, timed, at several tempos', () => {
   });
 
   test('early, late and absent players: every step ends as it should, and the summary counts them', async () => {
-    // A player who is early all the way through.
+    // A player who begins on time and is early from then on.
     for (const tempo of [1, 0.6]) {
       const world = await started('keys', {}, { mode: 'along', hands: 'left', tempo });
       world.view.send({ type: 'main' });
       const seen = [];
       playAlong(world, {
-        offset: -0.25,
+        offset: (step) => (step === 0 ? 0 : -0.25),
         stopAt: () => {
           const last = world.practice.lastAdvance;
           if (last && (!seen.length || seen[seen.length - 1].step !== last.step)) seen.push(last);
           return false;
         },
       });
-      assert.deepEqual(seen.map((last) => last.status), new Array(11).fill('early'), `every step early at tempo ${tempo}`);
+      assert.deepEqual(seen.map((last) => last.status), ['hit', ...new Array(10).fill('early')], `tempo ${tempo}`);
       const summary = world.model.summary;
       assert.equal(summary.timed, true);
       assert.deepEqual(
         [summary.steps, summary.confirmed, summary.early, summary.late, summary.missed, summary.wrong],
-        [12, 12, 12, 0, 0, 0],
+        [12, 12, 11, 0, 0, 0],
       );
-      // Every bar cost something: neighbours are taken two at a time, and the pairs with three steps come first.
+      // Every bar but the first cost something: neighbours are taken two at a time, and the pairs with three steps come first.
       assert.deepEqual(summary.spots.map((spot) => [spot.step, spot.bar, spot.from, spot.to, spot.text]), [
-        [4, 4, 4, 6, '3 early'],
-        [9, 8, 9, 11, '3 early'],
-        [0, 0, 0, 1, '2 early'],
+        [3, 3, 3, 5, '3 early'],
+        [8, 7, 8, 10, '3 early'],
+        [1, 1, 1, 2, '2 early'],
       ]);
       world.end();
     }
@@ -1265,7 +1540,7 @@ describe('play-along: counted in, timed, at several tempos', () => {
     assert.equal(world.practice.step, 12);
     assert.deepEqual(world.practice.range, { from: 12, to: 21 });
     assert.equal(world.practice.state, 'ready', 'a new stretch waits for the big button');
-    assert.equal(world.practice.message, 'Start when ready. You are counted in.');
+    assert.equal(world.practice.message, '100%, 116 BPM. You are counted in.');
     world.view.send({ type: 'back' });
     assert.equal(world.practice.step, 11);
     assert.deepEqual(world.practice.range, { from: 0, to: 11 });
@@ -1366,6 +1641,38 @@ describe('play-along: what the app sounds', () => {
     world.run(2);
     assert.equal(world.synth.length, quiet);
     world.end();
+  });
+
+  test('the other hand stops where the stretch does: nothing of what follows is struck at a turn or at the end', async () => {
+    const start = (chart, bar) => chart.bars.find((one) => one.number === bar).time;
+    for (const [hands, bar] of [['right', 0], ['left', 0], ['right', 24], ['right', 29], ['left', 10], ['left', 33]]) {
+      const world = await started('keys', {}, { mode: 'along', hands, accompany: true, keySounds: false });
+      const { chart } = world;
+      const steps = bar ? chart.steps.filter((step) => step.bar === bar) : chart.steps.slice(0, chart.sections[0].lastStep + 1);
+      if (bar) await world.act({ type: 'loop-spot', from: steps[0].index, to: steps[steps.length - 1].index });
+      const end = bar ? start(chart, bar + 1) : chart.sections[1].time;
+      const inside = createPlayback(chart, { sound: 'context' }).events
+        .filter((event) => event.type === 'on' && event.time >= steps[0].time - 1e-6 && event.time < end - 1e-6);
+      assert.ok(inside.length > 0);
+      const turns = [world.synth.length];
+      world.view.send({ type: 'main' });
+      playAlong(world, {
+        stopAt: () => {
+          if (world.model.notice && world.model.notice.text.startsWith(`Round ${turns.length}:`)) turns.push(world.synth.length);
+          return turns.length > 3;
+        },
+      });
+      if (!bar) turns.push(world.synth.length);
+      assert.equal(turns.length, bar ? 4 : 2);
+      for (let i = 1; i < turns.length; i++) {
+        // The last step struck ends the round, so that what the other hand has after it is not heard.
+        const struck = world.synth.slice(turns[i - 1], turns[i]).filter((call) => call.type === 'on').map((call) => call.midi);
+        const expected = inside.slice(0, struck.length).map((event) => event.midi);
+        assert.deepEqual(struck, expected, `${hands} hand, ${bar ? `bar ${bar} looped` : 'the first section'}, round ${i}`);
+        assert.ok(struck.length > inside.length / 2);
+      }
+      world.end();
+    }
   });
 
   test('screen keys sound what is struck when keySounds is on, and not when it is off', async () => {
@@ -1727,7 +2034,7 @@ describe('transport: playback events through the synth, by the clock', () => {
 describe('listen mode: the app plays the stretch', () => {
   const played = (world, from = 0) => world.synth.slice(from).filter((call) => ['on', 'off', 'pedal'].includes(call.type));
 
-  test('"just listen" plays the first section at once: in order, with the part running by the clock', async () => {
+  test('"just listen" plays at once and on through the song: in order, with the part running by the clock', async () => {
     const world = await createWorld().boot();
     await world.act({ type: 'listen' });
     const chart = world.chart;
@@ -1740,10 +2047,9 @@ describe('listen mode: the app plays the stretch', () => {
     assert.equal(world.practice.state, 'playing');
     assert.equal(world.practice.message, '');
     assert.equal(world.practice.verdict.kind, 'none');
-    assert.deepEqual(world.practice.range, { from: 0, to: 70 });
+    assert.deepEqual(world.practice.range, { from: 0, to: chart.steps.length - 1 });
     const startedAt = world.audioTime;
-    const end = chart.sections[1].time;
-    // Half way: what has been handed to the synth so far.
+    // Half way through the first section: what has been handed to the synth so far.
     world.run(8);
     assertPlayed(played(world), playback.between(0, 8 - 0.06 + AHEAD), { anchor: startedAt + 0.06, songStart: 0 });
     // The part runs by the clock, and the step shown is the one sounding.
@@ -1759,28 +2065,11 @@ describe('listen mode: the app plays the stretch', () => {
     assert.ok(revisions.every((revision, i) => i === 0 || revision >= revisions[i - 1]), 'the revision never goes back');
     const drawn = world.view.models.filter((model) => model.practice).map(({ practice }) => `${practice.step}:${practice.revision}`);
     assert.equal(new Set(drawn).size >= sounding, true);
-    // To the end of the section: play stops by itself, everything let go at the end.
-    world.run(end - 8 + 0.2);
-    assert.equal(world.practice.state, 'finished');
-    assert.equal(world.practice.step, chart.steps.length);
-    assert.equal(world.practice.message, 'The end. Play starts it again.');
-    assert.equal(world.model.screen, 'practice', 'listening has no summary');
-    const inside = playback.between(0, end);
-    const sent = played(world);
-    assertPlayed(sent.slice(0, inside.length), inside, { anchor: startedAt + 0.06, songStart: 0 });
-    for (const call of sent.slice(inside.length)) {
-      assert.ok(call.type === 'off' || (call.type === 'pedal' && call.down === false), 'only releases close the stretch');
-      near(call.when, startedAt + 0.06 + end, 1e-6, 'at its end');
-    }
-    assert.equal(world.pendingFrames(), 0, 'no frames once it has stopped');
-    // The big button plays it again from the start of the section.
-    const mark = world.synth.length;
-    const againAt = world.audioTime;
-    world.view.send({ type: 'main' });
-    assert.equal(world.practice.state, 'playing');
-    assert.equal(world.practice.step, 0);
-    world.run(1);
-    assertPlayed(played(world, mark), playback.between(0, 1 - 0.06 + AHEAD), { anchor: againAt + 0.06, songStart: 0 });
+    // The end of the section is no end: the next one follows without a break.
+    const after = chart.sections[1].time + 2;
+    world.run(after - 8);
+    assert.deepEqual([world.practice.state, world.practice.section], ['playing', 1]);
+    assertPlayed(played(world), playback.between(0, after - 0.06 + AHEAD), { anchor: startedAt + 0.06, songStart: 0 });
     world.end();
   });
 
@@ -1836,7 +2125,7 @@ describe('listen mode: the app plays the stretch', () => {
     await world.act({ type: 'seek', step: pedalled.index });
     assert.equal(world.practice.step, pedalled.index);
     assert.equal(world.practice.section, pedalled.section);
-    assert.equal(world.practice.state, 'ready', 'another stretch waits for the big button');
+    assert.equal(world.practice.state, 'paused', 'another section is no other stretch: it is the song that is listened to');
     mark = world.synth.length;
     at = world.audioTime;
     world.view.send({ type: 'main' });
@@ -1851,7 +2140,7 @@ describe('listen mode: the app plays the stretch', () => {
     world.end();
   });
 
-  test('tempo, loop and through in listen mode', async () => {
+  test('tempo and loop in listen mode; "through" is for playing', async () => {
     const world = await createWorld({ storage: createStorage({ [`${STORE}settings`]: JSON.stringify({ tempo: 0.5 }) }) }).boot();
     await world.act({ type: 'listen' });
     const chart = world.chart;
@@ -1865,8 +2154,9 @@ describe('listen mode: the app plays the stretch', () => {
     world.view.send({ type: 'set', key: 'tempo', value: 1 });
     world.run(1);
     near(world.view.frames[world.view.frames.length - 1], place + 1 - 0.06, 0.02, 'full speed from the same place');
-    // Through: the stretch is the whole song, and play runs on past the end of the section.
+    // Through or not, listen mode runs on past the end of the section.
     world.view.send({ type: 'set', key: 'through', value: true });
+    world.view.send({ type: 'set', key: 'through', value: false });
     assert.deepEqual(world.practice.range, { from: 0, to: chart.steps.length - 1 });
     assert.equal(world.practice.state, 'playing');
     world.run(chart.sections[1].time - place + 1);
@@ -1888,14 +2178,17 @@ describe('listen mode: the app plays the stretch', () => {
     world.end();
   });
 
-  test('the whole song with through: it ends once, at the last note', async () => {
-    const world = await createWorld({ storage: createStorage({ [`${STORE}settings`]: JSON.stringify({ through: true }) }) }).boot();
+  test('the whole song: it ends once, at the last note, and the big button plays it again', async () => {
+    const world = await createWorld().boot();
     await world.act({ type: 'listen' });
     const chart = world.chart;
     const playback = createPlayback(chart);
     const startedAt = world.audioTime;
     world.run(chart.duration + 1, 30);
     assert.equal(world.practice.state, 'finished');
+    assert.equal(world.practice.step, chart.steps.length);
+    assert.equal(world.practice.message, 'The end. Play starts it again.');
+    assert.equal(world.pendingFrames(), 0, 'no frames once it has stopped');
     const finishing = (model, i, all) => model.practice && model.practice.state === 'finished' && all[i - 1].practice.state !== 'finished';
     assert.equal(world.view.models.filter(finishing).length, 1);
     assertPlayed(played(world), playback.events, { anchor: startedAt + 0.06, songStart: 0 });
@@ -1903,6 +2196,12 @@ describe('listen mode: the app plays the stretch', () => {
     const whilePlaying = world.view.models.filter((model) => model.practice && model.practice.state === 'playing');
     const sections = whilePlaying.map((model) => model.practice.section);
     assert.deepEqual([...new Set(sections)], chart.sections.map((section, index) => index), 'the place line goes through every section');
+    const mark = world.synth.length;
+    const againAt = world.audioTime;
+    world.view.send({ type: 'main' });
+    assert.deepEqual([world.practice.state, world.practice.step], ['playing', 0]);
+    world.run(1);
+    assertPlayed(played(world, mark), playback.between(0, 1 - 0.06 + AHEAD), { anchor: againAt + 0.06, songStart: 0 });
     world.end();
   });
 
@@ -1946,6 +2245,249 @@ describe('listen mode: the app plays the stretch', () => {
     assert.equal(world.practice.state, 'playing');
     world.play(2);
     assert.equal(world.practice.lastAdvance.status, 'hit');
+    world.end();
+  });
+});
+
+// ------------------------------------------------------------------ the input in use
+
+describe('the input in use is the one chosen', () => {
+  const checked = () => createStorage({ [`${STORE}checked`]: 'true' });
+  // A microphone whose question the test answers: hold() before the start, answer() when it is time.
+  function question(world) {
+    let answer;
+    world.micAnswer = new Promise((resolve) => {
+      answer = resolve;
+    });
+    return async (outcome = 'listening') => {
+      world.micOutcome = outcome;
+      world.micAnswer = undefined;
+      answer();
+      await world.settle();
+    };
+  }
+
+  test('chosen in listen mode, it is started on leaving it, in the tap, and the one before is let go', async () => {
+    const world = await started('mic', { storage: checked() });
+    for (let i = 0; i < 5; i++) world.mic.match();
+    await world.act({ type: 'set', key: 'mode', value: 'listen' });
+    await world.act({ type: 'set', key: 'input', value: 'keys' });
+    assert.equal(world.liveMics().length, 0, 'no microphone stays open that is not wanted any more');
+    assert.equal(world.model.input.source, 'none');
+    await world.act({ type: 'set', key: 'mode', value: 'follow' });
+    assert.deepEqual([world.model.input.source, world.practice.step, world.practice.state], ['keys', 5, 'playing']);
+    world.play(1);
+    assert.deepEqual(world.practice.lastAdvance, { step: 5, status: 'hit' });
+    // The other way: the microphone is asked for before the tap is over, as browsers want it.
+    await world.act({ type: 'set', key: 'mode', value: 'listen' });
+    await world.act({ type: 'set', key: 'input', value: 'mic' });
+    assert.equal(world.mics.length, 1, 'nothing is asked for in listen mode');
+    world.view.send({ type: 'set', key: 'mode', value: 'along' });
+    assert.deepEqual([world.mics.length, world.mic.starts], [2, 1]);
+    await world.settle();
+    assert.deepEqual([world.model.input.source, world.model.input.status, world.practice.state], ['mic', 'listening', 'ready']);
+    world.end();
+  });
+
+  test('after any order of changes: outside listen mode the input that runs is the one ticked, and there is no other', async () => {
+    let seed = 1;
+    const random = (count) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % count;
+    };
+    const one = (list) => list[random(list.length)];
+    for (let round = 0; round < 25; round++) {
+      const world = await createWorld({
+        storage: checked(),
+        navigator: { requestMIDIAccess() {} },
+        env: { openMidiInput: midiStandIn(['Stage Piano']).open },
+      }).boot();
+      const said = [];
+      const act = async (action) => {
+        said.push(JSON.stringify(action));
+        await world.act(action);
+      };
+      await act(one([{ type: 'listen' }, { type: 'start', input: one(['mic', 'midi', 'keys']) }]));
+      for (let i = 0; i < 14; i++) {
+        await act(one([
+          { type: 'set', key: 'mode', value: one(['follow', 'along', 'listen']) },
+          { type: 'set', key: 'input', value: one(['mic', 'midi', 'keys']) },
+          { type: 'set', key: 'hands', value: one(['both', 'left', 'right']) },
+          { type: 'menu', open: one([true, false]) },
+          { type: 'main' },
+          { type: 'section', index: random(10) },
+        ]));
+        world.run(0.2);
+        const { settings, input, screen } = world.model;
+        assert.equal(screen, 'practice', said.join(' '));
+        assert.ok(world.liveMics().length <= 1, said.join(' '));
+        if (settings.mode === 'listen') {
+          assert.ok(world.liveMics().every((mic) => mic.state.status === 'paused'), said.join(' '));
+        } else {
+          assert.deepEqual([input.source, input.status], [settings.input, 'listening'], said.join(' '));
+          if (world.practice.state === 'playing') world.strike([20]); // whatever listens, nothing breaks
+        }
+      }
+      world.end();
+    }
+  });
+
+  test('a microphone lost in listen mode is not missed until it is needed again', async () => {
+    const world = await started('mic', { storage: checked() });
+    for (let i = 0; i < 5; i++) world.mic.match();
+    await world.act({ type: 'set', key: 'mode', value: 'listen' });
+    world.view.send({ type: 'main' });
+    world.run(1);
+    world.mic.set({ status: 'error', error: describeError('device-lost', '', 'ended') });
+    await world.settle();
+    assert.deepEqual([world.model.screen, world.practice.state, world.model.input.source], ['practice', 'playing', 'none']);
+    assert.equal(world.model.menu, null);
+    const at = world.view.frames[world.view.frames.length - 1];
+    world.run(1);
+    near(world.view.frames[world.view.frames.length - 1], at + 1, 0.02, 'the song goes on');
+    await world.act({ type: 'set', key: 'mode', value: 'follow' });
+    assert.equal(world.mics.length, 2, 'leaving listen mode asks for it again');
+    assert.deepEqual([world.model.input.status, world.practice.step, world.practice.state], ['listening', 5, 'playing']);
+    // And if it is still gone, that is the moment to say so.
+    await world.act({ type: 'set', key: 'mode', value: 'listen' });
+    world.mic.set({ status: 'error', error: describeError('device-lost') });
+    world.micOutcome = 'no-microphone';
+    await world.act({ type: 'set', key: 'mode', value: 'follow' });
+    assert.deepEqual([world.model.screen, world.model.trouble.code], ['trouble', 'no-microphone']);
+    world.end();
+  });
+
+  test('a microphone lost on the summary is asked for again by the way on', async () => {
+    const world = await started('mic', { storage: checked() }, { hands: 'left' });
+    while (world.model.screen === 'practice') world.mic.match();
+    world.mic.set({ status: 'error', error: describeError('device-lost') });
+    assert.equal(world.model.screen, 'summary', 'the summary can still be read');
+    world.view.send({ type: 'next' });
+    assert.equal(world.mics.length, 2);
+    await world.settle();
+    assert.deepEqual([world.practice.step, world.practice.state, world.model.input.status], [12, 'playing', 'listening']);
+    world.end();
+  });
+
+  test('while the browser asks, the page says so; what is answered after the person has gone to listen changes nothing', async () => {
+    for (const outcome of ['listening', 'permission-denied']) {
+      const world = await started('keys');
+      world.play(4);
+      const answer = question(world);
+      world.view.send({ type: 'set', key: 'input', value: 'mic' });
+      await world.turn();
+      assert.deepEqual([world.model.screen, world.model.input.status, world.practice.state], ['practice', 'starting', 'ready']);
+      world.run(1.9);
+      assert.equal(world.practice.message, '', 'where the microphone is allowed already it starts now, and there is no question');
+      world.run(0.2);
+      assert.equal(world.practice.message, 'Allow the microphone. The browser is asking.');
+      world.view.send({ type: 'main' }); // nothing to start yet
+      assert.equal(world.practice.state, 'ready');
+      world.view.send({ type: 'set', key: 'mode', value: 'listen' });
+      world.view.send({ type: 'main' });
+      world.run(1);
+      assert.equal(world.practice.state, 'playing');
+      const renders = world.view.models.length;
+      await answer(outcome);
+      const seen = world.view.models.slice(renders);
+      assert.ok(seen.every((model) => model.screen === 'practice' && model.practice.state === 'playing'), outcome);
+      assert.equal(world.model.settings.mode, 'listen');
+      world.run(1);
+      assert.equal(world.practice.state, 'playing', 'the song goes on');
+      assert.equal(world.model.input.status, outcome === 'listening' ? 'paused' : 'off');
+      // Back to playing: the microphone has never been checked, so that comes first, and practice goes on where it was.
+      await world.act({ type: 'set', key: 'mode', value: 'follow' });
+      if (outcome === 'listening') {
+        assert.deepEqual([world.model.screen, world.model.input.status, world.mics.length], ['soundcheck', 'listening', 1]);
+        await world.act({ type: 'soundcheck-skip' });
+        assert.deepEqual([world.practice.step, world.practice.state], [4, 'playing']);
+      } else {
+        assert.deepEqual([world.model.screen, world.mics.length], ['trouble', 2], 'asked again, and refused again');
+      }
+      world.end();
+    }
+  });
+
+  test('the question is open and the mode changes to another way of playing: practice begins once it is answered', async () => {
+    const world = await started('keys', { storage: checked() });
+    const answer = question(world);
+    world.view.send({ type: 'set', key: 'input', value: 'mic' });
+    world.view.send({ type: 'set', key: 'mode', value: 'along' });
+    world.view.send({ type: 'seek', step: 9 });
+    await world.turn();
+    world.run(2);
+    assert.equal(world.mics.length, 1, 'one question is enough');
+    assert.equal(world.practice.message, 'Allow the microphone. The browser is asking.');
+    await answer();
+    assert.deepEqual([world.practice.state, world.practice.step, world.model.input.status], ['ready', 9, 'listening']);
+    assert.equal(world.practice.message, '100%, 116 BPM. You are counted in.');
+    world.end();
+  });
+
+  test('an input that hears nothing says so in place of what to play', async () => {
+    const world = await started('mic', { storage: checked() });
+    const shown = () => world.practice.message;
+    assert.equal(shown(), 'Play all five keys.');
+    world.mic.set({ warnings: [{ code: 'interrupted', message: 'Listening is paused.' }] });
+    assert.equal(shown(), 'Interrupted. Muted, or in a call. It goes on when that ends.');
+    world.mic.set({ warnings: [{ code: 'no-sound', message: 'The microphone is sending no sound.' }] });
+    assert.equal(shown(), 'No sound. It may be muted. More in the menu.');
+    world.mic.set({ warnings: [], status: 'recovering' });
+    assert.equal(shown(), 'Reconnecting. The microphone stopped. One moment.');
+    world.mic.set({ warnings: [{ code: 'high-latency', message: 'Sound arrives late.' }], status: 'listening' });
+    assert.equal(shown(), 'Play all five keys.', 'other warnings are for the menu');
+    world.end();
+  });
+
+  test('the microphone picked in the sound check is used from then on, on later visits too', async () => {
+    const listed = ['a1', 'b2'].map((deviceId) => ({ kind: 'audioinput', deviceId, label: `Microphone ${deviceId}` }));
+    const enumerateDevices = () => Promise.resolve(listed);
+    const options = { env: { mic: { env: { navigator: { mediaDevices: { enumerateDevices } } } } } };
+    const first = await started('mic', options);
+    assert.equal(first.mic.device, '', 'whichever the browser gives');
+    await first.act({ type: 'pick-mic', id: 'b2' });
+    assert.equal(first.model.screen, 'soundcheck', 'the check goes on, with the other microphone');
+    assert.deepEqual(first.model.soundcheck.devices.map((device) => device.selected), [false, true]);
+    await first.act({ type: 'soundcheck-skip' });
+    await first.act({ type: 'set', key: 'input', value: 'keys' });
+    await first.act({ type: 'set', key: 'input', value: 'mic' });
+    assert.deepEqual(first.mics.map((mic) => mic.device), ['', 'b2', 'b2']);
+    first.end();
+    const second = await started('mic', { ...options, storage: first.storage });
+    assert.equal(second.mic.device, 'b2');
+    second.end();
+  });
+
+  test('the menu gives way to the sound check and to the trouble it has led to', async () => {
+    const world = await started('keys');
+    await world.act({ type: 'menu', open: true });
+    await world.act({ type: 'set', key: 'input', value: 'mic' });
+    assert.deepEqual([world.model.screen, world.model.menu], ['soundcheck', null]);
+    await world.act({ type: 'soundcheck-skip' });
+    await world.act({ type: 'menu', open: true });
+    await world.act({ type: 'soundcheck-again' });
+    assert.deepEqual([world.model.screen, world.model.menu], ['soundcheck', null]);
+    await world.act({ type: 'set', key: 'input', value: 'keys' });
+    await world.act({ type: 'menu', open: true });
+    world.micOutcome = 'permission-denied';
+    await world.act({ type: 'set', key: 'input', value: 'mic' });
+    assert.deepEqual([world.model.screen, world.model.menu], ['trouble', null]);
+    world.end();
+  });
+
+  test('nothing is drawn as heard any more once its input has gone or is paused', async () => {
+    const midi = midiStandIn(['Stage Piano']);
+    const world = await started('midi', { storage: checked(), navigator: { requestMIDIAccess() {} }, env: { openMidiInput: midi.open } });
+    const heard = () => world.view.heard[world.view.heard.length - 1];
+    midi.key(60, true);
+    midi.key(72, true);
+    assert.equal(heard().notes.length, 2);
+    await world.act({ type: 'set', key: 'input', value: 'mic' });
+    assert.deepEqual(heard(), { level: -120, notes: [] });
+    world.mic.emit({ type: 'hear', time: 1, level: -20, notes: [{ midi: 60, strength: 1 }] });
+    assert.equal(heard().notes.length, 1);
+    await world.act({ type: 'set', key: 'mode', value: 'listen' });
+    assert.deepEqual(heard(), { level: -120, notes: [] });
     world.end();
   });
 });
@@ -2086,16 +2628,99 @@ describe('hands, transposing and songs: a new chart, the place kept', () => {
     await world.act({ type: 'set', key: 'mode', value: 'along' });
     assert.equal(world.practice.step, 5, 'the very step: the chart is the same');
     assert.equal(world.practice.state, 'ready');
-    assert.equal(world.practice.results[0].status, 'pending');
     await world.act({ type: 'set', key: 'mode', value: 'follow' });
     assert.equal(world.practice.state, 'playing');
     world.play(7);
     assert.equal(world.model.screen, 'summary');
+    assert.equal(world.model.summary.confirmed, 12, 'one pass, the steps before the change included');
     await world.act({ type: 'set', key: 'hands', value: 'right' });
     assert.equal(world.model.screen, 'practice');
     assert.equal(world.practice.step, 0, 'the section the summary was of, with the other hand');
     assert.deepEqual(world.practice.range, { from: 0, to: 69 });
     world.end();
+  });
+
+  test('a pass goes on through a visit to listen mode, another input and a microphone that was lost', async () => {
+    const world = await started('keys', { storage: createStorage({ [`${STORE}checked`]: 'true' }) });
+    world.play(20);
+    world.strike([20]);
+    const { results } = world.practice;
+    await world.act({ type: 'set', key: 'mode', value: 'listen' });
+    assert.ok(world.practice.results.every((result) => result.status === 'pending'), 'listening is no pass');
+    world.view.send({ type: 'main' });
+    world.run(20);
+    await world.act({ type: 'set', key: 'mode', value: 'follow' });
+    assert.equal(world.practice.step, 20, 'where practice stood, however far the song went');
+    assert.equal(world.practice.results, results, 'the same pass');
+    world.play(10);
+    await world.act({ type: 'set', key: 'input', value: 'mic' });
+    for (let i = 0; i < 10; i++) world.mic.match();
+    world.mic.set({ status: 'error', error: describeError('device-lost') });
+    assert.equal(world.model.screen, 'trouble');
+    await world.act({ type: 'retry' });
+    assert.equal(world.practice.step, 40);
+    while (world.model.screen === 'practice') world.mic.match();
+    const { summary } = world.model;
+    assert.deepEqual([summary.steps, summary.confirmed, summary.timed, summary.input], [71, 71, false, 'mic']);
+    assert.deepEqual(stored(world.storage, 'best'), { 'where-is-my-husband|both|follow|Chorus 1': { confirmed: 71, steps: 71 } });
+    // The pass after it is a new one, and so is that of a stretch gone to.
+    await world.act({ type: 'again' });
+    assert.ok(world.practice.results.every((result) => result.status === 'pending'));
+    for (let i = 0; i < 3; i++) world.mic.match();
+    await world.act({ type: 'section', index: 1 });
+    await world.act({ type: 'section', index: 0 });
+    assert.ok(world.practice.results.every((result) => result.status === 'pending'));
+    world.end();
+  });
+
+  test('a pass that was play-along only in part has its early and late steps, and is the best of the other kind', async () => {
+    const world = await started('keys', {}, { mode: 'along', hands: 'left' });
+    world.view.send({ type: 'main' });
+    const offsets = { 2: -0.25, 3: 0.23 };
+    playAlong(world, { offset: (step) => offsets[step] || 0, stopAt: () => world.practice.step === 5 });
+    await world.act({ type: 'set', key: 'mode', value: 'follow' });
+    world.play(12);
+    const { summary } = world.model;
+    assert.deepEqual([summary.confirmed, summary.early, summary.late, summary.timed, summary.input], [12, 1, 1, true, 'keys']);
+    assert.deepEqual(Object.keys(stored(world.storage, 'best')), ['where-is-my-husband|left|follow|Chorus 1']);
+    world.end();
+  });
+
+  test('a step the microphone let go by in play-along was not heard, which is not to say missed', async () => {
+    const world = await started('mic', { storage: createStorage({ [`${STORE}checked`]: 'true' }) }, { mode: 'along', hands: 'left' });
+    world.view.send({ type: 'main' });
+    let guard = 0;
+    while (world.model.screen === 'practice' && guard++ < 60 * 60) world.run(1 / 60);
+    assert.deepEqual([world.model.summary.missed, world.model.summary.input], [12, 'mic']);
+    assert.match(world.model.summary.spots[0].text, /^\d not heard$/);
+    world.end();
+  });
+
+  test('play-along is not forgotten by listening, nor by the next visit', async () => {
+    const storage = createStorage();
+    const world = await started('keys', { storage }, { mode: 'along' });
+    await world.act({ type: 'set', key: 'mode', value: 'listen' });
+    assert.equal(stored(storage, 'settings').mode, 'along');
+    world.end();
+    const second = await createWorld({ storage }).boot();
+    assert.equal(second.model.settings.mode, 'along');
+    await second.act({ type: 'listen' });
+    second.end();
+    const third = await createWorld({ storage }).boot();
+    await third.act({ type: 'listen' });
+    await third.act({ type: 'menu', open: true });
+    await third.act({ type: 'set', key: 'input', value: 'mic' });
+    third.micOutcome = 'permission-denied';
+    await third.act({ type: 'set', key: 'mode', value: 'along' });
+    assert.equal(third.model.screen, 'trouble');
+    await third.act({ type: 'listen' });
+    third.end();
+    // From a page that listening has left behind, an input chosen leads back to the way of playing used last.
+    const fourth = await createWorld({ storage }).boot();
+    await fourth.act({ type: 'set', key: 'mode', value: 'listen' });
+    await fourth.act({ type: 'start', input: 'keys' });
+    assert.deepEqual([fourth.model.settings.mode, fourth.practice.state], ['along', 'ready']);
+    fourth.end();
   });
 
   test('an imported song: read, converted, kept, and each song keeps its own place', async () => {
@@ -2172,6 +2797,32 @@ describe('hands, transposing and songs: a new chart, the place kept', () => {
     assert.deepEqual(Object.keys(stored(storage, 'places')), ['where-is-my-husband']);
     assert.equal(Object.keys(stored(storage, 'best') || {}).some((key) => key.startsWith('imported|')), false);
     next.end();
+    world.end();
+  });
+
+  test('the hand a song has no notes for cannot be chosen, and the menu says which', async () => {
+    const right = [];
+    for (let i = 0; i < 24; i++) right.push(...midiNote(i * 480, 400, 72 + (i % 5)));
+    const file = (events) => fileOf(midiFile([midiTrack([midiTempo(0, 100)]), midiTrack(events), midiTrack([])]), 'One hand.mid');
+    const world = await started('keys');
+    await world.act({ type: 'menu', open: true });
+    assert.equal(world.model.menu.noHand, '');
+    await world.act({ type: 'import', file: file(right) });
+    assert.equal(world.model.menu.noHand, 'left');
+    const { chart } = world;
+    const renders = world.view.models.length;
+    await world.act({ type: 'set', key: 'hands', value: 'left' });
+    assert.deepEqual([world.model.settings.hands, world.chart, world.model.notice], ['both', chart, null]);
+    assert.equal(world.view.models.length, renders, 'nothing happens');
+    await world.act({ type: 'set', key: 'hands', value: 'right' });
+    assert.equal(world.model.settings.hands, 'right');
+    // Chosen before, for another song: both hands, and one sentence about it.
+    await world.act({ type: 'song', id: 'where-is-my-husband' });
+    assert.equal(world.model.menu.noHand, '');
+    await world.act({ type: 'set', key: 'hands', value: 'left' });
+    await world.act({ type: 'song', id: 'imported' });
+    assert.deepEqual([world.model.settings.hands, world.model.menu.noHand], ['both', 'left']);
+    assert.match(world.model.notice.text, /left hand/i);
     world.end();
   });
 
@@ -2465,7 +3116,7 @@ describe('storage: missing, throwing, full or holding rubbish', () => {
     first.end();
     assert.deepEqual(stored(storage, 'settings'), {
       mode: 'follow', hands: 'both', input: 'keys', tempo: 0.7, through: false, loop: false, octaves: true, autoAdvance: 3,
-      accompany: false, headphones: false, clicks: true, keySounds: true, transpose: 0, theme: 'light',
+      accompany: false, headphones: false, clicks: true, keySounds: true, midiSounds: false, transpose: 0, theme: 'light',
     });
     assert.deepEqual(stored(storage, 'best'), { 'where-is-my-husband|both|follow|Chorus 1': { confirmed: 71, steps: 71 } });
     const second = await createWorld({ storage }).boot();
@@ -2576,7 +3227,7 @@ describe('the microphone: asked for in a tap, one audio context, trouble with it
         assert.deepEqual(world.model.trouble, {
           code,
           message: expected.message,
-          hint: retryHint(expected.hint),
+          hint: expected.hint,
           detail: 'NotAllowedError: the browser said no',
           canRetry: !NOT_RETRYABLE.includes(code),
           ways: midi ? ['midi', 'keys', 'listen'] : ['keys', 'listen'],
@@ -2616,7 +3267,7 @@ describe('the microphone: asked for in a tap, one audio context, trouble with it
       if (expected.message !== describeError(code).message || expected.hint !== describeError(code).hint) different += 1;
       assert.deepEqual(
         [world.model.trouble.code, world.model.trouble.message, world.model.trouble.hint],
-        [code, expected.message, retryHint(expected.hint)],
+        [code, expected.message, expected.hint],
       );
       world.end();
     }
@@ -2639,7 +3290,7 @@ describe('the microphone: asked for in a tap, one audio context, trouble with it
       {
         code: 'device-lost',
         message: lost.message,
-        hint: retryHint(lost.hint),
+        hint: lost.hint,
         detail: 'the track ended',
         canRetry: true,
         ways: ['midi', 'keys', 'listen'],
@@ -2891,22 +3542,15 @@ describe('the sound check: on first use and from the menu', () => {
   });
 
   test('a choice of microphones is offered when the browser names two, and picking one starts that one', async () => {
-    const asked = [];
     const list = [
       { deviceId: 'default', kind: 'audioinput', label: 'Default - Built-in' },
       { deviceId: 'a1', kind: 'audioinput', label: 'Built-in' },
       { deviceId: 'communications', kind: 'audioinput', label: 'Communications - Built-in' },
-      { deviceId: 'b2', kind: 'audioinput', label: 'USB microphone' },
+      { deviceId: 'b2', kind: 'audioinput', label: 'Microphone b2' },
       { deviceId: 'c3', kind: 'videoinput', label: 'Camera' },
       { deviceId: 'd4', kind: 'audiooutput', label: 'Speakers' },
     ];
-    const mediaDevices = {
-      enumerateDevices: () => Promise.resolve(list),
-      getUserMedia: (constraints) => {
-        asked.push(constraints);
-        return Promise.resolve({ fake: 'stream' });
-      },
-    };
+    const mediaDevices = { enumerateDevices: () => Promise.resolve(list) };
     const micOptions = { env: { navigator: { mediaDevices } }, urls: { engine: './other-engine.js' } };
     const world = await createWorld({ env: { mic: micOptions } }).boot();
     await world.act({ type: 'start', input: 'mic' });
@@ -2914,14 +3558,11 @@ describe('the sound check: on first use and from the menu', () => {
     assert.deepEqual(world.model.soundcheck.devices, [
       { id: 'default', label: 'Default - Built-in', selected: true },
       { id: 'a1', label: 'Built-in', selected: false },
-      { id: 'b2', label: 'USB microphone', selected: false },
+      { id: 'b2', label: 'Microphone b2', selected: false },
     ]);
-    // As mic.js asks for the microphone: no device named yet.
-    await world.mic.config.env.navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false } });
-    assert.deepEqual(asked.pop(), { audio: { echoCancellation: false } });
     world.mic.match();
     world.view.send({ type: 'pick-mic', id: 'b2' });
-    assert.equal(world.mics.length, 2, 'a new stream is asked for in the tap');
+    assert.deepEqual(world.mics.map((mic) => [mic.device, mic.starts]), [['', 1], ['b2', 1]], 'a new stream is asked for in the tap');
     assert.equal(world.mics[0].stops, 1);
     assert.equal(world.model.screen, 'soundcheck', 'the check stays on show meanwhile');
     await world.settle();
@@ -2932,18 +3573,6 @@ describe('the sound check: on first use and from the menu', () => {
       'and starts over for the new microphone',
     );
     assert.deepEqual(world.model.soundcheck.devices.map((device) => device.selected), [false, false, true]);
-    // The request for the stream now carries the device, as a wish and not a demand.
-    await world.mic.config.env.navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false } });
-    assert.deepEqual(asked.pop(), { audio: { echoCancellation: false, deviceId: 'b2' } });
-    await world.mic.config.env.navigator.mediaDevices.getUserMedia({ audio: true });
-    assert.deepEqual(asked.pop(), { audio: { deviceId: 'b2' } });
-    // Every later start in this visit asks for it too.
-    await world.act({ type: 'soundcheck-done' });
-    await world.act({ type: 'set', key: 'input', value: 'keys' });
-    await world.act({ type: 'set', key: 'input', value: 'mic' });
-    assert.equal(world.mics.length, 3);
-    await world.mic.config.env.navigator.mediaDevices.getUserMedia({ audio: {} });
-    assert.deepEqual(asked.pop(), { audio: { deviceId: 'b2' } });
     world.end();
   });
 
@@ -3016,8 +3645,7 @@ describe('the hidden page and the wake lock', () => {
 
   test('play-along and listen: hidden stops the song and the sound; a tap counts in or plays on', async () => {
     const world = await started('keys', {}, { mode: 'along', hands: 'left' });
-    await world.settle();
-    assert.equal(world.lockRequests, 0, 'no lock while it waits for the start');
+    assert.equal(world.heldLocks().length, 0, 'no lock while it waits for the start');
     world.view.send({ type: 'main' });
     await world.settle();
     assert.equal(world.heldLocks().length, 1);
@@ -3072,20 +3700,28 @@ describe('the hidden page and the wake lock', () => {
     bare.app.destroy();
   });
 
-  test('no wake lock, one that throws, one that refuses: nothing breaks, and a refusal is not asked again and again', async () => {
+  test('no wake lock, one that throws, one that refuses: nothing breaks, and it is asked for once for an action', async () => {
     for (const wakeLock of ['missing', 'throws', 'refuses']) {
-      const world = await started('keys', { wakeLock });
-      world.play(30);
-      await world.settle();
+      const storage = createStorage({ [`${STORE}checked`]: 'true' });
+      const world = await started('mic', { storage, wakeLock });
+      const asked = (count) => assert.equal(world.lockRequests, wakeLock === 'missing' ? 0 : count, wakeLock);
+      asked(1);
+      // However much goes on without a tap: a browser that has refused is left alone.
+      for (let i = 0; i < 30; i++) {
+        world.mic.match();
+        await world.settle();
+      }
       assert.equal(world.practice.step, 30);
-      assert.equal(world.lockRequests, wakeLock === 'missing' ? 0 : 1, wakeLock);
-      // Asked once more when the page is shown again: the refusal may have been for a page that was not showing.
+      asked(1);
+      // A tap may change its mind (Safari gives a lock only for a few seconds after one), and so may being shown again.
+      await world.act({ type: 'back' });
+      asked(2);
       world.hide();
       world.show();
-      world.view.send({ type: 'pause' });
-      world.play(5);
       await world.settle();
-      assert.equal(world.lockRequests, wakeLock === 'missing' ? 0 : 2, wakeLock);
+      asked(3);
+      await world.act({ type: 'pause' });
+      asked(4);
       world.end();
     }
   });
@@ -3097,6 +3733,175 @@ describe('the hidden page and the wake lock', () => {
     await world.settle();
     assert.equal(world.locks.length, 1);
     assert.equal(world.heldLocks().length, 0);
+    world.end();
+  });
+
+  test('the lock is asked for in the tap, before the browser\'s question about the microphone has been answered', async () => {
+    const world = await createWorld({ storage: createStorage({ [`${STORE}checked`]: 'true' }) }).boot();
+    let answer;
+    world.micAnswer = new Promise((resolve) => {
+      answer = resolve;
+    });
+    world.view.send({ type: 'start', input: 'mic' });
+    await world.turn();
+    assert.deepEqual([world.model.input.status, world.lockRequests, world.heldLocks().length], ['starting', 1, 1]);
+    answer();
+    await world.settle();
+    assert.deepEqual([world.practice.state, world.lockRequests, world.heldLocks().length], ['playing', 1, 1], 'and that one is kept');
+    world.end();
+    // Refused, there is nothing to stay awake for.
+    const refused = await createWorld().boot();
+    refused.micOutcome = 'permission-denied';
+    await refused.act({ type: 'start', input: 'mic' });
+    assert.deepEqual([refused.model.screen, refused.heldLocks().length], ['trouble', 0]);
+    refused.end();
+  });
+
+  test('a frame that may not keep the screen on is not asked to; the person is told once, and the menu goes on saying so', async () => {
+    const LINE = 'The screen may go dark here. Set a longer screen time-out.';
+    const storage = createStorage({ [`${STORE}checked`]: 'true' });
+    for (const lacking of [{ forbidden: ['screen-wake-lock'] }, { wakeLock: 'missing' }, { wakeLock: 'refuses' }]) {
+      storage.map.delete(`${STORE}noted`);
+      const world = await started('mic', { storage, ...lacking });
+      assert.equal(world.lockRequests, lacking.wakeLock === 'refuses' ? 1 : 0);
+      assert.equal(world.model.notice.text, LINE);
+      world.run(7);
+      assert.equal(world.model.notice, null);
+      await world.act({ type: 'menu', open: true });
+      assert.equal(world.model.menu.screenNote, LINE);
+      await world.act({ type: 'menu', open: false });
+      assert.equal(world.model.notice, null, 'said once');
+      world.end();
+      const later = await started('mic', { storage, ...lacking });
+      assert.equal(later.model.notice, null, 'and once on a device');
+      later.end();
+    }
+    // Whoever plays on the screen keeps it awake, and whoever listens can touch it.
+    storage.map.delete(`${STORE}noted`);
+    const world = await started('keys', { storage, wakeLock: 'missing' });
+    world.play(3);
+    await world.act({ type: 'set', key: 'mode', value: 'listen' });
+    world.view.send({ type: 'main' });
+    world.run(1);
+    assert.equal(world.model.notice, null);
+    world.end();
+    // Where the screen does stay on there is nothing to say.
+    const fine = await started('mic', { storage, forbidden: [] });
+    await fine.act({ type: 'menu', open: true });
+    assert.deepEqual([fine.model.notice, fine.model.menu.screenNote, fine.lockRequests], [null, '', 1]);
+    fine.end();
+  });
+
+  test('the page is left: the input, the sound and the place are put away, and a tap takes them up after a way back', async () => {
+    const storage = createStorage({ [`${STORE}checked`]: 'true' });
+    const world = await started('mic', { storage });
+    for (let i = 0; i < 9; i++) world.mic.match();
+    world.leave();
+    assert.equal(world.liveMics().length, 0, 'at once: nothing that is answered later runs in a page that has been left');
+    assert.equal(world.contexts[0].state, 'suspended');
+    assert.equal(stored(storage, 'places')['where-is-my-husband'].tick, world.chart.steps[9].tick);
+    await world.settle();
+    world.show();
+    await world.settle();
+    assert.deepEqual([world.model.screen, world.practice.state, world.practice.step], ['practice', 'paused', 9]);
+    assert.equal(world.mics.length, 1, 'nothing is asked for before a tap');
+    await world.act({ type: 'main' });
+    assert.deepEqual([world.mics.length, world.model.input.status, world.contexts[0].state], [2, 'listening', 'running']);
+    assert.deepEqual([world.practice.state, world.practice.step, world.practice.results[8].status], ['playing', 9, 'hit']);
+    // The same in the other modes, on the summary, and before practice has begun.
+    await world.act({ type: 'set', key: 'mode', value: 'along' });
+    world.view.send({ type: 'main' });
+    world.leave();
+    world.show();
+    await world.act({ type: 'main' });
+    assert.deepEqual([world.practice.state, world.model.input.source], ['countin', 'mic']);
+    await world.act({ type: 'set', key: 'mode', value: 'listen' });
+    world.view.send({ type: 'main' });
+    world.run(1);
+    world.leave();
+    world.show();
+    await world.act({ type: 'main' });
+    assert.deepEqual([world.practice.state, world.contexts[0].state, world.liveMics().length], ['playing', 'running', 0]);
+    await world.act({ type: 'set', key: 'mode', value: 'follow' });
+    while (world.model.screen === 'practice') world.mic.match();
+    world.leave();
+    world.show();
+    assert.equal(world.model.screen, 'summary');
+    await world.act({ type: 'main' });
+    assert.deepEqual([world.practice.state, world.practice.section, world.model.input.status], ['playing', 1, 'listening']);
+    world.end();
+    const checking = await started('mic');
+    checking.leave();
+    checking.show();
+    assert.deepEqual([checking.model.screen, checking.liveMics().length, checking.model.input.status], ['start', 0, 'off']);
+    await checking.act({ type: 'start', input: 'mic' });
+    assert.equal(checking.model.screen, 'soundcheck');
+    checking.end();
+  });
+
+  test('the sound is taken away: what goes by the clock stops and says so, and a tap goes on when it is back', async () => {
+    const LINE = 'The sound was interrupted. Press Continue.';
+    for (const mode of ['along', 'listen']) {
+      const world = await started('keys', {}, { mode: 'along', hands: 'left' });
+      if (mode === 'listen') await world.act({ type: 'set', key: 'mode', value: 'listen' });
+      world.view.send({ type: 'main' });
+      world.run(6);
+      const { step } = world.practice;
+      world.holdSound();
+      assert.deepEqual([world.practice.state, world.practice.message, world.practice.step], ['paused', LINE, step], mode);
+      world.run(0.5);
+      assert.equal(world.pendingFrames(), 0);
+      // Too early: the clock does not run yet. The page finds out by itself.
+      world.view.send({ type: 'main' });
+      world.run(1.9);
+      assert.notEqual(world.practice.state, 'paused');
+      world.run(0.2);
+      assert.deepEqual([world.practice.state, world.practice.message], ['paused', LINE]);
+      world.soundHeld = false;
+      world.view.send({ type: 'main' });
+      world.run(1.5);
+      assert.equal(world.practice.state, mode === 'along' ? 'countin' : 'playing');
+      assert.ok(world.view.frames.length > 60 * 7);
+      world.end();
+    }
+    // A browser that holds the sound back from the first tap on.
+    const world = createWorld();
+    world.soundHeld = true;
+    await world.boot();
+    await world.act({ type: 'listen' });
+    world.run(1.9);
+    assert.equal(world.practice.state, 'playing');
+    world.run(0.2);
+    assert.deepEqual([world.practice.state, world.practice.message], ['paused', LINE]);
+    world.end();
+    // Follow does not go by the clock, and takes no notice.
+    const follow = await started('keys');
+    follow.holdSound();
+    follow.play(3);
+    assert.deepEqual([follow.practice.state, follow.practice.step], ['playing', 3]);
+    follow.end();
+  });
+
+  test('a page says that playing sound is what it is for, but not while the microphone is wanted', async () => {
+    const said = [];
+    const audioSession = {
+      set type(type) {
+        said.push([type, world.liveMics().length, world.contexts.length]);
+      },
+    };
+    const world = createWorld({ navigator: { audioSession }, storage: createStorage({ [`${STORE}checked`]: 'true' }) });
+    await world.boot();
+    assert.deepEqual(said, [], 'nothing before a tap');
+    const start = world.mics;
+    world.view.send({ type: 'listen' });
+    assert.deepEqual(said.pop(), ['playback', 0, 0], 'before there is any sound');
+    await world.settle();
+    world.view.send({ type: 'set', key: 'mode', value: 'follow' });
+    assert.equal(start.length, 1);
+    assert.deepEqual(said.pop(), ['auto', 0, 1], 'before the microphone is asked for: under "playback" it would be refused');
+    await world.settle();
+    world.view.send({ type: 'set', key: 'input', value: 'keys' });
+    assert.deepEqual(said.pop(), ['playback', 0, 1], 'once it has been let go of');
     world.end();
   });
 });
@@ -3126,10 +3931,17 @@ class PortStandIn {
     this.connection = 'closed';
     return Promise.resolve(this);
   }
-  // A message from the device, received `ago` seconds before now.
+  // A message from the device, received `ago` seconds before now. The clock stands still while it is handed over, or
+  // a machine with other work to do would make the message older than it is.
   send(bytes, ago = 0) {
     if (this.connection !== 'open') return;
-    for (const listener of [...this.listeners]) listener({ data: Uint8Array.from(bytes), timeStamp: performance.now() - ago * 1000 });
+    const now = performance.now();
+    Object.defineProperty(performance, 'now', { value: () => now, configurable: true });
+    try {
+      for (const listener of [...this.listeners]) listener({ data: Uint8Array.from(bytes), timeStamp: now - ago * 1000 });
+    } finally {
+      delete performance.now;
+    }
   }
 }
 
@@ -3169,7 +3981,7 @@ async function withNavigator(value, work) {
 describe('a MIDI keyboard', () => {
   const NAV = { requestMIDIAccess() {} };
 
-  test('asked for in the tap; its keys move the session and sound through the synth', async () => {
+  test('asked for in the tap; its keys move the session, and sound through the synth when that is wanted', async () => {
     const midi = midiStandIn(['Stage Piano']);
     const world = await createWorld({ navigator: NAV, env: { openMidiInput: midi.open } }).boot();
     assert.equal(world.model.input.midiAvailable, true);
@@ -3186,6 +3998,7 @@ describe('a MIDI keyboard', () => {
     // The first chord, key by key, as fingers do it.
     const mark = world.synth.length;
     for (const key of [53, 65, 69, 72]) midi.key(key, true, 0.5);
+    world.run(0.6);
     assert.equal(world.practice.verdict.kind, 'building');
     assert.deepEqual(
       world.view.heard[world.view.heard.length - 1].notes.map((note) => note.midi),
@@ -3194,11 +4007,25 @@ describe('a MIDI keyboard', () => {
     );
     midi.key(77, true, 0.9);
     assert.deepEqual(world.practice.lastAdvance, { step: 0, status: 'hit' });
-    assert.deepEqual(world.synth.slice(mark).map((call) => [call.type, call.midi, call.velocity]),
-      [['on', 53, 0.5], ['on', 65, 0.5], ['on', 69, 0.5], ['on', 72, 0.5], ['on', 77, 0.9]], 'keySounds: the keys struck are sounded');
     for (const key of [53, 65, 69, 72, 77]) midi.key(key, false);
-    assert.deepEqual(world.synth.slice(mark + 5).map((call) => call.type), ['off', 'off', 'off', 'off', 'off']);
-    // The rest of the section; with key sounds off the app is silent.
+    assert.equal(world.synth.length, mark, 'a piano sounds by itself: the app adds nothing');
+    assert.equal(world.model.settings.keySounds, false);
+    // A keyboard that is silent can be given a voice.
+    world.view.send({ type: 'set', key: 'keySounds', value: true });
+    for (const key of [60, 64]) midi.key(key, true, 0.5);
+    for (const key of [60, 64]) midi.key(key, false);
+    assert.deepEqual(world.synth.slice(mark).map((call) => [call.type, call.midi]), [['on', 60], ['on', 64], ['off', 60], ['off', 64]]);
+    // That is a matter of its own for the keyboard and for the keys of the screen, now and on the next visit.
+    await world.act({ type: 'set', key: 'input', value: 'keys' });
+    world.view.send({ type: 'set', key: 'keySounds', value: false });
+    await world.act({ type: 'set', key: 'input', value: 'midi' });
+    assert.equal(world.model.settings.keySounds, true);
+    const next = await createWorld({ storage: world.storage }).boot();
+    assert.deepEqual([next.model.settings.input, next.model.settings.keySounds], ['midi', true]);
+    await next.act({ type: 'start', input: 'keys' });
+    assert.equal(next.model.settings.keySounds, false);
+    next.end();
+    // The rest of the section, without the voice.
     world.view.send({ type: 'set', key: 'keySounds', value: false });
     const quiet = world.synth.length;
     while (world.model.screen === 'practice') {
@@ -3209,9 +4036,10 @@ describe('a MIDI keyboard', () => {
       world.run(0.05);
     }
     assert.equal(world.synth.slice(quiet).filter((call) => call.type === 'on' || call.type === 'off').length, 0);
-    assert.deepEqual([world.model.summary.steps, world.model.summary.confirmed, world.model.summary.wrong], [71, 71, 0]);
+    const { steps, confirmed, wrong, input } = world.model.summary;
+    assert.deepEqual([steps, confirmed, wrong, input], [71, 71, 0, 'midi']);
     world.end();
-    assert.equal(midi.closed, 1, 'the inputs are let go');
+    assert.equal(midi.closed, 2, 'the inputs are let go');
   });
 
   test('no keyboard connected is a warning, not an error; one plugged in later is used at once', async () => {
@@ -3223,8 +4051,10 @@ describe('a MIDI keyboard', () => {
       source: 'midi', status: 'listening', device: '', midiAvailable: true,
       warnings: [{ code: 'no-midi-keyboard', message: 'No MIDI keyboard is connected. Plug one in and it is used at once.' }],
     });
+    assert.equal(world.practice.message, 'No keyboard. Plug one in. It is used at once.', 'and not "Play all five keys."');
     midi.handlers.onState({ supported: true, granted: true, inputs: ['Stage Piano', 'Pad'] });
     assert.deepEqual([world.model.input.device, world.model.input.warnings.length], ['Stage Piano, Pad', 0]);
+    assert.equal(world.practice.message, 'Play all five keys.');
     for (const key of world.keys()) midi.key(key, true);
     assert.equal(world.practice.step, 1);
     // Unplugged with keys down: midi-in.js reports them released, and the warning is back.
@@ -3233,6 +4063,19 @@ describe('a MIDI keyboard', () => {
     assert.equal(world.model.input.warnings[0].code, 'no-midi-keyboard');
     assert.equal(world.model.screen, 'practice');
     world.end();
+  });
+
+  test('a frame that was not given MIDI is not offered it', async () => {
+    const asked = () => assert.fail('it is not asked for either');
+    const world = await createWorld({ navigator: { requestMIDIAccess: asked }, forbidden: ['midi'] }).boot();
+    assert.equal(world.model.input.midiAvailable, false);
+    world.micOutcome = 'permission-denied';
+    await world.act({ type: 'start', input: 'mic' });
+    assert.deepEqual(world.model.trouble.ways, ['keys', 'listen']);
+    world.end();
+    const given = await createWorld({ navigator: { requestMIDIAccess() {} }, forbidden: ['screen-wake-lock'] }).boot();
+    assert.equal(given.model.input.midiAvailable, true);
+    given.end();
   });
 
   test('no Web MIDI, or MIDI refused: the trouble screen, with the microphone, the screen keys and listening as ways on', async () => {
@@ -3293,7 +4136,7 @@ describe('a MIDI keyboard', () => {
       near(
         world.practice.results[0].offset,
         -0.08,
-        0.012,
+        0.005,
         'the strike is timed when the keyboard sent it, not when the page got round to it',
       );
       assert.ok(world.audioTime === due);
@@ -3406,6 +4249,77 @@ describe('the summary: again, next, a hard spot looped', () => {
     world.end();
   });
 
+  test('a bar is looped from the practice screen and from the menu, in every mode, and from before practice', async () => {
+    for (const mode of ['follow', 'along', 'listen']) {
+      for (const fromMenu of [false, true]) {
+        const world = await started('keys', {}, { mode: 'along' });
+        await world.act({ type: 'set', key: 'mode', value: mode });
+        if (mode !== 'follow') world.view.send({ type: 'main' });
+        world.run(0.5);
+        const steps = world.chart.steps.filter((step) => step.bar === 6).map((step) => step.index);
+        const range = { from: steps[0], to: steps[steps.length - 1] };
+        if (fromMenu) await world.act({ type: 'menu', open: true });
+        await world.act({ type: 'loop-spot', ...range });
+        const what = `${mode}${fromMenu ? ', from the menu' : ''}`;
+        assert.equal(world.model.menu, null, what);
+        assert.equal(world.model.settings.loop, true, what);
+        assert.deepEqual([world.practice.range, world.practice.step], [range, range.from], what);
+        // Behind the menu play had stopped: what goes by the clock waits for the big button, as after any choice there.
+        const running = { follow: 'playing', along: 'countin', listen: 'playing' }[mode];
+        assert.equal(world.practice.state, fromMenu && mode !== 'follow' ? 'ready' : running, what);
+        world.end();
+      }
+    }
+    // Paused by the player, it stays paused; before practice has begun the bar is where it will begin.
+    const world = await started('keys');
+    world.view.send({ type: 'pause' });
+    await world.act({ type: 'loop-spot', from: 20, to: 30 });
+    assert.deepEqual([world.practice.state, world.practice.step], ['paused', 20]);
+    world.end();
+    const early = await createWorld().boot();
+    await early.act({ type: 'menu', open: true });
+    await early.act({ type: 'loop-spot', from: 20, to: 30 });
+    assert.deepEqual([early.model.screen, early.model.menu, early.model.settings.loop], ['start', null, true]);
+    await early.act({ type: 'start', input: 'keys' });
+    assert.deepEqual([early.practice.range, early.practice.step, early.practice.state], [{ from: 20, to: 30 }, 20, 'playing']);
+    early.end();
+  });
+
+  test('a notice goes when the person goes on to something else, and that of a round before the round is over', async () => {
+    const round = async (options) => {
+      const world = await started('keys', options, { hands: 'left', loop: true });
+      world.play(12);
+      assert.equal(world.model.notice.text, 'Round 1: 12 of 12 confirmed.');
+      return world;
+    };
+    const world = await round();
+    world.run(2);
+    assert.notEqual(world.model.notice, null);
+    world.run(0.4);
+    assert.equal(world.model.notice, null);
+    world.end();
+    const away = [
+      { type: 'seek', step: 3 }, { type: 'section', index: 1 }, { type: 'loop-spot', from: 2, to: 3 },
+      { type: 'set', key: 'loop', value: false }, { type: 'set', key: 'through', value: true },
+      { type: 'set', key: 'hands', value: 'both' }, { type: 'set', key: 'transpose', value: 1 },
+      { type: 'set', key: 'mode', value: 'along' }, { type: 'back' },
+      { type: 'import', file: fileOf(tuneBytes()) },
+    ];
+    for (const action of away) {
+      const other = await round();
+      await other.act(action);
+      assert.equal(other.model.notice, null, JSON.stringify(action));
+      other.end();
+    }
+    // What has nothing to do with it leaves it standing.
+    const same = await round();
+    await same.act({ type: 'set', key: 'theme', value: 'dark' });
+    await same.act({ type: 'set', key: 'fingers', value: false });
+    same.play(1);
+    assert.notEqual(same.model.notice, null);
+    same.end();
+  });
+
   test('a spot that is turned round, out of range or not numbers', async () => {
     const world = await flawedPass();
     await world.act({ type: 'loop-spot', from: 'six', to: 6 });
@@ -3419,8 +4333,9 @@ describe('the summary: again, next, a hard spot looped', () => {
     await world.act({ type: 'loop-spot', from: 5000, to: 6000 });
     const last = world.chart.steps.length - 1;
     assert.deepEqual(world.practice.range, { from: last, to: last });
-    assert.equal(world.practice.state, 'countin');
-    playAlong(world, { stopAt: () => world.model.notice.id === 2 });
+    assert.equal(world.practice.state, 'ready', 'play-along waits for the big button');
+    world.view.send({ type: 'main' });
+    playAlong(world, { stopAt: () => world.model.notice !== null });
     assert.equal(world.model.notice.text, 'Round 1: 1 of 1 confirmed.');
     assert.equal(world.practice.state, 'countin', 'counted in again for the next round');
     world.end();
@@ -3602,6 +4517,7 @@ describe('where the browser gives less than it should', () => {
     const mic = world.mic;
     const renders = world.view.models.length;
     const writes = storage.writes;
+    const requests = world.lockRequests;
     world.end();
     assert.equal(mic.stops, 1);
     assert.equal(world.contexts[0].state, 'closed');
@@ -3622,7 +4538,7 @@ describe('where the browser gives less than it should', () => {
     assert.equal(world.view.models.length, renders);
     assert.equal(world.view.heard.length, 0);
     assert.equal(storage.writes, writes);
-    assert.equal(world.lockRequests, 1);
+    assert.equal(world.lockRequests, requests);
   });
 });
 
@@ -3838,23 +4754,18 @@ describe('sources: three inputs behind one interface, on one clock', () => {
         resume: () => made.calls.push('resume'),
         setTarget: (value) => made.calls.push(['target', value]),
         setOptions: (value) => made.calls.push(['options', value]),
+        setDevice: (id) => made.calls.push(['device', id]),
         getProfile: () => made.profile(),
       };
       return made;
     };
     const profile = { tuningCents: 12 };
-    const mic = createMicSource({
-      ...said.hooks,
-      audioContext: context,
-      octaves: true,
-      profile,
-      createMicInput,
-      env: { navigator: undefined },
-    });
+    const env = { navigator: undefined };
+    const mic = createMicSource({ ...said.hooks, audioContext: context, octaves: true, profile, createMicInput, env });
     assert.equal(mic.kind, 'mic');
     assert.equal(made.config.audioContext, context);
     assert.deepEqual(made.config.engineOptions, { octaveTolerant: true, profile });
-    assert.deepEqual(made.config.urls, {});
+    assert.deepEqual([made.config.urls, made.config.env], [{}, env]);
     assert.equal(made.config.onEvent, said.hooks.onEvent, 'the engine\'s events pass straight through');
     const state = await mic.start();
     assert.deepEqual(state, { status: 'listening', error: null, warnings: [], device: 'Built-in' });
@@ -3874,10 +4785,11 @@ describe('sources: three inputs behind one interface, on one clock', () => {
     mic.setOptions({ octaveTolerant: false });
     mic.setOptions({ octaveTolerant: 1 });
     mic.setOptions(undefined);
+    mic.choose('a1');
     mic.pause();
     mic.resume();
     mic.stop();
-    assert.deepEqual(made.calls, [['target', null], ['options', { octaveTolerant: false }], 'pause', 'resume', 'stop']);
+    assert.deepEqual(made.calls, [['target', null], ['options', { octaveTolerant: false }], ['device', 'a1'], 'pause', 'resume', 'stop']);
     made.profile = () => Promise.resolve(profile);
     assert.equal(await mic.getProfile(), profile);
     made.profile = () => Promise.reject(new Error('the worker is gone'));
@@ -3885,65 +4797,6 @@ describe('sources: three inputs behind one interface, on one clock', () => {
     made.profile = () => null;
     assert.equal(await mic.getProfile(), null);
     assert.deepEqual(await mic.devices(), [], 'no navigator, no choice');
-    mic.choose(17);
-    mic.choose('a1');
-  });
-
-  test('the navigator handed to mic.js is the browser\'s own, with the microphone picked as a wish', async () => {
-    const said = bench();
-    const asked = [];
-    // As the browser's own objects do, these refuse to be called on anything but themselves.
-    const mediaDevices = {
-      getUserMedia(constraints) {
-        assert.equal(this, mediaDevices);
-        asked.push(constraints);
-        return Promise.resolve('a stream');
-      },
-      enumerateDevices() {
-        assert.equal(this, mediaDevices);
-        return Promise.resolve([]);
-      },
-    };
-    const navigator = {
-      mediaDevices,
-      userAgent: 'a browser',
-      permissions: { query: () => Promise.resolve({ state: 'granted' }) },
-      vibrate() {
-        assert.equal(this, navigator);
-        return true;
-      },
-    };
-    let config = null;
-    const no = () => {};
-    const idle = { start: () => Promise.resolve(), stop: no, pause: no, resume: no, setTarget: no, setOptions: no };
-    const createMicInput = (given) => {
-      config = given;
-      return idle;
-    };
-    const mic = createMicSource({ ...said.hooks, audioContext: {}, createMicInput, env: { navigator, Worker: 'a worker' } });
-    const handed = config.env.navigator;
-    assert.equal(config.env.Worker, 'a worker', 'the other stand-ins pass through');
-    assert.equal(handed.userAgent, 'a browser');
-    assert.equal(handed.permissions, navigator.permissions);
-    assert.equal(handed.vibrate(), true);
-    assert.equal('mediaDevices' in handed, true);
-    assert.deepEqual(await handed.mediaDevices.enumerateDevices(), []);
-    assert.equal(await handed.mediaDevices.getUserMedia({ audio: { echoCancellation: false } }), 'a stream');
-    mic.choose('b2');
-    await handed.mediaDevices.getUserMedia({ audio: { echoCancellation: false } });
-    await handed.mediaDevices.getUserMedia({ audio: true });
-    mic.choose(7); // not a device: the choice is the browser's again
-    await handed.mediaDevices.getUserMedia({ audio: true });
-    assert.deepEqual(asked, [
-      { audio: { echoCancellation: false } },
-      { audio: { echoCancellation: false, deviceId: 'b2' } },
-      { audio: { deviceId: 'b2' } },
-      { audio: true },
-    ]);
-    // A browser without getUserMedia is handed over as it is: mic.js has the words for that.
-    const bare = { userAgent: 'an old browser' };
-    createMicSource({ ...said.hooks, audioContext: {}, createMicInput, env: { navigator: bare } });
-    assert.equal(config.env.navigator, bare);
   });
 });
 
@@ -3952,17 +4805,18 @@ describe('sources: three inputs behind one interface, on one clock', () => {
 describe('summarizePass: the controller\'s own record of a pass', () => {
   const chart = buildChart(SONG, { hands: 'left' });
   const section = { from: chart.sections[0].firstStep, to: chart.sections[0].lastStep };
-  const record = (marks) => new Map(Object.entries(marks).map(([step, mark]) => [
-    Number(step),
-    typeof mark === 'string' ? { status: mark, wrong: 0 } : mark,
-  ]));
+  // How each step went: pending, but for the marks given.
+  const results = (marks) => chart.steps.map((step, index) => ({
+    status: 'pending', offset: null, wrong: 0, unclear: 0, ...(typeof marks[index] === 'string' ? { status: marks[index] } : marks[index]),
+  }));
 
   test('a pass nobody played: every step pending, nothing counted, no spots', () => {
-    const summary = summarizePass({ chart, range: section, record: new Map() });
+    const summary = summarizePass({ chart, range: section, results: results({}) });
     assert.deepEqual(
       { ...summary, bars: summary.bars.length },
       {
         title: '',
+        input: 'mic',
         steps: 12,
         confirmed: 0,
         unconfirmed: 0,
@@ -3994,7 +4848,7 @@ describe('summarizePass: the controller\'s own record of a pass', () => {
     };
     const next = { section: 1, name: 'Verse 1' };
     const best = { confirmed: 3, steps: 12 };
-    const summary = summarizePass({ chart, range: section, record: record(marks), timed: true, title: 'Chorus 1', next, best });
+    const summary = summarizePass({ chart, range: section, results: results(marks), timed: true, title: 'Chorus 1', next, best });
     assert.deepEqual(
       [summary.steps, summary.confirmed, summary.early, summary.late, summary.missed, summary.moved, summary.unconfirmed, summary.wrong],
       [12, 4, 1, 1, 2, 1, 1, 3],
@@ -4020,10 +4874,10 @@ describe('summarizePass: the controller\'s own record of a pass', () => {
       7: { status: 'miss', wrong: 1 },
       9: 'early',
     };
-    const summary = summarizePass({ chart, range: section, record: record(marks), timed: true });
+    const summary = summarizePass({ chart, range: section, results: results(marks), timed: true });
     assert.deepEqual(summary.spots.map((spot) => [spot.bar, spot.step, spot.from, spot.to, spot.text]), [
       [3, 3, 3, 5, '1 moved on \u00b7 1 not confirmed'], // bars 3 and 4: cost 6
-      [5, 6, 6, 7, '1 missed \u00b7 3 wrong keys'], // bars 5 and 6: cost 5
+      [5, 6, 6, 7, '1 not heard \u00b7 3 wrong keys'], // bars 5 and 6: cost 5
       [1, 1, 1, 2, '1 late \u00b7 1 early'], // bars 1 and 2: cost 2
     ]);
     assert.equal(summary.spots.length, 3, 'bar 8 is the fourth, and left out');
@@ -4033,14 +4887,14 @@ describe('summarizePass: the controller\'s own record of a pass', () => {
     const many = summarizePass({
       chart,
       range: { from: 22, to: 55 },
-      record: new Map(Array.from({ length: 34 }, (_, i) => [22 + i, { status: 'skipped', wrong: 0 }])),
+      results: results(Object.fromEntries(Array.from({ length: 34 }, (_, i) => [22 + i, 'skipped']))),
     });
     assert.ok(many.spots.every((spot) => spot.names.split(' ').length <= 5));
     assert.ok(many.spots.some((spot) => spot.names.endsWith(' \u2026')), 'more than four are cut short');
   });
 
   test('a stretch that starts or ends inside a bar loops only its own steps', () => {
-    const summary = summarizePass({ chart, range: { from: 5, to: 9 }, record: record({ 5: 'skipped', 9: 'skipped' }) });
+    const summary = summarizePass({ chart, range: { from: 5, to: 9 }, results: results({ 5: 'skipped', 9: 'skipped' }) });
     assert.deepEqual(summary.bars.map((bar) => bar.steps.map((mark) => mark.step)), [[5], [6], [7], [8], [9]]);
     assert.deepEqual(summary.spots.map((spot) => [spot.from, spot.to]), [[5, 5], [9, 9]]);
     assert.equal(summary.steps, 5);
@@ -4048,7 +4902,7 @@ describe('summarizePass: the controller\'s own record of a pass', () => {
 
   test('sharps where the key has sharps', () => {
     const sharp = buildChart(SONG, { hands: 'left', transpose: 1 });
-    const summary = summarizePass({ chart: sharp, range: { from: 0, to: 3 }, record: record({ 0: 'skipped', 1: 'skipped' }) });
+    const summary = summarizePass({ chart: sharp, range: { from: 0, to: 3 }, results: results({ 0: 'skipped', 1: 'skipped' }) });
     assert.equal(summary.spots[0].names, 'F\u266f B+D+F\u266f');
   });
 });
@@ -4069,6 +4923,7 @@ describe('the checker: what a view may count on in every Model', () => {
     seen.practice = world.model;
     while (world.model.screen === 'practice') world.mic.match();
     seen.summary = world.model;
+    await world.act({ type: 'next' });
     world.mic.set({ status: 'error', error: describeError('device-lost') });
     seen.trouble = world.model;
     world.end();

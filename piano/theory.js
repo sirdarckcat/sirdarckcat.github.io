@@ -23,7 +23,7 @@ const NO_CHORD = 'N.C.';
 // Chord vocabulary, simplest first; the order breaks ties, so a plain triad is named before
 // anything fancier that fits equally well. `cost` is what a quality has to earn before it is
 // preferred to a simpler one: at 0.2, a seventh chord is only named when the seventh itself
-// carries more than a tenth of everything that sounds (see chordFit). Sixths cost more than
+// carries more than a tenth of everything that sounds (see chordFitter). Sixths cost more than
 // sevenths because the same notes usually read better as the seventh chord a third below.
 const QUALITIES = [
   { suffix: '', intervals: [0, 4, 7], cost: 0 },
@@ -50,11 +50,6 @@ const QUALITY_BY_SUFFIX = new Map(QUALITIES.map((quality) => [quality.suffix, qu
 
 const UNEXPLAINED = 1; // a sounding note the chord does not contain counts against it as much as one it does counts for it
 const ROOT_IN_BASS = 0.15; // bonus for the reading whose root is the bass: C6 over C rather than Am7 over C
-// What an absent chord tone costs when the notes are the whole chord (see chordFit).
-const MISSING_ROOT = 0.5;
-const MISSING_THIRD = 0.4;
-const MISSING_FIFTH = 0.1; // the perfect fifth is the note players leave out
-const MISSING_OTHER = 0.45; // a seventh, sixth, ninth, suspension or altered fifth is what the name is about
 
 /**
  * Every chord quality this module can name, as the suffix that follows the root in a symbol,
@@ -72,16 +67,6 @@ export const CHORD_QUALITIES = Object.freeze(QUALITIES.map((quality) => quality.
  */
 export function midiToFreq(midi, a4 = 440) {
   return a4 * 2 ** ((midi - 69) / 12);
-}
-
-/**
- * The (fractional) MIDI note number of a frequency: the inverse of midiToFreq.
- * @param {number} hz  frequency in Hz
- * @param {number} [a4=440]  tuning of A4 in Hz
- * @returns {number} MIDI note number, NaN when `hz` is not a positive number
- */
-export function freqToMidi(hz, a4 = 440) {
-  return hz > 0 ? 69 + 12 * Math.log2(hz / a4) : NaN;
 }
 
 /**
@@ -113,21 +98,6 @@ export function isBlackKey(midi) {
 export function noteName(midi, { flats = true, octave = true } = {}) {
   const name = (flats ? FLAT_NAMES : SHARP_NAMES)[pitchClass(midi)];
   return octave ? `${name}${Math.floor(Math.round(midi) / 12) - 1}` : name;
-}
-
-/**
- * The MIDI note number of a note name with an octave: 'Bb4' and 'A#4' are 70, 'C-1' is 0.
- * The letter may be in either case; accidentals are 'b' and '#', and may be repeated.
- * @param {string} name
- * @returns {number | null} null when the text is not a note name with an octave, or names a note
- *   outside 0..127
- */
-export function parseNoteName(name) {
-  const match = /^([A-Ga-g])([#b]*)(-?\d+)$/.exec(String(name).trim());
-  if (!match) return null;
-  let midi = LETTER_PITCH[match[1].toUpperCase()] + 12 * (Number(match[3]) + 1);
-  for (const accidental of match[2]) midi += accidental === '#' ? 1 : -1;
-  return midi >= 0 && midi <= 127 ? midi : null;
 }
 
 /**
@@ -203,49 +173,22 @@ export function parseChord(symbol) {
 }
 
 /**
- * How well a chord explains a weighted set of pitch classes: the share of the weight on its
- * chord tones, minus the share on other notes, minus what its quality costs (a plain triad
- * costs nothing, richer chords more), plus a small bonus when its root is the bass.
+ * How well chords explain a weighted set of pitch classes, for many chords at once: every root of
+ * each of the `qualities`. Labelling a song asks for all of them beat after beat, and one call
+ * per beat costs a fraction of one call per chord.
  *
- * With `complete` the weights are taken to be the whole chord, so every chord tone that is
- * absent counts against it: the root and the third heavily, a perfect fifth hardly. Without it
- * they are a moment of a longer passage, in which a chord need not be all there at once.
- *
- * @param {ArrayLike<number>} weights  12 non-negative numbers, one per pitch class
- * @param {number} root  pitch class of the chord's root
- * @param {string} quality  one of CHORD_QUALITIES
- * @param {{ bass?: number | null, complete?: boolean }} [options]  `bass`: pitch class of the
- *   lowest sounding note, if known
- * @returns {number} about 1 for a chord that is all there and explains everything, falling below
- *   0 when more weight is unexplained than explained; 0 when all weights are 0
- * @throws {RangeError} for an unknown quality
- */
-export function chordFit(weights, root, quality, { bass = null, complete = false } = {}) {
-  const template = QUALITY_BY_SUFFIX.get(quality);
-  if (!template) throw new RangeError(`Unknown chord quality "${quality}".`);
-  let total = 0;
-  for (let pc = 0; pc < 12; pc++) total += weights[pc];
-  if (!(total > 0)) return 0;
-  let explained = 0;
-  let missing = 0;
-  for (const interval of template.intervals) {
-    const weight = weights[(root + interval) % 12];
-    explained += weight;
-    if (complete && !(weight > 0)) missing += missingCost(template, interval);
-  }
-  const share = explained / total;
-  return share - UNEXPLAINED * (1 - share) - template.cost - missing + (bass === root ? ROOT_IN_BASS : 0);
-}
-
-/**
- * chordFit for many chords at once: every root of each of the `qualities`, for one set of
- * weights. Labelling a song asks for all of them beat after beat, and one call per beat costs a
- * fraction of one call per chord.
+ * The fit of a chord is the share of the weight on its chord tones, minus the share on other
+ * notes, minus what its quality costs (a plain triad costs nothing, richer chords more), plus a
+ * small bonus when its root is the bass. It is about 1 for a chord that explains everything, and
+ * falls below 0 when more weight is unexplained than explained. A chord tone that is absent costs
+ * nothing: the weights are a moment of a longer passage, in which a chord need not be all there
+ * at once.
  * @param {ReadonlyArray<string>} qualities  each one of CHORD_QUALITIES
  * @returns {(weights: ArrayLike<number>, bass: number | null, fits: Float64Array | number[], offset?: number) => void}
- *   a function that reads the 12 weights from `weights[offset]` on (`offset` defaults to 0) and
- *   writes to `fits[12 * q + root]`, for every index q of `qualities` and every root from 0 to
- *   11, the very number `chordFit(those weights, root, qualities[q], { bass })` returns
+ *   a function that reads 12 non-negative weights, one per pitch class, from `weights[offset]` on
+ *   (`offset` defaults to 0) and writes to `fits[12 * q + root]`, for every index q of
+ *   `qualities` and every root from 0 to 11, the fit of that chord, or 0 when all weights are 0.
+ *   `bass` is the pitch class of the lowest sounding note, null when it is not known.
  * @throws {RangeError} for an unknown quality
  */
 export function chordFitter(qualities) {
@@ -288,8 +231,8 @@ export function chordFitter(qualities) {
       const e = tones[first + 4];
       const cost = costs[q];
       for (let root = 0; root < 12; root++) {
-        // The sum and the formula are those of chordFit, term for term and in its order, so that
-        // the two agree to the last bit: a tie between two chords must not fall the other way here.
+        // The order of the terms is part of the result: in another one a sum may come out different
+        // in its last bit, and a tie between two chords would fall the other way.
         let explained = 0 + twice[root + a] + twice[root + b] + twice[root + c] + twice[root + d] + twice[root + e];
         for (let i = first + 5; i < first + size; i++) explained += twice[root + tones[i]];
         const share = explained / total;
@@ -297,46 +240,6 @@ export function chordFitter(qualities) {
       }
     }
   };
-}
-
-function missingCost(template, interval) {
-  if (interval === 0) return MISSING_ROOT;
-  if (interval === 3 || interval === 4) return MISSING_THIRD;
-  // In a power chord the fifth is the chord.
-  if (interval === 7 && template.intervals.length > 2) return MISSING_FIFTH;
-  return MISSING_OTHER;
-}
-
-/**
- * Names the chord a set of notes forms, preferring the simplest symbol that explains them.
- * Every pitch class counts once, however many octaves it is doubled in.
- * @param {Iterable<number>} notes  MIDI note numbers or pitch classes
- * @param {{ bass?: number | null, flats?: boolean, key?: { tonic: string, mode: string } | null }} [options]
- *   `bass`: the lowest note, as a MIDI number or pitch class. A reading with that root is
- *   preferred, and any other reading is written with a slash ('C/E'). Without it the symbol
- *   never has a slash. `flats` (default true) and `key` say how the symbol is spelled, as for
- *   chordSymbol.
- * @returns {{ symbol: string, root: number, quality: string, score: number } | null}
- *   `root` is a pitch class, `quality` one of CHORD_QUALITIES, and `score` runs from just above 0
- *   to 1 (every note explained and every chord tone present). null when fewer than two different
- *   pitch classes are given or no chord explains more of them than it leaves unexplained.
- */
-export function nameChord(notes, { bass = null, flats = true, key = null } = {}) {
-  const weights = new Array(12).fill(0);
-  for (const note of notes) weights[pitchClass(note)] = 1;
-  if (weights.reduce((count, weight) => count + weight, 0) < 2) return null;
-  const bassClass = bass === null || bass === undefined ? null : pitchClass(bass);
-  let best = null;
-  for (const { suffix } of QUALITIES) {
-    for (let root = 0; root < 12; root++) {
-      const fit = chordFit(weights, root, suffix, { bass: bassClass, complete: true });
-      if (!best || fit > best.fit) best = { fit, root, quality: suffix };
-    }
-  }
-  if (best.fit <= 0) return null;
-  const slash = bassClass !== null && bassClass !== best.root ? bassClass : null;
-  const symbol = chordSymbol(best.root, best.quality, { bass: slash, flats, key });
-  return { symbol, root: best.root, quality: best.quality, score: Math.min(1, best.fit) };
 }
 
 /**

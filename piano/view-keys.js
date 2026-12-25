@@ -1,100 +1,73 @@
 /**
  * view-keys.js: THE KEYBOARDS. The keyboard pictures, the name flags planted on the keys to strike, the lamps of
- * what the microphone hears, and the keys as an input when the screen keys are chosen.
+ * what is heard, and the keys as an input when the screen keys are chosen. The practice screen is made of it (view.js),
+ * and so is every keyboard on a page (view-board.js).
  *
- * ---------------------------------------------------------------------------------------------------- contract
- *
- * export function createKeys(root, { onAction }) -> { update(state), heard({ level, notes }), destroy() }
+ *   createKeys(root, { onAction }) -> { update({ model, layout, display, letters }), heard({ level, notes }), destroy() }
  *
  * WHAT IT IS GIVEN
- * - `root`: an empty element the view owns, class `part part-keys`, already placed and sized at `layout.hands`
- *   (position absolute, overflow hidden, `contain: strict`). Its corner is the corner of `layout.hands`, while
- *   the rectangles of the Layout are measured from the corner of the view: use view-layout.js
- *   `rectIn(panel.rect, layout.hands)` (and the same for band, flags, keys, lamps, locator). The part owns the
- *   children of root and may toggle classes and data- attributes on it; it never sets root's inline style.
- * - `onAction(action)`: the only way anything leaves the part. Only while `model.input.source === 'keys'`:
- *   `{ type: 'key', midi, down: true, velocity }` on pointer down on a key (velocity 0.4 to 1, from how near its
- *   front edge the key was touched; 0.8 where that is not known) and `{ type: 'key', midi, down: false,
- *   velocity: 0 }` when that pointer lifts, is cancelled, or strays more than 10 px beyond the key it went down
- *   on; several fingers at once, each with its own key (setPointerCapture on the key). Two fingers on one key
- *   are one key down, and it comes up with the last of them. A key that is down when the part is destroyed or
- *   its keyboards are built again comes up (after the update, never from inside it). Nothing else is sent, and
- *   nothing at all with another input: a key that is down when the input changes is let go without a word.
- * - `update(state)` on every render while the practice screen shows. Synchronous: when it returns, root shows
- *   the state. `state` is a new object each time:
- *     - `model`: the Model of ui-build.md 1.2. Read `model.practice` (step, state, range, verdict { kind, have,
- *       missing, wrong }), `model.settings.loop`, `model.input.source`.
- *     - `layout`: the Layout (view-layout.js), THE SAME OBJECT until the window or the facts change.
- *       `layout.arrangement` ('stack': `layout.panels` is [right hand, left hand]; 'one': one panel, hand 'B').
- *       Each panel: `hand` ('R' | 'L' | 'B'), `context` (true: this hand is not practised: its keys are shown
- *       faintly, its names small or not at all, never as large flags), `rect`, `band` (the block at the left
- *       with the hand's letter and shape; null on one keyboard), `flags` (the row the flags stand in; its bottom
- *       edge is the top of the keys), `keys` (the picture: `white` white keys of `keyW` px fill it exactly),
- *       `lamps`, `locator` (may be null), `white`, `keyW`. Flag sizes in `layout.flag`: `single`, `chord`,
- *       `hold`, `wrong`, `min`, `tail`, `row`; view-layout.js `flagSizeFor(layout, panel, names)` gives the size
- *       of one row of flags (`single`, `chord`, or less for a chord wider than the layout knew of), and the
- *       flags are built with view-layout.js FLAG (padX, padY, border, gap, badge) so that they fit as the
- *       layout counted. As a custom property: --flag-tail.
- *     - `display`: the Display (view-data.js), THE SAME OBJECT until the chart or the key windows change; never
- *       null on the practice screen. `display.windows[i]` belongs to `layout.panels[i]`:
- *       `list[at[step]]` is `{ low, count }`, the first white key (view-data.js whiteIndex) and the number of
- *       white keys shown at that step. view-data.js `keyBox(midi, low, keyW, height)` says where a key lies in
- *       the picture: keys, flags and lamps all take their place from it. `display.steps[step]`: `R` and `L`
- *       (`keys`, `names`, `run`), `holds.R` and `holds.L`, `context`. `display.names[midi]` spells any key.
- *     - `letters`: while the screen keys are the input, view-data.js letterKeys(shift): `letters.byMidi` maps a
- *       key to the character of the computer key that plays it ('Z', ','). Null otherwise. A new object when the
- *       rows are shifted by an octave.
- * - `heard({ level, notes })` on every `hear` event of the input, 10 to 20 a second: `notes` is
- *   `[{ midi, strength 0..1 }]`, strongest first. Lights the lamps of those keys; a key that no keyboard shows
- *   lights the lamp at the end of the row it lies beyond. Classes, opacity and the one transform that is the
- *   lamp's height: no layout, no text. The lamps stay as the last event left them; they go dark by themselves
- *   only when a microphone stops listening (`model.input.status` leaves 'listening' with a source that is
- *   neither 'keys' nor 'midi'), since it then reports nothing more.
+ * - `root`: an empty element of the classes `part part-keys`, placed and sized at `layout.hands`. Its corner is the
+ *   corner of `layout.hands`; the rectangles of the Layout are measured from the corner of the view (view-layout.js
+ *   rectIn turns one into the other). The part owns the children of root and toggles two classes on it: `play` while
+ *   the keys are an instrument, `paused` while play is paused. It never sets root's inline style.
+ * - `update(state)`, a new object each time:
+ *     - `model` (model.js): of it `practice` (step, state, range, verdict), `settings` (mode, loop) and `input` (source,
+ *       status) are read.
+ *     - `layout` (view-layout.js), the same object until the window or the facts of the chart change: `hands`, `panels`,
+ *       `flag`, `facts`, `type`, and the size of the view. Two panels are the right hand's keyboard over the left's; one
+ *       panel, hand 'B', is one keyboard for both.
+ *     - `display` (view-data.js), the same object until the chart or the key windows change. `windows[i]` belongs to
+ *       `panels[i]`. keyBox says where a key lies in a picture: keys, flags and lamps all take their place from it.
+ *     - `letters`: view-data.js letterKeys, once somebody plays on the letter rows of a computer keyboard, a new object
+ *       when they move; null otherwise.
+ * - `heard({ level, notes })` with every `hear` event of the input, 10 to 20 a second: `notes` is
+ *   `[{ midi, strength 0..1 }]`. The lamps stay as the last event left them. They go dark by themselves only when a
+ *   microphone stops listening, since it then reports nothing more.
  *
- * WHAT IT DRAWS (ui-build.md section 4; the bandstand mock-up is the model)
- * - Each keyboard picture with white keys of `keyW` (14 px or more), middle C marked with a wedge, the octaves
- *   named where a key is wide and tall enough for a 25 px label, and in the locator (when the Layout has one)
- *   all 88 keys with the window bracketed (and, of two keyboards, the other hand's window dashed).
- * - The keys to strike now: filled in the hand's ink with the hand's shape on them (left square, right round) and
- *   named on a flag above them whose pointer ends on its key. Drawn names (view-glyphs.js nameSvg) at the size the
- *   Layout gives. Flags of one row never overlap: they keep the order of their keys and are moved apart by the
- *   least total shift (isotonic regression, as in the mock-up), and their pointers lean. A flag stands at its
- *   place at once, as its name does: only the keyboard picture slides when its window moves (0.32 s; at once
- *   under reduced motion).
- * - The count of a run ("×5") beside the flag of the last key of a hand, when the same keys come again and again
- *   (`run.length - run.index` is 2 or more).
- * - A chord half heard (`verdict.kind === 'building'`): the keys in `verdict.have` ticked (flag in ink with a
- *   tick, key tinted with a tick), the others still asked for. Not sure (`'unsure'`): the keys in
- *   `verdict.missing` dashed, with a question mark. A wrong key (`'wrong'`): every key in `verdict.wrong` red
- *   with a cross, and named on a red eight-sided flag of `layout.flag.wrong` that stands on the key that was
- *   heard, with an arrow towards the key that was wanted; a wrong key outside the window has its flag at the end
- *   of the row it lies beyond, pointing at the corner.
- * - Keys a finger is still on: hatched, with a small bare name over a bar. The keys of the next step: a dashed
- *   outline of the hand's shape. The hand that is not practised: a pale wash and a thin outline of its shape,
- *   its names small and bare in the row the Layout gives its own keyboard, none on a shared keyboard.
- * - A tab at the end of the keyboard that the next step lies beyond, when it lies outside the window.
- * - A lamp under every key that is heard, as tall as it is strong; red for a wrong key.
- * - With the screen keys as input: the keys answer to touch and show which are down (those under a finger and
- *   those `heard` reports, which is how a key played from the letter rows shows), and carry the letters of the
- *   computer keys that play them where a key is wide enough for a 25 px letter (the letter stands above the
- *   hand's shape; narrower keys carry none).
+ * WHAT IT SENDS
+ * Only while `model.input.source` is 'keys': `{ type: 'key', midi, down: true, velocity }` when a pointer goes down on a
+ * key (0.4 to 1, from how near the front edge of the key it was touched), and `{ type: 'key', midi, down: false,
+ * velocity: 0 }` when that pointer lifts, is cancelled, or strays more than 10 px beyond its key. Several fingers each
+ * have their own key; two on one key are one key down. Where Follow waits, a finger or a pen that lands within 12 px of
+ * a key still asked for strikes that one, not the key under it; a mouse strikes what it points at. A key that is down
+ * comes up whatever happens to it: when the part is destroyed or built again (after the update, never from inside it).
+ * With another input nothing is sent, and a key that is down when the input changes is let go without a word.
+ *
+ * WHAT IT DRAWS
+ * - Each picture of a keyboard with middle C marked by a wedge, the octaves named where a key is wide enough, and in the
+ *   locator (when the Layout has one) all 88 keys with the window framed, and the other hand's window dashed.
+ * - The keys to strike now are the loudest thing in sight: filled in the hand's ink with the hand's shape on them (left
+ *   square, right round) and named on a filled flag whose pointer runs into the key. Flags of one row keep the order of
+ *   their keys, never overlap, and stand over their keys (planFlags). A flag is at its place at once; only the picture
+ *   of the keyboard slides when its window moves.
+ * - What is done steps back: a key of the chord that is in keeps its flag as an outline with a tick, and its key is
+ *   washed and ticked. While play is paused every flag is an outline.
+ * - Not sure (`'unsure'`): the keys in `verdict.missing` dashed, with a question mark.
+ * - A wrong key: red with a cross, and named on a red eight-sided flag that stands on the key that was heard, with an
+ *   arrow towards the key that was wanted. It is marked once, on the keyboard of the hand that is nearer. All the wrong
+ *   flags in sight have one size, and the names of held keys make way for them.
+ * - The number beside a flag: how many times a run still strikes the chord, and beside a wrong key how many more of them
+ *   there was no room for.
+ * - Keys a finger is still on: hatched, with a small bare name over a bar. The keys of the next step: the outline of the
+ *   key and of the hand's shape. The hand that is not practised: a pale wash and a thin outline of its shape, its names
+ *   small and bare over its own keyboard, none on a shared one.
+ * - A tab at the end of the keyboard that the next step lies beyond.
+ * - A lamp under every key that is heard, as tall as it is strong, red for a wrong key; a key that no keyboard shows
+ *   lights the lamp at the end of the row it lies beyond.
+ * - With the screen keys: which keys are down, under a finger or by `heard`, and, once `letters` are given, the computer
+ *   keys that play them, as small key caps that cannot be taken for the names of notes.
+ * Hands and verdicts are never told apart by colour alone, and no name read while playing is under 25 px.
  *
  * HOW A STEP IS DRAWN
- * The keys of every panel are built once per Layout and Display (every key any window of the panel shows) and
- * kept in a map from key number to element; a window is a transform of the strip they stand on. A step changes
- * the classes of the keys that differ, the transforms, names and classes of pooled flags (each flag keeps its
- * element from step to step), and the points of their pointers. Nothing is measured from the document, in
- * update() or in heard(): every size comes from the Layout, every place from keyBox.
+ * The keys of every panel are built once per Layout and Display (every key any window of the panel shows) and kept in a
+ * map from key number to element; a window is a transform of the strip they stand on. A step changes the classes of the
+ * keys that differ, the transforms, names and classes of pooled flags (each keeps its element from step to step), and
+ * the points of their pointers. Nothing is measured from the document in update() or heard(): every size comes from the
+ * Layout, every place from keyBox. (Where root lies in the window is read when the first finger of a chord goes down.)
  *
- * WHAT IT NEVER DOES
- * - Reach outside root, listen on document or window (the letter rows of the computer keyboard are the view's:
- *   it sends the same 'key' actions), set focus, start timers.
- * - Decide layout with media queries, or by reading the window.
- * - Import another part or view.js. It imports view-glyphs.js, view-layout.js, view-data.js and theory.js.
- * - Set a name read while playing under 25 px, flag a context hand large, or tell hands or verdicts apart by
- *   colour alone.
- *
- * CSS: view-keys.css, every selector under `.part-keys`. Tokens and shared classes come from style.css.
+ * The part never reaches outside root, never listens on the document or the window, never sets the focus and starts no
+ * timers. The letter rows of a computer keyboard are the view's, which sends the same actions for them. Its rules are in
+ * view-keys.css, every selector under `.part-keys`; tokens and shared classes are in style.css.
  */
 
 import { isBlackKey } from './theory.js';
@@ -109,26 +82,36 @@ const KEY_TOP = 4; // px from the top of the keys' rectangle to the top of a key
 const BARE = Object.freeze({ padX: 2, bar: 12, pad: 4 });
 // The flag of a wrong key, in em of its name: the cross, the gap after it, the padding at each side, the cut of
 // its eight corners, and the room kept beside it for the arrow to the wanted key (never under `wayMin` px).
-const WRONG = Object.freeze({ mark: 0.5, gap: 0.1, padX: 0.2, cut: 0.24, way: 0.42, wayMin: 22 });
+// Its name gives up size for the names beside it down to `share` of theirs (or `least` px), and they give up size for
+// it down to `leaves` of what they were; more only where the row is too short.
+const WRONG = Object.freeze({
+  mark: 0.5, gap: 0.1, padX: 0.2, cut: 0.24, way: 0.42, wayMin: 22, share: 0.45, least: 32, leaves: 0.75,
+});
 // The count of a run beside a flag: its font size is `scale` of the name's (25 to `max` px), it starts `gap` px
 // after the block, and a box of `char` em a character plus `pad` em is kept for it.
 const COUNT = Object.freeze({ scale: 0.36, max: 40, gap: 6, char: 0.56, pad: 0.3 });
+// The least the capitals of a chord may shrink to so that its flags stand over their keys, px.
+const CHORD_CAP = 44;
 const EDGE_ROOM = 38; // px of a row kept free for the tab that says the keyboard is about to move
 const LEAVE = 10; // px a finger may stray beyond the key it is on before the key comes up
+const REACH = 12; // px from a finger to a key that is asked for within which the finger means that key: half a fingertip
 const HAND_WORD = Object.freeze({ L: 'Left hand', R: 'Right hand' });
 const CORNER = 5; // px of the row's end the pointer of a flag ends on when its key lies beyond the window
-// The pointer under a flag: it reaches `dip` px into the keyboard's edge, and its fill starts `join` px up in
-// the block's border, so that block and pointer are one shape.
-const TAIL = Object.freeze({ dip: 5, join: 3.2, start: 1.5 });
+// The pointer under a flag. Its outline goes from the foot of the block `dip` px into the edge of the keyboard and lies
+// under its colour: however flat the pointer leans, the colour is never closed over. The colour starts `join` px up in
+// the block's border and runs `over` px on, to its key: flag, pointer and key are one shape.
+const TAIL = Object.freeze({ dip: 2, join: 3.2, over: 4 });
+const CONTEXT_TAIL = 7; // px: the names of the hand that is not practised stand just over their keys
+const BESIDE = 30; // px a key may lie beside its flag: the pointer that leads to it is still a broad one
 const MARK_CLASS = Object.freeze({
   strike: 's-strike', ok: 's-ok', miss: 's-miss', hold: 's-hold', next: 's-next', wrong: 's-wrong', context: 's-ctx',
 });
 // How many dashes the dashed outline of a shape has: the angle one of them takes with its gap, by the shape's size.
 const dashAngle = (size) => (size < 11 ? 90 : size < 21 ? 45 : 30);
-// Where a key label can stand: a white key this wide and a clear stretch under the black keys this tall take a
-// 25 px letter (its capitals are `cap` px) over the hand's shape; a black key takes one from this width (the
-// plate of a wide letter is then a little wider than its key); an octave name ('C4') needs a wider key.
-const LABEL = Object.freeze({ white: 22, zone: 37, black: 12.5, octave: 30, cap: 18 });
+// What is written on a key. A white key this wide, with a clear stretch under the black keys this tall, takes the cap
+// of a computer key (`cap` px high) over the hand's shape, and a black key this wide takes one too; the name of an
+// octave ('C4', 25 px) needs a wider key.
+const LABEL = Object.freeze({ white: 22, zone: 37, black: 12.5, octave: 30, cap: 20 });
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 const round1 = (value) => Math.round(value * 10) / 10;
@@ -213,18 +196,21 @@ function beyondWindow(midi, low, count) {
 }
 
 /**
- * The hand a wrong key is shown with: the practised hand whose key of this step (to strike, or still held) lies
- * nearest it. Between two as near, the left hand's.
+ * The hand a wrong key is shown with: of the practised hands whose keyboard shows the key (of all of them, when none
+ * does), the one whose key of this step (to strike, or still held) lies nearest it. Between two as near, the left.
  * @param {number} midi  the key that was heard
  * @param {import('./view-data.js').StepView} step
  * @param {Array<'R' | 'L'>} practised  the hands that are practised
- * @returns {'R' | 'L'} the first of `practised` when the step asks nothing of them ('R' when there is none)
+ * @param {(hand: 'R' | 'L', midi: number) => boolean} [shows]  whether a hand's keyboard shows a key
+ * @returns {'R' | 'L'} the first of them when the step asks nothing of them ('R' when there is none)
  */
-export function wrongHand(midi, step, practised) {
-  let best = practised[0] || 'R';
+export function wrongHand(midi, step, practised, shows = () => true) {
+  const able = practised.filter((hand) => shows(hand, midi));
+  const hands = able.length ? able : practised;
+  let best = hands[0] || 'R';
   let least = Infinity;
   for (const hand of ['L', 'R']) {
-    if (!practised.includes(hand)) continue;
+    if (!hands.includes(hand)) continue;
     const keys = [...(step[hand] ? step[hand].keys : []), ...step.holds[hand]];
     for (const key of keys) {
       const distance = Math.abs(key - midi);
@@ -243,9 +229,9 @@ export function wrongHand(midi, step, practised) {
  * `strike`: to strike now. `ok`: to strike, and already heard (`verdict.have`). `miss`: to strike, and not heard
  * when the app was not sure (`verdict.missing` while `verdict.kind` is 'unsure'). `hold`: a finger is still on
  * it. `next`: struck at the next step. `context`: down in the hand that is not practised. `wrong`: heard, and
- * not wanted (`verdict.wrong` while `verdict.kind` is 'wrong'): marked on every keyboard, with the hand it is
- * shown with (wrongHand). Where a key could be two things the later of this list wins over the earlier:
- * context, next, hold, strike / ok / miss, wrong.
+ * not wanted (`verdict.wrong` while `verdict.kind` is 'wrong'): marked once, on the keyboard of the hand it is shown
+ * with (wrongHand); on another one only when no practised hand's keyboard shows the key. Where a key could be two
+ * things the later of this list wins over the earlier: context, next, hold, strike / ok / miss, wrong.
  *
  * @param {object} input
  * @param {import('./view-data.js').StepView | null} input.step  the step that is due; null when nothing is
@@ -254,10 +240,11 @@ export function wrongHand(midi, step, practised) {
  * @param {{ kind: string, have?: number[], missing?: number[], wrong?: number[] } | null} input.verdict
  * @param {Array<'R' | 'L'>} input.hands  the hands this keyboard shows (both on one keyboard)
  * @param {Array<'R' | 'L'>} input.practised  the hands that are practised
+ * @param {(hand: 'R' | 'L', midi: number) => boolean} [input.shows]  whether a hand's keyboard shows a key
  * @returns {Map<number, { kind: 'strike' | 'ok' | 'miss' | 'hold' | 'next' | 'context' | 'wrong', hand: 'R' | 'L' }>}
  *   by key number
  */
-export function keyMarks({ step, next, verdict, hands, practised }) {
+export function keyMarks({ step, next, verdict, hands, practised, shows = () => true }) {
   const marks = new Map();
   if (!step) return marks;
   const kind = verdict ? verdict.kind : 'none';
@@ -281,7 +268,10 @@ export function keyMarks({ step, next, verdict, hands, practised }) {
     }
   }
   if (kind === 'wrong') {
-    for (const key of (verdict && verdict.wrong) || []) marks.set(key, { kind: 'wrong', hand: wrongHand(key, step, practised) });
+    for (const key of verdict.wrong || []) {
+      const hand = wrongHand(key, step, practised, shows);
+      if (hands.includes(hand) || !shows(hand, key)) marks.set(key, { kind: 'wrong', hand });
+    }
   }
   return marks;
 }
@@ -339,8 +329,10 @@ export function edgeSide(next, hands, low, count) {
  * @property {[number, number]} foot  the stretch of the row's bottom edge its pointer ends on: the top of its key
  *   (keyTop), or the end of the row (beside the tab, where one stands there) when `beyond` is not 0
  * @property {-1 | 0 | 1} beyond  the key lies beyond the left (-1) or the right (1) end of the window
- * @property {number} count  the count of a run shown beside the block (0: none)
- * @property {number} countSize  font size of that count, px (0: none)
+ * @property {number} count  the number beside the block: how many times a run still strikes the chord ('\u00d73'), and
+ *   beside a wrong key how many more of them have no flag ('+2'); 0: none
+ * @property {-1 | 1} countAt  the side of the block that number stands on
+ * @property {number} countSize  its font size, px (0: none)
  * @property {-1 | 0 | 1} way  a wrong key: the side the arrow to the wanted key stands on (0: no arrow)
  */
 
@@ -352,11 +344,19 @@ export function edgeSide(next, hands, low, count) {
  * keyboard of a hand that is not practised only its context names, and only where the Layout gives that
  * keyboard a row a 25 px name stands in. The names of the keys to strike are set at
  * flagSizeFor(layout, panel, names), held names at `layout.flag.hold`, a wrong key at `layout.flag.wrong`;
- * a flag keeps its size whatever the verdict on its key is. When a row is too full, what matters least gives
- * way first: the counts are left out, the wrong flag shrinks (never under `layout.flag.min`) and loses its
- * arrow, the held names are left out. The names of the keys to strike shrink last, and for the flag of a
- * wrong key only as far as the Layout's promise (flagFloorFor): where that is not enough the wrong key goes
- * without a flag (it is still red, crossed and lit) and the names stay as they were.
+ * a flag keeps its size whatever the verdict on its key is. While a wrong key has a flag the held names are left
+ * out: their keys are hatched, and one more row of pointers would only cross the red ones.
+ *
+ * A flag belongs over its key. Where the row holds a chord but its flags would stand beside their keys (at the end of
+ * a keyboard, where they can move one way only), the count of a run goes to the other side of the chord, and the
+ * chord's names give up size, down to capitals of CHORD_CAP px, until every one of them is over its key again. A row
+ * that is too full for its names loses the counts, then the held names, and only then do the names shrink.
+ *
+ * The flags of wrong keys come into the row that is left, and must not push what is asked for off its keys: they lose
+ * their arrows, they shrink, and only those nearest to a wanted key are named, with the number of the others beside
+ * them where there is room for it. For the last of them the names of the keys to strike shrink too, by a quarter at the
+ * most, and in a row that is too full as far as the Layout's promise (flagFloorFor); where that is not enough the wrong
+ * key goes without a flag (it is still red, crossed and lit).
  *
  * @param {object} input
  * @param {import('./view-layout.js').Layout} input.layout
@@ -369,9 +369,10 @@ export function edgeSide(next, hands, low, count) {
  * @param {'left' | 'right' | null} [input.edge]  the end of the row the tab stands at (edgeSide): flags keep clear
  * @param {number} [input.nudge]  px the picture stands to the right of where the window puts it (it is moved by
  *   whole pixels): added to every place taken from keyBox
+ * @param {number} [input.wrongSize]  the size of the wrong flags, when those of the other keyboard have set it
  * @returns {FlagPlan[]} from left to right
  */
-export function planFlags({ layout, panel, low, marks, names, counts = {}, edge = null, nudge = 0 }) {
+export function planFlags({ layout, panel, low, marks, names, counts = {}, edge = null, nudge = 0, wrongSize = Infinity }) {
   const rowW = panel.flags.w;
   const { keyW, white } = panel;
   const shows = (hand) => panel.hand === 'B' || panel.hand === hand;
@@ -381,42 +382,45 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
     const side = beyondWindow(midi, low, white);
     const centre = keyBox(midi, low, keyW).centre + nudge;
     const order = side * 1e6 + centre; // what lies beyond the window stands at that end of the row
-    items.push({ midi, kind: mark.kind, hand: mark.hand, name: names[midi] || '', side, centre, order, count: 0, way: 0 });
+    items.push({ midi, kind: mark.kind, hand: mark.hand, name: names[midi] || '', side, centre, order, way: 0, rank: 0 });
   }
   if (!items.length) return [];
   items.sort((a, b) => a.order - b.order || a.midi - b.midi);
   const strikes = items.filter((item) => STRIKE_KINDS.has(item.kind));
+  const wrongs = items.filter((item) => item.kind === 'wrong');
   // The Layout's sizes are taken as they are (its promise is kept to the hair); only a size that had to give way
   // is cut to a tenth of a px.
   const sizes = {
     strike: flagSizeFor(layout, panel, strikes.map((item) => item.name)),
-    wrong: layout.flag.wrong,
+    wrong: Math.min(layout.flag.wrong, wrongSize),
     hold: layout.flag.hold,
     context: floor1(Math.min(layout.flag.hold, (panel.flags.h - layout.flag.tail - BARE.pad - 1) / NAME_HEIGHT)),
   };
   if (panel.context && sizes.context < MIN_TEXT) return [];
 
-  // The count of a run stands beside the last key of its hand; the arrow of a wrong key on the side of the
-  // nearest key that is wanted.
-  for (const hand of ['L', 'R']) {
-    if (!(counts[hand] >= 2)) continue;
-    const own = strikes.filter((item) => item.hand === hand);
-    if (own.length) own[own.length - 1].count = Math.round(counts[hand]);
+  // The arrow of a wrong key stands on the side of the nearest key that is wanted; the wrong key nearest to one is
+  // the last to lose its name.
+  const away = new Map();
+  for (const item of wrongs) {
+    const far = (one) => Math.abs(one.midi - item.midi);
+    const wanted = strikes.reduce((best, one) => (best && far(best) <= far(one) ? best : one), null);
+    item.way = wanted ? Math.sign(wanted.order - item.order) : 0;
+    away.set(item, wanted ? far(wanted) : 0);
   }
-  for (const item of items) {
-    if (item.kind !== 'wrong' || !strikes.length) continue;
-    const wanted = strikes.reduce((best, one) => (Math.abs(one.midi - item.midi) < Math.abs(best.midi - item.midi) ? one : best));
-    item.way = Math.sign(wanted.order - item.order);
-  }
+  [...wrongs].sort((a, b) => away.get(a) - away.get(b)).forEach((item, rank) => {
+    item.rank = rank;
+  });
 
-  const options = { counts: true, holds: true, arrows: true, wrong: true };
+  // `sides`: on which side of its chord the count of a hand stands; `wrongs`: how many wrong keys are named, and
+  // `others`: whether the number of the rest is said.
+  const options = { counts: true, sides: { L: 1, R: 1 }, holds: !wrongs.length, arrows: true, wrongs: 0, others: true };
   const build = () => {
     const blocks = [];
     for (const item of items) {
-      if ((item.kind === 'hold' && !options.holds) || (item.kind === 'wrong' && !options.wrong)) continue;
+      if ((item.kind === 'hold' && !options.holds) || (item.kind === 'wrong' && item.rank >= options.wrongs)) continue;
       const nameW = nameWidth(item.name);
       const at = item.side < 0 ? 0 : item.side > 0 ? rowW : item.centre;
-      const block = { item, size: 0, width: 0, height: 0, before: 0, after: 0, count: 0, countSize: 0, way: 0, at };
+      const block = { item, size: 0, width: 0, height: 0, before: 0, after: 0, count: 0, countAt: 1, countSize: 0, way: 0, at };
       if (item.kind === 'hold' || item.kind === 'context') {
         block.size = item.kind === 'hold' ? sizes.hold : sizes.context;
         block.width = nameW * block.size + 2 * BARE.padX;
@@ -433,57 +437,108 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
           if (item.way < 0) block.before = room;
           else block.after = room;
         }
-        if (item.count && options.counts) {
-          block.count = item.count;
-          block.countSize = clamp(Math.round(block.size * COUNT.scale), MIN_TEXT, COUNT.max);
-          block.after += COUNT.gap + Math.ceil((COUNT.char * (String(item.count).length + 1) + COUNT.pad) * block.countSize);
-        }
+        if (wrong && item.rank === 0 && options.others) block.count = wrongs.length - options.wrongs;
       }
       blocks.push(block);
     }
+    // The count of a run stands after the last flag of its hand, or before the first.
+    for (const hand of options.counts ? ['L', 'R'] : []) {
+      if (!(counts[hand] >= 2)) continue;
+      const own = blocks.filter(({ item }) => item.hand === hand && STRIKE_KINDS.has(item.kind));
+      if (!own.length) continue;
+      const block = options.sides[hand] > 0 ? own[own.length - 1] : own[0];
+      block.count = Math.round(counts[hand]);
+      block.countAt = options.sides[hand];
+    }
+    for (const block of blocks) {
+      if (!block.count) continue;
+      block.countSize = clamp(Math.round(block.size * COUNT.scale), MIN_TEXT, COUNT.max);
+      const room = COUNT.gap + Math.ceil((COUNT.char * (String(block.count).length + 1) + COUNT.pad) * block.countSize);
+      // The number of the wrong keys without a flag stands on the side that looks away from the wanted key.
+      if (block.item.kind === 'wrong') block.countAt = -block.item.way || 1;
+      if (block.countAt < 0) block.before += room;
+      else block.after += room;
+    }
     return blocks;
   };
-  const reserve = { left: edge === 'left' ? EDGE_ROOM : 0, right: edge === 'right' ? EDGE_ROOM : 0 };
-  const room = rowW - reserve.left - reserve.right;
+  const row = { from: edge === 'left' ? EDGE_ROOM : 0, to: rowW - (edge === 'right' ? EDGE_ROOM : 0), gap: FLAG.gap };
   const over = () => {
     const blocks = build();
     // Only what the arithmetic itself loses is forgiven: a row that is called full is full.
-    return blocks.reduce((sum, block) => sum + block.before + block.width + block.after, (blocks.length - 1) * FLAG.gap) > room + 1e-7;
+    const width = blocks.reduce((sum, block) => sum + block.before + block.width + block.after, (blocks.length - 1) * FLAG.gap);
+    return width > row.to - row.from + 1e-7;
   };
-  // The largest size (to a tenth of a px) at which the row holds, or the least that is allowed.
-  const shrink = (key, least) => {
+  // How far the key to strike that lies farthest outside its flag is from it, px.
+  const beside = () => {
+    const blocks = build();
+    const lefts = placeInRow(blocks, row);
+    return blocks.reduce((most, { item, at, width }, i) => (
+      STRIKE_KINDS.has(item.kind) && !item.side ? Math.max(most, lefts[i] - at, at - lefts[i] - width) : most
+    ), 0);
+  };
+  // Where there is a fault: sets the largest size (to a tenth of a px) at which it is gone, or the least that is allowed.
+  const shrink = (key, least, fault = over) => {
+    if (!fault()) return;
     let top = sizes[key];
     let bottom = Math.min(top, least);
     sizes[key] = bottom;
-    if (top <= bottom || over()) return;
-    for (let i = 0; i < 14; i++) {
+    if (top <= bottom || fault()) return;
+    for (let i = 0; i < 9; i++) {
       sizes[key] = (bottom + top) / 2;
-      if (over()) top = sizes[key];
+      if (fault()) top = sizes[key];
       else bottom = sizes[key];
     }
     sizes[key] = floor1(bottom);
   };
-  const asked = sizes.strike;
+
   if (over()) options.counts = false;
-  if (over()) shrink(panel.context ? 'context' : 'wrong', layout.flag.min);
-  if (over()) options.arrows = false;
   if (over()) options.holds = false;
-  if (over() && items.some((item) => item.kind === 'wrong')) {
+  shrink(panel.context ? 'context' : 'strike', layout.flag.min);
+  if (strikes.length > 1 && beside() > BESIDE) {
+    for (const hand of ['L', 'R']) {
+      if (!options.counts || !(counts[hand] >= 2)) continue;
+      const right = beside();
+      options.sides[hand] = -1;
+      if (beside() >= right) options.sides[hand] = 1;
+    }
+    shrink('strike', CHORD_CAP / CAP_HEIGHT, () => beside() > BESIDE);
+  }
+
+  if (wrongs.length) {
+    const { counts: counted } = options;
+    const asked = sizes.strike;
+    const full = sizes.wrong;
+    const least = Number.isFinite(wrongSize) ? full : Math.max(WRONG.least, WRONG.share * asked);
+    // A little farther from their keys than without a wrong key the flags may stand: it is there for a moment only.
+    const most = Math.max(BESIDE, beside()) + layout.flag.tail;
+    const crowded = () => over() || beside() > most;
+    // Sets the flags of `named` wrong keys as large as the row lets them be: whether that is large enough.
+    const fits = (named) => {
+      Object.assign(options, { wrongs: named, arrows: true });
+      sizes.wrong = full;
+      if (!crowded()) return true;
+      options.arrows = false;
+      shrink('wrong', least, crowded);
+      return !crowded();
+    };
+    let named = wrongs.length;
+    while (!fits(named) && named > 1) named -= 1;
+    if (crowded() && named < wrongs.length) {
+      options.others = false;
+      fits(named);
+    }
+    if (crowded()) options.counts = false;
+    shrink('strike', Math.max(CHORD_CAP / CAP_HEIGHT, WRONG.leaves * asked), crowded);
+    shrink('wrong', layout.flag.min);
     shrink('strike', Math.max(layout.flag.min, flagFloorFor(layout.width, layout.height) / CAP_HEIGHT));
     if (over()) {
-      // The wrong key goes without its flag, and the row is fitted again as if there were none.
-      options.wrong = false;
-      options.counts = true;
-      options.holds = true;
+      Object.assign(options, { wrongs: 0, counts: counted });
       sizes.strike = asked;
-      if (over()) options.counts = false;
-      if (over()) options.holds = false;
     }
   }
-  if (over()) shrink('strike', layout.flag.min);
 
   const blocks = build();
-  const lefts = placeInRow(blocks, { from: reserve.left, to: rowW - reserve.right, gap: FLAG.gap });
+  const lefts = placeInRow(blocks, row);
   const seen = {};
   return blocks.map((block, i) => {
     const { item } = block;
@@ -492,8 +547,8 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
     const top = keyTop(item.midi, low, keyW);
     // A key beyond the window: the pointer ends at that end of the row (beside the tab, where one stands there).
     let foot = [top[0] + nudge, top[1] + nudge];
-    if (item.side < 0) foot = [reserve.left, reserve.left + CORNER];
-    else if (item.side > 0) foot = [rowW - reserve.right - CORNER, rowW - reserve.right];
+    if (item.side < 0) foot = [row.from, row.from + CORNER];
+    else if (item.side > 0) foot = [row.to - CORNER, row.to];
     return {
       slot: `${group}${seen[group]}`,
       kind: item.kind,
@@ -507,6 +562,7 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
       foot,
       beyond: item.side,
       count: block.count,
+      countAt: block.countAt,
       countSize: block.countSize,
       way: block.way,
     };
@@ -518,11 +574,11 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
  * asked of the key or known of it.
  * @param {FlagPlan} flag
  * @returns {string} 'Left hand: D flat', 'Right hand: B flat, 5 times', 'Left hand: F, heard', 'Left hand: A flat,
- *   not heard', 'Right hand: F, held', 'Wrong key: A', 'Left hand, not practised: D flat'
+ *   not heard', 'Right hand: F, held', 'Wrong key: A', 'Wrong key: A, and 2 more', 'Left hand, not practised: D flat'
  */
 export function flagLabel(flag) {
   const name = spokenName(flag.name) || flag.name;
-  if (flag.kind === 'wrong') return `Wrong key: ${name}`;
+  if (flag.kind === 'wrong') return `Wrong key: ${name}${flag.count ? `, and ${flag.count} more` : ''}`;
   if (flag.kind === 'context') return `${HAND_WORD[flag.hand]}, not practised: ${name}`;
   const state = { hold: ', held', ok: ', heard', miss: ', not heard' }[flag.kind] || '';
   return `${HAND_WORD[flag.hand]}: ${name}${state}${flag.count ? `, ${flag.count} times` : ''}`;
@@ -530,10 +586,11 @@ export function flagLabel(flag) {
 
 /**
  * The pointer under a flag, in px from the bottom left corner of its block (x to the right, y down): for a flag
- * with a block, the four corners of the shape that runs from the block down to the key and the line that
- * outlines its sides and its end; for a bare name, the line from the middle of the name to the key.
+ * with a block, the corners of the shape that runs from the block down into the key and the line that outlines its
+ * sides (and its end, where the key lies beyond the window and the shape stops at the edge of the keyboard); for a
+ * bare name, the line from the middle of the name to the key.
  * @param {FlagPlan} flag
- * @param {number} tail  how far the block stands above the keys, px (`layout.flag.tail`)
+ * @param {number} tail  how far the block stands above the keys, px
  * @returns {{ fill: string, edge: string, stem: [number, number, number, number] | null }} `fill` and `edge` are
  *   SVG point lists ('' for a bare name); `stem` is x1, y1, x2, y2 (null for a block)
  */
@@ -542,7 +599,7 @@ export function tailPoints(flag, tail) {
   const from = flag.foot[0] - flag.left;
   const to = flag.foot[1] - flag.left;
   if (flag.kind === 'hold' || flag.kind === 'context') {
-    return { fill: '', edge: '', stem: [round1(flag.width / 2), 0, round1((from + to) / 2), reach] };
+    return { fill: '', edge: '', stem: [round1(flag.width / 2), 0, round1((from + to) / 2), reach + 3] };
   }
   // The pointer leaves the block between its corners (the cut ones of a wrong flag), as near over the key as
   // that allows, and is wider at the block than at the key.
@@ -553,12 +610,13 @@ export function tailPoints(flag, tail) {
   const middle = least <= most ? clamp((from + to) / 2, least, most) : flag.width / 2;
   const left = middle - span / 2;
   const right = middle + span / 2;
-  const share = (TAIL.join - TAIL.start) / (reach + TAIL.join); // how far down its side the outline begins
+  const share = TAIL.join / (reach + TAIL.join); // how far down its side the foot of the block is
   const at = (x, y) => `${round1(x)},${round1(y)}`;
-  const leftStart = at(left + (from - left) * share, -TAIL.start);
-  const rightStart = at(right + (to - right) * share, -TAIL.start);
+  const leftStart = at(left + (from - left) * share, 0);
+  const rightStart = at(right + (to - right) * share, 0);
+  const end = flag.beyond ? '' : ` ${at(to, reach + TAIL.over)} ${at(from, reach + TAIL.over)}`;
   return {
-    fill: `${at(left, -TAIL.join)} ${at(right, -TAIL.join)} ${at(to, reach)} ${at(from, reach)}`,
+    fill: `${at(left, -TAIL.join)} ${at(right, -TAIL.join)} ${at(to, reach)}${end} ${at(from, reach)}`,
     edge: `${leftStart} ${at(from, reach)} ${at(to, reach)} ${rightStart}`,
     stem: null,
   };
@@ -589,15 +647,42 @@ export function touchVelocity(y, height) {
   return Math.round((0.4 + 0.6 * clamp(y / height, 0, 1)) * 100) / 100;
 }
 
+/**
+ * The key a finger on the glass means: of the keys that are asked for, the one nearest the point, when it is not
+ * farther than REACH. (On a phone a black key is 2 mm wide and a fingertip 8: what the finger covers is not what
+ * decides, but what was asked for.)
+ * @param {{ x: number, y: number }} point  px from the top left corner of a keyboard picture
+ * @param {Iterable<number>} asked  the keys still asked for
+ * @param {{ low: number, keyW: number, keyH: number }} picture  its first white key and the size of a white key, px
+ * @returns {number | null} null when no key that is asked for is that near
+ */
+export function askedNear({ x, y }, asked, { low, keyW, keyH }) {
+  let best = null;
+  let least = Infinity;
+  const off = (value, from, to) => Math.max(from - value, value - to, 0);
+  for (const midi of asked) {
+    const box = keyBox(midi, low, keyW, keyH);
+    // A white key is as wide as it is only in front of the black ones.
+    const [from, to] = keyTop(midi, low, keyW);
+    const blackH = keyBox(61, 0, keyW, keyH).h;
+    const front = box.black ? Infinity : Math.hypot(off(x, box.x, box.x + box.w), off(y, blackH, keyH));
+    const distance = Math.min(front, Math.hypot(off(x, from, to), off(y, 0, box.h)));
+    if (distance > REACH || distance >= least) continue;
+    least = distance;
+    best = midi;
+  }
+  return best;
+}
+
 const FLAG_HTML =
   `<div class="fh"><div class="fb" role="img"><span class="fm">${iconSvg('cross')}</span><span class="fn"></span></div>` +
   `<span class="fq">${iconSvg('tick', 'i-ok')}${iconSvg('q', 'i-miss')}</span>` +
   '<span class="fx"><b class="lbl"></b></span>' +
   `<span class="fw">${iconSvg('next')}</span></div>` +
-  '<svg class="ft" aria-hidden="true" focusable="false"><polygon class="tf"/><polyline class="ts"/><line class="tl"/></svg>';
+  '<svg class="ft" aria-hidden="true" focusable="false"><polyline class="ts"/><polygon class="tf"/><line class="tl"/></svg>';
 
 /**
- * Makes the keyboards inside `root`. The contract is at the head of this file.
+ * Makes the keyboards inside `root`: see the head of this file.
  * @param {HTMLElement} root
  * @param {{ onAction: (action: object) => void }} hooks
  * @returns {{ update: (state: { model: object, layout: object, display: object, letters: object | null }) => void,
@@ -614,7 +699,8 @@ export function createKeys(root, { onAction }) {
   let screenKeys = false;
   let lastHeard = [];
   let practisedAll = []; // the hands that are practised, whichever keyboard shows them
-  let wrongNow = new Set(); // the keys the verdict calls wrong: their lamps are red
+  let waiting = false; // Follow waits at a step: a finger goes to the keys it asks for
+  let origin = null; // where root lies in the window, and its scale; read when the first finger of a chord goes down
   let downNow = new Set(); // keys shown as down
   let alive = true;
   let inputWas = ''; // the source and its status at the last update
@@ -656,16 +742,18 @@ export function createKeys(root, { onAction }) {
     const zone = keyH - black.h; // the stretch of a white key that no black key covers
     let markW = 2 * Math.min(keyW * 0.3, 13);
     let markAtW = Math.min(Math.max(keyW * 0.62, 13), Math.max(markW / 2 + 3, zone - markW / 2 - 1));
-    const markB = 2 * Math.max(3.4, black.w * 0.3);
+    // As wide as leaves the outline of a lit black key (view-keys.css --line) free at both sides.
+    const markB = Math.min(2 * Math.max(3.4, black.w * 0.3), black.w - 2 * (1 + Math.min(2, keyW * 0.04)));
     const markAtB = Math.min(Math.max(black.w * 0.72, 8), Math.max(markB / 2 + 2, black.h - markB / 2 - 2));
     const lettersW = lettered && keyW >= LABEL.white && zone >= LABEL.zone;
     const lettersB = lettersW && black.w >= LABEL.black && black.h >= markAtB + markB / 2 + LABEL.cap + 10;
     const octaves = !lettered && keyW >= LABEL.octave && zone >= LABEL.zone;
     if (lettersW) {
-      // The letter stands above the hand's shape, and both in the stretch the black keys leave clear.
+      // The cap stands above the hand's shape, and both in the stretch the black keys leave clear.
       markW = Math.min(markW, zone - LABEL.cap - 9);
       markAtW = markW / 2 + 4;
     }
+    const tail = panel.context ? CONTEXT_TAIL : layout.flag.tail;
     const feltGap = panel.lamps.h >= 10 ? 2 : 1;
     const feltH = Math.max(0, panel.lamps.h - feltGap);
     const lampFull = Math.max(1, feltH - 2);
@@ -674,7 +762,7 @@ export function createKeys(root, { onAction }) {
       '--mw': px(markW), '--mb': px(markB), '--myw': px(markAtW), '--myb': px(markAtB),
       '--daw': `${dashAngle(markW)}deg`, '--dab': `${dashAngle(markB)}deg`,
       '--lw': px(lettersW ? markAtW + markW / 2 + 3 + LABEL.cap / 2 : markAtW), '--lb': px(markAtB + markB / 2 + 3 + LABEL.cap / 2),
-      '--felt-y': px(panel.keys.h + feltGap), '--felt-h': px(feltH),
+      '--felt-y': px(panel.keys.h + feltGap), '--felt-h': px(feltH), '--flag-tail': px(tail),
     };
     for (const [name, value] of Object.entries(vars)) el.style.setProperty(name, value);
 
@@ -732,9 +820,9 @@ export function createKeys(root, { onAction }) {
     for (const lamp of slide.querySelectorAll('.lamp')) lampOf.set(Number(lamp.dataset.lamp), { el: lamp, cls: lamp.className, state: '' });
 
     const built = {
-      panel, index, el, hands, practised, plan, from, to, keyW, keyH, blackH: black.h, lampFull, lettersW, lettersB,
+      panel, hands, practised, plan, from, keyW, keyH, tail, lampFull, lettersW, lettersB,
       slide, keys, lamps: lampOf, edgeLamps, edgeLit: { l: false, r: false }, lit: new Map(),
-      low: NaN, nudge: 0, marked: new Map(), letterEls: [],
+      low: NaN, shift: 0, nudge: 0, marked: new Map(), asked: new Set(), wrong: new Set(), letterEls: [],
       flagsEl: null, flags: new Map(), edgeEl: null, edge: null, locator: null,
     };
 
@@ -815,6 +903,7 @@ export function createKeys(root, { onAction }) {
 
   function build() {
     root.replaceChildren();
+    origin = null;
     practisedAll = display.chart.hands === 'both' ? ['L', 'R'] : [display.chart.hands === 'right' ? 'R' : 'L'];
     panels = layout.panels.map(buildPanel);
     shown = '';
@@ -851,23 +940,18 @@ export function createKeys(root, { onAction }) {
     });
   }
 
-  // The letters of the computer keys, on the keys they play. Made again only when the rows are moved.
+  // The caps of the computer keys, on the keys they play. Made again only when the rows are moved.
   function relabel() {
     for (const p of panels) {
-      for (const span of p.letterEls) span.remove();
+      for (const cap of p.letterEls) cap.remove();
       p.letterEls = [];
       if (!letters || !p.lettersW) continue;
       for (const [midi, text] of letters.byMidi) {
         const key = p.keys.get(midi);
         if (!key || (isBlackKey(midi) && !p.lettersB)) continue;
-        const span = doc.createElement('span');
-        span.className = 'kt let';
-        const label = doc.createElement('b');
-        label.className = 'lbl';
-        label.textContent = text;
-        span.append(label);
-        key.el.append(span);
-        p.letterEls.push(span);
+        const cap = make(key.el, 'span', 'kt let');
+        make(cap, 'b').textContent = text;
+        p.letterEls.push(cap);
       }
     }
   }
@@ -878,6 +962,9 @@ export function createKeys(root, { onAction }) {
 
   function markKeys(p, marks) {
     const next = new Map();
+    const of = (...kinds) => new Set([...marks].filter(([, mark]) => kinds.includes(mark.kind)).map(([midi]) => midi));
+    p.asked = of('strike', 'miss');
+    p.wrong = of('wrong');
     for (const [midi, mark] of marks) {
       const key = p.keys.get(midi);
       if (!key) continue;
@@ -896,8 +983,9 @@ export function createKeys(root, { onAction }) {
     p.marked = next;
   }
 
-  function drawFlag(node, flag) {
-    const cls = `fg ${flag.kind} hand-${flag.hand}${flag.count ? ' counted' : ''}${flag.way ? (flag.way < 0 ? ' way-l' : ' way-r') : ''}`;
+  function drawFlag(node, flag, stand) {
+    const counted = flag.count ? (flag.countAt < 0 ? ' count-l' : ' count-r') : '';
+    const cls = `fg ${flag.kind} hand-${flag.hand}${counted}${flag.way ? (flag.way < 0 ? ' way-l' : ' way-r') : ''}`;
     if (node.cls !== cls || node.off) {
       node.cls = cls;
       node.off = false;
@@ -929,7 +1017,7 @@ export function createKeys(root, { onAction }) {
       node.x = x;
       node.el.style.transform = x;
     }
-    const tail = tailPoints(flag, layout.flag.tail);
+    const tail = tailPoints(flag, stand);
     const key = tail.stem ? tail.stem.join(' ') : `${tail.fill}|${tail.edge}`;
     if (node.tail !== key) {
       node.tail = key;
@@ -944,7 +1032,7 @@ export function createKeys(root, { onAction }) {
       node.count = flag.count;
       node.countSize = flag.countSize;
       if (flag.count) {
-        node.countText.textContent = `\u00d7${flag.count}`;
+        node.countText.textContent = `${flag.kind === 'wrong' ? '+' : '\u00d7'}${flag.count}`;
         node.countEl.style.setProperty('--fs', `${flag.countSize}px`);
       }
     }
@@ -954,7 +1042,7 @@ export function createKeys(root, { onAction }) {
     const used = new Set();
     for (const flag of flags) {
       used.add(flag.slot);
-      drawFlag(p.flags.get(flag.slot) || makeFlag(p, flag.slot), flag);
+      drawFlag(p.flags.get(flag.slot) || makeFlag(p, flag.slot), flag, p.tail);
     }
     // A flag that is not wanted keeps what it showed and is only hidden: showing it again costs one class.
     for (const [slot, node] of p.flags) {
@@ -971,6 +1059,7 @@ export function createKeys(root, { onAction }) {
     p.low = low;
     const exact = (low - p.from) * p.keyW;
     const shift = Math.round(exact);
+    p.shift = shift;
     p.nudge = shift - exact;
     p.slide.style.transform = `translateX(${-shift}px)`;
     if (p.locator) {
@@ -987,9 +1076,10 @@ export function createKeys(root, { onAction }) {
     const steps = display.steps;
     const count = steps.length;
     if (!count) return;
-    const at = clamp(Math.round(practice.step) || 0, 0, count - 1);
-    // Past the last step nothing is asked: the keyboards stay where they were, unmarked.
+    // Behind the last step of a stretch nothing is asked: the keyboards stay as that step left them, unmarked.
     const done = practice.state === 'finished' || practice.step >= count;
+    const last = Math.min(done && practice.range ? practice.range.to : count, count - 1);
+    const at = clamp(Math.round(practice.step) || 0, 0, Math.max(0, last));
     const verdict = practice.verdict || { kind: 'none', have: [], missing: [], wrong: [] };
     const after = done ? -1 : nextStep({ step: at, range: practice.range }, count, Boolean(model.settings && model.settings.loop));
     const key = `${at}|${done}|${after}|${verdict.kind}|${verdict.have}|${verdict.missing}|${verdict.wrong}`;
@@ -997,23 +1087,21 @@ export function createKeys(root, { onAction }) {
     shown = key;
     const step = done ? null : steps[at];
     const next = after >= 0 ? steps[after] : null;
-    wrongNow = new Set(verdict.kind === 'wrong' && !done ? verdict.wrong : []);
+    const windows = panels.map((p) => p.plan.list[p.plan.at[at]] || p.plan.list[0]);
+    const shows = (hand, midi) => panels.some((p, i) => p.practised.includes(hand) && !beyondWindow(midi, windows[i].low, p.panel.white));
     let moved = false;
-    for (const p of panels) {
-      const window = p.plan.list[p.plan.at[at]] || p.plan.list[0];
-      if (moveTo(p, window.low)) moved = true;
-      if (p.locator && p.locator.other) {
-        const otherPlan = display.windows[1 - p.index];
-        const otherLow = (otherPlan.list[otherPlan.at[at]] || otherPlan.list[0]).low;
-        if (otherLow !== p.locator.otherLow) {
-          p.locator.otherLow = otherLow;
-          p.locator.other.style.transform = `translateX(${px(otherLow * p.locator.kw)})`;
-        }
+    const rows = []; // what stands over each keyboard
+    panels.forEach((p, i) => {
+      const { low, count: whites } = windows[i];
+      if (moveTo(p, low)) moved = true;
+      if (p.locator && p.locator.other && windows[1 - i].low !== p.locator.otherLow) {
+        p.locator.otherLow = windows[1 - i].low;
+        p.locator.other.style.transform = `translateX(${px(p.locator.otherLow * p.locator.kw)})`;
       }
-      const marks = keyMarks({ step, next, verdict, hands: p.hands, practised: practisedAll });
+      const marks = keyMarks({ step, next, verdict, hands: p.hands, practised: practisedAll, shows });
       markKeys(p, marks);
-      if (!p.flagsEl) continue;
-      const edge = p.panel.context ? null : edgeSide(next, p.practised, window.low, window.count);
+      if (!p.flagsEl) return;
+      const edge = p.panel.context ? null : edgeSide(next, p.practised, low, whites);
       if (edge !== p.edge) {
         p.edge = edge;
         p.edgeEl.className = `kp-edge${edge ? (edge === 'left' ? ' l' : ' r') : ''}`;
@@ -1023,8 +1111,14 @@ export function createKeys(root, { onAction }) {
       if (step) {
         for (const hand of p.practised) counts[hand] = step[hand] ? step[hand].run.length - step[hand].run.index : 0;
       }
-      drawFlags(p, planFlags({ layout, panel: p.panel, low: window.low, marks, names: display.names, counts, edge, nudge: p.nudge }));
-    }
+      rows.push({ p, input: { layout, panel: p.panel, low, marks, names: display.names, counts, edge, nudge: p.nudge } });
+    });
+    // Every wrong flag in sight has one size, that of the fuller row: two sizes would look like two kinds of mistake.
+    let plans = rows.map(({ input }) => planFlags(input));
+    const wrongs = plans.flat().filter((flag) => flag.kind === 'wrong').map((flag) => flag.size);
+    const wrongSize = Math.min(...wrongs);
+    if (wrongs.some((size) => size > wrongSize)) plans = rows.map(({ input }) => planFlags({ ...input, wrongSize }));
+    rows.forEach(({ p }, i) => drawFlags(p, plans[i]));
     // A lamp belongs to a key, and which keyboard shows a key changes with its window; a wrong key's lamp is red.
     if (moved || lastHeard.length) light(lastHeard);
   }
@@ -1043,6 +1137,7 @@ export function createKeys(root, { onAction }) {
     const ends = panels.map(() => ({ l: false, r: false }));
     for (const note of notes) {
       const midi = note.midi;
+      const wrong = panels.some((p) => p.wrong.has(midi)); // its lamp is red, and lit where the key is red
       let seen = false;
       let nearest = -1;
       let least = Infinity;
@@ -1052,10 +1147,11 @@ export function createKeys(root, { onAction }) {
         const centre = keyBox(midi, p.low, p.keyW).centre;
         const width = p.panel.keys.w;
         if (centre >= 0 && centre <= width && p.lamps.has(midi)) {
+          seen = true;
+          if (wrong && !p.wrong.has(midi)) return;
           // The share is kept to a twentieth, so that a lamp is not touched for a change nobody sees.
           const share = Math.round(lampShare(note.strength, p.lampFull) * 20) / 20;
-          wanted[i].set(midi, { state: `${wrongNow.has(midi) ? 'b' : 'g'}${share}`, share });
-          seen = true;
+          wanted[i].set(midi, { state: `${wrong ? 'b' : 'g'}${share}`, share });
           return;
         }
         const distance = centre < 0 ? -centre : centre - width;
@@ -1127,13 +1223,51 @@ export function createKeys(root, { onAction }) {
     for (const pointerId of [...held.keys()]) release(pointerId, silent || !screenKeys);
   }
 
+  // The place of a pointer in a keyboard picture, px from the top left corner of its first key. Reading where root lies
+  // makes the browser lay the page out, so it is read once for all the fingers of a chord.
+  function pointIn(p, event) {
+    if (!origin) {
+      const box = root.getBoundingClientRect();
+      origin = { x: box.left, y: box.top, scale: box.width / layout.hands.w || 1 };
+    }
+    const board = rectIn(p.panel.keys, layout.hands);
+    return {
+      x: (event.clientX - origin.x) / origin.scale - board.x + p.shift,
+      y: (event.clientY - origin.y) / origin.scale - board.y - KEY_TOP,
+    };
+  }
+
+  // What a pointer that goes down strikes: the keyboard, the key, and the place of the point in the keyboard's picture
+  // (null while that is not known); null for nothing. That is the key under it; but where Follow waits, a finger that
+  // lands near a key still asked for, and not down yet, strikes that one (askedNear).
+  function struck(event) {
+    const el = event.target && event.target.closest ? event.target.closest('.k') : null;
+    const under = el ? Number(el.dataset.midi) : NaN;
+    const drawn = waiting && (event.pointerType === 'touch' || event.pointerType === 'pen');
+    const p = panels.find((one) => {
+      if (el) return one.keys.has(under) && one.keys.get(under).el === el;
+      return drawn && Math.abs(pointIn(one, event).y - one.keyH / 2) <= one.keyH / 2 + REACH;
+    });
+    if (!p) return null;
+    const point = pointIn(p, event);
+    if (el) {
+      const { x, w, h } = keyBox(under, p.from, p.keyW, p.keyH);
+      const sliding = point.x < x - 2 || point.x > x + w + 2 || point.y < -2 || point.y > h + 2;
+      if (sliding) return { p, midi: under, point: null }; // the picture is on the way to its place
+    }
+    const asked = drawn ? [...p.asked].filter((midi) => !pressed.has(midi)) : [];
+    const near = askedNear(point, asked, { low: p.from, keyW: p.keyW, keyH: p.keyH });
+    if (near === null && !el) return null;
+    return { p, midi: near === null ? under : near, point };
+  }
+
   function onPointerDown(event) {
     if (!screenKeys || (event.pointerType === 'mouse' && event.button !== 0)) return;
-    const el = event.target && event.target.closest ? event.target.closest('.k') : null;
-    if (!el || !root.contains(el)) return;
-    const midi = Number(el.dataset.midi);
-    const p = panels.find((one) => one.keys.has(midi) && one.keys.get(midi).el === el);
-    if (!p) return;
+    if (!held.size) origin = null;
+    const hit = struck(event);
+    if (!hit) return;
+    const { midi, p, point } = hit;
+    const { el } = p.keys.get(midi);
     // No text is selected, nothing is dragged, and nothing takes the focus.
     event.preventDefault();
     release(event.pointerId, false);
@@ -1145,14 +1279,14 @@ export function createKeys(root, { onAction }) {
       // Without capture the key comes up when the pointer leaves it (onPointerOut).
     }
     const box = keyBox(midi, p.from, p.keyW, p.keyH);
-    const onKey = event.target === el;
     held.set(event.pointerId, {
-      midi, el, captured, w: box.w, h: box.h,
-      x0: event.clientX, y0: event.clientY, ox: onKey ? event.offsetX : NaN, oy: onKey ? event.offsetY : NaN,
+      midi, el, captured, w: box.w, h: box.h, x0: event.clientX, y0: event.clientY,
+      // A finger that was drawn to its key from beside it counts as being at its edge.
+      ox: point ? clamp(point.x - box.x, 0, box.w) : NaN, oy: point ? clamp(point.y, 0, box.h) : NaN,
     });
     const fingers = pressed.get(midi) || 0;
     pressed.set(midi, fingers + 1);
-    if (!fingers) onAction({ type: 'key', midi, down: true, velocity: touchVelocity(onKey ? event.offsetY : NaN, box.h) });
+    if (!fingers) onAction({ type: 'key', midi, down: true, velocity: touchVelocity(point ? point.y : NaN, box.h) });
     showDown();
   }
 
@@ -1205,6 +1339,9 @@ export function createKeys(root, { onAction }) {
         screenKeys = playing;
         root.classList.toggle('play', playing);
       }
+      const { state: play } = model.practice;
+      waiting = play === 'playing' && Boolean(model.settings) && model.settings.mode === 'follow';
+      root.classList.toggle('paused', play === 'paused');
       const wantsLetters = Boolean(state.letters);
       if (state.layout !== layout || state.display !== display || wantsLetters !== lettered) {
         layout = state.layout;
@@ -1246,7 +1383,7 @@ export function createKeys(root, { onAction }) {
       root.removeEventListener('lostpointercapture', onPointerEnd);
       root.removeEventListener('pointerout', onPointerOut);
       root.removeEventListener('contextmenu', onContextMenu);
-      root.classList.remove('play');
+      root.classList.remove('play', 'paused');
       root.replaceChildren();
       panels = [];
       layout = null;

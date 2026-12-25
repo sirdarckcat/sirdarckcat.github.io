@@ -5,9 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  accidentalSvg, chordHtml, glyphList, iconSvg, ICONS, lettering, nameSvg, nameWidth, spokenName, STATUS_ICON, textHtml,
-} from '../view-glyphs.js';
+import { accidentalSvg, chordHtml, iconSvg, ICONS, nameSvg, nameWidth, spokenName, STATUS_ICON, textHtml } from '../view-glyphs.js';
 
 /** What a screen reader finds in the markup: the pictures are hidden, their words are text. */
 const heard = (html) => html.replace(/<svg[^]*?<\/svg>/g, '').replace(/<[^>]+>/g, '');
@@ -20,7 +18,8 @@ test('textHtml: every sign is drawn and said, and never parted from its letter',
   assert.equal(textHtml('a < b & c'), 'a &lt; b &amp; c');
   const said = textHtml('Once more: B♭, the first B♭ below middle C.');
   assert.equal(said.match(/<span class="nb">/g).length, 2, 'both names are kept on one line');
-  assert.match(said, /^Once more: <span class="nb">B<svg class="fl"[^]*?<\/svg><span class="vh"> flat<\/span>,<\/span> the first <span class="nb">B<svg/);
+  assert.match(said, /^Once more: <span class="nb">B<svg class="fl"[^]*?<\/svg><span class="vh"> flat<\/span>,<\/span> the first /);
+  assert.match(said, / the first <span class="nb">B<svg/);
   assert.ok(!/[♭♯♮]/.test(said), 'every sign is drawn');
   assert.equal(heard(said), 'Once more: B flat, the first B flat below middle C.');
   assert.match(textHtml('F♯ minor · 96 BPM'), /^<span class="nb">F<svg[^]*<\/span> minor · 96 BPM$/);
@@ -35,17 +34,24 @@ test('names and chord symbols: drawn from their form, spoken in words', () => {
   assert.equal(spokenName('Cdim'), 'Cdim', 'what is no note name is said as it is');
   assert.match(nameSvg('Bb'), /^<svg class="nm" [^>]*role="img" aria-label="B flat"/);
   assert.match(nameSvg('Bb', { label: null }), /aria-hidden="true"/);
-  assert.match(nameSvg('E', { size: 40, label: 'E, held', cls: 'big' }), /^<svg class="nm big" [^>]*style="font-size:40px" role="img" aria-label="E, held"/);
+  const held = nameSvg('E', { size: 40, label: 'E, held', cls: 'big' });
+  assert.match(held, /^<svg class="nm big" [^>]*style="font-size:40px" role="img" aria-label="E, held"/);
   assert.equal(nameSvg('H'), '');
   assert.equal(nameSvg('Bbb'), '');
   assert.equal(nameWidth('H'), 0);
   assert.ok(nameWidth('Bb') > nameWidth('B') && nameWidth('F#') > nameWidth('F'));
+  for (const letter of 'ABCDEFG') {
+    for (const sign of ['', 'b', '♭', '#', '♯', '♮']) {
+      const name = letter + sign;
+      assert.match(nameSvg(name), /^<svg/, name);
+      const [, width] = /viewBox="0 -8 ([\d.]+) 108"/.exec(nameSvg(name));
+      assert.ok(Math.abs(nameWidth(name) - Number(width) * 0.0072) < 1e-9, `${name} is as wide as it says`);
+    }
+  }
 
   assert.equal(heard(chordHtml('Bbm7/Ab')), 'B flatm7/A flat');
+  assert.match(chordHtml('Bbm'), /^B<svg class="fl"[^]*<\/span>m$/);
   assert.equal(chordHtml('N.C.'), 'N.C.');
-  assert.match(lettering('Bb', 20), /^<svg class="nm"/);
-  assert.match(lettering('Bbm', 20), /^<span class="lbl sym" style="--fs:20px">B<svg class="fl"/);
-  assert.match(lettering('F', 20, { kind: 'chord' }), /^<span class="lbl sym"/, 'F is a name and a chord: the caller may say which');
 });
 
 test('marks: one for every way a step can end, and nothing for a mark there is not', () => {
@@ -56,14 +62,13 @@ test('marks: one for every way a step can end, and nothing for a mark there is n
     assert.equal(iconSvg(none), '');
     assert.equal(accidentalSvg(none), '');
   }
-  const list = glyphList();
-  for (const name of [...list.letters, ...list.flats, ...list.sharps, ...list.naturals]) assert.match(nameSvg(name), /^<svg/, name);
-  assert.deepEqual(list.icons, Object.keys(ICONS));
+  const drawn = /^<svg class="ic"[^>]*>(<path fill-rule="evenodd" d="M[^"]+"\/>)+<\/svg>$/;
+  for (const name of Object.keys(ICONS)) assert.match(iconSvg(name), drawn, name);
 });
 
 test('text from a song or a file cannot become markup', () => {
   const nasty = '<img src=x onerror="boom()">♭';
-  for (const html of [textHtml(nasty), chordHtml(nasty), lettering(nasty), nameSvg('C', { label: nasty, cls: nasty }), iconSvg('tick', nasty)]) {
+  for (const html of [textHtml(nasty), chordHtml(nasty), nameSvg('C', { label: nasty, cls: nasty }), iconSvg('tick', nasty)]) {
     assert.doesNotMatch(html, /<img/);
     assert.doesNotMatch(html.replace(/<svg[^>]*>/g, (tag) => tag.replace(/"[^"]*"/g, '""')), /onerror="/, 'nor a new attribute');
   }
