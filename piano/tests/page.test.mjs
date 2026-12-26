@@ -74,6 +74,7 @@ before(async () => {
     '<!doctype html><meta charset="utf-8"><style>body{margin:0}iframe{border:0;width:100vw;height:100vh;display:block}</style>'
       + '<iframe sandbox="allow-scripts" src="piano/index.html"></iframe>',
   );
+  fs.writeFileSync(path.join(root, 'empty.html'), '<!doctype html><meta charset="utf-8"><title>empty</title>');
   writeClicks(path.join(tmp, 'clicks.wav'));
   site = await startServer(root);
   browser = await chromium.launch({
@@ -285,6 +286,26 @@ const keysOf = (chart, step) => chart.steps[step].notes.map((note) => note.midi)
 const stepWith = (chart, keys, at) => chart.steps.findIndex(({ index }) => index >= at && keysOf(chart, index).join() === keys.join());
 
 describe('the page', () => {
+  test('nothing of the page stands on window, and no file it is served with holds the handle of a test driver', LIMIT, async () => {
+    // A driver that needs a look inside starts the page through a file of its own. One of those once took the place of
+    // main.js and was served: it kept a log of every step for as long as somebody practised.
+    const served = fs.readdirSync(PIANO).filter((name) => /\.(js|html)$/.test(name));
+    assert.ok(served.includes('main.js') && served.includes('index.html'));
+    assert.deepEqual(served.filter((name) => /window\.__|globalThis\.__/.test(fs.readFileSync(path.join(PIANO, name), 'utf8'))), []);
+
+    await withPage({ size: PHONE }, async ({ page, tap, settled, play }) => {
+      await tap('score-staff');
+      await tap('way-keys');
+      await settled();
+      await play(CHART, 0, 2);
+      const names = () => Object.getOwnPropertyNames(window).filter((name) => !/^\d+$/.test(name)); // (numbers: its frames)
+      const used = await page.evaluate(names);
+      await page.goto(`${site.url}/empty.html`);
+      const empty = new Set(await page.evaluate(names));
+      assert.deepEqual(used.filter((name) => !empty.has(name)), []);
+    });
+  });
+
   test('the first visit, on a phone: a tap, the first part key by key, a slip, the summary, the next part', LIMIT, async () => {
     await withPage({ size: PHONE }, async ({ page, look, tap, strike, play, until, summary, faults }) => {
       const first = await page.evaluate(() => ({
