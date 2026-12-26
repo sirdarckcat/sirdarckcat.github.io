@@ -490,6 +490,12 @@
   background: none;
 }
 
+/* With the strip at rest what has gone by ends at the now-line (--st-end: px from the left edge of the names to it), and
+   so does the count of its run; over and under the names and on their left nothing is cut off. */
+.part-strip .st-col.under .st-t {
+  clip-path: inset(-99px calc(100% - var(--st-end)) -99px -99px);
+}
+
 /* Behind the now-line with a verdict: the mark stands where the names stood, on the instant of the step. */
 .part-strip .st-col.v .st-t {
   visibility: hidden;

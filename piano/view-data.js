@@ -26,8 +26,11 @@ const LEAD_SLOTS = 4; // while play is counted in, the first step waits this far
 const HAIR = 1e-6; // slots: places are rounded to whole px, and what fits to the px must not fall on the wrong side of it
 const GIVES_WAY = 1 / 3; // the most a hand's next strike moves over for the names of a chord, as a share of the way to it
 
-/** px a name in the strip leaves free before the next one of its hand: the keyline of its block and 4 px of air. */
+/** px a name in the strip leaves free before the next one of its hand, at the least: the keyline of its block and 4 px of air. */
 export const NAME_CLEAR = 6;
+
+/** What a syllable is given there, as a share of its size: with less a run of them reads as one long word in a glance. */
+export const NAME_AIR = 0.25;
 
 /** Between two names side by side in the strip, as a share of their size. */
 export const NAME_GAP = 0.28;
@@ -252,7 +255,7 @@ function buildScore(chart, naming) {
   const last = { R: null, L: null }; // each hand's strike before: { step, tick, keys, bar, section, view }
   let chord = '';
   for (const step of chart.steps) {
-    if (step.chord) chord = symbolIn(step.chord, naming);
+    if (step.chord) chord = symbolIn(step.chord, naming, spelling.key);
     const struck = new Set(step.notes.map((note) => note.midi));
     const holds = { R: [], L: [] };
     for (let i = active.length - 1; i >= 0; i--) {
@@ -411,20 +414,20 @@ function buildAxis(chart, { naming, views }, strip) {
     return Math.ceil(view.width * strip.name) + (naming !== 'letters' && view.names.length > rows ? 1 : 0);
   };
   const aside = (px) => (px > strip.slot ? slots(px) + HAIR : 0); // what fits into a slot asks for nothing
+  // A letter leaves about a quarter of its size free in its slot by itself. A syllable is given as much, however large it is.
+  const air = naming === 'letters' ? NAME_CLEAR : Math.max(NAME_CLEAR, Math.round(NAME_AIR * strip.name));
   const lead = slots(countLead(strip));
   const gaps = new Float64Array(steps.length); // from the step before, in slots
   const least = new Float64Array(steps.length); // what a gap cannot do without
   const struck = { R: -1, L: -1 }; // each hand's strike before
-  // Syllables need more air than single letters: a quarter of their size, or a run of them reads as one band from the stool.
-  const clearOf = naming === 'letters' ? NAME_CLEAR : Math.max(NAME_CLEAR, Math.round(strip.name / 4));
   for (let i = 1; i < steps.length; i++) {
     const [R, L] = [wide('R', i - 1, false), wide('L', i - 1, false)];
     // Two steps never share a slot, and a step after a bar line leaves room for the line. In letters every name fits into
     // its slot; some syllables are wider (Sol and a flat most of all), and those alone push what follows aside.
     least[i] = Math.max(
       steps[i].bar !== steps[i - 1].bar ? Math.max(1.5, aside(Math.max(R, L) + LINE_CLEAR)) : 1,
-      views[i].R ? aside(R + clearOf) : 0,
-      views[i].L ? aside(L + clearOf) : 0,
+      views[i].R ? aside(R + air) : 0,
+      views[i].L ? aside(L + air) : 0,
     );
     gaps[i] = Math.max(least[i], Math.min(strip.gapCap, gapSlots((steps[i].tick - steps[i - 1].tick) / sixteenth)));
     // The longest gap (gapCap) leaves room for a second step of two names side by side in letters. A chord in syllables may
@@ -439,7 +442,8 @@ function buildAxis(chart, { naming, views }, strip) {
     }
     // The names of a chord that stand side by side would often reach a little too far, and the strip would have to leave some
     // out. So the next strike of that hand makes way for them (within bounds, see GIVES_WAY), and so does the bar line,
-    // which must not run through a name whichever hand is next. As far as the chord that is to come stays in sight.
+    // which must not run through a name whichever hand is next. As far as the chord that is to come stays in sight. Room for
+    // the names comes first: where there is some for them but not for all of the air after them, they have what there is.
     const line = steps[i].bar !== steps[i - 1].bar;
     for (const hand of ['R', 'L']) {
       const from = struck[hand];
@@ -447,10 +451,10 @@ function buildAxis(chart, { naming, views }, strip) {
       if (from < 0 || !(views[i][hand] || line)) continue;
       let way = 0;
       for (let k = from + 1; k <= i; k++) way += gaps[k];
-      const clear = steps[i].bar !== steps[from].bar ? LINE_CLEAR : clearOf;
-      const lack = slots(wide(hand, from, true) + clear) + HAIR - way;
-      const most = Math.min(room - lead, room - gaps[i - 1], line ? Infinity : gaps[i] + way * GIVES_WAY);
-      if (lack > 0 && gaps[i] + lack <= most) gaps[i] += lack;
+      const [need, good] = steps[i].bar !== steps[from].bar ? [LINE_CLEAR, LINE_CLEAR] : [NAME_CLEAR, air];
+      const lack = slots(wide(hand, from, true) + need) + HAIR - way;
+      const most = Math.min(room - lead - gaps[i], room - gaps[i - 1] - gaps[i], line ? Infinity : way * GIVES_WAY);
+      if (lack <= most) gaps[i] += Math.max(0, Math.min(most, lack + slots(good - need)));
     }
   }
   const x = new Float64Array(steps.length);
@@ -656,11 +660,11 @@ function panelNeeds(chart, score, panel) {
  * across a bar line). In letters that is all.
  *
  * Syllables are wider, and what follows them makes way, so that the sixteenths of a run keep the length they have in
- * letters wherever their names allow it. A name wider than a slot pushes the next strike of its hand as far aside as it
- * needs ('Solb' is a slot and a quarter wide, 'Re' is not one); a chord whose names stand side by side does so where a
- * third more of the way to that strike is enough for it; and a bar line waits for all the names before it. On the other
- * side the gaps before a wide chord are shorter where it would not be whole in sight from two steps before, or from the
- * step before while play is counted in to that one.
+ * letters wherever their names allow it. A name that leaves less than a quarter of its size free in a slot pushes the next
+ * strike of its hand aside until it does ('Solb' alone is a slot and a quarter wide, 'Re' is not one); a chord whose names
+ * stand side by side does so where a third more of the way to that strike is enough for them; and a bar line waits for all
+ * the names before it. On the other side the gaps before a wide chord are shorter where it would not be whole in sight from
+ * two steps before, or from the step before while play is counted in to that one.
  *
  * The windows. Every panel of the layout shows `panel.white` white keys. A window holds for a whole section
  * wherever the section fits in it, and for as many sections in a row as fit together. A section that is too

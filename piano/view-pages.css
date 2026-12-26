@@ -311,7 +311,7 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   justify-items: center;
-  padding: 7px 4px;
+  padding: 5px 4px;
   text-align: center;
 }
 
@@ -379,7 +379,7 @@
 }
 
 /* What can be chosen before the first note is played: a line each, what it is about in the voice of the facts over it, and
-   its values side by side as the two halves of one switch. */
+   its values side by side as the two halves of one switch. The sound check has such a line under its level. */
 .part-pages .st-picks {
   display: grid;
   gap: 8px;
@@ -1174,7 +1174,7 @@
 }
 
 .part-menu .mn-sec {
-  padding: 12px var(--mn-pad) 18px;
+  padding: 12px var(--mn-pad) 16px;
   border-bottom: 3px solid var(--ink);
 }
 

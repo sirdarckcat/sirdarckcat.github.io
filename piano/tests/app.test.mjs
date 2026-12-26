@@ -1411,6 +1411,41 @@ describe('follow mode paused: what is struck meanwhile counts for nothing, and o
     world.end();
   });
 
+  test('a call in the pause or in play: afterwards it goes on, and nobody is told that sound was lost', async () => {
+    const world = await started('mic', { storage: checked() });
+    const warned = () => world.model.input.warnings.map((warning) => warning.code);
+    const warn = (...codes) => world.mic.set({ warnings: codes.map((code) => ({ code, message: code })) });
+    let lost = 0;
+    const hole = () => {
+      warn('blocks-lost');
+      world.mic.set({ lostBlocks: (lost += 1) });
+    };
+    // Paused by the player. The system takes the microphone, and gives it back only in the tap that goes on.
+    world.view.send({ type: 'pause' });
+    warn('interrupted');
+    assert.deepEqual(warned(), ['interrupted']);
+    world.hide();
+    world.run(20);
+    world.show();
+    world.view.send({ type: 'main' });
+    warn();
+    hole();
+    assert.deepEqual([...all(world), warned()], ['playing', 0, 'waiting', [], []]);
+    world.mic.match();
+    assert.equal(world.practice.step, 1);
+    warn();
+    // In the middle of play, with the page in sight all the time.
+    warn('interrupted');
+    assert.equal(world.practice.message, 'Interrupted. Muted, or in a call. It goes on when that ends.');
+    warn();
+    hole();
+    assert.deepEqual([...all(world), warned()], ['playing', 1, 'waiting', [], []]);
+    // What a busy machine loses in play is told as before.
+    hole();
+    assert.deepEqual(warned(), ['blocks-lost']);
+    world.end();
+  });
+
   test('it holds through all but a tap that goes on: the menu, a hidden page, another place, other settings, another input', async () => {
     const midi = midiStandIn(['Stage Piano']);
     const options = { storage: checked(), navigator: { requestMIDIAccess() {} }, env: { openMidiInput: midi.open } };
@@ -1478,6 +1513,37 @@ describe('follow mode paused: what is struck meanwhile counts for nothing, and o
       });
       assert.equal(world.model.input.source, input);
     }
+    // Nor does another one picked before the first has answered: the browser may still be asking for the microphone.
+    const pick = async (inputs, meanwhile = () => {}) => {
+      let answer;
+      world.micAnswer = new Promise((resolve) => {
+        answer = resolve;
+      });
+      world.view.send({ type: 'menu', open: true });
+      for (const input of inputs) {
+        world.view.send({ type: 'set', key: 'input', value: input });
+        meanwhile();
+      }
+      assert.equal(world.practice.state, 'ready', 'none of them has answered');
+      world.view.send({ type: 'menu', open: false });
+      answer();
+      world.micAnswer = undefined;
+      await world.settle();
+      assert.deepEqual([world.model.input.source, world.liveMics().length], [inputs.at(-1), inputs.at(-1) === 'mic' ? 1 : 0]);
+    };
+    for (const inputs of [['keys', 'mic', 'keys'], ['mic', 'midi'], ['keys', 'mic', 'midi', 'mic']]) {
+      await holds(`${inputs}, one right after the other`, () => pick(inputs));
+    }
+    await holds('the same with another hand and another place in between', () => pick(['keys', 'mic'], () => {
+      world.view.send({ type: 'set', key: 'hands', value: world.model.settings.hands === 'left' ? 'both' : 'left' });
+      world.view.send({ type: 'section', index: 3 });
+    }));
+    // Unless the player has said in between that it goes on.
+    world.view.send({ type: 'pause' });
+    await pick(['keys', 'mic'], () => {
+      for (const action of [{ type: 'menu', open: false }, { type: 'main' }, { type: 'menu', open: true }]) world.view.send(action);
+    });
+    assert.equal(world.practice.state, 'playing');
     // The page was left and has come back out of the browser's memory: the tap that goes on starts the microphone too.
     world.view.send({ type: 'pause' });
     world.leave();
@@ -5672,6 +5738,95 @@ describe('sources: three inputs behind one interface, on one clock', () => {
     made.profile = () => null;
     assert.equal(await mic.getProfile(), null);
     assert.deepEqual(await mic.devices(), [], 'no navigator, no choice');
+  });
+
+  test('the microphone: of lost sound the player is told only what was missed by it', async () => {
+    const said = bench();
+    let state = Object.freeze({ status: 'idle', error: null, warnings: [], deviceLabel: '', lostBlocks: 0 });
+    let config = null;
+    const set = (patch) => {
+      state = Object.freeze({ ...state, ...patch });
+      config.onState(state);
+    };
+    const createMicInput = (given) => {
+      config = given;
+      return { setTarget() {} };
+    };
+    const mic = createMicSource({ ...said.hooks, createMicInput });
+    const told = () => mic.state.warnings.map((warning) => warning.code);
+    // As mic.js does it, in its order: a warning comes first and the count that belongs to it right after, and ten seconds later
+    // the warning goes. When the system gives the microphone back 'interrupted' goes first, and then one hole is counted.
+    const warn = (code, on = true) => {
+      const others = state.warnings.filter((warning) => warning.code !== code);
+      set({ warnings: on ? [...others, { code, message: code }] : others });
+    };
+    const lose = (blocks) => {
+      warn('blocks-lost');
+      set({ lostBlocks: state.lostBlocks + blocks });
+    };
+    const over = () => warn('blocks-lost', false);
+    const call = () => {
+      warn('interrupted');
+      assert.ok(told().includes('interrupted'));
+      warn('interrupted', false);
+    };
+    const start = () => ['starting', 'listening'].forEach((status) => set({ status, warnings: [], lostBlocks: 0 }));
+
+    start();
+    mic.setTarget(target(1, [60]));
+    lose(3);
+    assert.deepEqual(told(), ['blocks-lost'], 'in play');
+    mic.setTarget(null);
+    set({ level: -40 });
+    assert.deepEqual(told(), ['blocks-lost'], 'and the word stays its ten seconds, though play is paused');
+    over();
+    assert.deepEqual(told(), []);
+
+    lose(5);
+    assert.deepEqual(told(), [], 'in a pause nothing is judged, and nothing missed');
+    mic.setTarget(target(1, [60]));
+    set({ level: -41 });
+    assert.deepEqual(told(), [], 'nor is it when play goes on');
+    lose(1);
+    assert.deepEqual(told(), ['blocks-lost'], 'but what is lost from then on is');
+    over();
+
+    // A call in the middle of play. The hole it leaves is counted once sound comes again, which may take a tap.
+    call();
+    lose(1);
+    assert.deepEqual(told(), []);
+    lose(2);
+    assert.deepEqual(told(), ['blocks-lost'], 'what is lost after it is another matter');
+    over();
+    mic.setTarget(null);
+    call();
+    mic.setTarget(target(1, [60]));
+    lose(1);
+    assert.deepEqual(told(), [], 'a call in a pause, and the tap that goes on');
+    over();
+    call();
+    call();
+    lose(2);
+    assert.deepEqual(told(), [], 'two calls, counted together');
+    over();
+    call();
+    lose(4);
+    assert.deepEqual(told(), ['blocks-lost'], 'more than the one hole that a call leaves');
+    over();
+
+    // Given back while the engine is paused for listen mode, no hole is counted: none is to be excused afterwards.
+    warn('interrupted');
+    set({ status: 'paused' });
+    warn('interrupted', false);
+    set({ status: 'listening' });
+    lose(1);
+    assert.deepEqual(told(), ['blocks-lost']);
+    // Nor after a new start, which counts from nothing.
+    call();
+    set({ status: 'error' });
+    start();
+    lose(1);
+    assert.deepEqual(told(), ['blocks-lost']);
   });
 });
 

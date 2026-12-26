@@ -726,6 +726,8 @@ function arranged(W, H, known, scale, column) {
         label: scale.label,
       };
     } else {
+      // From the top: Back, Menu, Pause, the big button. Menu has this place in every mode, so that it is found without
+      // looking; Pause and the big button lie at the foot, next to each other, since they take turns in `whole`.
       const inner = side - 16;
       const button = known.pause ? clamp(Math.floor((H - 52) / 5), MIN_CONTROL, 76) : clamp(Math.floor((H - 46) / 3.4), MIN_CONTROL, 76);
       const wholeY = 8 + 2 * button + 8 + 14;

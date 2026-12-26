@@ -1,6 +1,6 @@
 /**
- * view-menu.js: THE MENU. The sheet that opens over any screen: what to do and with which hands, tempo and loop, what the
- * notes are called, the song map, the input, the sound of the app, the songs and the opening of a MIDI file.
+ * view-menu.js: THE MENU. The sheet that opens over any screen: what to do and with which hands, what the notes are called,
+ * tempo and loop, the song map, the input, the sound of the app, the songs and the opening of a MIDI file.
  *
  * WHAT IT IS GIVEN
  * - `root`: the sheet, an element of the view (view.js) which places it, makes it a dialog, shows and hides it, moves the
@@ -18,7 +18,8 @@
  *   own content has changed. The control used last stays where it is on the screen, whatever changes above it, and a
  *   control that has the focus keeps it.
  * - What one comes back for in the middle of practice (what to do, hands, tempo, loop) stands first, before the song
- *   map. Without a song the opening of a file stands first.
+ *   map, and among it what the notes are called: whoever cannot read the names looks for that here, and finds it where the
+ *   sheet opens. Without a song the opening of a file stands first.
  * - A choice is a button with `aria-pressed`, and its filled block says which one is chosen; a switch is a button with
  *   `role="switch"` and the word On or Off; a number is two buttons round its value in words. What cannot be used now
  *   is `aria-disabled`, still readable, and says why. Every control is 64 px high.
@@ -29,9 +30,9 @@
  * Its style sheet is view-pages.css, every selector under `.part-menu`.
  */
 
-import { noteName, symbolIn } from './theory.js';
-import { iconSvg, textHtml } from './view-glyphs.js';
-import { esc, leadOf, namesHtml, segment, sentenceName, whereIsKey } from './view-text.js';
+import { noteName, parseChord, symbolIn } from './theory.js';
+import { chordText, iconSvg, textHtml } from './view-glyphs.js';
+import { esc, keptHtml, leadOf, namesHtml, segment, sentenceHtml, whereIsKey } from './view-text.js';
 import { barsTitle, INPUT_ABOUT } from './words.js';
 
 // ---------------------------------------------------------------- pure: numbers and words
@@ -133,6 +134,20 @@ export function lettersWords(letters, display, names = 'letters') {
 }
 
 /**
+ * The example the menu gives of the chord names, called as it is over the bars: the first chord of the song that is more
+ * than a letter, for that alone could be the name of a key. Where the song has none it is B flat minor, as the key of the
+ * song spells it.
+ * @param {object | null} chart  `model.chart`: its steps and the key of its song are read
+ * @param {'letters' | 'solfege'} names  what the notes are called (`settings.names`)
+ * @returns {string} 'B♭m', 'Si♭m', 'A♯m'
+ */
+export function chordExample(chart, names) {
+  const symbols = chart ? [...new Set(chart.steps.map((step) => step.chord))] : [];
+  const telling = symbols.find((symbol) => symbol && parseChord(symbol)?.quality);
+  return chordText(symbolIn(telling || 'Bbm', names, chart?.song.key ?? null));
+}
+
+/**
  * Whether the sound check can be run from the menu now: only while the microphone is the running input and is
  * neither starting nor broken (the controller ignores the action otherwise).
  * @param {object} model  the Model: `chart` and `input` are read
@@ -176,7 +191,8 @@ const BOOLEANS = new Set(['through', 'loop', 'chordNames', 'octaves', 'accompany
 
 const lab = (text, cls = '') => `<span class="lbl${cls ? ` ${cls}` : ''}">${textHtml(text)}</span>`;
 const head = (text) => `<h3 class="mn-h">${lab(text)}</h3>`;
-const note = (text, cls = '') => (text ? `<p class="mn-note${cls ? ` ${cls}` : ''}">${textHtml(text)}</p>` : '');
+// `html`: what makes markup of the text; sentenceHtml for one that names notes.
+const note = (text, cls = '', html = textHtml) => (text ? `<p class="mn-note${cls ? ` ${cls}` : ''}">${html(text)}</p>` : '');
 // The two marks of a stepper, drawn like the shared marks (24 units square, in the colour of the text).
 const mark = (d) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${d}"/></svg>`;
 const MINUS = mark('M4 9.5h16v5H4z');
@@ -200,12 +216,13 @@ function choice(key, value, on, title, sub) {
   });
 }
 
+// A switch. `sub` is markup.
 function toggle(key, on, title, sub) {
   return row({
     id: `sw-${key}`,
     attrs: `role="switch" aria-checked="${on}" data-set="${key}" data-value="${!on}"`,
     title: esc(title),
-    sub: textHtml(sub),
+    sub,
     tail: `<span class="mn-state">${lab(on ? 'On' : 'Off')}</span>`,
   });
 }
@@ -255,10 +272,10 @@ function handsBlock({ model }) {
 
 function notesBlock({ model }) {
   const { names, chordNames } = model.settings;
-  const chord = sentenceName(symbolIn('Bbm', names));
+  const such = `Over the bars of the part, such as ${keptHtml(`${chordExample(model.chart, names)}.`)}`;
   return (
     `${head('Notes')}${namesHtml(names, 'mn-seg')}` +
-    `<div class="mn-list">${toggle('chordNames', Boolean(chordNames), 'Chord names', `Over the bars of the part, such as ${chord}.`)}</div>`
+    `<div class="mn-list">${toggle('chordNames', Boolean(chordNames), 'Chord names', such)}</div>`
   );
 }
 
@@ -274,7 +291,7 @@ function tempoBlock({ model }) {
 function loopBlock({ model }) {
   const { loop, through } = model.settings;
   const { round, bar } = loopPlan(model);
-  const goes = round ? `Now: ${round}. Turn it off to play on.` : 'Go round the section again without stopping.';
+  const goes = round ? textHtml(`Now: ${round}. Turn it off to play on.`) : 'Go round the section again without stopping.';
   const one = bar
     ? row({
       id: 'loop-bar',
@@ -304,7 +321,7 @@ function mapBlock({ model }) {
       return (
         `<li><button type="button" class="btn mn-card" data-id="section-${Number(section.index)}" data-act="section" ` +
         `data-index="${Number(section.index)}" data-done="${share}"${section.current ? ' aria-current="true"' : ''}>` +
-        `<span class="mn-letter boxed">${lab(section.letter)}</span><b>${textHtml(section.name)}</b>` +
+        `<span class="mn-letter boxed" translate="no">${lab(section.letter)}</span><b>${textHtml(section.name)}</b>` +
         `${bars}<span class="mn-done"><span class="mn-meter" aria-hidden="true">` +
         `<i style="width:${share}%"></i></span><span class="mn-share">${share}%<span class="vh"> confirmed</span></span>` +
         '</span></button></li>'
@@ -332,7 +349,7 @@ function inputBlock({ model, display, letters }) {
     `${head('Input')}<div class="mn-list" role="group" aria-label="Input">` +
     `${ways.map(([way, title]) => choice('input', way, chosen === way, title, inputWords(way, input))).join('')}</div>` +
     `${input.midiAvailable ? '' : note('This browser has no MIDI here, so a MIDI keyboard is not offered.')}${warnings}` +
-    `${note(silent)}${note(lettersWords(model.practice ? letters : null, display, model.settings.names), 'mn-letters')}`
+    `${note(silent)}${note(lettersWords(model.practice ? letters : null, display, model.settings.names), 'mn-letters', sentenceHtml)}`
   );
 }
 
@@ -371,7 +388,7 @@ function transposeBlock({ model }) {
       name: 'Transpose', text: words.text, sub: words.sub, less: 'Down a semitone', more: 'Up a semitone',
     })}` +
     // The key named is the one it is in now: where it was moved to, once it was moved.
-    `${note(keyName ? `The song is ${by ? 'now' : 'written'} in ${keyName}.` : '')}`
+    `${note(keyName ? `The song is ${by ? 'now' : 'written'} in ${keyName}.` : '', '', sentenceHtml)}`
   );
 }
 
@@ -443,9 +460,9 @@ function aboutBlock({ model }) {
 const BLOCKS = {
   mode: modeBlock,
   hands: handsBlock,
+  notes: notesBlock,
   tempo: tempoBlock,
   loop: loopBlock,
-  notes: notesBlock,
   map: mapBlock,
   input: inputBlock,
   listening: listeningBlock,

@@ -652,8 +652,15 @@
   --fs: var(--sg-label);
 }
 
+/* Without its word a small button is known by its mark alone. It is looked for in a glance, with a hand off the keys, and
+   drawn larger then: about 30 px high. */
+.part-sign-controls .btn.bare .ic {
+  width: 40px;
+  height: 40px;
+}
+
 /* The big button: a block of ink where it is the way on, an outline where it is the way out. */
-.part-sign-controls .sg-main:not(.out):not([aria-disabled="true"]) {
+.part-sign-controls .sg-main:not(.out) {
   background: var(--ink);
   color: var(--ground);
 }

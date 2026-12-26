@@ -53,8 +53,8 @@ const PRACTICE = ['follow-chord', 'follow-melody', 'building', 'wrong', 'unsure'
   'solfege-no-chord-names'];
 
 // What every fixture must show: the state word (`said`: what play-along says for a second in its place), what the big
-// button does, whether it is a block of ink (the way on) or an outline (the way out), and whether it works.
-const say = (word, does, more = {}) => ({ word, said: '', does, solid: !does.startsWith('played'), works: true, ...more });
+// button does, and whether it is a block of ink (the way on) or an outline (the way out).
+const say = (word, does, more = {}) => ({ word, said: '', does, solid: !does.startsWith('played'), ...more });
 const EXPECTED = {
   'follow-chord': say('Listening', 'played'),
   'follow-melody': say('Listening', 'played'),
@@ -105,7 +105,7 @@ const EXPECTED = {
   'sign:along-early': say('Listening', 'pause', { said: 'Early' }),
   'sign:along-late': say('Listening', 'pause', { said: 'Late' }),
   'sign:along-slow': say('Listening', 'pause'),
-  'sign:mic-starting': say('Starting', 'start', { works: false }),
+  'sign:mic-starting': say('Starting', 'start'),
   'sign:mic-recovering': say('Reconnecting', 'played'),
   'sign:mic-error': say('Mic trouble', 'played'),
   'sign:mic-held': say('Mic paused', 'played'),
@@ -167,11 +167,9 @@ const modelOf = ({ practice = {}, settings = {}, input = {} } = {}) => ({
 
 test('signWord: one word for every state of the practice and of the input, in a fixed order of precedence', () => {
   const word = (how, said) => signWord(modelOf(how), said);
-  const lit = { lamp: true, level: true, live: false };
-  const out = { lamp: false, level: false, live: false };
-  assert.deepEqual(word(), {
-    key: 'listening', word: 'Listening', liveWord: 'Hears', tone: 'plain', icon: '', lamp: true, level: true, live: true,
-  });
+  const lit = { lamp: true, live: false };
+  const out = { lamp: false, live: false };
+  assert.deepEqual(word(), { key: 'listening', word: 'Listening', liveWord: 'Hears', tone: 'plain', icon: '', lamp: true, live: true });
   assert.equal(word({ input: { source: 'midi' } }).word, 'MIDI keyboard');
   assert.equal(word({ input: { source: 'midi' } }).liveWord, 'MIDI');
   assert.equal(word({ input: { source: 'keys' } }).word, 'Screen keys');
@@ -194,16 +192,10 @@ test('signWord: one word for every state of the practice and of the input, in a 
   assert.deepEqual(word(countIn), { key: 'count', word: 'Count in', liveWord: '', tone: 'plain', icon: '', ...lit });
   assert.equal(word({ ...countIn, input: { status: 'starting' } }).lamp, false, 'the lamp is lit only while the input listens');
   assert.equal(word({ practice: { state: 'paused' }, input: { status: 'error' } }).word, 'Paused');
-  // Paused nothing is counted: the lamp is out. That the microphone still hears its level shows, for as long as it does.
-  const paused = { practice: { state: 'paused' } };
-  assert.deepEqual(word(paused), {
-    key: 'paused', word: 'Paused', liveWord: '', tone: 'box', icon: 'pause', lamp: false, level: true, live: false,
+  // Paused, nothing is counted: the lamp is out (and the meter, which goes by it) though the microphone goes on hearing.
+  assert.deepEqual(word({ practice: { state: 'paused' } }), {
+    key: 'paused', word: 'Paused', liveWord: '', tone: 'box', icon: 'pause', ...out,
   });
-  const silent = { warnings: [{ code: 'no-sound', message: 'A sentence.' }] };
-  for (const input of [{ status: 'error' }, { status: 'starting' }, { source: 'none', status: 'off' }, silent]) {
-    assert.equal(word({ ...paused, input }).level, false, JSON.stringify(input));
-  }
-  assert.equal(word({ ...paused, settings: { mode: 'listen' } }).level, false);
   assert.equal(word({ practice: { state: 'finished' } }).word, 'The end');
   assert.equal(word({ practice: { state: 'ready' } }).word, 'Ready');
   assert.equal(word({ practice: { state: 'countin', countIn: null } }).word, 'Ready', 'a count-in without its count is not one yet');
@@ -367,8 +359,8 @@ test('signFacts: chips, pending marks, try pips, the beat, the last step and the
 
 test('mainButton: what the big button does and says in every mode and state, and when Pause belongs beside it', () => {
   const button = (how) => mainButton(modelOf(how));
-  const way = { solid: true, works: true, pause: false };
-  const played = { label: 'I played it', solid: false, works: true, pause: true };
+  const way = { solid: true, pause: false };
+  const played = { label: 'I played it', solid: false, pause: true };
   assert.deepEqual(button(), { ...played, key: 'played', icon: 'skip' }, 'the way on is to play');
   const results = practiceOf().results;
   results[10] = { status: 'pending', offset: null, wrong: 0, unclear: 2 };
@@ -380,13 +372,11 @@ test('mainButton: what the big button does and says in every mode and state, and
   assert.equal(button({ practice: { verdict: { kind: 'wrong', have: [], missing: [], wrong: [60], tries: 0, of: 3 } } }).solid, true);
   assert.equal(button({ practice: { verdict: { kind: 'building', have: [46], missing: [], wrong: [], tries: 0, of: 3 } } }).solid, false);
 
-  // While the input is still starting (the browser may be asking about the microphone) there is nothing to start with.
-  // Listen mode needs none, and what runs can always be paused.
-  const starting = { input: { status: 'starting' } };
-  assert.equal(button({ ...starting, practice: { state: 'ready' } }).works, false);
-  assert.equal(button({ ...starting, practice: { state: 'paused' } }).works, false);
-  assert.equal(button({ ...starting, practice: { state: 'ready' }, settings: { mode: 'listen' } }).works, true);
-  assert.equal(button({ ...starting, settings: { mode: 'along' } }).works, true);
+  // While the input is still starting (the browser may be asking about the microphone) it is the same button: the
+  // controller keeps a tap on it until the input listens.
+  for (const how of [{ practice: { state: 'ready' } }, { practice: { state: 'paused' } }, { settings: { mode: 'along' } }, {}]) {
+    assert.deepEqual(button({ ...how, input: { status: 'starting' } }), button(how), JSON.stringify(how));
+  }
 
   assert.deepEqual(button({ settings: { mode: 'along' } }), { key: 'pause', label: 'Pause', icon: 'pause', ...way });
   assert.equal(button({ settings: { mode: 'listen' } }).key, 'pause');
@@ -806,20 +796,21 @@ test('wordRowPlan: what the row shows never exceeds it, in the order of what mat
   assert.deepEqual(wordRowPlan({ ...chord, names: [50], marks: 3, compact: 4 }),
     { lamp: true, pips: false, last: true, chips: 'names', names: 1, meter: 6 },
     'what the chips leave goes to the meter');
-  // After an unsure strike the level comes before the chips, and there is no compact form.
-  // (336 px less the word 192, the lamp 31 + 9 and the pips 42 + 9 leave 53.)
-  const unsure = { room: 336, word: 192, lamp: 31, pips: 42, prefer: 'meter', meter };
-  assert.deepEqual(wordRowPlan({ ...unsure, names: [50, 40], marks: 1 }),
-    { lamp: true, pips: true, last: false, chips: 'none', names: 0, meter: 6 });
-  assert.deepEqual(wordRowPlan({ ...unsure, room: 320, names: [50, 40], marks: 1 }),
-    { lamp: true, pips: true, last: false, chips: 'none', names: 0, meter: 0 });
-  assert.deepEqual(wordRowPlan({ ...unsure, room: 420, names: [50, 40], marks: 1 }),
-    { lamp: true, pips: true, last: false, chips: 'none', names: 0, meter: 10 });
-  assert.deepEqual(wordRowPlan({ ...unsure, room: 480, names: [50, 40], marks: 1 }),
-    { lamp: true, pips: true, last: false, chips: 'names', names: 2, meter: 6 },
+  // After an unsure strike the names come before the level as well, and there is no compact form.
+  // (336 px less the word 192, the lamp 31 + 9 and the pips 42 + 9 leave 53; the names and the mark are 114 px.)
+  const unsure = { room: 336, word: 192, lamp: 31, pips: 42, names: [50, 40], marks: 1, meter };
+  const row = (how) => wordRowPlan({ ...unsure, ...how });
+  assert.deepEqual(row({ prefer: 'chips' }), { lamp: true, pips: true, last: false, chips: 'none', names: 0, meter: 6 });
+  assert.deepEqual(row({ prefer: 'chips', room: 320 }), { lamp: true, pips: true, last: false, chips: 'none', names: 0, meter: 0 });
+  assert.deepEqual(row({ prefer: 'chips', room: 420 }), { lamp: true, pips: true, last: false, chips: 'names', names: 2, meter: 0 },
+    'where there is room for one of the two, the level gives way');
+  // Where the level comes first (after a wrong key) it is there in its short form, and the names have what it leaves.
+  assert.deepEqual(row({ prefer: 'meter', room: 420 }), { lamp: true, pips: true, last: false, chips: 'none', names: 0, meter: 10 });
+  assert.deepEqual(row({ prefer: 'meter', room: 480 }), { lamp: true, pips: true, last: false, chips: 'names', names: 2, meter: 6 },
     'the short meter stays when the names take the rest');
-  assert.deepEqual(wordRowPlan({ ...unsure, room: 560, names: [50, 40], marks: 1 }),
-    { lamp: true, pips: true, last: false, chips: 'names', names: 2, meter: 10 });
+  for (const prefer of ['chips', 'meter']) {
+    assert.deepEqual(row({ prefer, room: 560 }), { lamp: true, pips: true, last: false, chips: 'names', names: 2, meter: 10 });
+  }
   // On one line the message shares the row. The try pips come before it, its first sentence before the lamp of a
   // word in a block, the whole of its share before anything else.
   assert.deepEqual(wordRowPlan({ room: 677, word: 192, message: 360, lamp: 31, pips: 42, meter, prefer: 'meter' }), {
@@ -1064,7 +1055,6 @@ test('the fixtures of the sign are sound Models, and every one has its expectati
     assert.equal(signFacts(fixture.model, shown).word.word, EXPECTED[name].word, `${name}: the state word`);
     assert.equal(mainButton(fixture.model).key, EXPECTED[name].does, `${name}: the big button`);
     assert.equal(mainButton(fixture.model).solid, EXPECTED[name].solid, `${name}: a block or an outline`);
-    assert.equal(mainButton(fixture.model).works, EXPECTED[name].works, `${name}: whether it works`);
   }
   assert.equal(Object.keys(EXPECTED).length, ALL_NAMES.length);
 });
@@ -1418,7 +1408,7 @@ async function auditInPage({ names, expected, labels, lines }) {
     const mainButton = q('.sg-main', roots.controls);
     const mainFill = fillOf(mainButton);
     const filled = Boolean(mainFill) && ratio(mainFill, behind(mainButton)) >= 3;
-    if (filled !== (want.solid && want.works)) say(`the big button is ${filled ? 'a block' : 'an outline'}`);
+    if (filled !== want.solid) say(`the big button is ${filled ? 'a block' : 'an outline'}`);
     if (counting) {
       const block = q('.sg-count', roots.count);
       const under = behind(block);
@@ -1643,25 +1633,21 @@ async function auditInPage({ names, expected, labels, lines }) {
       lampWanted && input.status === 'listening' && ['playing', 'countin'].includes(practice.state)
       && !['No sound', 'Interrupted', 'No keyboard'].includes(want.word);
     if (shown(lamp) && lamp.classList.contains('on') !== lampLit) say(`the lamp is ${lampLit ? 'not ' : ''}lit`);
-    // Paused, nothing is counted: the lamp is out. The meter goes on for as long as the input hears.
-    const pausedHearing =
-      practice.state === 'paused' && lampWanted && input.status === 'listening'
-      && !input.warnings.some((one) => ['no-sound', 'interrupted', 'no-midi-keyboard'].includes(one.code));
-    const levelWanted = lampLit || pausedHearing;
+    // The meter goes by the lamp: paused, it stays dark whatever the microphone hears.
     const meterEl = q('.sg-meter', roots.sign);
     if (shown(meterEl)) {
       const segments = all('i', meterEl).filter(shown);
       if (![6, 10].includes(segments.length)) say(`the meter has ${segments.length} segments`);
       const level = fixture.heard ? fixture.heard.level : null;
-      if (level !== null && levelWanted) {
+      if (level !== null && lampLit) {
         const lit = Math.min(segments.length, Math.max(0, Math.ceil(((level + 58) / 60) * segments.length - 1e-9)));
         const on = segments.filter((segment) => segment.classList.contains('on')).length;
         if (on !== lit || segments.slice(0, on).some((segment) => !segment.classList.contains('on'))) {
           say(`the meter shows ${on} of ${segments.length} for ${level} dBFS, not ${lit}`);
         }
       }
-      if (!levelWanted && segments.some((segment) => segment.classList.contains('on'))) {
-        say('the meter shows a level while nothing is listened to');
+      if (!lampLit && segments.some((segment) => segment.classList.contains('on'))) {
+        say('the meter shows a level while nothing is counted');
       }
     }
     if (shown(lamp)) {
@@ -1804,6 +1790,14 @@ async function auditInPage({ names, expected, labels, lines }) {
     }
     const sizes = new Set(small.map(([, button]) => q('.lbl', button)).filter(Boolean).map((label) => getComputedStyle(label).fontSize));
     if (sizes.size > 1) say(`the words of the small buttons have ${sizes.size} sizes: ${[...sizes].join(', ')}`);
+    // Without its word a button is known by its mark alone: that is drawn larger then, inside the ring of the focus.
+    for (const [which, button] of small) {
+      const mark = q('svg.ic', button);
+      const drawn = mark.getBBox();
+      const side = (Math.max(drawn.width, drawn.height) * rectOf(mark).width) / mark.viewBox.baseVal.width;
+      if (!q('.lbl', button) && side < 28) say(`the ${which} button has no word and a mark of ${side.toFixed(1)} px`);
+      if (!within(rectOf(mark), rectOf(button), -8)) say(`the mark of the ${which} button reaches under the ring of the focus`);
+    }
     if (buttons.pause) {
       if (buttons.pause.getAttribute('aria-label') !== 'Pause') say(`Pause is named "${buttons.pause.getAttribute('aria-label')}"`);
       const twoBars = document.createElement('div');
@@ -1824,8 +1818,9 @@ async function auditInPage({ names, expected, labels, lines }) {
       say(`the big button is named "${buttons.main.getAttribute('aria-label')}", not "${labels[want.does]}"`);
     }
     if (buttons.main.dataset.does !== want.does) say(`the big button does "${buttons.main.dataset.does}", not "${want.does}"`);
-    if ((buttons.main.getAttribute('aria-disabled') === 'true') === want.works) {
-      say(`the big button is ${want.works ? 'not ' : ''}on offer`);
+    // A tap on it is never lost, not even while the input is still starting: it must not look, or be said to be, out of order.
+    if (buttons.main.getAttribute('aria-disabled') === 'true' || getComputedStyle(buttons.main).borderTopStyle !== 'solid') {
+      say('the big button looks as if it did nothing');
     }
     const words = q('.sg-words', buttons.main);
     if (!words && offered && layout.width >= 360) say('"I played it" is only a mark');
@@ -2125,6 +2120,64 @@ test('in the browser: called by other names the keys heard have them at once, an
     assert.deepEqual(trouble.errors.filter((error) => /view-sign/.test(error)), []);
   } finally {
     await context.close();
+  }
+});
+
+// RUNS IN THE PAGE. A strike that was not sure at every fourth step with more than one key, all of them heard but the highest.
+// Returns how many chords that were, at how many the keys heard are named, and the steps at which they are not although the
+// row would hold them in the place of the level. (It is planned with widths that are rounded up: a few px do not count.)
+const namedAfterUnsure = async ({ names }) => {
+  const { nameSvg } = await import('../view-glyphs.js');
+  const fx = window.fixture;
+  const { chart } = fx.model;
+  const row = document.querySelector('.part-sign-line .sg-top');
+  const [chips, meter] = ['.sg-chips', '.sg-meter'].map((selector) => row.querySelector(selector));
+  const out = { chords: 0, named: 0, withLevel: 0, room: [] };
+  for (const { index, notes } of chart.steps) {
+    const keys = [...new Set(notes.map((note) => note.midi))].sort((a, b) => a - b);
+    if (index % 4 || keys.length < 2) continue;
+    const verdict = { kind: 'unsure', have: keys.slice(0, -1), missing: keys.slice(-1), tries: 1 };
+    fx.show({
+      ...fx.model, settings: { ...fx.model.settings, names },
+      practice: fx.tools.practice(chart, { step: index, marks: { [index]: { unclear: 1 } }, verdict, message: 'One not heard. Again?' }),
+    });
+    out.chords += 1;
+    if (!chips.hidden && chips.querySelectorAll('.sg-chip').length === verdict.have.length) {
+      out.named += 1;
+      if (!meter.hidden) out.withLevel += 1;
+      continue;
+    }
+    const was = meter.hidden;
+    chips.innerHTML = verdict.have.map((midi) => `<span class="sg-chip have">${nameSvg(fx.display.names[midi])}</span>`).join('')
+      + '<span class="sg-pending"><i class="sg-sq"></i></span>';
+    chips.hidden = false;
+    meter.hidden = true;
+    const things = [...row.children].filter((el) => el.getClientRects().length > 0).map((el) => el.getBoundingClientRect().width);
+    if (things.reduce((sum, width) => sum + width + 9, -9) < row.clientWidth - 6) out.room.push(index);
+    chips.innerHTML = '';
+    chips.hidden = true;
+    meter.hidden = was;
+  }
+  return out;
+};
+
+test('in the browser: after a strike that was not sure the keys heard are named wherever the row has room for them', async (t) => {
+  // Where the message has a line of its own. (On a sign of one line it shares the row, and comes first.)
+  for (const [width, height] of [[390, 844], [768, 1024], [1024, 768], [1200, 608], [1024, 1366], [1440, 900]]) {
+    const { context, page, trouble } = await openFixture(width, height, 'light');
+    try {
+      for (const names of ['letters', 'solfege']) {
+        const where = `${width}x${height} in ${names}`;
+        const { chords, named, withLevel, room } = await page.evaluate(namedAfterUnsure, { names });
+        t.diagnostic(`${where}: named at ${named} of ${chords} chords, at ${withLevel} of them beside the level`);
+        assert.ok(chords > 60, where);
+        assert.deepEqual(room, [], `${where}: steps at which the names have room and are not there`);
+        if (width >= 768 && height < 1100) assert.ok(named > chords / 2, `${where}: ${named} of ${chords}`);
+      }
+      assert.deepEqual(trouble.errors.filter((error) => /view-sign/.test(error)), []);
+    } finally {
+      await context.close();
+    }
   }
 });
 

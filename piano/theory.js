@@ -224,15 +224,24 @@ export function parseChord(symbol) {
 /**
  * A chord symbol kept in letters, as `names` has it: the root and a slash bass are translated, the
  * quality is the same in both.
+ *
+ * With a `key` the root and the bass are also called what noteName calls these notes in that key. A
+ * symbol by itself spells its bass as a note of the chord (see chordSymbol): G#/B# in C sharp minor,
+ * where everything else on the page calls that key C. Shown over the part, it reads G#/C.
  * @param {string} symbol  a chord symbol as parseChord reads them
  * @param {'letters' | 'solfege'} names  one of NOTE_NAMES
- * @returns {string} 'Sibm7/Fa' for 'Bbm7/F'; what came in for 'letters', for 'N.C.' and for a text that
- *   is not a chord symbol
+ * @param {{ tonic: string, mode: 'major' | 'minor' } | null} [key]  the key the symbol is read in, null for
+ *   none, as for noteName; left out, the symbol is spelled as it came
+ * @returns {string} 'Sibm7/Fa' for 'Bbm7/F'; what came in for 'letters' without a key, for 'N.C.' and for a
+ *   text that is not a chord symbol
  */
-export function symbolIn(symbol, names) {
-  const chord = names === 'solfege' ? parseChord(symbol) : null;
+export function symbolIn(symbol, names, key) {
+  const chord = parseChord(symbol);
   if (!chord || chord.root === null) return symbol;
-  return chord.symbol.replace(/(^|\/)([A-G])/g, (_, slash, letter) => `${slash}${SYLLABLES[letter]}`);
+  const called = (name) => (
+    key === undefined ? nameIn(name, names) : noteName(parsePitchName(name), { key, names, octave: false })
+  );
+  return chord.symbol.replace(/(^|\/)([A-G][#b]?)/g, (_, slash, name) => `${slash}${called(name)}`);
 }
 
 /**

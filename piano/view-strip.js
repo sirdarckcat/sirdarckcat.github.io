@@ -28,7 +28,8 @@
  *   between them that is not named.
  * - One mark of the past is always in sight: where the past zone is too narrow for the place of the step that was
  *   finished last, its mark stands at the left end of the zone, unless a late step needs the room itself. At rest,
- *   whatever would be cut in two by the tag column is taken out of sight.
+ *   whatever would be cut in two by the tag column is taken out of sight, and the names of what has gone by end at the
+ *   now-line, however wide they are.
  * - A verdict is told by its shape, a hand by its lane, its letter and its shape; colour only says it again. Nothing is
  *   set under 25 px.
  * - While play is counted in, the first steps stand still in sight, and the strip begins to run in the last beat.
@@ -80,6 +81,8 @@ const CORNER_OUT = 2; // both as in view-strip.css, .st-bad.over
 const FOOT = 4; // px under the lanes: the rule that closes the strip
 const WINDOW_SLOTS = 4; // slots built beyond the longest gap on each side of what is in sight
 const AWAY = 'translate3d(0,-9999px,0)'; // out of sight without a class change (frame may only set transforms)
+
+const GONE = 'dim gone'; // the look of a step behind the now-line that has no verdict (see stepLook)
 
 // The looks of a step, made once: stepLook() runs for every column in sight on every step.
 const LOOKS = Object.freeze(
@@ -442,7 +445,7 @@ function placeLabels(labels, bars, lines, barOf, slot, strip) {
  * @param {import('./view-data.js').Display} display
  * @param {import('./view-layout.js').Layout['strip']} strip  the layout's strip
  * @returns {{
- *   tiles: Array<{ px: number, w: number, rolled: boolean, R: object | null, L: object | null }>,
+ *   tiles: Array<{ px: number, w: number, wide: number, rolled: boolean, R: object | null, L: object | null }>,
  *   barOf: Int32Array,
  *   lines: Array<{ px: number, w: number, x: number, step: number, section: boolean, final: boolean }>,
  *   beats: Array<{ px: number }>,
@@ -452,8 +455,9 @@ function placeLabels(labels, bars, lines, barOf, slot, strip) {
  *   reach: { R: number, L: number, context: number },
  *   context: Array<{ px: number, top: number, w: number, h: number, hold: number, hand: 'R' | 'L' }>,
  * }}
- *   - `tiles[i]`: step i. `px` the left edge of its names, `w` the width of its widest tile, `rolled` whether its
- *     chords are rolled, and for each hand that strikes there the tile of tilePlan() (given the room to the hand's
+ *   - `tiles[i]`: step i. `px` the left edge of its names, `w` the width of its widest tile, `wide` how far right of
+ *     `px` anything of it reaches (the count of a run may be wider than its names), `rolled` whether its chords are
+ *     rolled, and for each hand that strikes there the tile of tilePlan() (given the room to the hand's
  *     next tile) placed by tilePlace(), with `cy`, its middle from the top of the strip; `over`, how far the colour
  *     of its block reaches beyond it on the right when it is due (3 px, less where the next tile is near, but in
  *     syllables no less than 2); and `runBack`, how many px further left than its names its count begins, to end
@@ -493,7 +497,7 @@ export function planStrip(display, strip) {
   const next = { R: Infinity, L: Infinity };
   for (let i = steps.length - 1; i >= 0; i--) {
     const step = steps[i];
-    const tile = { px: at(step.x), w: 0, rolled: Boolean(display.chart.steps[i].rolled), R: null, L: null };
+    const tile = { px: at(step.x), w: 0, wide: 0, rolled: Boolean(display.chart.steps[i].rolled), R: null, L: null };
     for (const hand of HANDS) {
       const view = step[hand];
       const lane = laneOf(strip, hand);
@@ -532,11 +536,13 @@ export function planStrip(display, strip) {
     lines[k].w = lines[k + 1].px - lines[k].px;
   }
   tiles.forEach((tile, i) => {
+    tile.wide = tile.w;
     for (const hand of HANDS) {
       if (!tile[hand] || !tile[hand].runAt) continue;
       const wide = Math.ceil(labelEm(`\u00d7${tile[hand].run}`) * sizes.count) + 1;
       const room = tile.px - lines[barOf[i]].px - BAR_LINE;
       tile[hand].runBack = Math.max(0, Math.min(room, tile.px + wide - lines[barOf[i] + 1].px));
+      tile.wide = Math.max(tile.wide, wide - tile[hand].runBack);
     }
   });
 
@@ -683,12 +689,12 @@ export function loopPlan(plan, range, strip, reach) {
  */
 export function stepLook(practice, index) {
   const range = practice.range;
-  if (range && (index < range.from || index > range.to)) return index < practice.step ? 'dim gone' : 'dim';
+  if (range && (index < range.from || index > range.to)) return index < practice.step ? GONE : 'dim';
   if (index === practice.step) return 'due';
   if (index > practice.step) return '';
   const result = practice.results[index];
   const looks = result ? LOOKS[result.status] : undefined;
-  if (!looks) return 'dim gone';
+  if (!looks) return GONE;
   return looks[Math.max(0, Math.min(4, result.wrong | 0))];
 }
 
@@ -831,9 +837,9 @@ function tileHtml(tile, hand, rolled) {
 // chordHtml escapes, and a bar number is a number.
 function labelHtml(label) {
   let html = '';
-  if (label.letter) html += `<span class="st-let"><span class="lbl">${label.letter}</span></span>`;
+  if (label.letter) html += `<span class="st-let" translate="no"><span class="lbl">${label.letter}</span></span>`;
   if (label.number) html += `<span class="st-no"><span class="lbl">${label.number}</span></span>`;
-  if (label.chord) html += `<span class="lbl sym">${chordHtml(label.chord)}</span>`;
+  if (label.chord) html += `<span class="lbl sym" translate="no">${chordHtml(label.chord)}</span>`;
   return html;
 }
 
@@ -1011,7 +1017,7 @@ export function createStrip(root, { onAction }) {
     let html = '';
     for (const hand of HANDS) if (tile[hand]) html += tileHtml(tile[hand], hand, tile.rolled);
     el.innerHTML = html;
-    const rec = { el, i, look: '', judged: false, reach: 0, out: false, marks: null };
+    const rec = { el, i, look: '', judged: false, gone: false, reach: 0, out: false, end: 0, marks: null };
     applyLook(rec);
     return rec;
   });
@@ -1075,8 +1081,9 @@ export function createStrip(root, { onAction }) {
     if (look === rec.look) return;
     rec.look = look;
     rec.judged = look.charCodeAt(0) === 118; // 'v': a verdict
+    rec.gone = look === GONE;
     rec.reach = rec.judged ? markReach(rec.i) : 0;
-    rec.el.className = `st-col${look ? ` ${look}` : ''}${rec.out ? ' out' : ''}`;
+    rec.el.className = `st-col${look ? ` ${look}` : ''}${rec.out ? ' out' : ''}${rec.end ? ' under' : ''}`;
     if (rec.marks) {
       for (const mark of rec.marks) mark.remove();
       rec.marks = null;
@@ -1116,17 +1123,28 @@ export function createStrip(root, { onAction }) {
 
   // With the strip at rest, a name or a mark that stands half under the tag column would stay there cut in two:
   // its column is taken out of sight, and so is a hold bar of which only the end would be left. Not while the
-  // clock moves the strip: there it simply slides under. What was held before the first step is not shown while
-  // that is counted in. And every column that is in sight with a verdict gets its marks here: one that is finished
+  // clock moves the strip: there it simply slides under. In the same way the names of a step that has gone by without a
+  // verdict (after a jump, or before the stretch) end at the now-line, as if they went under it: they may be wider than
+  // the way to it, and would lie across the line and in what is due. (Once the stretch is played through, the steps after
+  // it have the same look, and lie ahead of the line: they are whole.) What was held before the first step is not shown
+  // while that is counted in. And every column that is in sight with a verdict gets its marks here: one that is finished
   // straight into hiding (on a phone, most are: the pinned mark stands for them) never needs them.
   function dress(next) {
     const edge = strip.tag + TAG_CLEAR - next; // just right of the tag column, on the track's own axis
+    const line = strip.nowX - NOW_HALF - next; // and the left edge of the now-line
     const first = practice.state === 'countin' ? practice.step : 0;
     for (const rec of cols.recs.values()) {
-      const out = atRest && plan.tiles[rec.i].px - rec.reach < edge;
+      const tile = plan.tiles[rec.i];
+      const out = atRest && tile.px - rec.reach < edge;
       if (out !== rec.out) {
         rec.out = out;
         rec.el.classList.toggle('out', out);
+      }
+      const end = atRest && rec.gone && tile.px < line && tile.px + tile.wide > line ? line - tile.px : 0;
+      if (end !== rec.end) {
+        rec.end = end;
+        rec.el.classList.toggle('under', end > 0);
+        if (end) rec.el.style.setProperty('--st-end', `${end}px`);
       }
       if (rec.judged && !out && !rec.marks) addMarks(rec);
     }

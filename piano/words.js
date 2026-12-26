@@ -36,7 +36,7 @@ export const INPUT_ABOUT = Object.freeze({
   mic: 'It hears your piano. Nothing is recorded or sent anywhere.',
   midi: 'Plug it in. Every key is read exactly.',
   keys: 'Tap the keys on the screen, or play the letter rows of a computer keyboard.',
-  listen: 'The app plays the song and shows the keys.',
+  listen: 'The app plays and shows the keys.',
 });
 
 /**

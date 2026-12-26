@@ -1784,8 +1784,12 @@ export function startApp({ root, createView, env = {} }) {
       enterPractice({ stay });
     } else if (key === 'input') {
       // In listen mode nothing is played: the input chosen is started on leaving it, and the other one is let go.
-      if (settings.mode !== 'listen' && !['start', 'loading', 'failed'].includes(screen)) begin(value, { stay: heldByPlayer() });
-      else if (listening()) closeSource();
+      if (settings.mode !== 'listen' && !['start', 'loading', 'failed'].includes(screen)) {
+        // The player's pause outlasts any number of changes, also one made while the input chosen before is still starting.
+        begin(value, { stay: heldByPlayer() || Boolean(starting && onceListening.stay) });
+      } else if (listening()) {
+        closeSource();
+      }
     }
   }
 

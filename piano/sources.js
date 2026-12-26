@@ -237,6 +237,34 @@ const STATUS_OF_MIC = {
   idle: 'off', starting: 'starting', listening: 'listening', paused: 'paused', recovering: 'recovering', error: 'error',
 };
 
+// Which of mic.js's warnings are passed on: all, but 'blocks-lost' only when it is about something the player misses. mic.js
+// counts every hole in the sound and warns for ten seconds after each; to the player that says that other apps keep the
+// machine too busy. Two kinds of holes are not of that kind, and cost nothing:
+// - The one that is counted when the system gives the microphone back, after a call or once the page is on the screen again.
+//   As long as that lasted 'interrupted' was up, and there is no more to tell.
+// - One that falls into a time in which nothing is judged, because play is paused or has not begun.
+// To be asked at every state of mic.js; `judging`: whether the engine has a target.
+function createLossRule() {
+  let counted = 0; // the holes there have been
+  let expected = 0; // those to come because the microphone was given back
+  let held = false; // the system has the microphone
+  let missed = false; // one of the holes that the warning is about matters
+  return ({ status, warnings, lostBlocks = 0 }, judging) => {
+    const has = (code) => warnings.some((warning) => warning.code === code);
+    if (status === 'starting') expected = 0;
+    if (held && !has('interrupted') && status !== 'paused') expected += 1; // while it is paused mic.js counts none
+    held = has('interrupted');
+    const holes = Math.max(0, lostBlocks - counted);
+    const excused = Math.min(holes, expected);
+    counted = lostBlocks;
+    expected -= excused;
+    // The warning comes a moment before the count that belongs to it.
+    const warned = has('blocks-lost');
+    missed = warned && (missed || (judging && holes > excused));
+    return warned && !missed ? Object.freeze(warnings.filter((warning) => warning.code !== 'blocks-lost')) : warnings;
+  };
+}
+
 /**
  * The microphone as a source of notes: mic.js and the engine behind it.
  *
@@ -261,11 +289,13 @@ const STATUS_OF_MIC = {
 export function createMicSource(options) {
   const { audioContext, octaves = false, profile = null, onEvent, onState, createMicInput = realMicInput, urls, env } = options;
   const report = createReporter(onState);
+  const warningsOf = createLossRule();
+  let target = null;
   const mic = createMicInput({
     onEvent,
     onState: (state) => {
       const status = STATUS_OF_MIC[state.status] || 'off';
-      report.set({ status, error: state.error, warnings: state.warnings, device: state.deviceLabel || '' });
+      report.set({ status, error: state.error, warnings: warningsOf(state, target !== null), device: state.deviceLabel || '' });
     },
     audioContext,
     engineOptions: { octaveTolerant: Boolean(octaves), profile: profile || null },
@@ -279,7 +309,10 @@ export function createMicSource(options) {
     stop: () => mic.stop(),
     pause: () => mic.pause(),
     resume: () => mic.resume(),
-    setTarget: (target) => mic.setTarget(target || null),
+    setTarget(next) {
+      target = next || null;
+      mic.setTarget(target);
+    },
     setOptions(next) {
       if (next && typeof next.octaveTolerant === 'boolean') mic.setOptions({ octaveTolerant: next.octaveTolerant });
     },

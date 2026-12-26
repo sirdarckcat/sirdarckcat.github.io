@@ -482,6 +482,52 @@ test('a second finger taps a button while the first holds a key', async () => {
   });
 });
 
+test('while play is paused nothing on the screen moves for what the microphone hears, and all of it does once play goes on', async () => {
+  for (const [size, names] of [[[390, 844], 'letters'], [[844, 390], 'solfege'], [[1440, 900], 'letters']]) {
+    await on('follow-chord', { size }, async (page) => {
+      const seen = await page.evaluate((naming) => {
+        const { fixture, go } = window;
+        const { tools, view } = fixture;
+        const screen = () => document.querySelector('.view-practice').outerHTML;
+        const lit = () => document.querySelectorAll('.part-keys .lamp.on, .part-keys .lamp-edge.on, .sg-meter i.on').length;
+        // A voice beside the page: loud, and now and then taken for a note or two, on the keyboards shown or beyond them.
+        const talk = () => [[-16, 49, 61], [-40, 56], [-12, 52, 58, 64], [-20, 24]].map(([level, ...midis]) => {
+          view.heard({ level, notes: midis.map((midi) => ({ midi, strength: 0.7 })) });
+          return screen();
+        });
+        const out = {};
+        for (const [source, mode] of [['mic', 'follow'], ['mic', 'along'], ['midi', 'follow'], ['keys', 'follow']]) {
+          const more = { settings: { names: naming, mode, input: source }, input: tools.input(source, 'listening') };
+          const one = out[`${source} ${mode}`] = {};
+          go('practice', {}, more);
+          talk();
+          one.playing = lit();
+          go('practice', { state: 'paused', message: 'Paused. Nothing is counted.' }, more);
+          one.paused = lit();
+          const still = screen();
+          one.moved = talk().filter((now) => now !== still).length;
+          one.after = lit();
+          // Also where the next keys are looked at in the pause: a tap on a bar goes there.
+          go('practice', { state: 'paused', step: 40, message: 'Paused. Nothing is counted.' }, more);
+          one.elsewhere = lit();
+          go('practice', {}, more);
+          talk();
+          one.again = lit();
+        }
+        return out;
+      }, names);
+      for (const mode of ['follow', 'along']) {
+        const { playing, again, ...paused } = seen[`mic ${mode}`];
+        const where = `${size.join('x')}, ${mode}`;
+        assert.ok(playing > 0 && again > 0, `${where}: what is played is seen to be heard`);
+        assert.deepEqual(paused, { paused: 0, moved: 0, after: 0, elsewhere: 0 }, `${where}: paused`);
+      }
+      // A key somebody strikes shows on its own lamp, also in the pause: nobody does that by talking.
+      for (const source of ['midi follow', 'keys follow']) assert.ok(seen[source].after > 0, `${size.join('x')}: ${source}`);
+    });
+  }
+});
+
 test('a passing notice covers the place line, or the heading of a page, and nothing one is reading or pressing', async () => {
   for (const [fixture, over] of [['notice', '.part-sign-place'], ['pages:summary-notice', '.pg-band']]) {
     for (const size of [[360, 640], [390, 844], [844, 390], [768, 1024], [1440, 900]]) {
@@ -684,6 +730,32 @@ test('other names for the notes: everything has them with one render, and the sc
     assert.deepEqual(seen.same, [false, false, true, false, true]);
     assert.equal(seen.sent, 0);
   });
+});
+
+test('a browser that translates the page leaves the names of the notes alone on the practice screen, wherever they stand', async () => {
+  // Read as words, Do is a verb and La an article: 'That was Do.' would no longer name the key whose flag says Do. A flag is
+  // a drawing, or marked, and so are the letters of the sections. (The article A and the I of 'I played it' are words.)
+  const found = [];
+  const fixtures = ['solfege-wrong', 'solfege-chord', 'solfege-paused', 'solfege-along', 'wrong', 'unsure', 'building', 'follow-chord', 'screen-keys'];
+  // (On the tablet the keys carry names too.)
+  await Promise.all([[390, 844], [768, 1024], [1200, 608]].map(async (size) => {
+    for (const fixture of fixtures) await on(fixture, { size }, async (page) => {
+      const seen = await page.evaluate(() => {
+        const open = [];
+        let marked = 0;
+        const walker = document.createTreeWalker(document.querySelector('.view-practice') ?? document.body, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (!/\b(Do|Re|Mi|Fa|Sol|La|Si|[B-HJ])\b|\bA\b(?! [a-z.])|\bI\b(?! played)/.test(node.nodeValue)) continue;
+          if (node.parentElement.closest('[translate="no"]')) marked += 1;
+          else if (!node.parentElement.closest('script, style')) open.push(node.nodeValue.trim().slice(0, 50));
+        }
+        return { open, marked };
+      });
+      for (const words of seen.open) found.push(`${fixture} ${size.join('x')}: ${words}`);
+      assert.ok(seen.marked > 0, `${fixture}: there are names to leave alone`);
+    });
+  }));
+  assert.deepEqual(found, []);
 });
 
 test('the Layout is told what the notes are called and whether Pause has a place, and is kept while neither changes', async () => {

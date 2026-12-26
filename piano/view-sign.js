@@ -30,9 +30,11 @@
  * - One tap stops play, and a tap on the same place goes on. Where a clock runs, the big button is 'Pause' itself. In
  *   Follow it is 'I played it', and Pause a button beside it (the Layout's `controls.pause`); once paused, the big one
  *   says 'Continue' and takes the room of both (`controls.whole`).
- * - Paused, the lamp is out, since nothing is counted; the meter goes on showing that the microphone hears.
+ * - Paused, the lamp is out and the meter with it, since nothing is counted. The microphone may go on hearing: somebody who
+ *   has paused to answer the telephone does not see their own voice on it.
  * - 'I played it' is an outline, the way out, for as long as nothing is wrong or in doubt, and a block of ink, the way
- *   on, when something is. A button that would do nothing is dashed.
+ *   on, when something is. A tap on the big button is never lost: one that comes while the input is still starting
+ *   counts as soon as it listens, so the button looks then as it always does.
  * - While play runs, sections and bars narrower than a finger take no taps: a hand that brushes the edge of the screen
  *   does not lose the place.
  *
@@ -49,7 +51,7 @@
  * texts and transforms, and writes only what differs from what is on show.
  */
 
-import { CAP_HEIGHT, iconSvg, nameSvg, nameWidth, STATUS_ICON, textHtml } from './view-glyphs.js';
+import { CAP_HEIGHT, iconSvg, nameSvg, nameWidth, sentenceHtml, STATUS_ICON, textHtml } from './view-glyphs.js';
 import { COUNT_AIR, MIN_TEXT, rectIn } from './view-layout.js';
 
 // ---------------------------------------------------------------- numbers of the drawing
@@ -162,15 +164,14 @@ export const SIGN_WORDS = Object.freeze([
  * @param {{ practice: object, settings: object, input: object }} model  the Model, or these three fields of it
  * @param {'' | 'early' | 'late' | 'miss'} [said]  how the step ended of which play-along has something to say now
  * @returns {{ key: string, word: string, liveWord: string, tone: 'plain' | 'box' | 'unsure' | 'bad' | 'early' | 'late' | 'miss',
- *   icon: string, lamp: boolean, level: boolean, live: boolean }}
+ *   icon: string, lamp: boolean, live: boolean }}
  *   `key`: 'count' | 'paused' | 'end' | 'ready' | 'playing' | 'off' | 'trouble' | 'starting' | 'recovering' | a
  *   code of a critical warning | 'held' | 'wrong' | 'said' | 'unsure' | 'building' | 'listening'. `word`: the text.
  *   `liveWord`: what replaces it while keys sound (only with `live`). `tone`: how the word is drawn: bare, in a
  *   box, in a dashed box (the app is in doubt, or cannot hear), as a block of the wrong-key colour, as a block that
  *   points back or on, in a box of the wrong-key colour. `icon`: a key of view-glyphs.js ICONS, or ''. `lamp`:
- *   whether the lamp is lit, which is whether what is played now is heard and counted. `level`: whether the meter shows
- *   how loud it is: with the lamp, and while paused, when the input still hears and nothing is counted. `live`: whether
- *   the names of the keys sounding follow the word.
+ *   whether the lamp is lit, which is whether what is played now is heard and counted; the meter shows a level then, and
+ *   only then. `live`: whether the names of the keys sounding follow the word.
  */
 export function signWord({ practice, settings, input }, said = '') {
   const mode = settings.mode;
@@ -179,11 +180,9 @@ export function signWord({ practice, settings, input }, said = '') {
   const warnings = Array.isArray(input.warnings) ? input.warnings : [];
   const critical = warnings.find((warning) => Object.hasOwn(CRITICAL, warning.code));
   const hearing = mode !== 'listen' && source !== 'none' && input.status === 'listening' && !critical;
-  const say = (key, word, tone, icon = '', more = {}) => (
-    { key, word, liveWord: '', tone, icon, lamp: false, level: Boolean(more.lamp), live: false, ...more }
-  );
+  const say = (key, word, tone, icon = '', more = {}) => ({ key, word, liveWord: '', tone, icon, lamp: false, live: false, ...more });
   if (state === 'countin' && practice.countIn) return say('count', 'Count in', 'plain', '', { lamp: hearing });
-  if (state === 'paused') return say('paused', 'Paused', 'box', 'pause', { level: hearing });
+  if (state === 'paused') return say('paused', 'Paused', 'box', 'pause');
   if (state === 'finished') return say('end', 'The end', 'box');
   if (mode === 'listen') return state === 'ready' ? say('ready', 'Ready', 'box') : say('playing', 'Playing', 'plain', 'listen');
   const mark = SOURCE_ICON[source] || 'micoff';
@@ -279,25 +278,23 @@ const PLAYED = 'I played it';
  * out (the step will end as not confirmed) and the chevrons otherwise (moved on by the player). Anything else is
  * waiting to begin: 'Play' in listen mode, 'Start' otherwise.
  *
- * @param {{ practice: object, settings: object, input: object }} model
+ * @param {{ practice: object, settings: object }} model
  * @returns {{ key: 'continue' | 'pause' | 'played' | 'played-unsure' | 'play' | 'start', label: string, icon: string,
- *   solid: boolean, works: boolean, pause: boolean }}  `solid`: whether the button is the way on, and so a block of ink.
- *   'I played it' is that only while a wrong or unsure verdict stands; otherwise the way on is to play. `works`: false
- *   while play waits for an input that is still starting (the browser may be asking about the microphone). `pause`:
- *   whether Pause belongs beside it: play is on, and this button does something else than stop it
+ *   solid: boolean, pause: boolean }}  `solid`: whether the button is the way on, and so a block of ink. 'I played it' is
+ *   that only while a wrong or unsure verdict stands; otherwise the way on is to play. `pause`: whether Pause belongs
+ *   beside it: play is on, and this button does something else than stop it
  */
-export function mainButton({ practice, settings, input }) {
+export function mainButton({ practice, settings }) {
   const { state, verdict } = practice;
-  const say = (key, label, icon, solid = true) => ({ key, label, icon, solid, works: true, pause: label === PLAYED });
+  const say = (key, label, icon, solid = true) => ({ key, label, icon, solid, pause: label === PLAYED });
   if (state === 'playing' || state === 'countin') {
     if (settings.mode !== 'follow') return say('pause', 'Pause', 'pause');
     const result = practice.results[practice.step];
     const solid = verdict.kind === 'wrong' || verdict.kind === 'unsure';
     return result && result.unclear > 0 ? say('played-unsure', PLAYED, 'ring', solid) : say('played', PLAYED, 'skip', solid);
   }
-  const works = settings.mode === 'listen' || input.status !== 'starting';
   const waiting = state === 'paused' ? ['continue', 'Continue'] : settings.mode === 'listen' ? ['play', 'Play'] : ['start', 'Start'];
-  return { ...say(...waiting, 'tri'), works };
+  return say(...waiting, 'tri');
 }
 
 // ---------------------------------------------------------------- where play is
@@ -822,9 +819,11 @@ export function createSign(roots, { onAction }) {
   const letterBox = el('span', 'sg-letter', null);
   const letterSpoken = el('span', 'vh', letterBox);
   const letterText = el('span', 'lbl', letterBox);
+  letterText.translate = false; // a rehearsal letter is a mark, no word
   const nameBox = el('span', 'sg-name', null);
   const nameText = el('span', 'lbl', nameBox);
   const map = group('sg-map', null, 'Sections of the song');
+  map.translate = false;
   const cells = group('sg-cells', null, 'Bars of this section');
   const barBox = el('span', 'sg-bar', null);
   const barBlock = el('span', 'sg-bar-in', barBox);
@@ -930,7 +929,6 @@ export function createSign(roots, { onAction }) {
   let seenShown = ''; // which of its sentences are seen: 'from|to'
   let mainKey = '';
   let countKey = '';
-  let levelOn = false;
   let lampOn = false;
   let liveOn = false;
   let liveMost = 0;
@@ -954,7 +952,7 @@ export function createSign(roots, { onAction }) {
   // `most` are for the ear alone. `mark`: markup that leads it.
   const sentencesHtml = (text, mark = '', most = Infinity) =>
     sentences(text)
-      .map((one, i) => `<span${i < most ? '' : ' class="vh"'}>${i === 0 ? mark : ''}${textHtml(one)}</span>`)
+      .map((one, i) => `<span${i < most ? '' : ' class="vh"'}>${i === 0 ? mark : ''}${sentenceHtml(one)}</span>`)
       .join(' ');
 
   // What was last written of each thing of the listening sign, by its name: a write that would change nothing is
@@ -1189,6 +1187,7 @@ export function createSign(roots, { onAction }) {
     const worded = controlsAt.captions && fits.every((fit) => fit !== null && fit.squeeze === 1);
     if (worded) vars(controls, { '--sg-label': Math.min(...fits.map((fit) => fit.size)) });
     for (const [node, name, text] of small) {
+      node.classList.toggle('bare', !worded);
       node.innerHTML = iconSvg(name) + (worded ? `<span class="lbl" aria-hidden="true">${text}</span>` : '');
     }
     mainKey = '';
@@ -1332,7 +1331,7 @@ export function createSign(roots, { onAction }) {
   }
 
   function setLevel(level) {
-    const lit = levelOn && meterSegments ? meterLit(level, meterSegments) : 0;
+    const lit = lampOn && meterSegments ? meterLit(level, meterSegments) : 0;
     if (lit !== litShown) {
       for (let i = Math.min(lit, litShown); i < Math.max(lit, litShown); i++) segments[i].classList.toggle('on', i < lit);
       litShown = lit;
@@ -1382,7 +1381,7 @@ export function createSign(roots, { onAction }) {
     const warnWhole = warned ? wholeOf(sentences(facts.warning.message), warnMark ? ICON + 8 : 0) : 0;
     const key = [
       opening, shared.length > 1, warnMark, warnWhole,
-      state.key, state.word, state.lamp, state.level, facts.listens, facts.tempo,
+      state.key, state.word, state.lamp, facts.listens, facts.tempo,
       facts.chips.map((chip) => chip.kind + chip.midi).join(','), facts.pending.join(','),
       facts.pips ? `${facts.pips.on}/${facts.pips.of}` : '', facts.beat ? `${facts.beat.beat}/${facts.beat.of}` : '',
       facts.last ? facts.last.status : '', facts.warning ? `${facts.warning.code}:${facts.warning.message}` : '', warned,
@@ -1410,13 +1409,14 @@ export function createSign(roots, { onAction }) {
           meter: [METER_SEGMENTS * (METER_SEGMENT + METER_GAP) - METER_GAP, METER_SHORT * (METER_SEGMENT + METER_GAP) - METER_GAP],
           ...chipsAt,
         });
-      // The keys of a chord being built, and those heard in a strike that was not sure, are what the row is for then; after a
-      // wrong key the level comes first.
+      // The keys of a chord come before the level while it is being built, and after a strike that was not sure: which of
+      // them were heard is what the next strike needs. After a wrong key the level comes first: the message names that key.
+      const wantsKeys = building || state.key === 'unsure';
       let row = ask(wordWidth, {
         names: facts.chips.map(chipWidth),
         marks: facts.pending.length,
         compact: building ? facts.chips.length + facts.pending.length : 0,
-        prefer: building || state.key === 'unsure' ? 'chips' : 'meter',
+        prefer: wantsKeys ? 'chips' : 'meter',
       });
       liveMost = 0;
       if (state.live) {
@@ -1429,7 +1429,6 @@ export function createSign(roots, { onAction }) {
       }
 
       lampOn = state.lamp;
-      levelOn = state.level;
       liveOn = state.live && liveMost > 0;
       // The row is planned anew whenever anything in it changes; of what it then shows, only what differs is
       // written (most often one mark: that of the last step).
@@ -1537,7 +1536,7 @@ export function createSign(roots, { onAction }) {
 
   function drawControls(model) {
     const facts = mainButton(model);
-    const key = `${facts.key}|${facts.solid}|${facts.works}`;
+    const key = `${facts.key}|${facts.solid}`;
     if (key === mainKey) return;
     mainKey = key;
     const beside = facts.pause && layout.controls.pause !== null;
@@ -1550,7 +1549,6 @@ export function createSign(roots, { onAction }) {
     main.classList.toggle('tight', how.icon === BUTTON_ICON_SMALL);
     main.dataset.does = facts.key;
     main.setAttribute('aria-label', facts.label);
-    main.setAttribute('aria-disabled', String(!facts.works));
     let inside = how.icon ? iconSvg(facts.icon) : '';
     if (how.label) {
       const slack = stacked ? 0 : ((1 - how.label.squeeze) * how.em * how.label.size) / 2;

@@ -21,8 +21,8 @@
  *     - `letters`: view-data.js letterKeys, once somebody plays on the letter rows of a computer keyboard, a new object
  *       when they move; null otherwise.
  * - `heard({ level, notes })` with every `hear` event of the input, 10 to 20 a second: `notes` is
- *   `[{ midi, strength 0..1 }]`. The lamps stay as the last event left them. They go dark by themselves only when a
- *   microphone stops listening, since it then reports nothing more.
+ *   `[{ midi, strength 0..1 }]`. The lamps stay as the last event left them. They go dark by themselves when a
+ *   microphone stops listening, since it then reports nothing more, and when play is paused with a microphone.
  *
  * WHAT IT SENDS
  * Only while `model.input.source` is 'keys': `{ type: 'key', midi, down: true, velocity }` when a pointer goes down on a
@@ -55,7 +55,8 @@
  *   small and bare over its own keyboard, none on a shared one.
  * - A tab at the end of the keyboard that the next step lies beyond.
  * - A lamp under every key that is heard, as tall as it is strong, red for a wrong key; a key that no keyboard shows
- *   lights the lamp at the end of the row it lies beyond.
+ *   lights the lamp at the end of the row it lies beyond. None for what a microphone hears while play is paused: it is
+ *   not counted, and may be somebody on the telephone. (Struck on a MIDI keyboard or on the screen, a key lights its own.)
  * - With the screen keys: which keys are down, under a finger or by `heard`, and, once `letters` are given, the computer
  *   keys that play them, as small key caps that cannot be taken for the names of notes.
  * Hands and verdicts are never told apart by colour alone, and no name read while playing is under 25 px.
@@ -742,6 +743,7 @@ export function createKeys(root, { onAction }) {
   let downNow = new Set(); // keys shown as down
   let alive = true;
   let inputWas = ''; // the source and its status at the last update
+  let hushed = false; // play is paused with a microphone: what it hears lights nothing
   const held = new Map(); // pointer id -> { midi, el, captured, and where in its key the finger went down }
   const pressed = new Map(); // key -> how many pointers are on it
 
@@ -843,7 +845,7 @@ export function createKeys(root, { onAction }) {
         lamps += `<i class="lamp b" data-lamp="${midi}" style="left:${px(box.x)};width:${px(box.w)}"></i>`;
       } else {
         // A white key reaches one px under its neighbour, so that the line between two keys is one line.
-        const octave = octaves && midi % 12 === 0 ? `<span class="kt oct">${nameOfC(midi)}</span>` : '';
+        const octave = octaves && midi % 12 === 0 ? `<span class="kt oct" translate="no">${nameOfC(midi)}</span>` : '';
         const width = px(box.w + (midi === last ? 0 : 1));
         const cls = midi === 60 ? 'k w mc' : 'k w';
         whites += `<div class="${cls}" data-midi="${midi}" style="left:${px(box.x)};width:${width}">${octave}</div>`;
@@ -1403,21 +1405,23 @@ export function createKeys(root, { onAction }) {
         relabel();
       }
       drawStep(model);
-      // A microphone that stops listening reports nothing more: what it heard last must not stay lit. (Keys and
-      // a MIDI keyboard report every key that goes down or comes up, whatever their status.)
+      // A microphone that stops listening reports nothing more: what it heard last must not stay lit, nor what it hears
+      // while play is paused. (Keys and a MIDI keyboard report every key that goes down or comes up, whatever their status.)
       const source = model.input ? model.input.source : 'none';
       const status = model.input ? model.input.status : 'off';
-      if (`${source}|${status}` !== inputWas) {
-        inputWas = `${source}|${status}`;
-        if (status !== 'listening' && source !== 'keys' && source !== 'midi' && lastHeard.length) {
-          lastHeard = [];
-          light(lastHeard);
-        }
+      const struck = source === 'keys' || source === 'midi';
+      const stopped = !struck && status !== 'listening' && `${source}|${status}` !== inputWas;
+      inputWas = `${source}|${status}`;
+      hushed = !struck && play === 'paused';
+      if ((stopped || hushed) && lastHeard.length) {
+        lastHeard = [];
+        light(lastHeard);
       }
       showDown();
     },
     heard(event) {
-      lastHeard = event && Array.isArray(event.notes) ? event.notes.filter((note) => note && Number.isFinite(note.midi)) : [];
+      const notes = !hushed && event && Array.isArray(event.notes) ? event.notes : [];
+      lastHeard = notes.filter((note) => note && Number.isFinite(note.midi));
       if (!panels.length) return;
       light(lastHeard);
       if (screenKeys) showDown();

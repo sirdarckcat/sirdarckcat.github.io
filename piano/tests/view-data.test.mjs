@@ -194,6 +194,26 @@ test('without the names of the chords the harmony is said nowhere; with them it 
   }
 });
 
+test('over the bars a chord calls its root and its bass what the flags call these keys, however the song is transposed', () => {
+  let seen = 0;
+  for (let transpose = -12; transpose <= 12; transpose++) {
+    const chart = buildChart(song, { transpose });
+    for (const names of ['letters', 'solfege']) {
+      const { display } = displayOf(chart, [390, 844], names);
+      const known = new Set(Object.values(display.names));
+      for (const { chord } of display.steps) {
+        if (!chord || chord === 'N.C.') continue;
+        const [root, bass] = chord.split('/');
+        const lead = [...known].find((name) => root.startsWith(name) && !/^[#b]/.test(root.slice(name.length)));
+        assert.ok(lead, `${transpose}, ${names}: the root of ${chord} is no name a flag has`);
+        assert.ok(!bass || known.has(bass), `${transpose}, ${names}: the bass of ${chord} is no name a flag has`);
+        seen += 1;
+      }
+    }
+  }
+  assert.ok(seen > 20000, `${seen} chords`);
+});
+
 test('sections carry letters A to J and the bars they span, with nothing left out', () => {
   for (const hands of HANDS) {
     const chart = charts[hands];
@@ -275,8 +295,8 @@ test('in Do Re Mi wide names push what follows, by as much as they need and no m
       const { strip } = layout;
       const { steps } = display;
       const plain = plainGaps(chart, strip);
+      const air = Math.max(NAME_CLEAR, Math.round(strip.name / 4));
       const rows = { R: strip.laneR.rows, L: strip.laneL.rows };
-      const air = Math.max(NAME_CLEAR, Math.round(strip.name / 4)); // a quarter of a name keeps syllables apart at a distance
       // The px a strike takes with a name to a row (and a px for the pips of the keys that have no row then), and with all
       // its names, several to a row.
       const one = (hand, i) => {
@@ -329,6 +349,46 @@ test('in Do Re Mi wide names push what follows, by as much as they need and no m
       + `names of a chord: ${did.chords}, at a bar line ${did.lines}; the whole song is longer by ${(100 * median(longer)).toFixed(0)}% `
       + `(median), at most ${(100 * Math.max(...longer)).toFixed(0)}%`,
   );
+});
+
+test('the names of a run stand apart by the same share of their size on every screen, in Do Re Mi as in letters', (t) => {
+  for (const size of [...SIZES, [1200, 608], [1920, 1080]]) {
+    const told = [];
+    for (const names of ['letters', 'solfege']) {
+      let least = Infinity; // px, of what is free after a name, as a share of its size
+      for (const chart of [...Object.values(charts), ...moved]) {
+        const { layout: { strip }, display: { steps, x } } = displayOf(chart, size, names);
+        // In letters what the slot leaves free by itself: a fifth, after A sharp, the widest. In syllables a quarter.
+        const need = Math.max(NAME_CLEAR, Math.round(strip.name / (names === 'letters' ? 5 : 4)));
+        for (let i = 1; i < steps.length; i++) {
+          for (const [hand, { rows }] of [['R', strip.laneR], ['L', strip.laneL]]) {
+            const [before, view] = [steps[i - 1][hand], steps[i][hand]];
+            if (!before || !view || before.names.length > rows) continue;
+            const free = Math.round(x[i] * strip.slot) - Math.round(x[i - 1] * strip.slot)
+              - Math.ceil(Math.max(...before.names.map(nameWidth)) * strip.name);
+            assert.ok(free >= need, `${size} ${chart.hands}: ${free} px between ${before.names} and ${view.names}, ${strip.name} px large`);
+            least = Math.min(least, free / strip.name);
+          }
+        }
+      }
+      told.push(`${least.toFixed(2)} in ${names}`);
+    }
+    t.diagnostic(`${size.join('x')}: the least gap between two names as a share of their size: ${told.join(', ')}`);
+  }
+});
+
+test('room for the names of a chord comes before the air after them', () => {
+  // The right hand alone, a tone down, on a phone on its side: two rows for three long names, and a third more of the way to
+  // the next strike is enough for them, but not for a quarter of their size after them as well.
+  const chart = buildChart(song, { hands: 'right', transpose: -2 });
+  const { layout: { strip }, display: { steps, x } } = displayOf(chart, [844, 390], 'solfege');
+  const free = steps.flatMap(({ R: view }, i) => {
+    if (view.names.join(' ') !== 'Si Re# Sol#' || i + 1 === steps.length || steps[i + 1].bar !== steps[i].bar) return [];
+    return [(x[i + 1] - x[i]) * strip.slot - Math.ceil(rowsWidth(nameRows(view.names, strip.laneR.rows), strip.name))];
+  });
+  assert.equal(strip.laneR.rows, 2);
+  assert.ok(free.length > 5 && Math.min(...free) >= NAME_CLEAR, `px after the names of the chord: ${free}`);
+  assert.ok(Math.min(...free) < Math.round(strip.name / 4), 'the case is not here any more: find another');
 });
 
 test('the rows of a strike: a name to a row while the lane has them, then several, the lowest row filled first', () => {

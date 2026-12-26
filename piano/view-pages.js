@@ -19,9 +19,10 @@
  *   keyboard with the flag on that key stand above the footer in every window from 360 x 540 upright and from 640 x 320 on
  *   its side (checkPlan), and the result takes their place when it comes.
  * - What the notes are called can be chosen before the first one is played: the choice is in sight on the start page
- *   without scrolling, under the key of the song, which changes with it, and in the heading of the sound check wherever
- *   that has room for it (bandPlan). The other ways to start are in sight on a phone without scrolling as well, next to the
- *   big button of the way chosen last. What the page says of itself gives way to all three (leadPlan).
+ *   without scrolling, under the key of the song, which changes with it, and in the sound check: in its heading wherever
+ *   that has room for it (bandPlan), else under the level (checkPlan). The other ways to start are in sight on a phone
+ *   without scrolling as well, next to the big button of the way chosen last. What the page says of itself gives way to all
+ *   three, but not to a sentence about another way (leadPlan).
  * - The summary keeps its counts apart, says "not heard" and not "missed" of what a microphone did not catch, and shows
  *   the hardest spots before the part with every step marked.
  * - Sizes come from `layout` alone, never from the window, a media query or the document. Where it matters how wide a
@@ -34,9 +35,10 @@
  * Its style sheet is view-pages.css, every selector under `.part-pages`.
  */
 
+import { NOTE_NAMES, noteName } from './theory.js';
 import { boardFor, createBoard } from './view-board.js';
 import { iconSvg, STATUS_ICON, textHtml } from './view-glyphs.js';
-import { esc, leadOf, NAMES_TITLE, namesEm, namesHtml, sentenceName, whereIsKey } from './view-text.js';
+import { esc, leadOf, NAMES_TITLE, namesEm, namesHtml, sentenceHtml, sentenceName, whereIsKey } from './view-text.js';
 import { INPUT_ABOUT, listOf, placeTitle } from './words.js';
 
 // ---------------------------------------------------------------- pure: how wide a text is
@@ -348,7 +350,7 @@ export function waysPlan(layout) {
   const lead = beside ? Math.round((content - gap) * 0.55) : content;
   const brief = room < (beside ? 300 : 620);
   const pick = Math.max(48, Math.round(button * 0.74));
-  return { beside, gap, under: brief ? 16 : 20, lead, ways: beside ? content - gap - lead : content, room, brief, pick };
+  return { beside, gap, under: brief ? 14 : 20, lead, ways: beside ? content - gap - lead : content, room, brief, pick };
 }
 
 /**
@@ -403,7 +405,7 @@ function waysHeight(ways, chosen, plan, layout) {
   const tall = cards.map(({ name, about }) => {
     const size = plan.brief ? Math.max(15, text * 0.84) : text * 1.08;
     const named = linesOf(name, inner, size) * size * 1.15;
-    return plan.brief ? 52 + named : 23 + named + linesOf(about, inner / REGULAR, text * 0.86) * text * 0.86 * 1.2;
+    return plan.brief ? 48 + named : 23 + named + linesOf(about, inner / REGULAR, text * 0.86) * text * 0.86 * 1.2;
   });
   let height = layout.type.label * 0.9 + text * 0.4;
   for (let i = 0; i < tall.length; i += cols) height += 8 + Math.max(66, ...tall.slice(i, i + cols));
@@ -416,7 +418,7 @@ const HOW = {
   along: 'It shows which keys to strike and marks what was in time.',
 };
 const PRIVATE = 'Nothing is recorded and nothing is sent anywhere.';
-const LIMITS = 'It hears well, not perfectly: strike a missed chord once more and let it ring.';
+const LIMITS = 'It may miss a chord: strike it once more and let it ring.';
 // 'It' is the page, named in the sentence before. Behind the other ways in that sentence is out of sight.
 const onItsOwn = (said) => said.replace(/^It /, 'This page ');
 const CH = 0.556; // em: the width of a figure, in which view-pages.css says how long a line may be
@@ -425,20 +427,23 @@ const BOARD_LEAST = 130; // px: a keyboard lower than this, with its flags, is n
 /**
  * What the start page says beside its buttons, and where. The song with its key, what can be chosen, the place practice
  * goes on from and the other ways in have to be in sight without scrolling. What the page says of itself has the room
- * they leave: first its limits go, then what it does and what becomes of the sound share a paragraph, then what it does
- * goes, and what becomes of the sound last, for that is what a person wants to know who is asked for a microphone. What has
- * gone stands behind the other ways in. A keyboard at the foot of the page gives up a little of its height before a
- * sentence goes, and more where that does not help: a page that has one is never scrolled.
+ * they leave. Where that is not enough for all of it, it stands closer on a phone: what it does and what becomes of the
+ * sound share a paragraph, or the other ways in do without their sentences, or both. Only where that does not help either a
+ * sentence goes: its limits first, then what it does, and what becomes of the sound last, for that is what a person wants
+ * to know who is asked for a microphone. What has gone stands behind the other ways in. A keyboard at the foot of the page
+ * gives up a little of its height before a sentence goes, and more where that does not help: a page that has one is never
+ * scrolled.
  * @param {import('./model.js').Model} model  `song`, `settings`, `input` and `start` are read
  * @param {import('./view-layout.js').Layout} layout
  * @param {number} [rows=1]  lines on which something is chosen
- * @returns {{ title: { size: number, lines: string[] }, facts: string[], aside: boolean, how: string, notes: string[],
- *   later: { how: string, notes: string[] }, board: number, spare: number }}
+ * @returns {{ title: { size: number, lines: string[] }, facts: string[], aside: boolean, brief: boolean, how: string,
+ *   notes: string[], later: { how: string, notes: string[] }, board: number, spare: number }}
  *   `title` as titlePlan has it; `facts` the lines under it: whose the song is, its key and tempo. `aside`: the choices
  *   stand under the other ways in and not under the facts, in a window so low that they would push the place out of it.
- *   `how` ('' for none) and `notes`: what is said in the lead, and in `later` what is said behind the other ways. `board`:
- *   px for the keyboard, 0 for none. `spare`: px that stay free, less than 0 where the window is too low for all that has
- *   to be in sight
+ *   `brief`: another way in is a mark with its name and no sentence (`brief` of waysPlan, and more windows). `how` ('' for
+ *   none) and `notes`: what is said in the lead, and in `later` what is said behind the other ways. `board`: px for the
+ *   keyboard, 0 for none. `spare`: px that stay free, less than 0 where the window is too low for all that has to be in
+ *   sight
  */
 export function leadPlan(model, layout, rows = 1) {
   const { song, settings } = model;
@@ -464,32 +469,37 @@ export function leadPlan(model, layout, rows = 1) {
   const place = 14 + label * 0.8 + 25; // the box it stands in
   const goes = setup.length ? (model.start.place ? place : 14) + bold(setup.join(' \u00b7 '), 1.3) : 0;
   const what = returning ? 0 : 13 + whatSize(width, layout) * 1.16;
-  const side = waysHeight(others, main, plan, layout);
+  const sideOf = (small) => waysHeight(others, main, { ...plan, brief: small }, layout);
 
   // Between the band and the footer, without the space at both ends.
   const liked = firstRoom(layout, title.lines.length);
   const height = layout.height - band - (columns === 2 ? 40 : footer + (liked ? 26 : low ? 12 : 18));
   // In the same spot on every visit: a first one reckons with the place that a later one names.
-  const aside = low && plan.beside && named + picks + Math.max(goes + what, place + text * 1.3) > height && side + picks <= height;
+  const aside = low && plan.beside && named + picks + Math.max(goes + what, place + text * 1.3) > height
+    && sideOf(plan.brief) + picks <= height;
   const lead = named + (aside ? 0 : picks) + goes + what;
 
   const how = returning ? '' : HOW[settings.mode] || HOW.follow;
   const kept = returning && main !== 'mic' ? [] : [PRIVATE];
   const limits = !returning && room >= 450 ? [LIMITS] : [];
+  const joined = how && [how, ...kept].join(' ');
+  // Behind the other ways in is out of sight on a phone: before a sentence goes there, the rest stands closer.
+  const all = { how, notes: [...kept, ...limits] };
+  const close = { how: joined, notes: how ? limits : kept };
+  const closer = plan.beside || liked ? [] : [close, { ...all, brief: true }, { ...close, brief: true }];
   const forms = [
-    { how, notes: [...kept, ...limits] }, { how, notes: kept }, { how: how && [how, ...kept].join(' '), notes: how ? [] : kept },
-    { how: '', notes: kept }, { how: '', notes: [] },
-  ].map((form) => {
+    all, ...closer, { how, notes: kept }, { how: joined, notes: how ? [] : kept }, { how: '', notes: kept }, { how: '', notes: [] },
+  ].map(({ brief = plan.brief, ...form }) => {
     const gone = [how, ...kept, ...limits].filter((said) => said && !form.how.includes(said) && !form.notes.includes(said));
     const later = gone.includes(how)
       ? { how: onItsOwn(how), notes: gone.filter((said) => said !== how) }
       : { how: '', notes: gone.map(onItsOwn) };
     const behind = gone.length ? 14 + saidHeight(later, plan.ways) : 0;
     // What has gone need not be in sight; but a keyboard under it would be pushed out of the window with it.
-    const over = side + (liked ? behind : 0);
+    const over = sideOf(brief) + (liked ? behind : 0);
     const first = lead + saidHeight(form, width) + (columns === 2 ? 20 + button : 0);
     const need = plan.beside ? Math.max(first, columns === 2 ? over : 0) : first + plan.under + over;
-    return { ...form, later, spare: height - need };
+    return { ...form, brief, later, spare: height - need };
   });
   // The keyboard gives a little before a sentence goes.
   const most = Math.max(...forms.map((form) => form.spare));
@@ -558,22 +568,40 @@ export function foundHeight(findings, layout) {
 }
 
 /**
+ * How the sentence of the sound check is set: as large as the message of the practice screen, or up to a tenth smaller where
+ * that saves a line, whose height the keyboard then has.
+ * @param {string[]} texts  all it may say
+ * @param {import('./view-layout.js').Layout} layout
+ * @returns {{ size: number, lines: number }} `size` px; `lines` of the longest of them
+ */
+export function askPlan(texts, layout) {
+  const linesAt = (size) => Math.max(...texts.map((text) => linesOf(text, layout.width - 2 * layout.page.pad, size)));
+  let size = layout.type.text;
+  const lines = linesAt(Math.ceil(size * 0.9));
+  while (linesAt(size) > lines) size -= 1;
+  return { size, lines };
+}
+
+/**
  * How the sound check shares out the height between the band and the footer. Both hands are at the piano: the sentence
  * that names the key, the keyboard and the level under it have to stand there without scrolling, and so has the result
  * when the check is over, to which the keyboard then gives way.
  * @param {import('./view-layout.js').Layout} layout
  * @param {number} lines  lines of the sentence at its longest
  * @param {number} [found=0]  once the check is over: px of its findings (foundHeight)
+ * @param {number} [pick=0]  px of the choice of the names, where that stands under the level and not in the band
  * @returns {{ said: number, board: number }} px: `said` for the sentence with the space round it; `board` the most the
  *   keyboard may take, 0 where it has to go
  */
-export function checkPlan(layout, lines, found = 0) {
+export function checkPlan(layout, lines, found = 0, pick = 0) {
   const { band, footer, low, columns } = layout.page;
   const said = Math.ceil(lines * layout.type.text * 1.16) + (low ? 10 : 24);
   const room = layout.height - band - footer - said;
   if (found) return { said, board: room - found < 170 ? 0 : room - found };
   // Under the keyboard the level; in a wide window, which has the height, all else there is to read; in a small one the
-  // line under the level whole, or not at all.
+  // line under the level whole, or not at all, and the choice of the names under that where the keyboard stays large.
+  const all = room - 130 - (pick + 10);
+  if (pick && !low && all >= 200) return { said, board: all };
   return { said, board: room - (low ? 40 : columns === 2 ? 200 : room < 380 ? 70 : 130) };
 }
 
@@ -945,10 +973,11 @@ const PICK_GAP = 14;
 
 const songHtml = ({ title, facts }) => (
   `<h2 class="st-song" style="--fs:${title.size}px">${title.lines.map((line) => label(line)).join(' ')}</h2>` +
-  `${facts.length ? `<p class="st-facts">${facts.map((fact) => `<span>${textHtml(fact)}</span>`).join(' ')}</p>` : ''}`
+  `${facts.length ? `<p class="st-facts">${facts.map((fact) => `<span>${sentenceHtml(fact)}</span>`).join(' ')}</p>` : ''}`
 );
 
-// What can be chosen before the first note is played, a line each: what it is about, and its values side by side.
+// What can be chosen before the first note is played, a line each: what it is about, and its values side by side. (It is
+// chosen on the start page, and once more in the sound check.)
 function picksHtml({ names }, { lead, ways, pick }, aside, layout) {
   const { text } = layout.page;
   const buttons = namesEm() * pick * PICK_NAMES + 4 * PICK_PAD + 3 * 3;
@@ -1003,7 +1032,7 @@ function findingsHtml({ findings, finished }) {
   if (!findings.length) return `<h2>${label('Your piano')}</h2><p>${finished ? 'Nothing to report.' : 'Nothing yet.'}</p>`;
   const facts = findings.map((finding) => {
     const [lead, rest] = leadOf(finding.text);
-    return `<div><dt>${label(finding.label)}</dt><dd><b>${textHtml(lead)}</b>${rest ? ` ${textHtml(rest)}` : ''}</dd></div>`;
+    return `<div><dt>${label(finding.label)}</dt><dd><b>${sentenceHtml(lead)}</b>${rest ? ` ${sentenceHtml(rest)}` : ''}</dd></div>`;
   });
   return `<h2>${label(finished ? 'Your piano' : 'Your piano, so far')}</h2><dl class="facts">${facts.join('')}</dl>`;
 }
@@ -1090,7 +1119,8 @@ function spotsHtml(summary, chart) {
     return (
       `<li><button type="button" class="btn spot" data-act="loop-spot" data-id="spot-${at}" data-from="${spot.from}" ` +
       `data-to="${spot.to}"><span class="bn"><small><span class="vh">Loop </span>${first === last ? 'Bar' : 'Bars'}</small>` +
-      `${label(first === last ? first : `${first}\u2013${last}`)}</span><span class="tx"><b class="names">${chordsHtml(spot.names)}</b>` +
+      `${label(first === last ? first : `${first}\u2013${last}`)}</span><span class="tx">` +
+      `<b class="names" translate="no">${chordsHtml(spot.names)}</b>` + // no words, for a browser that translates the page
       `<span class="d">${textHtml(spot.text)}</span></span>${iconSvg('loop')}</button></li>`
     );
   });
@@ -1207,7 +1237,8 @@ export function createPages(root, { onAction }) {
     const region = ` tabindex="0" role="region" aria-label="${PAGE_NAMES[page]}"`;
     const two = `--ways-lead:${ways.lead}px;--ways-gap:${ways.gap}px`;
     const slot = (name, tag = 'div', cls = '') => `<${tag}${cls ? ` class="${cls}"` : ''} data-slot="${name}"></${tag}>`;
-    const picture = '<div class="pg-board" aria-hidden="true"></div>'; // of what the line before it says
+    // Of what the line before it says. (It has names written on some keys, which no browser is to translate.)
+    const picture = '<div class="pg-board" aria-hidden="true" translate="no"></div>';
     const bodies = {
       start:
         `<div class="pg-in two" style="${two};--ways-under:${ways.under}px;--pick:${ways.pick}px">${slot('wait', 'div', 'st-top')}` +
@@ -1216,9 +1247,10 @@ export function createPages(root, { onAction }) {
         `${slot('aside', 'div', 'st-picks')}${slot('later', 'div', 'st-later')}</div></div>` +
         `<section class="st-first">${slot('first', 'p', 'vh')}${picture}</section>`,
       soundcheck:
-        `${slot('now', 'p', 'txt sc-now')}${slot('keys', 'p', 'vh')}${picture}<div class="sc"><div class="sc-play">` +
-        `<div class="sc-level">${label('Level')}${ladderHtml()}${slot('zones', 'span', 'sc-zones')}</div>` +
-        '<p class="sc-note">One key at a time. A lamp lights under every key the app hears.</p></div>' +
+        `${slot('now', 'p', 'txt sc-now')}${slot('keys', 'p', 'vh')}${picture}<div class="sc" style="--pick:${ways.pick}px">` +
+        `<div class="sc-play"><div class="sc-level">${label('Level')}${ladderHtml()}${slot('zones', 'span', 'sc-zones')}</div>` +
+        '<p class="sc-note">One key at a time. A lamp lights under every key the app hears.</p>' +
+        `${slot('picks', 'div', 'st-picks')}</div>` +
         `${slot('found', 'section', 'sc-report')}<section class="sc-mic"><h2 class="vh">Microphone</h2>` +
         // The state and the choice are written apart: a word from the microphone (starting, coming back) does not write
         // the list anew, which would close it under the finger.
@@ -1254,7 +1286,8 @@ export function createPages(root, { onAction }) {
 
   function drawStart(model, layout, display) {
     const start = startPlan(model);
-    const plan = waysPlan(layout);
+    const said = leadPlan(model, layout);
+    const plan = { ...waysPlan(layout), brief: said.brief };
     const main = {
       act: 'start',
       id: 'main',
@@ -1267,7 +1300,6 @@ export function createPages(root, { onAction }) {
     const wide = layout.page.columns === 2;
     put(slots.band, bandHtml({ title: 'Piano practice', menu: true }, layout));
     put(slots.wait, waitingHtml(start.waiting));
-    const said = leadPlan(model, layout);
     const picks = picksHtml(model.settings, plan, said.aside, layout);
     put(slots.song, songHtml(said));
     put(slots.picks, said.aside ? '' : picks);
@@ -1275,7 +1307,9 @@ export function createPages(root, { onAction }) {
     put(slots.go, wide ? buttonsHtml([main], plan.lead, layout) : '');
     put(slots.ways, waysHtml(start.main === 'mic' ? 'Or start another way' : 'Other ways in', start.others, start.main, plan, layout));
     put(slots.aside, said.aside ? picks : '');
-    put(slots.later, saidHtml(said.later));
+    // What becomes of the sound comes first there: it is what somebody wants to know before the button.
+    const mine = said.later.notes.filter((note) => note === PRIVATE);
+    put(slots.later, saidHtml({ how: '', notes: mine }) + saidHtml({ ...said.later, notes: said.later.notes.filter((note) => note !== PRIVATE) }));
     put(slots.foot, wide ? '' : footHtml([main], layout));
 
     slots.first.parentElement.hidden = !said.board;
@@ -1283,7 +1317,7 @@ export function createPages(root, { onAction }) {
     const step = display.steps[openingStep(model.start.place, model.chart)];
     const keys = (hand) => (step[hand] ? step[hand].keys : []);
     const say = (hand, name) => (keys(hand).length ? ` ${name} hand ${listOf(step[hand].names.map(sentenceName))}.` : '');
-    put(slots.first, textHtml(`It begins with:${say('L', 'left')}${say('R', 'right')}`));
+    put(slots.first, sentenceHtml(`It begins with:${say('L', 'left')}${say('R', 'right')}`));
     const asks = [{ L: keys('L'), R: keys('R') }];
     const verdict = { kind: 'waiting', have: [], missing: [], wrong: [] };
     const hands = model.settings.hands;
@@ -1296,21 +1330,29 @@ export function createPages(root, { onAction }) {
     const { names } = model.settings;
     const called = display.names;
     const words = checkWords(check, model.input.status, called, names);
-    const longest = finished ? [words] : keys.map((key) => askWords({ midi: key.midi, tries: 1 }, called, names));
-    const lines = Math.max(...longest.map((text) => linesOf(text, layout.width - 2 * layout.page.pad, layout.type.text)));
-    const plan = checkPlan(layout, lines, finished ? foundHeight(check.findings, layout) : 0);
+    // Reckoned for every way to call the notes: the choice of the names stays under the finger that has just used it.
+    const spelling = { key: model.chart.song.key, octave: false };
+    const asked = (midi, way) => askWords({ midi, tries: 1 }, { [midi]: noteName(midi, { ...spelling, names: way }) }, way);
+    const { size, lines } = askPlan(
+      finished ? [words] : NOTE_NAMES.flatMap((way) => keys.map(({ midi }) => asked(midi, way))), layout,
+    );
     const heard = keys.filter((key) => key.state === 'done');
     // Names are read here for the first time: the choice stands in the band wherever that holds it beside the heading and
-    // the count (a phone held upright has no room for it), and stays when the count goes.
+    // the count, and stays when the count goes. On a phone held upright, which has no room for it there, it stands under the
+    // level, and goes with that.
     const band = (sub, choice) => ({ title: 'Sound check', sub, names: choice ? names : '' });
     const fits = (sub, choice) => bandPlan(band(sub, choice), layout).sub;
     const choice = fits(`${keys.length} of ${keys.length}`, true);
+    const ways = waysPlan(layout);
+    const plan = checkPlan(layout, lines, finished ? foundHeight(check.findings, layout) : 0, choice ? 0 : ways.pick);
     const counts = finished ? [] : [`${heard.length} of ${keys.length} heard`, `${heard.length} of ${keys.length}`];
     put(slots.band, bandHtml(band(counts.find((count) => fits(count, choice)), choice), layout));
-    put(slots.now, `<span>${textHtml(words)}</span>`);
+    put(slots.now, `<span>${sentenceHtml(words)}</span>`);
     slots.now.style.height = `${plan.said}px`;
+    slots.now.style.fontSize = `${size}px`;
+    put(slots.picks, choice || finished ? '' : picksHtml(model.settings, ways, false, layout));
     const states = keys.map((key) => `${whereIsKey(key.midi, called[key.midi], names)}: ${KEY_WORDS[key.state]}`);
-    put(slots.keys, finished ? '' : textHtml(states.join('. ')));
+    put(slots.keys, finished ? '' : sentenceHtml(states.join('. ')));
     put(slots.zones, zonesHtml(check.level));
     put(slots.found, findingsHtml(check));
     put(slots.mic, micHtml(model.input));

@@ -239,6 +239,46 @@ test('nameIn and symbolIn translate what is kept in letters, and leave everythin
   }
 });
 
+test('symbolIn with a key calls the root and the bass what noteName calls these keys', () => {
+  const cSharpMinor = keyFromSignature(4, true);
+  const read = (symbol, key) => [symbolIn(symbol, 'letters', key), symbolIn(symbol, 'solfege', key)];
+  // The third of G# is B#, and in C sharp minor that key is called C everywhere else.
+  assert.equal(noteName(60, { key: cSharpMinor }), 'C4');
+  assert.deepEqual(read('G#/B#', cSharpMinor), ['G#/C', 'Sol#/Do']);
+  assert.deepEqual(read('C#7/E#', keyFromSignature(3, true)), ['C#7/F', 'Do#7/Fa']);
+  assert.deepEqual(read('Bbm', keyFromSignature(6, false)), ['A#m', 'La#m']);
+  assert.deepEqual(read('Dbdim7', keyFromSignature(-1, true)), ['C#dim7', 'Do#dim7']);
+  assert.deepEqual(read('B/D#', keyFromSignature(-6, true)), ['Cb/Eb', 'Dob/Mib']);
+  assert.deepEqual(read('Gbmaj7/Bb', null), ['F#maj7/Bb', 'Fa#maj7/Sib'], 'no key: as in C major');
+  for (const other of ['N.C.', '', 'Chorus', 'Do']) assert.deepEqual(read(other, cSharpMinor), [other, other]);
+  // Every key of the piano in every key of music: another name at most, never another key, and nothing of the quality.
+  for (const key of [...ALL_KEYS, null]) for (const symbol of ['Bbm7b5/F#', 'E6/G#', 'F#/B', 'Abadd9/Eb', 'C#m/D', 'B']) {
+    const chord = parseChord(symbol);
+    const called = symbolIn(symbol, 'letters', key);
+    const wanted = [chord.root, chord.bass].filter((note) => note !== null).map((note) => noteName(note, { key, octave: false }));
+    assert.deepEqual(parseChord(called), { ...chord, symbol: called });
+    assert.equal(called, `${wanted[0]}${chord.quality}${wanted[1] ? `/${wanted[1]}` : ''}`);
+    assert.equal(symbolIn(called, 'letters', key), called);
+  }
+});
+
+test('no chord of the built-in song calls a key by another name than the flags do, however it is transposed', () => {
+  const respelled = [];
+  for (let by = -12; by <= 12; by++) {
+    const chart = buildChart(SONG, { transpose: by });
+    const { key } = chart.song;
+    const symbols = new Set(chart.steps.map((step) => step.chord).filter((symbol) => symbol && symbol !== 'N.C.'));
+    for (const names of NOTE_NAMES) for (const symbol of symbols) {
+      const { root, bass, quality } = parseChord(symbol);
+      const name = (note) => noteName(note, { key, names, octave: false });
+      assert.equal(symbolIn(symbol, names, key), `${name(root)}${quality}${bass === null ? '' : `/${name(bass)}`}`);
+    }
+    for (const symbol of symbols) if (symbolIn(symbol, 'letters', key) !== symbol) respelled.push(`${by}: ${symbol}`);
+  }
+  // In the key it is written in, and in nearly every other, the chord names are what the song has.
+  assert.deepEqual(respelled, ['-9: G#/B#', '-4: C#/E#', '3: G#/B#', '8: C#/E#']);
+});
+
 // --------------------------------------------------------------- keys
 
 test('keyFromSignature names the major and the minor key of a signature', () => {

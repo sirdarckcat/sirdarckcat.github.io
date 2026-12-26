@@ -5,7 +5,9 @@
  */
 
 import { nameIn, NOTE_NAMES, noteName } from './theory.js';
-import { nameSvg, nameWidth } from './view-glyphs.js';
+import { keptHtml, nameSvg, nameWidth, sentenceHtml, textHtml } from './view-glyphs.js';
+
+export { keptHtml, sentenceHtml };
 
 /**
  * A text for innerHTML, also inside an attribute in double quotes.
@@ -60,14 +62,15 @@ export function sentenceName(name) {
  * @param {string} value
  * @param {boolean} on  whether it is the one in force
  * @param {string} inner  markup of what stands on it
- * @param {{ say?: string, cannot?: boolean }} [more]  `say`: its name for a screen reader, where what stands on it is not
- *   enough; `cannot`: it cannot be chosen now
+ * @param {{ say?: string, cannot?: boolean, kept?: boolean }} [more]  `say`: its name for a screen reader, where what stands
+ *   on it is not enough; `cannot`: it cannot be chosen now; `kept`: it holds names, which no browser is to translate
  * @returns {string} markup
  */
-export function segment(key, value, on, inner, { say = '', cannot = false } = {}) {
+export function segment(key, value, on, inner, { say = '', cannot = false, kept = false } = {}) {
   return (
     `<button type="button" class="btn pick" data-id="${key}-${value}" data-set="${key}" data-value="${value}" ` +
-    `aria-pressed="${on}"${cannot ? ' aria-disabled="true"' : ''}${say ? ` aria-label="${esc(say)}"` : ''}>${inner}</button>`
+    `aria-pressed="${on}"${cannot ? ' aria-disabled="true"' : ''}${kept ? ' translate="no"' : ''}` +
+    `${say ? ` aria-label="${esc(say)}"` : ''}>${inner}</button>`
   );
 }
 
@@ -87,7 +90,7 @@ export function namesHtml(names, cls) {
   const picks = NOTE_NAMES.map((value) => {
     const first = FIRST_NOTES.map((midi) => noteName(midi, { names: value, octave: false }));
     const drawn = first.map((name) => nameSvg(name, { label: null })).join('');
-    return segment('names', value, value === names, `<span class="ns">${drawn}</span>`, { say: first.join(' ') });
+    return segment('names', value, value === names, `<span class="ns">${drawn}</span>`, { say: first.join(' '), kept: true });
   });
   return `<div class="${cls}" role="group" aria-label="${NAMES_TITLE}">${picks.join('')}</div>`;
 }

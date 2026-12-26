@@ -724,6 +724,7 @@ function holdPlans(names) {
           );
           const over = Math.max(names === 'solfege' ? 2 : 0, Math.min(3, room - drawn.block - CLEAR));
           assert.equal(drawn.over, over, `${what}: how far its block may reach`);
+          assert.ok(tile.wide >= (drawn.runAt ? Math.max(tile.w, 25 - drawn.runBack) : tile.w), `${what}: how far it reaches in all`);
           least.room = Math.min(least.room, room - drawn.block);
           if (drawn.runAt) {
             const middle = drawn.top + drawn.runY;
@@ -1298,7 +1299,7 @@ async function inspectFixtures({ themes }) {
   const problems = [];
   const seen = {
     states: 0, columns: 0, mostColumns: 0, mostNodes: 0, names: 0, slashes: 0, told: 0, dots: 0, pips: 0, corner: 0,
-    counts: 0, back: 0, marks: 0, unheard: 0,
+    counts: 0, back: 0, marks: 0, unheard: 0, under: 0, after: 0,
     crosses: 0, pins: 0, noRoom: 0, due: 0, outlines: 0, again: 0, before: 0, ended: 0, bars: 0, signs: 0, beats: 0, labels: 0,
     cutLabels: 0,
     pushedLabels: 0, holds: 0, spent: 0, context: 0, trimmed: 0, overLines: 0, texts: 0, leastText: Infinity, colours: 0, least: {},
@@ -1518,9 +1519,17 @@ async function inspectFixtures({ themes }) {
         if (again) seen.again += 1;
         const look = again ? '' : part.stepLook(P, i); // behind the repeat sign all of it is still to come
         const out = el.classList.contains('out');
-        if ([...el.classList].filter((cls) => cls !== 'out').join(' ') !== (look ? `st-col ${look}` : 'st-col')) {
+        const under = el.classList.contains('under');
+        if ([...el.classList].filter((cls) => cls !== 'out' && cls !== 'under').join(' ') !== (look ? `st-col ${look}` : 'st-col')) {
           bad(`step ${i} is drawn as "${el.className}", not "${look}"`);
         }
+        // At rest what has gone by without a verdict ends at the now-line, where its names or the count of its run reach it.
+        // (What lies after a stretch that is played through looks the same, and is ahead of the line.)
+        const [from, to] = [tile.px, tile.px + tile.wide].map((px) => offset + px - (S.nowX - 3));
+        if (under !== (rest && look === 'dim gone' && from < 0 && to > 0)) {
+          bad(`step ${i} (${look}), from ${from} to ${to} px after the now-line, is ${under ? '' : 'not '}cut off there`);
+        }
+        if (rest && look === 'dim gone' && from > 0) seen.after += 1;
         const judged = look.startsWith('v');
         const result = P.results[i];
         const sides = ['R', 'L'].filter((side) => tile[side]);
@@ -1582,6 +1591,7 @@ async function inspectFixtures({ themes }) {
           if (count && (count.textContent !== `\u00d7${left}` || left < 3 || slash)) {
             bad(`${what}: the count reads ${count.textContent} for a run of ${left} to go`);
           }
+          if (count && !out && box(count).r > offset + tile.px + tile.wide + 0.6) bad(`${what}: its count is wider than the plan says`);
           if (
             Boolean(el2.querySelector('.st-w'))
             !== (Boolean(D.chart.steps[stepAt(i)].rolled) && view.keys.length > 1 && one.rows >= 1 && !slash)
@@ -1642,6 +1652,11 @@ async function inspectFixtures({ themes }) {
           const paper = colour(styleOf(el2).backgroundColor);
           if (!judged && !gone && one.rows >= 1 && ratio(paper, sheet) > 1.001) bad(`${what}: not on the sheet`);
           if (gone && paper.a > 0) bad(`${what}: gone by, and it covers the now-line`);
+          if (under) {
+            const [, end] = /calc\(100% - ([\d.]+)px\)/.exec(styleOf(el2).clipPath) || [];
+            if (!near(at.l + Number(end), S.nowX - 3)) bad(`${what}: gone by, and it ends at ${at.l + Number(end)}, not at the now-line`);
+            seen.under += 1;
+          } else if (styleOf(el2).clipPath !== 'none') bad(`${what}: cut off where it need not be`);
           if (!near(at.l, offset + tile.px, 0.6) || !near(at.t, want.top)) {
             bad(`${what}: at ${at.l.toFixed(1)}, ${at.t.toFixed(1)}; planned at ${offset + tile.px}, ${want.top}`);
           }
@@ -2086,6 +2101,7 @@ for (const size of [...SIZES, '375x553', '568x320', '320x320']) {
         told,
       );
       assert.ok(seen.outlines >= 6 && seen.told >= 6 && seen.again >= 10 && seen.before >= 4 && seen.unheard >= 4 && seen.ended >= 4, told);
+      assert.ok(seen.after >= 10, told);
       if (strip.w < 400) assert.ok(seen.noRoom >= 1, told);
       if (['360x640', '390x664', '375x553', '844x390'].includes(size)) assert.ok(seen.corner >= 2, told);
       if (SIZES.includes(size)) {
@@ -2262,6 +2278,80 @@ test('the numbers and letters of the rail stand in the middle of their blocks, w
     }
   }
   assert.ok(seen.numbers >= 10 && seen.letters >= 7, JSON.stringify(seen));
+});
+
+// RUNS IN THE PAGE. After a jump nothing behind the now-line has a verdict, and its names stay. The steps to jump to with the
+// widest names just before them, by the plan: how far those would reach over the line.
+async function widestBehind({ names, count }) {
+  const { planStrip } = await import('/view-strip.js');
+  const fx = window.fixture;
+  fx.show({ ...fx.model, settings: { ...fx.model.settings, names } });
+  const { x, y, h, rail, tag, nowX, nowGap } = fx.layout.strip;
+  const { tiles } = planStrip(fx.display, fx.layout.strip);
+  const found = tiles.map((tile, step) => {
+    const here = nowX + nowGap - tile.px;
+    const inSight = tiles.slice(Math.max(0, step - 8), step).filter((one) => one.px + here >= tag + 2);
+    return { step, over: Math.max(-Infinity, ...inSight.map((one) => one.px + one.wide + here - (nowX - 3))) };
+  });
+  return { strip: { x, y, h, rail, tag, nowX }, steps: found.sort((a, b) => b.over - a.over || a.step - b.step).slice(0, count) };
+}
+
+// RUNS IN THE PAGE. In how many px two pictures of one place differ by more than 40 of 255 levels: the lettering of what is gone
+// stands off from the now-line and from the sheet by more than that. (The edge of a name that is drawn a second time may do so
+// as well, in a few px.)
+async function differing(pictures) {
+  const [one, other] = await Promise.all(pictures.map(async (base64) => {
+    const picture = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
+    const context = new OffscreenCanvas(picture.width, picture.height).getContext('2d');
+    context.drawImage(picture, 0, 0);
+    return context.getImageData(0, 0, picture.width, picture.height).data;
+  }));
+  let count = 0;
+  for (let i = 0; i < one.length; i += 4) if ([0, 1, 2].some((k) => Math.abs(one[i + k] - other[i + k]) > 40)) count += 1;
+  return count;
+}
+
+test('what has gone by without a verdict ends at the now-line, however wide its names are', async (t) => {
+  const told = [];
+  for (const size of ['360x640', '844x390', '768x1024', '1440x900']) {
+    const { context, page, problems } = await openFixture(size);
+    try {
+      await page.addStyleTag({ content: '[data-without-gone] .st-col.gone { display: none; }' });
+      for (const names of NAMES) {
+        const { strip, steps } = await page.evaluate(widestBehind, { names, count: 3 });
+        if (names === 'solfege') assert.ok(steps[0].over > 5, `${size}: no names reach over the now-line: the check shows nothing`);
+        const part = { y: strip.y + strip.rail + 1, height: strip.h - strip.rail - 5 };
+        const places = [
+          { ...part, x: strip.x + strip.nowX - 3, width: 100 }, // the line and what is due
+          { ...part, x: strip.x + strip.tag + 1, width: strip.nowX - 3 - strip.tag - 1 }, // the past zone
+        ];
+        for (const { step, over } of steps) {
+          // Straight after the jump, and a step further on.
+          for (const [due, marks] of [[step, {}], [step + 1, { [step]: 'hit' }]]) {
+            await page.evaluate(({ at, results }) => {
+              const fx = window.fixture;
+              const { chart } = fx.model;
+              fx.show({ ...fx.model, practice: fx.tools.practice(chart, { step: at, played: 'pending', marks: results }) });
+            }, { at: due, results: marks });
+            const seen = [[], []];
+            for (const without of [false, true]) {
+              await page.evaluate((on) => document.documentElement.toggleAttribute('data-without-gone', on), without);
+              for (const [i, clip] of places.entries()) seen[i].push((await page.screenshot({ clip })).toString('base64'));
+            }
+            const where = `${size} in ${names}, ${due === step ? 'after a jump to' : 'one step after a jump to'} step ${step}`;
+            const [across, left] = [await page.evaluate(differing, seen[0]), await page.evaluate(differing, seen[1])];
+            assert.ok(across < 10, `${where}: ${across} px of what is gone lie on the now-line or after it (it would reach ${over} px)`);
+            if (due === step) assert.ok(left > 50, `${where}: nothing is left of what is gone`);
+          }
+        }
+        told.push(`${size} ${names} ${steps.map(({ over }) => Math.round(over)).join(', ')}`);
+      }
+      assert.deepEqual([...(await page.evaluate(() => window.fixture.errors)), ...problems.script].filter(isOurs), []);
+    } finally {
+      await context.close();
+    }
+  }
+  t.diagnostic(`px that the widest names behind the now-line would reach over it: ${told.join('; ')}`);
 });
 
 test('a tap on a bar asks to seek to its first step, and only while play is paused, ready or finished', async () => {

@@ -304,6 +304,27 @@ export function textHtml(text) {
 }
 
 /**
+ * Names of notes or chords for innerHTML, marked for a browser that translates the page: it is to leave them as they are.
+ * Do is a verb to a translator and La an article, and the flags go on calling the keys by their names.
+ * @param {string} name  as a sentence writes it, with what stands right after it ('Si♭', 'Do,', 'Si♭m.')
+ * @returns {string} markup
+ */
+export const keptHtml = (name) => `<span translate="no">${textHtml(name)}</span>`;
+
+// A word that is the name of a note, its sign and what stands right after it included.
+const NOTE_WORD = /^(?:Do|Re|Mi|Fa|Sol|La|Si|[A-G])(?![A-Za-z])/;
+
+/**
+ * A sentence with the names of notes in it for innerHTML: as textHtml writes it, with the names marked as
+ * keptHtml marks them.
+ * @param {string} text
+ * @returns {string} markup
+ */
+export function sentenceHtml(text) {
+  return String(text).split(/(\s+)/).map((word) => (NOTE_WORD.test(word) ? keptHtml(word) : textHtml(word))).join('');
+}
+
+/**
  * A chord symbol ('Bbm', 'F/A', 'F#m7b5', 'N.C.'; 'Sibm', 'Fa/La' in syllables) for the label face: the
  * accidentals of the root and of the bass become drawn signs, everything else stays text. Put it in an
  * element with the classes `lbl sym` (the label face without the capitals).

@@ -316,7 +316,7 @@ export function fixtures(tools) {
     songTime: both.steps[120].time,
   };
 
-  // Follow is paused and somebody goes on playing: the meter shows that the microphone hears, the lamp that nothing counts.
+  // Follow is paused and the microphone hears somebody (playing, or on the telephone): neither the lamp nor the meter moves.
   all['paused-heard'] = {
     model: model({
       practice: practice(both, {
