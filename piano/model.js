@@ -1,0 +1,291 @@
+// The contract between the controller (app.js) and the view (view.js and its parts): the Model is everything the view
+// is told, the Action everything it can say back. Types only: nothing here runs and no file loads it at run time. In a
+// comment the types are written `import('./model.js').Model`.
+//
+// The controller makes a new Model whenever something has changed and hands it to `view.render`. It is plain data that
+// the view reads and never writes to, and every field is always there. Three things may be compared by identity: another
+// `chart` object is another chart, another `practice.results` array is another pass, and while both are the same
+// `practice.revision` tells whether anything in them, the step or the stretch has changed.
+//
+// tests/fixtures/fake-view.js checkModel holds a Model against all of this.
+
+/**
+ * What the page draws, and everything it knows of the app.
+ *
+ * @typedef {object} View
+ * @property {(model: Model) => void} render  shows a Model; when it returns, the page shows it
+ * @property {(at: { songTime: number }) => void} frame  every animation frame while the song moves by the clock
+ *   (play-along, its count-in, listen): where the song is, in seconds at the written tempo
+ * @property {(heard: { level: number, notes: Array<{ midi: number, strength: number }> }) => void} heard  what the input
+ *   hears, 10 to 20 times a second: `level` in dBFS (-120 is silence), `notes` strongest first, `strength` 0 to 1. For
+ *   lamps and meters: no render follows from it. Told once more, silent, when an input is let go of or paused
+ * @property {() => void} layout  measures the page again; the view does so by itself when the window changes
+ * @property {() => void} destroy
+ */
+
+/**
+ * The state of the whole page. `start`, `soundcheck`, `summary` and `trouble` are there on the screen of their name and null
+ * on every other.
+ *
+ * @typedef {object} Model
+ * @property {'loading' | 'empty' | 'start' | 'soundcheck' | 'practice' | 'summary' | 'trouble'} screen  'empty' while there is
+ *   no song at all: the app comes without one
+ * @property {'auto' | 'light' | 'dark'} theme  'auto' follows the system
+ * @property {SongInfo} song
+ * @property {import('./chart.js').Chart | null} chart  null on 'loading' and 'empty', and only there
+ * @property {Settings} settings
+ * @property {Input} input
+ * @property {Start | null} start
+ * @property {Practice | null} practice  there on 'practice' and 'summary'
+ * @property {SoundCheck | null} soundcheck
+ * @property {SummaryView | null} summary
+ * @property {Trouble | null} trouble
+ * @property {{ busy: boolean, error: string, said: string }} opening  what comes of the files chosen last, on every screen: the
+ *   same as `importBusy`, `importError` and `imported` of the menu, for the page 'empty', where no menu is open
+ * @property {Menu | null} menu  not null while the menu is open, over whichever screen
+ * @property {{ id: number, text: string, short: string } | null} notice  a passing notice; another id is another notice.
+ *   `short` says the same where there is room for one line only
+ */
+
+/**
+ * @typedef {object} SongInfo  all texts are empty and `bpm` is 0 while there is no song
+ * @property {string} id
+ * @property {string} title
+ * @property {string} keyName  'B\u266d minor', or 'Si\u266d minor' as `settings.names` has it; '' when the song neither names a
+ *   key nor fits one
+ * @property {number} bpm  the tempo it begins at, rounded
+ * @property {boolean} lyrics  it has words (`chart.lyrics`)
+ */
+
+/**
+ * The settings of the menu. Always valid, frozen, and kept between visits (store.js).
+ *
+ * @typedef {object} Settings
+ * @property {'follow' | 'along' | 'listen'} mode  'listen' is not kept: a later visit, and an input chosen on the start
+ *   page or the trouble page, begin with the way of playing used last
+ * @property {'both' | 'right' | 'left'} hands
+ * @property {'mic' | 'midi' | 'keys'} input  the input chosen. In practice, outside listen mode, also the one that runs
+ * @property {number} tempo  0.4 to 1 in steps of 0.05, a fraction of the written tempo; play-along and listen
+ * @property {boolean} through  follow and play-along go on through the song; false: a summary ends every section
+ * @property {boolean} loop  the section, or a looped spot, goes round until this is switched off
+ * @property {boolean} octaves  the right note in another octave is accepted
+ * @property {number} autoAdvance  follow moves on after this many unsure tries at a step; 0 is never
+ * @property {boolean} accompany  the app plays the other hand in play-along, where it may sound
+ * @property {boolean} headphones  the microphone cannot hear what the app plays
+ * @property {boolean} clicks  the count-in is heard
+ * @property {boolean} keySounds  the app sounds the keys that are struck. Kept apart for a MIDI keyboard (off at first:
+ *   most sound by themselves) and for the screen keys (on): this is the value for the input chosen, and setting it
+ *   changes that one
+ * @property {number} transpose  semitones, -12 to 12
+ * @property {'names' | 'staff'} score  how the part is shown: the notes by their names, or as sheet music. Whatever is said in
+ *   words names the notes all the same
+ * @property {'letters' | 'solfege'} names  what the notes are called, wherever one is named: C D E or Do Re Mi. Until the
+ *   person has chosen, the language of the browser decides (words.js namesFor)
+ * @property {boolean} chordNames  the names of the chords stand over the bars of the part. Kept apart for the note names (on
+ *   at first) and for sheet music (off): this is the value for the one shown, and setting it changes that one
+ * @property {boolean} lyrics  the words of the song are shown under the music, where it has any (on at first)
+ * @property {'auto' | 'light' | 'dark'} theme
+ */
+
+/**
+ * Where the notes come from, and how that is going.
+ *
+ * @typedef {object} Input
+ * @property {'mic' | 'midi' | 'keys' | 'none'} source  'none' (status 'off') while nothing runs: before practice, after
+ *   "Just listen", and where an input was lost in listen mode or on the summary. Play starts it again
+ * @property {'off' | 'starting' | 'listening' | 'paused' | 'recovering' | 'error'} status  'starting' lasts as long as
+ *   the browser's question is unanswered
+ * @property {Array<{ code: string, message: string }>} warnings  what still works but may hurt, worded by mic.js or
+ *   words.js. With 'no-sound', 'interrupted' or 'no-midi-keyboard' nothing can be heard: then `practice.message` says so
+ * @property {string} device  the name of the microphone or of the MIDI keyboard; may be empty
+ * @property {boolean} midiAvailable  this browser has Web MIDI and this page may use it
+ */
+
+/**
+ * @typedef {object} Start
+ * @property {boolean} returning  the person has practised here before
+ * @property {string} place  where practice will begin, 'Verse 1 \u00b7 Bar 12' (words.js placeTitle); '' for the beginning of
+ *   the song
+ */
+
+/**
+ * How one step went on this pass.
+ *
+ * @typedef {object} Result
+ * @property {'pending' | 'hit' | 'early' | 'late' | 'miss' | 'skipped' | 'unconfirmed'} status  'early', 'late' and
+ *   'miss' come from play-along only. 'miss': the clock gave the step up; by microphone that means not heard, which is
+ *   not the same as not played. 'skipped': the player moved on. 'unconfirmed': something was heard, or play had already
+ *   gone on, and nothing made the step sure
+ * @property {number | null} offset  play-along: seconds from its time, negative is early; null when not known
+ * @property {number} wrong  wrong strikes at it
+ * @property {number} unclear  strikes at it that the app could not make out and that count as tries
+ */
+
+/**
+ * @typedef {object} Practice
+ * @property {number} revision  goes up whenever `step`, `range` or anything in `results` has changed
+ * @property {number} step  the step waited for, or the one that sounds in listen mode; `chart.steps.length` once
+ *   'finished'
+ * @property {Result[]} results  one for every step of the chart, changed in place while the pass lasts. The marks of a
+ *   pass outlast an input that was lost or changed and a visit to another mode; in listen mode itself all are 'pending'
+ * @property {{ from: number, to: number }} range  first and last step of the stretch: a section, a looped spot or the
+ *   whole song. Listen mode has the whole song unless `settings.loop` is on
+ * @property {number} section  the section of the step; of the last step of the stretch once 'finished'
+ * @property {'ready' | 'countin' | 'playing' | 'paused' | 'finished'} state  'ready' waits for the big button, or for an
+ *   input that is starting. 'paused': nothing that is played moves anything or counts, whatever the input, and a chord half
+ *   built is asked for from its beginning when play goes on. 'finished' once play has run to the end of the stretch: `step`
+ *   is then behind the last step of the chart, and what shows a place takes it from `range.to`
+ * @property {{ beat: number, of: number, barBeat: number } | null} countIn  not null exactly in 'countin'. `beat` of the
+ *   `of` beats counted has fallen, on beat `barBeat` of the bar; 0 before the first
+ * @property {Verdict} verdict
+ * @property {{ step: number, status: string } | null} lastAdvance  the step finished last; null at the start of a pass
+ *   and after going to another place
+ * @property {string} message  the one line of the sign, ready to be shown and read out; '' when there is nothing to say
+ */
+
+/**
+ * What the app makes of the step that is waited for.
+ *
+ * @typedef {object} Verdict
+ * @property {'none' | 'waiting' | 'building' | 'wrong' | 'unsure'} kind  'none' unless play is going on. 'building': some
+ *   keys of a chord are there and the others have not come within half a second. A chord struck at once or nearly so
+ *   goes from 'waiting' to the next step without it. 'wrong' and 'unsure' last a few seconds, or until the next strike
+ *   is judged; not everything they say is counted in `results`: a key that may be the player going on with the song is
+ *   once the step has been struck after all, a sound that was hardly a try never
+ * @property {number[]} have  keys of the step that count so far
+ * @property {number[]} missing  keys of the step not heard yet; empty when that is not known
+ * @property {number[]} wrong  the keys heard instead; may be empty: wrong, but not known which
+ * @property {number} tries  unsure tries at this step
+ * @property {number} of  tries that move play on; 0 is never
+ */
+
+/**
+ * @typedef {object} SoundCheck
+ * @property {Array<{ midi: number, state: 'done' | 'now' | 'todo' | 'missed', tries: number }>} keys  from low to high
+ * @property {'none' | 'quiet' | 'good' | 'loud'} level
+ * @property {Array<{ label: string, text: string }>} findings
+ * @property {Array<{ id: string, label: string, selected: boolean }>} devices  empty when there is no choice
+ * @property {boolean} finished  every key is done or missed
+ */
+
+/**
+ * One pass over a stretch, counted. The counts are those of the marks in `bars`.
+ *
+ * @typedef {object} SummaryView
+ * @property {string} title  the section, the looped bars ('Bars 7 to 8') or the song
+ * @property {'mic' | 'midi' | 'keys'} input  what the pass was judged by. By microphone a missed step is one that was
+ *   not heard; the exact inputs know that it was not played
+ * @property {number} steps
+ * @property {number} confirmed  the early and the late ones included
+ * @property {number} unconfirmed
+ * @property {number} moved  moved on by the player with nothing heard
+ * @property {number} missed
+ * @property {number} early
+ * @property {number} late
+ * @property {number} wrong  wrong strikes on the way
+ * @property {boolean} timed  early, late and missed mean something
+ * @property {Array<{ bar: number, label: string, steps: Array<{ step: number, status: string, wrong: number }> }>} bars
+ *   every step of the stretch, bar by bar; the label of a pickup bar is 'P'
+ * @property {Spot[]} spots  the hardest bars, worst first, at most three
+ * @property {{ section: number, name: string } | null} next  what 'next' would play; null at the end of the song
+ * @property {{ confirmed: number, steps: number } | null} best  the best earlier pass over the same stretch
+ */
+
+/**
+ * @typedef {object} Spot  one hard bar, or two that are neighbours
+ * @property {number} step  its first step that cost something
+ * @property {number} bar  the bar of that step
+ * @property {string} names  its hard steps by their keys, 'A\u266d G A\u266d+C', in the names chosen
+ * @property {string} text  what happened, '4 moved on \u00b7 1 not confirmed'
+ * @property {number} from  the steps to loop
+ * @property {number} to
+ */
+
+/**
+ * An input that could not be started, or that was lost.
+ *
+ * @typedef {object} Trouble
+ * @property {string} code
+ * @property {string} message
+ * @property {string} hint  what to do about it
+ * @property {string} detail  for a bug report; may be empty
+ * @property {boolean} canRetry  asking again can help
+ * @property {Array<'mic' | 'midi' | 'keys' | 'listen'>} ways  how to go on without it. 'mic' where the trouble is with
+ *   MIDI, and where it is with the microphone that was picked and not with all of them: there it means another one
+ */
+
+/**
+ * What the sheet over the page shows: the menu, or the songs.
+ *
+ * @typedef {object} Menu
+ * @property {'menu' | 'songs'} at  which of the two is open
+ * @property {Array<{ index: number, letter: string, name: string, from: number, to: number, bars: string, done: number,
+ *   current: boolean }>} sections  the map of the song: first and last step, the bars as text ('1\u20139'), the share of
+ *   the best pass that was confirmed (0 to 1). Empty while there is no chart. The parts of a song that names no sections
+ *   are called by their bars: the name 'Bars 9\u201316' already says what `bars` says
+ * @property {'' | 'left' | 'right'} noHand  the hand this song has no notes for: it cannot be chosen
+ * @property {SongEntry[]} songs  those the person has opened from files, the one last used first
+ * @property {string} importError  why a file chosen last could not be used, or some of them; '' again when a sheet is opened anew
+ * @property {string} imported  what came of the files chosen last, where that is not to be seen otherwise: 'Three songs added.'
+ * @property {boolean} importBusy
+ * @property {string} noLyrics  why there are no words to show; '' where the song has some
+ * @property {string} tuning  what the app measured of the piano; '' until it has
+ * @property {string} storage  why nothing can be kept between visits; '' when it can
+ * @property {string} screenNote  that the screen may go dark here; '' where it is kept awake
+ * @property {string} version
+ */
+
+/**
+ * @typedef {object} SongEntry  one song of the list
+ * @property {string} id
+ * @property {string} title
+ * @property {boolean} current  it is the one in use
+ * @property {number} seconds  how long it is at the written tempo; 0 where that is not known
+ * @property {boolean} lyrics  it has words
+ * @property {boolean} kept  it is there on a later visit too. False where the browser keeps nothing, or had no room for it
+ */
+
+/**
+ * What the person did, as the view reports it (`onAction`). An action that makes no sense where the app is does
+ * nothing. 'start', 'listen' and 'retry' must come straight from a tap: the browser gives sound and the microphone only
+ * then.
+ *
+ * @typedef {{ type: 'start', input: 'mic' | 'midi' | 'keys' }} StartAction  chooses an input and starts it. 'mic' on the
+ *   trouble page of a picked microphone forgets the pick and starts the one the browser gives; the sound check, where the
+ *   list is, follows. ('retry' asks for the picked one again)
+ * @typedef {{ type: 'listen' }} ListenAction  "Just listen": plays the song without any input
+ * @typedef {{ type: 'retry' }} RetryAction  tries the input of the trouble page again
+ * @typedef {{ type: 'soundcheck-skip' } | { type: 'soundcheck-done' } | { type: 'soundcheck-again' }} CheckAction
+ * @typedef {{ type: 'pick-mic', id: string }} PickMicAction  the microphone to use, from now on and on later visits
+ *
+ * @typedef {{ type: 'main' }} MainAction  the big button. Follow: "I played it". Play-along and listen: start, pause,
+ *   continue. Paused: continue. On the summary: the next stretch, or this one again
+ * @typedef {{ type: 'pause' }} PauseAction  Space, and in follow a button of its own: pauses, and otherwise does what the big
+ *   button does. A pause of the player's lasts until the player ends it: the menu, opened and closed, does not
+ * @typedef {{ type: 'forward' }} ForwardAction  right arrow, pedal. Follow: as 'main'. Otherwise one bar on
+ * @typedef {{ type: 'back' }} BackAction  left arrow, pedal: to the start of the bar, or of the one before
+ * @typedef {{ type: 'seek', step: number }} SeekAction
+ * @typedef {{ type: 'section', index: number }} SectionAction  to the start of a section; closes the menu
+ * @typedef {{ type: 'loop-spot', from: number, to: number }} LoopSpotAction  goes round these steps, from the first of
+ *   them, in whichever mode: from the summary, the practice screen or the menu, which it closes. Turns `loop` on
+ * @typedef {{ type: 'again' } | { type: 'next' }} SummaryAction
+ *
+ * @typedef {{ type: 'menu', open: boolean, at?: 'menu' | 'songs' }} MenuAction  on every screen; opening it pauses play. `at`: which
+ *   sheet, the menu where it is left out; while one is open it goes to the other
+ * @typedef {{ type: 'set', key: string, value: * }} SetAction  a key of Settings and its new value, on every screen. 'score',
+ *   'names', 'chordNames' and 'theme' change what is seen and leave play alone
+ * @typedef {{ type: 'import', files: File[] }} ImportAction  MIDI files, chosen or dropped on the page. They are read and kept; one
+ *   alone comes into use at once, which closes the songs
+ * @typedef {{ type: 'song', id: string }} SongAction  takes a song of the list into use; closes the songs
+ * @typedef {{ type: 'rename-song', id: string, title: string }} RenameSongAction
+ * @typedef {{ type: 'forget-song', id: string }} ForgetSongAction  deletes a song, with its place and best passes
+ *
+ * @typedef {{ type: 'key', midi: number, down: boolean, velocity?: number }} KeyAction  a key on the screen or of the
+ *   letter rows; heard while the input is 'keys'
+ *
+ * @typedef {StartAction | ListenAction | RetryAction | CheckAction | PickMicAction | MainAction | PauseAction |
+ *   ForwardAction | BackAction | SeekAction | SectionAction | LoopSpotAction | SummaryAction | MenuAction | SetAction |
+ *   ImportAction | SongAction | RenameSongAction | ForgetSongAction | KeyAction} Action
+ */
+
+export {};

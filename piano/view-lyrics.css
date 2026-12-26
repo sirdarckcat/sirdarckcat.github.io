@@ -1,0 +1,136 @@
+/* The rules of view-lyrics.js. Every selector starts under .part-lyrics; tokens and whatever two parts share are in style.css.
+   Sizes come from the Layout: --lyric-size and --lyric-row, which the view sets on the stage, and --ly-width, the width of a line,
+   which view-lyrics.js sets on the part. */
+
+/* The words stand on the paper of the music. Where the system forces its own colours they keep the page's, as the strip does: a
+   fill says what is sung now. */
+.part-lyrics {
+  background: var(--sheet);
+  color: var(--ink);
+  forced-color-adjust: none;
+}
+
+.part-lyrics .ly-view {
+  position: absolute;
+  left: 0;
+  right: 0;
+  overflow: hidden;
+}
+
+/* The next line comes to the first place from where it was read ahead. (Where less motion is asked for it is there at once:
+   style.css.) It has a layer of its own all the time, so that the lettering is the same at rest and on the way. */
+.part-lyrics .ly-track {
+  position: absolute;
+  top: 0;
+  transition: transform 0.18s ease-out;
+  will-change: transform;
+}
+
+.part-lyrics[data-jump] .ly-track {
+  transition: none;
+}
+
+.part-lyrics .ly-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: space-between;
+}
+
+.part-lyrics .ly-row {
+  --high: min(var(--lyric-row) - 3px, 1.2em); /* of what stands behind the letters or in front of them */
+  flex: none;
+  width: var(--ly-width);
+  height: var(--lyric-row);
+  margin: 0;
+  font-size: var(--lyric-size);
+  font-weight: 700; /* as view-lyrics.js measures it */
+  line-height: var(--lyric-row);
+  white-space: pre;
+  isolation: isolate;
+}
+
+/* ---------------------------------------------------------------- the syllables */
+
+.part-lyrics .ly-s {
+  position: relative;
+}
+
+.part-lyrics .sung {
+  color: var(--hair);
+}
+
+.part-lyrics .on {
+  color: var(--sheet);
+}
+
+/* The block and the thin line lie under the letters and take no room. Every syllable has this box, seen or not: at such a box a
+   browser ends the letters it sets together. If it came and went, two that are set closer to each other, or joined in one sign, would
+   come apart when the block gets there, and all that stands behind them would move. */
+.part-lyrics .ly-s::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: calc(50% - var(--high) / 2);
+  height: var(--high);
+}
+
+.part-lyrics .on::before,
+.part-lyrics .at::before,
+.part-lyrics .end::before {
+  background: var(--ink);
+}
+
+/* At the ends of a word the block reaches to the middle of the blank, so that the blocks of two words are one. Within a word it ends
+   with the syllable. */
+.part-lyrics .on::before {
+  inset-inline: 0;
+}
+
+.part-lyrics .on.begins::before {
+  inset-inline-start: -0.14em;
+}
+
+.part-lyrics .on.ends::before {
+  inset-inline-end: -0.14em;
+}
+
+/* In the middle of the blank, or between two letters. */
+.part-lyrics .at::before,
+.part-lyrics .end::before {
+  width: 3px;
+}
+
+.part-lyrics .at::before {
+  inset-inline-start: -1.5px;
+}
+
+.part-lyrics .at.begins::before {
+  inset-inline-start: calc(-0.14em - 1.5px);
+}
+
+.part-lyrics .end::before {
+  inset-inline-end: calc(-0.14em - 1.5px);
+}
+
+/* ---------------------------------------------------------------- the number of the bar in front of a row */
+
+.part-lyrics .ly-front {
+  display: inline-flex;
+  align-items: center;
+  height: var(--lyric-row);
+  padding-inline-end: 0.35em;
+  vertical-align: top;
+}
+
+/* An outline: the block of ink is what is sung now. */
+.part-lyrics .ly-no {
+  --fs: var(--lyric-size);
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  height: var(--high);
+  box-shadow: inset 0 0 0 2px var(--ink);
+}

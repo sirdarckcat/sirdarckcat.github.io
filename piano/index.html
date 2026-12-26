@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Piano</title>
+<!-- A phone on a music desk: the page is the size of the screen, drawn edge to edge (the view keeps clear of the
+     notch and the home bar itself), and can still be zoomed by a hand that is free. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#DDE3E8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0D1116" media="(prefers-color-scheme: dark)">
+<meta name="description"
+  content="Learn a song at the piano: the page listens through the microphone and moves on when it hears the right keys.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230F1318'/%3E%3Crect x='5' y='5' width='9' height='22' fill='%23FFC414'/%3E%3Crect x='18' y='5' width='9' height='22' fill='%232F62EE'/%3E%3C/svg%3E">
+<!-- Every module that main.js imports, itself or through another, or a slow connection would fetch them one after the
+     other. (tests/view-pages.test.mjs holds the list against the imports.) What only sheet music needs is not among them:
+     score-load.js fetches it when the page stands. -->
+<link rel="modulepreload" href="app.js">
+<link rel="modulepreload" href="chart.js">
+<link rel="modulepreload" href="engine-worker.js">
+<link rel="modulepreload" href="library.js">
+<link rel="modulepreload" href="lyric-rows.js">
+<link rel="modulepreload" href="lyrics.js">
+<link rel="modulepreload" href="matcher.js">
+<link rel="modulepreload" href="mic.js">
+<link rel="modulepreload" href="midi-in.js">
+<link rel="modulepreload" href="midifile.js">
+<link rel="modulepreload" href="playback.js">
+<link rel="modulepreload" href="score-load.js">
+<link rel="modulepreload" href="session.js">
+<link rel="modulepreload" href="song.js">
+<link rel="modulepreload" href="soundcheck.js">
+<link rel="modulepreload" href="sources.js">
+<link rel="modulepreload" href="store.js">
+<link rel="modulepreload" href="synth.js">
+<link rel="modulepreload" href="theory.js">
+<link rel="modulepreload" href="transport.js">
+<link rel="modulepreload" href="view.js">
+<link rel="modulepreload" href="view-board.js">
+<link rel="modulepreload" href="view-data.js">
+<link rel="modulepreload" href="view-glyphs.js">
+<link rel="modulepreload" href="view-keys.js">
+<link rel="modulepreload" href="view-layout.js">
+<link rel="modulepreload" href="view-lyrics.js">
+<link rel="modulepreload" href="view-menu.js">
+<link rel="modulepreload" href="view-opening.js">
+<link rel="modulepreload" href="view-pages.js">
+<link rel="modulepreload" href="view-sign.js">
+<link rel="modulepreload" href="view-songs.js">
+<link rel="modulepreload" href="view-strip.js">
+<link rel="modulepreload" href="view-text.js">
+<link rel="modulepreload" href="words.js">
+<style>
+/* The words that stand here until the view draws, in the place of the strip they will stand in on the loading page. */
+#boot {
+  position: fixed;
+  top: min(90px, 20vh);
+  left: 0;
+  right: 0;
+  box-sizing: border-box;
+  max-height: 80vh;
+  overflow: auto;
+  padding: 26px max(4vw, env(safe-area-inset-right)) 28px max(4vw, env(safe-area-inset-left));
+  border: solid;
+  border-width: 3px 0;
+  background: var(--sheet);
+  font: 20px/1.3 Helvetica, Arial, sans-serif;
+}
+#boot p {
+  margin: 0;
+}
+#boot b {
+  font-size: 1.2em;
+}
+#boot button {
+  min-height: 64px;
+  margin-top: 20px;
+  padding: 0 28px;
+  border: 3px solid;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: bold;
+}
+#app[data-screen] + #boot {
+  display: none;
+}
+</style>
+<noscript><style>#boot { display: none }</style></noscript>
+</head>
+<body>
+<div id="app" class="app-root"></div>
+<div id="boot"><p><b>Loading the page.</b></p></div>
+<noscript><p style="margin:24px;font-size:25px">This page listens to your piano and shows the keys to play. It needs JavaScript to do
+that.</p></noscript>
+<script>
+// Classic and inline: it has to work when no other file arrives.
+{
+  const app = document.getElementById('app');
+  const boot = document.getElementById('boot');
+  const tell = () => {
+    boot.setAttribute('role', 'alert');
+    boot.innerHTML = '<p><b>The page has not loaded completely.</b></p>' +
+      '<p>Check the connection, then reload the page. If that does not help, try another browser.</p>' +
+      '<button type="button">Reload</button>';
+    boot.lastChild.onclick = () => location.reload();
+  };
+  const fail = () => {
+    app.remove(); // half a page, or one without its styles, would only be in the way
+    tell();
+  };
+  addEventListener('error', ({ target }) => {
+    if (target.rel === 'stylesheet') fail();
+  }, true);
+  // By now every script has run or has failed. An app that runs looks for the songs before it draws anything, but only half as
+  // long as this: one that has not drawn by then never will.
+  addEventListener('load', () => {
+    setTimeout(() => {
+      if (!app.dataset.screen) fail();
+    }, 500);
+  });
+  // The app may still come after this: what it draws hides the words.
+  setTimeout(() => {
+    if (!app.dataset.screen) tell();
+  }, 15000);
+}
+</script>
+<!-- After the words, so that those are painted while these are still on their way. -->
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="view-strip.css">
+<link rel="stylesheet" href="view-score.css">
+<link rel="stylesheet" href="view-lyrics.css">
+<link rel="stylesheet" href="view-keys.css">
+<link rel="stylesheet" href="view-sign.css">
+<link rel="stylesheet" href="view-pages.css">
+<link rel="stylesheet" href="view-songs.css">
+<script type="module" src="main.js"></script>
+</body>
+</html>

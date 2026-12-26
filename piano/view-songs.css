@@ -1,0 +1,167 @@
+/* The rules of view-songs.js. The sheet with the songs is made like the menu and takes the menu's rules (view-pages.css,
+   .part-menu): here is what only the songs need. Every selector starts under .part-songs, or it is .view-drop, what lies over
+   the page while a file hangs over it. Nothing here is decided by a media query: what depends on the width of the sheet is
+   told by the attribute data-words, which view-songs.js sets from the Layout. */
+
+/* The list is long anyway: it does not stand as close as the menu does in the lowest windows. */
+.part-songs {
+  --mn-air: max(4px, var(--menu-air, 8px));
+}
+
+/* ---------------------------------------------------------------- the band: Menu and Close */
+
+.part-songs .mn-way {
+  margin-right: -12px; /* no gap between the two */
+}
+
+.part-songs[data-words="none"] .mn-close .lbl,
+.part-songs:not([data-words="both"]) .mn-way .lbl {
+  display: none;
+}
+
+/* ---------------------------------------------------------------- opening files */
+
+/* The rule between this and the list goes with the list: without a song nothing stands under it. */
+.part-songs .mn-sec {
+  border: 0;
+}
+
+.part-songs .mn-sec + .mn-sec {
+  border-top: 3px solid var(--ink);
+}
+
+.part-songs .sn-file {
+  position: relative;
+}
+
+/* The file field itself is not seen: its label shows where the keyboard is, with the rings of a button. */
+.part-songs .sn-file:focus-within {
+  outline: 4px solid var(--focus);
+  outline-offset: -11px;
+  box-shadow: inset 0 0 0 4px var(--focus-gap);
+}
+
+/* ---------------------------------------------------------------- the list */
+
+.part-songs .sn-list,
+.part-songs .sn-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.part-songs .sn-list li:not(.sn-edited) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+/* Two lines of a title at most: the field under Edit has all of it. */
+.part-songs .sn-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.part-songs .sn-edit {
+  padding: 0 10px;
+  --fs: calc(var(--label) * 0.66);
+}
+
+.part-songs .sn-list + .mn-note {
+  margin-top: 14px;
+}
+
+/* ---------------------------------------------------------------- a song that is being edited */
+
+.part-songs .sn-list .sn-edited {
+  gap: 12px;
+  padding: 12px;
+  border: 3px solid var(--ink);
+  background: var(--sheet);
+}
+
+/* The title stands as it does in the list. */
+.part-songs .sn-edited > b {
+  font-size: calc(var(--page-text) * 1.08);
+  line-height: 1.15;
+}
+
+.part-songs .sn-field {
+  display: grid;
+  gap: 4px;
+}
+
+.part-songs .sn-field span {
+  font-size: calc(var(--page-text) * 0.86);
+  line-height: 1.2;
+  color: var(--ink-2);
+}
+
+/* (The view switches the marking of text off everywhere else.) */
+.part-songs .sn-field input {
+  width: 100%;
+  height: 64px;
+  padding: 0 12px;
+  border: 3px solid var(--ink);
+  border-radius: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font-size: calc(var(--page-text) * 1.08);
+  font-weight: 700;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* A field is typed in: its border grows, and no ring lies over the words or over what is next to it. */
+.part-songs .sn-field input:focus-visible {
+  outline-offset: 0;
+  box-shadow: none;
+}
+
+.part-songs .sn-ways {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.part-songs .sn-ways .btn {
+  padding: 0 6px;
+  --fs: calc(var(--label) * 0.66);
+}
+
+/* On a narrow phone the words fill them: the ring stands round the button, where it lies over none. */
+.part-songs .sn-ways .btn:focus-visible {
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+/* What is taken away for good has the place of Save and Cancel, and what leaves it all as it is that of Delete. */
+.part-songs .sn-wide {
+  grid-column: span 2;
+}
+
+/* ---------------------------------------------------------------- a file over the page */
+
+.view-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  align-content: center;
+  background: var(--scrim);
+}
+
+.view-drop p {
+  margin: 0;
+  padding: 26px 16px;
+  border: solid var(--band-ink);
+  border-width: 3px 0;
+  background: var(--band);
+  color: var(--band-ink);
+  font-size: calc(var(--text) * 1.1);
+  font-weight: 700;
+  line-height: 1.16;
+  text-align: center;
+  pointer-events: none;
+}

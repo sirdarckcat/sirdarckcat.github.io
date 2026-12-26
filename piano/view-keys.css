@@ -1,0 +1,799 @@
+/* The rules of view-keys.js. Every selector starts under .part-keys; tokens and whatever two parts share are in style.css. */
+
+/* Every size here comes from the Layout: view-keys.js places the panels and their rows with inline styles and
+   sets, on each panel, the custom properties the keys are drawn from:
+     --kw  width of a white key            --kh, --bh  height of a white and of a black key
+     --mw, --mb  size of the hand's shape on a white and on a black key
+     --myw, --myb  height of the middle of that shape above the front edge of its key
+     --daw, --dab  the angle one dash of a dashed shape takes with its gap
+     --lw, --lb  height of the middle of a key's label above the front edge of its key
+     --felt-y, --felt-h  where the strip of the lamps lies under the keys */
+
+/* The right hand's ink is the brass, wherever a keyline stands round it. What has no keyline of its own takes the
+   darker brass: the outline of a key that comes next, the hatching of a held one, and the hand that is not practised. */
+.part-keys .hand-R {
+  --hand: var(--brass);
+  --hand-ink: var(--brass-ink);
+}
+
+.part-keys .kp.ctx.hand-R,
+.part-keys .k.hand-R.s-next,
+.part-keys .k.hand-R.s-hold {
+  --hand: var(--rh);
+}
+
+/* ---------------------------------------------------------------- a keyboard and what stands round it */
+
+.part-keys .kp {
+  position: absolute;
+}
+
+/* The block at the left of a keyboard of the stack: the hand's letter and shape, in its ink. */
+.part-keys .kp-band {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-right: 3px solid var(--ink);
+  background: var(--hand);
+  color: var(--hand-ink);
+}
+
+.part-keys .kp-band i {
+  display: block;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  border-radius: var(--hand-mark);
+  background: currentColor;
+}
+
+/* The hand that is not practised: the same block as an outline, so that it does not call. */
+.part-keys .kp.ctx .kp-band {
+  border: 3px solid var(--hand);
+  background: none;
+  color: var(--hand-text);
+}
+
+.part-keys .kp.ctx .kp-band i {
+  border: 3px solid currentColor;
+  background: none;
+}
+
+/* The rule between two keyboards, in the gap the Layout leaves under the upper one. */
+.part-keys .kp-rule {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: var(--ink);
+}
+
+/* The picture: the keys and under them the lamps. All the keys any window shows stand on one strip, and what
+   of it lies outside the window is cut off here. */
+.part-keys .kp-board {
+  position: absolute;
+  overflow: hidden;
+}
+
+.part-keys .kp-slide {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  will-change: transform;
+  transition: transform 0.32s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+
+/* The wood the keys lie on: it shows between their rounded front corners. */
+.part-keys .kp-back {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  background: var(--key-edge);
+}
+
+/* The edge of the keyboard, over the tops of the keys: the pointers of the flags are planted in it. */
+.part-keys .kp-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 5px;
+  background: var(--key-edge);
+}
+
+/* ---------------------------------------------------------------- keys */
+
+/* The keys are light and dark in both themes, so what is drawn on a key takes --kc (the key) and --ko (what
+   shows on it), never the inks of the page. */
+.part-keys .k {
+  position: absolute;
+  top: 4px;
+  border: 1px solid var(--key-edge);
+  border-top: 0;
+  border-radius: 0 0 min(3px, calc(var(--kw) * 0.12)) min(3px, calc(var(--kw) * 0.12));
+}
+
+.part-keys .k.w {
+  height: var(--kh);
+  background: var(--key-w);
+  --kc: var(--key-w);
+  --ko: var(--key-edge);
+  --m: var(--mw);
+  --my: var(--myw);
+  --da: var(--daw);
+  --ly: var(--lw);
+}
+
+.part-keys .k.b {
+  z-index: 1;
+  height: var(--bh);
+  background: var(--key-b);
+  --kc: var(--key-b);
+  --ko: var(--key-w);
+  --m: var(--mb);
+  --my: var(--myb);
+  --da: var(--dab);
+  --ly: var(--lb);
+}
+
+/* A marked key may carry a heavier line (--line) and, while a finger is on it, a shade (--press). */
+.part-keys .k.on,
+.part-keys .k.down {
+  box-shadow: inset 0 0 0 var(--line, 0px) var(--key-edge), inset 0 0 0 99px var(--press, transparent);
+}
+
+.part-keys .k.w.down {
+  --press: rgb(15 19 24 / 0.26);
+}
+
+.part-keys .k.b.down {
+  --press: rgb(255 255 255 / 0.34);
+}
+
+/* The hand's shape on a marked key: a square for the left hand, a disc for the right. */
+.part-keys .k.on::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--my) - var(--m) / 2 - 1px);
+  width: var(--m);
+  height: var(--m);
+  margin-left: calc(var(--m) / -2);
+  border-radius: var(--hand-mark);
+}
+
+/* To strike now: the key in the hand's ink, the shape solid. */
+.part-keys .k.s-strike,
+.part-keys .k.s-miss {
+  background: var(--hand);
+}
+
+/* The heavier line of a key to strike, as far as a narrow key has room for one. */
+.part-keys .k.w.s-strike,
+.part-keys .k.w.s-wrong {
+  --line: min(2px, calc(var(--kw) * 0.08));
+}
+
+.part-keys .k.b.s-strike,
+.part-keys .k.b.s-wrong {
+  --line: min(2px, calc(var(--kw) * 0.04));
+}
+
+.part-keys .k.s-strike::after {
+  background: var(--hand-ink);
+}
+
+/* To strike, and not heard when the app was not sure: the same key, its line and its shape dashed. */
+.part-keys .k.s-miss {
+  outline: min(3px, calc(var(--kw) * 0.14)) dashed var(--key-edge);
+  outline-offset: calc(min(3px, var(--kw) * 0.14) * -1);
+}
+
+.part-keys .k.b.s-miss {
+  outline-width: min(3px, calc(var(--kw) * 0.08));
+  outline-offset: calc(min(3px, var(--kw) * 0.08) * -1);
+}
+
+.part-keys .k.s-miss::after {
+  border: min(2.5px, calc(var(--m) * 0.22)) solid var(--hand-ink);
+  --dashes: repeating-conic-gradient(
+    from calc(var(--da) * -0.3), #000 0 calc(var(--da) * 0.6), transparent calc(var(--da) * 0.6) var(--da)
+  );
+  -webkit-mask: var(--dashes);
+  mask: var(--dashes);
+}
+
+/* The next step: the outline of the key and of the shape, on a key that is otherwise as it was. The whole key, since
+   on a phone the shape alone is 7 px wide and nobody sees it from the stool. */
+.part-keys .k.s-next {
+  box-shadow: inset 0 0 0 min(3px, calc(var(--kw) * 0.13)) var(--hand), inset 0 0 0 99px var(--press, transparent);
+}
+
+.part-keys .k.b.s-next {
+  box-shadow: inset 0 0 0 min(2.5px, calc(var(--kw) * 0.11)) var(--hand), inset 0 0 0 99px var(--press, transparent);
+}
+
+.part-keys .k.s-next::after {
+  border: min(2.5px, calc(var(--m) * 0.22)) solid var(--hand);
+}
+
+/* To strike, and already heard: the key washed, the shape a tick. */
+.part-keys .k.s-ok {
+  background: var(--hand-tint);
+}
+
+.part-keys .k.s-ok::after {
+  border-radius: 0;
+  background: var(--key-edge);
+  clip-path: polygon(10% 52.9%, 26.25% 36.67%, 41.67% 51.67%, 74.58% 15%, 90.83% 30%, 42.5% 84.17%);
+  transform: scale(1.35);
+}
+
+.part-keys .k.b.s-ok::after {
+  transform: scale(1.5);
+}
+
+/* A finger is still on it: hatched in the hand's ink, the shape hollow. */
+.part-keys .k.s-hold {
+  background: repeating-linear-gradient(135deg, var(--hand) 0 3.6px, var(--kc) 3.6px 7px);
+}
+
+.part-keys .k.s-hold::after {
+  border: min(2.25px, calc(var(--m) * 0.22)) solid var(--key-edge);
+  background: var(--key-w);
+}
+
+/* Heard, and not wanted: red, with a cross. */
+.part-keys .k.s-wrong {
+  background: var(--bad);
+}
+
+.part-keys .k.s-wrong::after {
+  border-radius: 0;
+  background: var(--bad-ink);
+  clip-path: polygon(
+    12.5% 25.83%, 25.83% 12.5%, 50% 36.67%, 74.17% 12.5%, 87.5% 25.83%, 63.33% 50%,
+    87.5% 74.17%, 74.17% 87.5%, 50% 63.33%, 25.83% 87.5%, 12.5% 74.17%, 36.67% 50%
+  );
+  transform: scale(1.25);
+}
+
+.part-keys .k.b.s-wrong::after {
+  transform: scale(1.4);
+}
+
+/* Down in the hand that is not practised: a pale wash and a thin outline of its shape; on a black key the pale
+   shape. The outline is in the ink that reads on a wash (the hand's own ink is under 3:1 on its wash in the dark
+   theme): the wash says which hand, the shape says it again. */
+.part-keys .k.w.s-ctx {
+  background: var(--hand-tint);
+}
+
+.part-keys .k.s-ctx::after {
+  border: min(2px, calc(var(--m) * 0.22)) solid var(--tint-ink);
+}
+
+.part-keys .k.b.s-ctx::after {
+  border: 0;
+  background: var(--hand-tint);
+}
+
+/* Middle C: a wedge at the front edge of the key, where no mark is in its place. */
+.part-keys .k.mc::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -1px;
+  width: 12px;
+  height: 9px;
+  margin-left: -6px;
+  background: var(--key-edge);
+  clip-path: polygon(0 100%, 50% 0, 100% 100%);
+}
+
+.part-keys .k.mc.on::before {
+  display: none;
+}
+
+/* What is written on a key: the name of its octave, or the computer key that plays it. */
+.part-keys .kt {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--ly) - 12.5px * var(--cnd-fs) - 1px);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  color: var(--ko);
+  --fs: 25px;
+}
+
+/* That one is a small key cap: outlined, with round corners, in the colour of the key it lies on, and its letter in the
+   face of the running text. Whoever plays on a computer keyboard has the screen near, and note names are large and in
+   the lettering of the flags: a C on a cap is not taken for the note C. */
+.part-keys .let {
+  bottom: calc(var(--ly) - 11px);
+}
+
+.part-keys .let b {
+  box-sizing: border-box;
+  width: min(calc(var(--kw) - 5px), 22px);
+  height: 20px;
+  border: solid var(--ko);
+  border-width: 1.5px 1.5px 3px;
+  border-radius: 4px;
+  background: var(--kc);
+  font: 700 14px/15px var(--font-plain);
+  text-align: center;
+}
+
+.part-keys .k.b .let b {
+  width: min(100%, 20px);
+  border-width: 1px 1px 2.5px;
+  font-size: 12.5px;
+}
+
+/* The octave's name stands where the hand's shape goes. */
+.part-keys .k.on .oct {
+  visibility: hidden;
+}
+
+/* ---------------------------------------------------------------- lamps */
+
+.part-keys .kp-felt {
+  position: absolute;
+  left: 0;
+  top: var(--felt-y);
+  width: 100%;
+  height: var(--felt-h);
+  background: var(--felt) repeating-linear-gradient(90deg, var(--felt-sep) 0 1px, transparent 1px var(--kw));
+}
+
+/* A lamp is as tall as what is heard is strong: view-keys.js scales it from its foot. */
+.part-keys .lamp {
+  position: absolute;
+  top: calc(var(--felt-y) + 1px);
+  height: calc(var(--felt-h) - 2px);
+  background: var(--lamp);
+  transform-origin: 50% 100%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.part-keys .lamp.b {
+  z-index: 1;
+}
+
+.part-keys .lamp.on {
+  opacity: 1;
+}
+
+.part-keys .lamp.bad {
+  background: var(--bad);
+  outline: 1.5px solid var(--lamp);
+}
+
+/* Heard beyond the end of the keyboard: a lit point at that end of the strip. */
+.part-keys .lamp-edge {
+  position: absolute;
+  top: calc(var(--felt-y) + 1px);
+  width: calc(var(--felt-h) + 3px);
+  height: calc(var(--felt-h) - 2px);
+  background: var(--lamp);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.part-keys .lamp-edge.l {
+  left: 0;
+  clip-path: polygon(100% 0, 0 50%, 100% 100%);
+}
+
+.part-keys .lamp-edge.r {
+  right: 0;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+.part-keys .lamp-edge.on {
+  opacity: 1;
+}
+
+/* ---------------------------------------------------------------- flags */
+
+/* The row the flags stand in. A flag is a point on the row's bottom edge (the top of the keys), moved along it
+   by a transform; its block stands the length of the pointer above it. Its font size is the size of its name. */
+.part-keys .kp-flags {
+  position: absolute;
+  pointer-events: none;
+}
+
+/* No transition: a flag is at its key at once, as the name on it is. */
+.part-keys .fg {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 0;
+  height: 0;
+}
+
+/* Hidden, not removed: the flag keeps its boxes, and showing it again is one class and no layout. */
+.part-keys .fg.off {
+  visibility: hidden;
+}
+
+.part-keys .fh {
+  position: absolute;
+  left: 0;
+  bottom: var(--stand);
+  display: flex;
+  width: max-content;
+}
+
+/* The block: view-layout.js FLAG says how much stands round the name (padY, border), and flagPadFor how much beside it. */
+.part-keys .fb {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 0.1em var(--pad);
+  border: 3px solid var(--keyline);
+  border-radius: var(--hand-corner);
+  background: var(--hand);
+  background-clip: padding-box;
+  color: var(--hand-ink);
+}
+
+.part-keys .fn {
+  position: relative;
+  display: flex;
+}
+
+/* Heard already, or paused: only the outline of the flag. What is still to strike is the loudest thing in sight. */
+.part-keys .fg.ok .fb,
+.part-keys.paused .fg.strike .fb,
+.part-keys.paused .fg.miss .fb {
+  border-color: var(--ink);
+  background: var(--ground);
+  color: var(--ink);
+}
+
+/* Not heard when the app was not sure: the line dashed. */
+.part-keys .fg.miss .fb {
+  border-style: dashed;
+  border-color: var(--ink);
+}
+
+/* A key that stays down: the bare name over a bar in the hand's ink, the bar the strip draws for a held note.
+   The other hand's keys: the bare name, in the second voice. */
+.part-keys .fg.hold .fb,
+.part-keys .fg.context .fb {
+  padding: 0 2px 12px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--ink);
+}
+
+.part-keys .fg.context .fb {
+  padding-bottom: 4px;
+  color: var(--ink-2);
+}
+
+.part-keys .fg.hold .fb::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 1px;
+  height: 7px;
+  background: var(--hand);
+  box-shadow: 0 0 0 1.5px var(--keyline);
+}
+
+/* A wrong key: an eight-sided sign with a cross and the name of the key that was heard. The block is the
+   outline and ::before the red inside it, cut 1.76 px less so that the line is as thick on the slants. */
+.part-keys .fg.wrong .fb {
+  gap: 0.1em;
+  padding: 0.1em 0.2em;
+  border-radius: 0;
+  background: var(--keyline);
+  color: var(--bad-ink);
+  --cut: 0.24em;
+  clip-path: polygon(
+    var(--cut) 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% calc(100% - var(--cut)),
+    calc(100% - var(--cut)) 100%, var(--cut) 100%, 0 calc(100% - var(--cut)), 0 var(--cut)
+  );
+}
+
+.part-keys .fg.wrong .fb::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--bad);
+  --cut: calc(0.24em - 1.76px);
+  clip-path: polygon(
+    var(--cut) 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% calc(100% - var(--cut)),
+    calc(100% - var(--cut)) 100%, var(--cut) 100%, 0 calc(100% - var(--cut)), 0 var(--cut)
+  );
+}
+
+.part-keys .fm {
+  position: relative;
+  display: none;
+  flex: none;
+  width: 0.5em;
+  height: 0.5em;
+}
+
+.part-keys .fg.wrong .fm {
+  display: block;
+}
+
+.part-keys .fm .ic,
+.part-keys .fw .ic {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* The verdict on a key of a chord, at the corner of its flag: a tick, or a question mark. It stands in the room
+   FLAG keeps above a block (badge) and between two (gap). */
+.part-keys .fq {
+  position: absolute;
+  top: -12px;
+  right: -5px;
+  display: none;
+  place-items: center;
+  width: clamp(24px, 0.3em, 32px);
+  height: clamp(24px, 0.3em, 32px);
+  border: 3px solid var(--ground);
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--ground);
+}
+
+/* On the small flags under a sheet of music it is smaller, or it would lie on the name. */
+.part-keys .with-score .fq {
+  width: clamp(min(24px, 0.6em), 0.3em, 32px);
+  height: clamp(min(24px, 0.6em), 0.3em, 32px);
+  border-width: min(3px, 0.07em);
+}
+
+.part-keys .fg.ok .fq,
+.part-keys .fg.miss .fq {
+  display: grid;
+}
+
+.part-keys .fq .ic {
+  display: none;
+  width: 58%;
+  height: 58%;
+}
+
+.part-keys .fg.ok .fq .i-ok,
+.part-keys .fg.miss .fq .i-miss {
+  display: block;
+}
+
+/* How many more times the same keys come: beside the block, on the line the name stands on. The box is as tall as the
+   figures' em, of which they leave 0.14 empty over and under them. */
+.part-keys .fx {
+  position: absolute;
+  bottom: calc(3px + 0.1em - var(--fs, 25px) * 0.14);
+  display: none;
+  align-items: center;
+  height: var(--fs, 25px);
+  color: var(--ink);
+}
+
+.part-keys .fg.count-r .fx {
+  left: calc(100% + 6px);
+  display: flex;
+}
+
+.part-keys .fg.count-l .fx {
+  right: calc(100% + 6px);
+  display: flex;
+}
+
+/* How many more keys were wrong: over the block of a wrong key, which is lower than those of the keys to strike. */
+.part-keys .fg.count-o .fx {
+  bottom: calc(100% + 6px - var(--fs, 25px) * 0.14);
+  left: 50%;
+  display: flex;
+  transform: translateX(-50%);
+}
+
+/* From the wrong key towards the key that was wanted. */
+.part-keys .fw {
+  position: absolute;
+  top: 50%;
+  display: none;
+  width: calc(max(0.42em, 22px) - 2px);
+  height: calc(max(0.42em, 22px) - 2px);
+  margin-top: calc(max(0.42em, 22px) / -2 + 1px);
+  color: var(--ink);
+}
+
+.part-keys .fg.way-r .fw {
+  left: calc(100% + 3px);
+  display: block;
+}
+
+.part-keys .fg.way-l .fw {
+  right: calc(100% + 3px);
+  display: block;
+  transform: scaleX(-1);
+}
+
+/* The pointer: drawn from the bottom left corner of the block down to the key. Its outline is twice as wide as what is
+   seen of it: the colour lies over the inner half, so that a pointer that leans far is thin and never only a line. */
+.part-keys .ft {
+  position: absolute;
+  left: 0;
+  top: calc(var(--stand) * -1);
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+}
+
+.part-keys .tf {
+  fill: var(--hand);
+}
+
+.part-keys .ts {
+  fill: none;
+  stroke: var(--keyline);
+  stroke-width: 6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.part-keys .tl {
+  display: none;
+  stroke: var(--ink);
+  stroke-width: 3;
+}
+
+.part-keys .fg.ok .tf,
+.part-keys.paused .fg.strike .tf,
+.part-keys.paused .fg.miss .tf {
+  fill: var(--ground);
+}
+
+.part-keys .fg.ok .ts,
+.part-keys.paused .fg.strike .ts {
+  stroke: var(--ink);
+}
+
+.part-keys .fg.wrong .tf {
+  fill: var(--bad);
+}
+
+.part-keys .fg.miss .ts {
+  stroke: var(--ink);
+  stroke-dasharray: 6 4;
+  stroke-linecap: butt;
+}
+
+.part-keys .fg.hold .tf,
+.part-keys .fg.hold .ts,
+.part-keys .fg.context .tf,
+.part-keys .fg.context .ts {
+  display: none;
+}
+
+.part-keys .fg.hold .tl,
+.part-keys .fg.context .tl {
+  display: block;
+}
+
+.part-keys .fg.context .tl {
+  stroke: var(--ink-2);
+  stroke-width: 2;
+}
+
+/* The next step lies beyond this end of the keyboard: the picture is about to move that way. */
+.part-keys .kp-edge {
+  position: absolute;
+  bottom: 0;
+  display: none;
+  place-items: center;
+  width: 32px;
+  height: 40px;
+  background: var(--ink);
+  color: var(--ground);
+}
+
+.part-keys .kp-edge.l {
+  left: 0;
+  display: grid;
+}
+
+.part-keys .kp-edge.r {
+  right: 0;
+  display: grid;
+}
+
+.part-keys .kp-edge .ic {
+  width: 20px;
+  height: 20px;
+}
+
+.part-keys .kp-edge.l .ic {
+  transform: scaleX(-1);
+}
+
+/* ---------------------------------------------------------------- the locator */
+
+/* All 88 keys in one strip, and on it the stretch the keyboard above shows. */
+.part-keys .kp-loc {
+  position: absolute;
+  overflow: hidden;
+}
+
+.part-keys .kp-loc svg {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+}
+
+.part-keys .loc-w {
+  fill: var(--key-w);
+  stroke: var(--key-edge);
+  stroke-width: 1.5;
+}
+
+.part-keys .loc-b {
+  fill: var(--key-b);
+}
+
+/* Middle C: a wedge under the strip. */
+.part-keys .loc-c {
+  position: absolute;
+  bottom: 0;
+  width: 10px;
+  height: 7px;
+  background: var(--ink);
+  clip-path: polygon(0 100%, 50% 0, 100% 100%);
+}
+
+.part-keys .loc-veil,
+.part-keys .loc-own,
+.part-keys .loc-other {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transition: transform 0.32s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+
+.part-keys .loc-veil {
+  width: 100%;
+  background: var(--ground);
+  opacity: 0.74;
+}
+
+.part-keys .loc-own {
+  border: var(--lf, 3px) solid var(--ink);
+  box-shadow: 0 var(--lu, 4px) 0 var(--hand, var(--ink));
+}
+
+.part-keys .loc-other {
+  top: 1px;
+  border: 1.5px dashed var(--ink-2);
+}
+
+/* ---------------------------------------------------------------- the keys as an instrument */
+
+.part-keys.play .kp-board {
+  touch-action: none;
+}
+
+.part-keys.play .k {
+  cursor: pointer;
+}
