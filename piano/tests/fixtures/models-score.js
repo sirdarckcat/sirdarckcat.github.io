@@ -16,7 +16,7 @@ export const SCORE_FIXTURE_NAMES = Object.freeze([
   'first-step', 'due', 'building', 'hand-done', 'wrong', 'wrong-two', 'unsure', 'paused', 'ready', 'count-in', 'along', 'held-over',
   'listen', 'marks', 'turned', 'loop-start', 'loop-end', 'loop-long', 'stretch-end', 'section-done', 'rolled', 'two-voices', 'lowest',
   'song-end', 'finished', 'right-hand', 'left-hand', 'chord-names', 'solfege-chord-names',
-  'waltz', 'clefs', 'high', 'dense', 'metres', 'silence', 'signs', 'graces', 'held', 'swing',
+  'waltz', 'clefs', 'high', 'dense', 'metres', 'silence', 'signs', 'graces', 'held', 'dotted', 'swing',
 ]);
 
 const PPQ = 480;
@@ -123,6 +123,14 @@ export const PIECES = Object.freeze({
     key: [0, false],
     R: `${times(5, 'C5:24 D5:24 E5:24 F5:24 E4+C5:96 D5:48 E5:48')} | ${times(5, 'r:192 F4:24 G4:24 A4:48')}`,
     L: times(5, 'C3+G3:96 C3:24 E3:24 G3:24 E3:24 A2+E3:72 G2:24'),
+  },
+  // Dotted notes over a voice in sixteenths, in both hands: where a bar is full the next head begins over the dot, and the ledger line of
+  // the next one over the head before it.
+  dotted: {
+    key: [-3, false], metres: [[3, 4]],
+    R: `${times(6, 'Eb5:18 Ab5:6 Eb5:18 Ab5:6 Eb5:18 Ab5:6')} | ` +
+      times(6, 'r:6 C5:6 G4:6 C5:6 G4:6 C5:6 G4:6 C5:6 G4:6 C5:6 G4:6 C5:6'),
+    L: `${times(6, 'C4:18 Bb3:6 C4:48')} | ${times(6, 'r:6 F3:6 Ab3:6 F3:6 r:6 F3:6 Ab3:6 F3:6 r:6 F3:6 Ab3:6 F3:6')}`,
   },
   // Eighths that swing, as somebody plays them.
   swing: {
@@ -268,7 +276,7 @@ export function fixtures(tools) {
 
   // ---- other pieces, each a few steps in
 
-  const steps = { waltz: 0, clefs: 30, high: 14, dense: 60, metres: 12, silence: 5, signs: 5, graces: 6, held: 2, swing: 1 };
+  const steps = { waltz: 0, clefs: 30, high: 14, dense: 60, metres: 12, silence: 5, signs: 5, graces: 6, held: 2, dotted: 0, swing: 1 };
   for (const [name, step] of Object.entries(steps)) {
     const piece = chartOf(PIECES[name]);
     all[name] = { model: model({ chart: piece, practice: practice(piece, { step, range: { from: 0, to: piece.steps.length - 1 } }) }) };

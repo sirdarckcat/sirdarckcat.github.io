@@ -3050,6 +3050,24 @@ function tuneBytes({ bars = 8, words = true } = {}) {
   return midiFile([midiTrack(conductor), midiTrack(right), midiTrack(left)]);
 }
 
+// Six bars of 4/4 at 120 BPM as somebody plays them: nothing quite on the grid, and from bar 2 on every first beat about 30 ms
+// before its line. Bar 5 is at half the speed, and only its first beat is struck.
+function playedBytes() {
+  const conductor = [midiTempo(0, 120), midiTempo(4 * 1920, 60), midiTempo(5 * 1920, 120), midiTimeSignature(0, 4, 4)];
+  const right = [];
+  const left = [];
+  for (let bar = 0; bar < 6; bar++) {
+    const at = bar * 1920;
+    const first = at - (bar === 4 ? 15 : bar ? 29 : -3);
+    right.push(...midiNote(first, 400, 72 + bar));
+    left.push(...midiNote(first + 4, 800, 48 + bar));
+    if (bar === 4) continue;
+    [11, -7, 17].forEach((late, i) => right.push(...midiNote(at + 480 * (i + 1) + late, 400, 74 + i + bar)));
+    left.push(...midiNote(at + 965, 800, 55 + bar));
+  }
+  return midiFile([midiTrack(conductor), midiTrack(right), midiTrack(left)]);
+}
+
 // What the view hands over for a file the person chose.
 function fileOf(bytes, name = 'My_Tune.mid') {
   const file = { name, size: bytes.byteLength, reads: 0 };
@@ -3118,6 +3136,35 @@ describe('hands, transposing and songs: a new chart, the place kept', () => {
     await world.act({ type: 'set', key: 'transpose', value: 'up' });
     await world.act({ type: 'set', key: 'hands', value: 'feet' });
     assert.equal(world.chart, kept);
+    world.end();
+  });
+
+  test('a bar whose first beat was struck before its line is taken up, counted in and looped with that beat', async () => {
+    const world = await started('keys');
+    await world.act({ type: 'import', file: fileOf(playedBytes()) });
+    const firstOf = (number) => world.chart.steps.find((step) => step.bar === number);
+    const lineOf = (number) => world.chart.bars.find((bar) => bar.number === number);
+    for (const number of [2, 3, 4, 5, 6]) assert.ok(firstOf(number).beat === 1 && firstOf(number).tick < lineOf(number).tick);
+    // Another hand, another key: the bar from its first beat on.
+    await world.act({ type: 'seek', step: firstOf(3).index + 1 });
+    for (const [key, value] of [['hands', 'left'], ['transpose', 2], ['hands', 'both']]) {
+      await world.act({ type: 'set', key, value });
+      assert.equal(world.practice.step, firstOf(3).index, `${key} ${value}`);
+    }
+    // Before play the tempo is said that begins with the bar.
+    await world.act({ type: 'set', key: 'mode', value: 'along' });
+    await world.act({ type: 'seek', step: firstOf(5).index });
+    assert.deepEqual([world.practice.state, world.practice.message], ['ready', '100%, 60 BPM. You are counted in.']);
+    // Looped and listened to, a bar of which only the first beat is struck is heard to its end.
+    await world.act({ type: 'set', key: 'mode', value: 'listen' });
+    await world.act({ type: 'loop-spot', from: firstOf(4).index, to: firstOf(5).index });
+    world.view.send({ type: 'main' });
+    const mark = world.view.frames.length;
+    world.run(lineOf(6).time - lineOf(4).time + 1);
+    const times = world.view.frames.slice(mark);
+    const back = times.findIndex((time, i) => i > 0 && time < times[i - 1] - 1);
+    near(times[back - 1], firstOf(6).time, 0.02, 'to where the next bar begins');
+    near(times[back], firstOf(4).time, 0.02, 'and from its own beginning again');
     world.end();
   });
 

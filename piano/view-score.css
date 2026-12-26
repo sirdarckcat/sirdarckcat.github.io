@@ -211,7 +211,6 @@
 }
 
 .part-score .sc-end {
-  --fs: calc(1.5 * var(--sc-no));
   position: absolute;
   display: flex;
   align-items: center;
@@ -328,6 +327,11 @@
   border-bottom: 0;
 }
 
+/* No room for its head over a block (view-score.js, raiseHead). */
+.part-score .sc-now.bare::before {
+  display: none;
+}
+
 /* What is to be struck now: a block in its hand's colour, square for the left hand and rounded for the right, with a keyline
    round it, and the notes on it in the ink that reads there. */
 .part-score .sc-due {
@@ -367,6 +371,22 @@
 .part-score .sc-due.unsure {
   --line: 0 0 0 0 transparent;
   outline: 2px dashed var(--ink);
+}
+
+/* What comes next, where it would lie under a block: on top of it, in the inks of the sheet and with a rim of that. */
+.part-score .sc-next {
+  fill: var(--ink);
+}
+
+.part-score .sc-next svg {
+  position: absolute;
+}
+
+.part-score .sc-rim {
+  fill: var(--sheet);
+  stroke: var(--sheet);
+  stroke-width: 80;
+  stroke-linejoin: round;
 }
 
 /* Where a wrong key was struck. */

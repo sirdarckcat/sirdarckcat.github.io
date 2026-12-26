@@ -1014,7 +1014,9 @@ export function flagSizeFor(layout, panel, names) {
  * parts read, all lengths in px. A size that only a script needs is not here: it is read from the Layout.
  *
  * `--label`, `--text`, `--small` (type sizes) · where there is a strip `--strip-name`, `--strip-row`, `--strip-label`,
- * `--strip-rail`, `--strip-tag` · `--page-pad`, `--page-head`, `--page-band`, `--page-button`, `--page-footer`, `--page-text`.
+ * `--strip-rail`, `--strip-tag` · `--page-pad`, `--page-head`, `--page-band`, `--page-button`, `--page-footer`, `--page-text` ·
+ * `--menu-air`, the space between two things in the menu. It is half as much in a window under 700 px, so that both rows that say
+ * how the notes are shown are in sight there as well where the menu opens.
  * @param {Layout} layout
  * @returns {Record<string, string>} property name to value
  */
@@ -1037,6 +1039,7 @@ export function layoutProperties(layout) {
     '--page-button': px(layout.page.button),
     '--page-footer': px(layout.page.footer),
     '--page-text': px(layout.page.text),
+    '--menu-air': px(layout.height < 700 ? 4 : 8),
   };
 }
 

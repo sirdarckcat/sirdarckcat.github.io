@@ -453,6 +453,22 @@ test('bar lines stand at their downbeats and beat lines between them', () => {
   }
 });
 
+test('a bar whose first beat was struck a little before its line begins with that beat', () => {
+  // Six bars of 4/4 at 120 BPM as somebody plays them: nothing quite on the grid, and all first beats but one 30 ms early.
+  const late = [-29, 11, -7, 17];
+  const notes = Array.from({ length: 24 }, (_, i) => (
+    { tick: 480 * i + (i ? late[i % 4] : 5), dur: 400, midi: 60 + (i % 5), hand: 'R', vel: 80 }
+  ));
+  const chart = buildChart({ ppq: 480, notes });
+  const { display } = displayOf(chart, [390, 844]);
+  assert.deepEqual(display.bars.map(({ firstStep, lastStep }) => [firstStep, lastStep]), [0, 1, 2, 3, 4, 5].map((k) => [4 * k, 4 * k + 3]));
+  display.bars.forEach((bar, i) => {
+    const first = display.x[bar.firstStep];
+    if (i) assert.deepEqual([chart.steps[bar.firstStep].tick < bar.tick, bar.x], [true, first], `bar ${bar.number}`);
+    else assert.ok(bar.x < first, 'one that was struck late stands behind the line');
+  });
+});
+
 test('in Do Re Mi too two whole steps are in sight, chords with several names side by side among them', (t) => {
   for (const chart of [...Object.values(charts), ...moved]) {
     for (const size of SIZES) {

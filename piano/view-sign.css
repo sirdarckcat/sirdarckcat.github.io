@@ -476,6 +476,16 @@
   gap: 5px;
 }
 
+/* After an unsure strike, where the names of the keys that were heard have room only so. */
+.part-sign-line .sg-top.close {
+  gap: 6px;
+}
+
+.part-sign-line .close .sg-chips,
+.part-sign-line .close .sg-pending {
+  gap: 4px;
+}
+
 .part-sign-line .sg-chip {
   flex: none;
   display: flex;

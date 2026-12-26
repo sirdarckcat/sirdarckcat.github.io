@@ -79,6 +79,7 @@ const GUTTER = 0.6; // spaces between two bars that are turned one by one
 const LEAN = 0.5; // so many of them the notes of such a bar may reach over what is kept free over them and between the hands
 const LEAN_MOST = 0.6; // and a little more where that makes room for one px more between two staff lines
 const ASIDE = 1.15; // the notes give up so much of their size at the most for all those bars to stand on one staff
+const SMALLER = 0.9; // and so much they keep of it in a loop that needs room for its signs: else a bar fewer stands on the sheet for that
 const CHORD_SIZES = [25, 20]; // px: the smaller one only where the notes grow by it
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
@@ -145,7 +146,10 @@ function* readFacts(chart) {
   const notation = notate(chart);
   yield;
   const { measures, signature } = notation;
-  const hands = chart.hands === 'right' ? ['R'] : chart.hands === 'left' ? ['L'] : ['R', 'L'];
+  // A staff for each hand that has something to strike: a song for one hand needs no second one full of rests.
+  const chosen = chart.hands === 'right' ? ['R'] : chart.hands === 'left' ? ['L'] : ['R', 'L'];
+  const struck = chosen.filter((hand) => chart.steps.some(({ notes }) => notes.some((note) => note.hand === hand)));
+  const hands = struck.length ? struck : chosen;
   const beside = (i) => ({ previous: measures[i - 1] ?? null, next: measures[i + 1] ?? null });
   const heads = new Map(); // the reach of what stands at the head of a row, by its clefs
   const headOf = (clef) => {
@@ -331,7 +335,8 @@ function worthOf(space, like, bars) {
 /**
  * What the sheet shows.
  * @typedef {object} Page
- * @property {Array<Line | null>} lines  from the top down (with one row: from the left); null behind the end of the song
+ * @property {Array<Line | null>} lines  from the top down (with one row: from the left); null behind the end of the song, on a page that
+ *   was laid out near it: nothing is ever read to the right of one, or under it
  * @property {Array<'past' | 'now' | 'later'>} when  for each of them: already played, being played, or still to come
  * @property {number} at  the one play is in
  * @property {boolean} still  a loop that has room on the sheet: nothing is turned
@@ -401,8 +406,9 @@ function laidOut(bar, rules, straight) {
  * ever changed: a line is turned only when play has finished its first step behind it.
  *
  * - The place is in sight: the page stays as it is, but for the lines that have been played, once the first step of the
- *   present line is done. They then show what follows the last line in sight. Where a line has only one step they do so as soon
- *   as that is due, or what comes next would not be in sight before it is due itself (but see `leads`).
+ *   present line is done. They then show what follows the last line in sight, or stay as they are where the song ends with that. Where
+ *   a line has only one step they do so as soon as that is due, or what comes next would not be in sight before it is due itself (but
+ *   see `leads`).
  * - Play has gone on to the next line and that is not there yet, because the present one had only one step: it comes up as if that
  *   had been done.
  * - Anything else (a section chosen, a step back over the edge of the page): the page begins with the bar of the step.
@@ -460,7 +466,7 @@ export function turnPage(before, step, rules) {
 }
 
 // The page with play in one of its lines: from there on in reading order, as far as what is there is what follows. The rest has
-// been played, and is turned where that is asked for.
+// been played, and is turned where that is asked for and something follows.
 function readAt({ lines: shown }, at, turn, rules, ends) {
   const { units } = rules;
   const lines = [...shown];
@@ -469,7 +475,7 @@ function readAt({ lines: shown }, at, turn, rules, ends) {
     const i = (at + k) % units;
     const follows = lineAfter(lines[(at + k - 1) % units], rules, ends);
     if (!sameLine(follows, lines[i])) {
-      if (!turn) break;
+      if (!turn || !follows) break; // where the song ends nothing asks for the place of what has been played
       lines[i] = follows;
     }
     when[i] = 'later';
@@ -517,33 +523,57 @@ export function sheetFor(facts, layout, grain = 1) {
   const alone = layout.unit === 'bar';
   let space = Math.max(1, Math.round(layout.space / grain)) * grain;
   if (alone && space > layout.space && isShared(facts, layout, layout.space) && !isShared(facts, layout, space)) space -= grain;
-  // Cells that are drawn by themselves meet on whole CSS px, where browsers begin a drawing: else a light seam would run through
-  // the staff.
+  const sheet = { ...sized(facts, layout, space), grain, pickup: false, squeeze: SQUEEZE };
+  if (facts.pickup) {
+    // The pickup and as many bars as every other line has: do they stand in it without being pushed together?
+    const least = leastOf(facts, sheet, { from: 0, to: Math.min(facts.bars.length - 1, alone ? 1 : layout.cols) });
+    sheet.pickup = least <= (alone ? sheet.cellW : sheet.cellW * layout.cols) / space;
+  }
+  return sheet;
+}
+
+// A layout in notes of another size, with what goes by that. Cells that are drawn by themselves meet on whole CSS px, where browsers
+// begin a drawing: else a light seam would run through the staff.
+function sized(facts, layout, space) {
+  const alone = layout.unit === 'bar';
   const head = alone ? Math.ceil(facts.head * space) : facts.head * space;
   const gutter = alone ? Math.round(GUTTER * space) : 0;
   const wide = (layout.w - 2 * layout.pad - head - (layout.cols - 1) * gutter) / layout.cols;
-  const cellW = alone ? Math.floor(wide) : wide;
-  const sheet = { ...layout, grain, space, head, cellW, gutter, pickup: false, squeeze: SQUEEZE };
-  if (facts.pickup) {
-    // The pickup and as many bars as every other line has: do they stand in it without being pushed together?
-    const { wants } = readLine(facts, sheet, { from: 0, to: Math.min(facts.bars.length - 1, alone ? 1 : layout.cols) }, {});
-    const least = wants.reduce((sum, want) => sum + want.fixed + want.least / SQUEEZE_MOST, 0);
-    sheet.pickup = least <= (alone ? cellW : cellW * layout.cols) / space;
-  }
-  return sheet;
+  return { ...layout, space, head, cellW: alone ? Math.floor(wide) : wide, gutter };
+}
+
+// The least room the bars of a line stand in without being pushed together, in spaces.
+function leastOf(facts, sheet, line, signs = {}) {
+  return readLine(facts, sheet, line, signs).wants.reduce((sum, { fixed, least }) => sum + fixed + least / SQUEEZE_MOST, 0);
 }
 
 /**
  * The sheet for a loop where bars are turned one by one. If all of it has room nothing is turned, and then its bars stand in a row
  * like those of any other sheet and share that by what they need: the signs at its ends take their room from the whole row, not from the
  * one cell each stands in. The bars behind the loop, which nobody plays, follow where it leaves room for them.
+ * A longer one goes round: every cell comes to hold the bars with the signs, between two that are being read and cannot make room for them.
+ * Where they need it all bars of the loop give up a little of their size alike; if that would be much, there is one cell fewer.
  * @param {ScoreFacts} facts
  * @param {Sheet} sheet
  * @param {{ first: number, last: number }} ends  the bars of the loop
- * @returns {Sheet} the very same where the sheet has rows anyway, or the loop no room on it
+ * @returns {Sheet} the very same where the sheet has rows anyway, or nothing in the loop asks for another one
  */
 export function loopSheet(facts, sheet, { first, last }) {
-  if (sheet.unit === 'row' || last - first >= wholeLine(first, sheet)) return sheet;
+  if (sheet.unit === 'row') return sheet;
+  if (last - first >= wholeLine(first, sheet)) {
+    const repeat = { from: first, to: last };
+    const least = Math.max(...[first, last].map((from) => (
+      leastOf(facts, sheet, { from, to: from + wholeLine(from, { cols: 1, pickup: sheet.pickup }) - 1 }, { repeat })
+    )));
+    const holds = ({ cellW, space }) => cellW >= least * space;
+    const fitted = (one) => {
+      const smaller = one.space - sheet.grain;
+      return holds(one) || smaller < sheet.space / ASIDE ? one : fitted(sized(facts, one, smaller));
+    };
+    const all = fitted(sheet);
+    if (sheet.cols < 3 || (holds(all) && all.space >= SMALLER * sheet.space)) return all;
+    return fitted(sized(facts, { ...sheet, cols: sheet.cols - 1 }, sheet.space));
+  }
   const head = facts.head * sheet.space;
   const row = { ...sheet, unit: 'row', head, gutter: 0, pickup: false, squeeze: SQUEEZE_MOST };
   const room = (sheet.w - 2 * sheet.pad - head) / sheet.space;

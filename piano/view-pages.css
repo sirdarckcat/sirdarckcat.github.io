@@ -2,7 +2,7 @@
    whatever two parts share are in style.css. Nothing here is decided by a media query: sizes come from the custom
    properties the view sets from the Layout, and what depends on the shape of the window from the classes view-pages.js
    puts on its root from the same Layout (pg-low, pg-cols2, pg-beside, pg-line, pg-narrow), or from what a page holds
-   (pg-tight, pg-done). */
+   (pg-tight, pg-fold, pg-done). */
 
 /* ---------------------------------------------------------------- what the notes are called */
 
@@ -357,24 +357,30 @@
 
 /* ---------------------------------------------------------------- start */
 
-.part-pages .st-top {
-  grid-column: 1 / -1;
-}
-
-.part-pages .st-top:empty,
 .part-pages .st-go:empty,
 .part-pages .st-picks:empty,
 .part-pages .st-later:empty {
   display: none;
 }
 
+/* What the browser is asking for has the place of the two choices while it asks, and exactly that. */
 .part-pages .st-wait {
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 0 12px;
   border: 3px dashed var(--ink);
   background: var(--sheet);
+}
+
+.part-pages .st-wait + .st-pick {
+  visibility: hidden;
+}
+
+.part-pages.pg-line .st-wait {
+  inset: 3px var(--page-pad);
 }
 
 /* The title of the song: a label a line (view-pages.js wrapLabel), as a label cannot run over two. */
@@ -402,6 +408,7 @@
    one column and are parted at one line; on a phone they are as wide as the page leaves them. The sound check has such a line
    under its level. */
 .part-pages .st-picks {
+  position: relative;
   margin-top: 10px;
 }
 
@@ -456,7 +463,7 @@
   justify-self: end;
 }
 
-.part-pages.pg-line .st-later {
+.part-pages.pg-low .pg-body > .st-later {
   margin-top: 0;
   padding: 8px var(--page-pad);
 }
@@ -540,9 +547,25 @@
   margin-top: 1px;
 }
 
-/* What had to give way to the rest: behind the other ways in. */
+/* What had to give way to the rest: behind the other ways in. In two columns it is the end of the second, and otherwise it comes
+   after both blocks, which have 12 px under them. */
 .part-pages .st-later {
   margin-top: 14px;
+}
+
+.part-pages .pg-body > .st-later {
+  margin-top: 2px;
+  padding: 0 var(--page-pad) 12px;
+}
+
+/* Where no room was reckoned for it (view-pages.js leadPlan), the page before it is as tall as what is in sight of it: so it begins
+   under the edge, and no line of it is ever cut there. */
+.part-pages.pg-fold .two {
+  min-height: 100%;
+}
+
+.part-pages.pg-fold.pg-low .pg-body {
+  height: calc(100% - var(--page-band));
 }
 
 .part-pages .st-later > :first-child {
@@ -1218,6 +1241,7 @@
   line-height: 1.3;
   /* The sheet is narrower than the window its margins were made for. */
   --mn-pad: min(var(--page-pad, 16px), 24px);
+  --mn-air: var(--menu-air, 8px); /* between two things; half of that in a low window */
 }
 
 .part-menu h2,
@@ -1303,7 +1327,7 @@
 }
 
 .part-menu .mn-sec {
-  padding: 12px var(--mn-pad) 16px;
+  padding: calc(4px + var(--mn-air)) var(--mn-pad) calc(2 * var(--mn-air));
   border-bottom: 3px solid var(--ink);
 }
 
@@ -1313,7 +1337,7 @@
 }
 
 .part-menu .mn-h {
-  margin-bottom: 8px;
+  margin-bottom: calc(2 * var(--mn-air) - 8px); /* its line has some px under the label as well */
   --fs: calc(var(--label) * 0.8);
 }
 
@@ -1345,7 +1369,7 @@
 .part-menu .mn-songs li {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
+  gap: calc(4px + var(--mn-air) / 2);
 }
 
 /* A row that is a button: its name with a line under it, and a mark at its end. Every row and every card of the song
@@ -1357,7 +1381,7 @@
   align-items: center;
   justify-content: stretch;
   width: 100%;
-  padding: 8px 12px;
+  padding: calc(4px + var(--mn-air) / 2) 12px;
   text-align: left;
 }
 
@@ -1402,7 +1426,7 @@
 
 .part-menu .mn-seg + .mn-seg,
 .part-menu .mn-seg + .mn-list {
-  margin-top: 8px;
+  margin-top: calc(4px + var(--mn-air) / 2);
 }
 
 .part-menu .mn-note + .mn-seg {

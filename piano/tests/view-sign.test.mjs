@@ -2136,15 +2136,21 @@ test('in the browser: called by other names the keys heard have them at once, an
 });
 
 // RUNS IN THE PAGE. A strike that was not sure at every fourth step with more than one key, all of them heard but the highest.
-// Returns how many chords that were, at how many the keys heard are named, and the steps at which they are not although the
-// row would hold them in the place of the level. (It is planned with widths that are rounded up: a few px do not count.)
+// Returns how many chords that were, at how many the keys heard are named and the tries counted, whether the first is named, the
+// steps at which the names are not there although the row would hold them in the place of the level if everything stood closer,
+// and those at which it stands closer without need. (It is planned with widths that are rounded up: a few px do not count.)
 const namedAfterUnsure = async ({ names }) => {
   const { nameSvg } = await import('../view-glyphs.js');
   const fx = window.fixture;
   const { chart } = fx.model;
   const row = document.querySelector('.part-sign-line .sg-top');
-  const [chips, meter] = ['.sg-chips', '.sg-meter'].map((selector) => row.querySelector(selector));
-  const out = { chords: 0, named: 0, withLevel: 0, room: [] };
+  const [chips, meter, pips] = ['.sg-chips', '.sg-meter', '.sg-pips'].map((selector) => row.querySelector(selector));
+  const out = { chords: 0, named: 0, withLevel: 0, tries: 0, first: false, room: [], needless: [] };
+  // px the row takes with so much between two things and between two names
+  const takes = (gap, chipGap) => [...row.children].filter((el) => el.getClientRects().length > 0).reduce((sum, el) => {
+    const parts = el === chips ? [...chips.children] : [el];
+    return sum + gap + parts.reduce((all, part) => all + chipGap + part.getBoundingClientRect().width, -chipGap);
+  }, -gap);
   for (const { index, notes } of chart.steps) {
     const keys = [...new Set(notes.map((note) => note.midi))].sort((a, b) => a - b);
     if (index % 4 || keys.length < 2) continue;
@@ -2154,9 +2160,13 @@ const namedAfterUnsure = async ({ names }) => {
       practice: fx.tools.practice(chart, { step: index, marks: { [index]: { unclear: 1 } }, verdict, message: 'One not heard. Again?' }),
     });
     out.chords += 1;
+    if (!pips.hidden) out.tries += 1;
     if (!chips.hidden && chips.querySelectorAll('.sg-chip').length === verdict.have.length) {
       out.named += 1;
+      if (index === 0) out.first = true;
       if (!meter.hidden) out.withLevel += 1;
+      const [first, second] = [...chips.children].map((el) => el.getBoundingClientRect());
+      if (second.left - first.right < 4.9 && takes(9, 5) < row.clientWidth - 6) out.needless.push(index);
       continue;
     }
     const was = meter.hidden;
@@ -2164,8 +2174,7 @@ const namedAfterUnsure = async ({ names }) => {
       + '<span class="sg-pending"><i class="sg-sq"></i></span>';
     chips.hidden = false;
     meter.hidden = true;
-    const things = [...row.children].filter((el) => el.getClientRects().length > 0).map((el) => el.getBoundingClientRect().width);
-    if (things.reduce((sum, width) => sum + width + 9, -9) < row.clientWidth - 6) out.room.push(index);
+    if (takes(6, 4) < row.clientWidth - 6) out.room.push(index);
     chips.innerHTML = '';
     chips.hidden = true;
     meter.hidden = was;
@@ -2180,11 +2189,13 @@ test('in the browser: after a strike that was not sure the keys heard are named 
     try {
       for (const names of ['letters', 'solfege']) {
         const where = `${width}x${height} in ${names}`;
-        const { chords, named, withLevel, room } = await page.evaluate(namedAfterUnsure, { names });
+        const { chords, named, withLevel, tries, first, room, needless } = await page.evaluate(namedAfterUnsure, { names });
         t.diagnostic(`${where}: named at ${named} of ${chords} chords, at ${withLevel} of them beside the level`);
         assert.ok(chords > 60, where);
         assert.deepEqual(room, [], `${where}: steps at which the names have room and are not there`);
-        if (width >= 768 && height < 1100) assert.ok(named > chords / 2, `${where}: ${named} of ${chords}`);
+        assert.deepEqual(needless, [], `${where}: steps at which the row stands closer without need`);
+        assert.equal(tries, chords, `${where}: the tries are counted beside them`);
+        if (width >= 768 && height < 1100) assert.ok(first && named > chords * 0.6, `${where}: ${named} of ${chords}, ${first}`);
       }
       assert.deepEqual(trouble.errors.filter((error) => /view-sign/.test(error)), []);
     } finally {

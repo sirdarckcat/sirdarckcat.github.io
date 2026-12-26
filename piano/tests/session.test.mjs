@@ -101,6 +101,26 @@ function evenChart(count, gap = 1, options) {
   return makeChart(Array.from({ length: count }, (_, i) => [i * gap, [60 + (i % 12)]]), options);
 }
 
+// The chart with a first beat struck `early` seconds before the line of its bar, as chart.js has it where somebody has
+// played: the step is where it was struck, and in the bar it is meant for, on beat 1.
+function struckEarly(chart, index, early = 0.03) {
+  const step = chart.steps[index];
+  assert.equal(step.beat, 1);
+  step.time -= early;
+  step.tick = chart.timeToTick(step.time);
+  return chart;
+}
+
+// The chart with the keys of a step struck one after the other by one hand, `apart` seconds from key to key.
+function rollChord(chart, index, apart) {
+  chart.steps[index].notes.forEach((note, i) => {
+    note.time += i * apart;
+    note.tick = chart.timeToTick(note.time);
+    note.hand = 'L';
+  });
+  return chart;
+}
+
 const match = (id, extra = {}) => ({ type: 'match', id, time: 0, onsetTime: 0, confidence: 1, ...extra });
 const wrong = (id, notes = [30]) => ({ type: 'wrong', id, time: 0, onsetTime: 0, notes });
 const unclear = (id, notes = [], extra = {}) => ({ type: 'unclear', id, time: 0, onsetTime: 0, notes, ...extra });
@@ -716,6 +736,24 @@ test('the first step of a loop: which notes of the other hand count, to the tick
   assert.deepEqual(firstOf({ from: 1, to: 6 }, holes), [57, 59, 83, 86], 'the end of the loop is known, its start is not');
 });
 
+test('a loop begins and ends with its bars where their first beats are struck early', () => {
+  // A step on the first beat of every bar and one on the third of the first two, and the other hand on every second beat.
+  const chart = makeChart([[0, [60]], [1, [62]], [2, [64]], [3, [65]], [4, [67]], [6, [69]], [8, [71]]]);
+  const other = (tick, midi) => ({ midi, hand: 'L', tick, dur: 240, time: tick / 960, seconds: 0.25 });
+  chart.context = Array.from({ length: 10 }, (_, i) => other(480 + 960 * i, 30 + i));
+  for (const index of [2, 4, 5]) struckEarly(chart, index);
+  const firstOf = (loop) => {
+    const session = createSession(chart, { loop });
+    session.start(0);
+    return session.target().also;
+  };
+  assert.deepEqual(firstOf({ from: 2, to: 3 }), [33], 'bar 2: what is struck after its last step, and nothing of the bar before');
+  assert.deepEqual(firstOf({ from: 2, to: 4 }), [34, 35], 'bars 2 and 3: to the end of the bar in which only the first beat is struck');
+  // The step that follows is struck early too, and with the line after it the loop is over.
+  chart.context.push(other(5755, 50));
+  assert.deepEqual(firstOf({ from: 4, to: 4 }), [34, 35, 50], 'bar 3');
+});
+
 // Two bars of 4/4 at 120 to the minute for the hand that is practised, a note on every beat. The
 // chart lists nothing for the other hand: all there is of it are its notes (`context`).
 //
@@ -1242,6 +1280,25 @@ test('play along: the count-in is in the tempo and the time signature where play
   assert.deepEqual(waiting.tick(101), []);
 });
 
+test('play along: a first beat that is struck before its line is counted in to that line', () => {
+  // A step on every beat at 120, the first of bar 3 struck 30 ms early.
+  const chart = struckEarly(evenChart(12, 0.5), 8);
+  const { events, spacing, before } = countInOf(chart, { startStep: 8 });
+  assert.deepEqual(events.map((event) => event.barBeat), [1, 2, 3, 4], 'the bar before');
+  near(spacing, 0.5, 'a beat apart');
+  near(before[3], 1 - 0.06, 'the beats fall where those of the song do, and the step comes a little before the next one');
+  // With that line another tempo and another time signature begin: they are those of its bar, and so of the step.
+  chart.song.tempo = [{ tick: 0, bpm: 120 }, { tick: 3840, bpm: 60 }];
+  chart.song.timeSignatures = [{ tick: 0, num: 4, den: 4 }, { tick: 3840, num: 3, den: 4 }];
+  const changed = countInOf(chart, { startStep: 8 });
+  assert.deepEqual(changed.events.map((event) => event.barBeat), [1, 2, 3, 1, 2, 3]);
+  near(changed.spacing, 1, 'a beat at 60');
+  near(changed.before[5], 1 - 0.03, 'beats before the step');
+  // The bar after a pickup is counted in as ever.
+  const song = struckEarly(makeChart([[0, [60]], [0.5, [62]], [1, [64]]], { pickup: 1 }), 1);
+  assert.deepEqual(countInOf(song, { startStep: 1 }).events.map((event) => event.barBeat), [1, 2, 3, 4]);
+});
+
 test('play along: the count-in follows a change of tempo', () => {
   const chart = evenChart(4, 0.5);
   const session = createSession(chart, { mode: 'tempo' });
@@ -1409,6 +1466,49 @@ test('play along: the window is measured at the tempo being played', () => {
   const session = playAlong(chart, { startStep: 1 });
   session.setTempoScale(0.5, 100);
   assert.equal(session.handle(match(1), 100.08 + 0.15)[0].status, 'hit', 'a tempo set while playing counts at once');
+});
+
+test('play along: a chord that is rolled is in time from its first key to its last', () => {
+  // Four keys, single ones a second before and after them, and a chord is struck when its last key is: `away` after it was due.
+  const chordAt = (apart, next = 2) => rollChord(makeChart([[0, [60]], [1, [40, 44, 47, 52]], [next, [62]]]), 1, apart);
+  const judged = (apart, away, tempoScale = 1) => {
+    const session = playAlong(chordAt(apart), { latency: 0, tempoScale });
+    session.handle(match(0), 100);
+    const [{ status, offset }] = session.handle(match(1), 100 + 1 / tempoScale + away);
+    return [status, Math.round(offset * 1000)];
+  };
+  const inTime = [0, 0.15, 0.3].map((away) => [away, 'hit', 0]);
+  for (const [away, ...verdict] of [...inTime, [0.47, 'hit', 170], [0.49, 'late', 190], [-0.17, 'hit', -170], [-0.19, 'early', -190]]) {
+    assert.deepEqual(judged(0.1, away), verdict, `rolled over 300 ms, struck ${away} s after it was due`);
+  }
+  assert.deepEqual([judged(0.1, 0.6, 0.5), judged(0.1, 0.8, 0.5)], [['hit', 0], ['late', 200]], 'at half the tempo it takes twice as long');
+  // Keys that nobody strikes more closely together are one strike, which is late from its first key on.
+  for (const [away, ...verdict] of [[0.054, 'hit', 54], [0.17, 'hit', 170], [0.19, 'late', 190]]) {
+    assert.deepEqual(judged(0.018, away), verdict, `struck together, ${away} s after it was due`);
+  }
+
+  // It is waited for from its last key on, as long as the step after it leaves room, and what comes of it later is no wrong key.
+  for (const [next, last] of [[2, 101.66], [1.5, 101.452]]) {
+    const session = playAlong(chordAt(0.1, next), { latency: 0 });
+    session.handle(match(0), 100);
+    assert.deepEqual(session.tick(last - 0.005), [], `the next step at ${next} s`);
+    assert.deepEqual(session.tick(last + 0.005), [{ type: 'miss', step: 1 }], `the next step at ${next} s`);
+    for (const key of [47, 52]) assert.deepEqual(session.handle(wrong(2, [key]), 101.8), []);
+    assert.equal(session.state.stats.wrong, 0);
+  }
+
+  // Where the delay is not known it stays so: how long the player took is no delay.
+  const rolls = makeChart([0, 1, 2, 3].map((time) => [time, [40, 44, 47, 52]]));
+  for (const step of [0, 1, 2, 3]) rollChord(rolls, step, 0.1);
+  const open = playAlong(rolls, { latency: undefined });
+  for (const step of [0, 1, 2, 3]) assert.deepEqual(open.handle(match(step), 100.4 + step)[0].offset, 0);
+  assert.deepEqual([open.state.latencyKnown, open.state.latency], [false, 0.08]);
+
+  // In a run of equal chords, one that had the late strike of the chord before has its own, too, when its last key is struck.
+  const run = playAlong(rollChord(makeChart([0, 0.6, 1.2].map((time) => [time, [40, 44, 47, 52]])), 1, 0.1), { latency: 0 });
+  run.tick(100.4);
+  run.handle(match(1), 100.45);
+  assert.deepEqual([statuses(run), run.handle(match(2), 100.9)], [['miss', 'hit', 'pending'], [{ type: 'again', step: 2 }]]);
 });
 
 test('play along: a strike is timed by its onset, not by when it was reported', () => {
@@ -2214,6 +2314,17 @@ test('play along: a loop with no count-in is played round in time, as the whole 
   for (const [step, due] of [[0, 100], [1, 101], [2, 102], [3, 103], [0, 104], [1, 105]]) {
     near(slow.handle(match(step), due + 0.08)[0].offset, 0, `at half tempo: step ${step}, due at ${due}`);
   }
+});
+
+test('play along: a loop played round in time is as long as its bars, also where their first beats are struck early', () => {
+  const offsets = (session, strikes) => strikes.map(([step, due]) => session.handle(match(step), due + 0.08)[0].offset);
+  // A step on every beat at 120, and the first of bar 2 struck 30 ms early: play begins with it, and it comes again after 2 s.
+  const chart = struckEarly(struckEarly(evenChart(9, 0.5), 4), 8);
+  const bar = [[4, 100], [5, 100.53], [6, 101.03], [7, 101.53], [4, 102], [5, 102.53], [6, 103.03], [7, 103.53], [4, 104]];
+  for (const offset of offsets(playAlong(chart, { loop: { from: 4, to: 7 } }), bar)) near(offset, 0, 'one bar');
+  // The loop ends with a bar in which only the first beat is struck, early as well: that bar is played out.
+  const two = [...bar.slice(0, 4), [8, 102], [4, 104], [5, 104.53], [6, 105.03], [7, 105.53], [8, 106], [4, 108]];
+  for (const offset of offsets(playAlong(chart, { loop: { from: 4, to: 8 } }), two)) near(offset, 0, 'two bars');
 });
 
 test('play along: a loop set or taken away on the way keeps the beat', () => {

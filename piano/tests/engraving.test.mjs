@@ -1455,6 +1455,14 @@ test('a pickup is as wide as its music asks for and stands at the right end', ()
   near(wide.left, 14, 0.002, 'what is left over');
   wide.columns.forEach(({ x }, i) => near(x, own.columns[i].x + 14, 0.002, `column ${i}`));
   assert.ok(wide.staves.R.items.every((item) => boxOf(item).l >= 14));
+  // Its metre stays where every other bar has it: beside the key signature, however far that is.
+  const first = { ...measure, newMetre: true };
+  const beside = { previous: CASES.metres[3] };
+  const [near4, far4] = [0, 14].map((more) => engraveBar(first, { width: barNeeds(first, HANDS, beside).liked + more, ...beside }));
+  const metre = ({ staves }) => HANDS.map((hand) => staves[hand].items.filter(({ role }) => role === 'metre'));
+  assert.deepEqual(metre(near4).map(({ length }) => length), [2, 2]);
+  assert.deepEqual(metre(far4), metre(near4));
+  far4.columns.forEach(({ x }, i) => near(x, near4.columns[i].x + 14, 0.002, `column ${i} behind the metre`));
   // A bar that is not one begins at the left whatever its width.
   assert.equal(engraveBar(CASES.metres[3], { width: 60 }).left, 0);
 });

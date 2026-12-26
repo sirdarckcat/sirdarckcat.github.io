@@ -23,8 +23,8 @@
 //   that play the piano while the screen keys are the input;
 // - focus given back to the page after a tap, so that Space never presses the button that was tapped last;
 // - taps: those that were meant for what stood under the finger a moment ago are dropped, among them the second half of a
-//   double tap on Pause (a calm second tap goes on), and a second finger's tap on a button, of which browsers make no
-//   click, is given its click;
+//   double tap on Pause (a calm second tap goes on), and they strike no key of a piano that has come up there; a second
+//   finger's tap on a button, of which browsers make no click, is given its click;
 // - the passing notice.
 //
 // The parts (view-strip.js, view-score.js, view-keys.js, view-sign.js, view-pages.js, view-menu.js) draw everything else,
@@ -715,6 +715,8 @@ export function createView(root, { onAction }) {
     press = { at: event.timeStamp, x: event.clientX, y: event.clientY, onKeys: keysEl.contains(event.target) };
     // With a press elsewhere the double tap is over: one on the first place is meant again.
     for (const one of [change, turn]) if (one && one.by && !again(one)) one.until = one.at;
+    // A key of the piano sounds at the press and does not wait for the click, which onPress drops: here the press ends.
+    if (press.onKeys && late(change)) event.stopPropagation();
     const button = event.isPrimary ? null : event.target.closest('button');
     second = button && { id: event.pointerId, button };
   }

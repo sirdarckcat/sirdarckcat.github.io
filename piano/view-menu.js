@@ -20,9 +20,10 @@
  *   own content has changed. The control used last stays where it is on the screen, whatever changes above it, and a
  *   control that has the focus keeps it.
  * - What one comes back for in the middle of practice (what to do, hands, tempo, loop) stands first, before the song
- *   map, and among it how the part is shown and what the notes are called: whoever cannot read them looks for that here. The
- *   first of the two is in sight where the sheet opens, and the second right under it: in a window lower than 700 px it
- *   begins at the lower edge. Without a song the opening of a file stands first.
+ *   map, and among it how the part is shown and what the notes are called: whoever cannot read them looks for that here.
+ *   Where the sheet opens both are in sight in every window from 620 px on, and in a lower one upright the second begins in
+ *   sight: so there is less air between the rows of a low window, and each thing to do has one line under it. Without a song
+ *   the opening of a file stands first.
  * - A choice is a button with `aria-pressed`, and its filled block says which one is chosen; a switch is a button with
  *   `role="switch"` and the word On or Off; a number is two buttons round its value in words. What cannot be used now
  *   is `aria-disabled`, still readable, and says why. Every control is 64 px high.
@@ -249,8 +250,8 @@ function stepper(key, value, { name, text, sub = '', less, more }) {
 // ---- the blocks, each from the state alone
 
 const MODES = [
-  ['follow', 'Follow', 'The song waits for you. It moves on when it hears the right keys.'],
-  ['along', 'Play along', 'The song keeps time and you keep up with it.'],
+  ['follow', 'Follow', 'The song waits for the right keys.'],
+  ['along', 'Play along', 'The song keeps time. You keep up.'],
   ['listen', 'Listen', 'The app plays and shows the keys.'],
 ];
 

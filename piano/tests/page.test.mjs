@@ -194,6 +194,12 @@ async function handOn(page, frame, context) {
   // What comes up by itself takes no tap in its first moment: a finger may be on its way to what stood there before.
   const settled = () => page.waitForTimeout(600);
 
+  // Nor does a key of a piano that comes up under the finger: whoever has tapped looks for the keys before the first strike.
+  const tap = async (name) => {
+    await frame.locator(`[data-id="${name}"]:visible`).tap();
+    if (name === 'way-keys') await settled();
+  };
+
   return {
     page,
     frame,
@@ -201,7 +207,7 @@ async function handOn(page, frame, context) {
     strike,
     settled,
     ready: () => frame.waitForFunction(() => !['', 'loading'].includes(document.querySelector('#app')?.dataset.screen || ''), null, WAIT),
-    tap: (name) => frame.locator(`[data-id="${name}"]:visible`).tap(),
+    tap,
     click: (selector) => frame.locator(`${selector}:visible`).click(),
     until: (what, value) => frame.waitForFunction(what, value, WAIT),
     screen: (name) => frame.waitForFunction((want) => document.querySelector('#app').dataset.screen === want, name, WAIT),
@@ -293,10 +299,9 @@ describe('the page', () => {
     assert.ok(served.includes('main.js') && served.includes('index.html'));
     assert.deepEqual(served.filter((name) => /window\.__|globalThis\.__/.test(fs.readFileSync(path.join(PIANO, name), 'utf8'))), []);
 
-    await withPage({ size: PHONE }, async ({ page, tap, settled, play }) => {
+    await withPage({ size: PHONE }, async ({ page, tap, play }) => {
       await tap('score-staff');
       await tap('way-keys');
-      await settled();
       await play(CHART, 0, 2);
       const names = () => Object.getOwnPropertyNames(window).filter((name) => !/^\d+$/.test(name)); // (numbers: its frames)
       const used = await page.evaluate(names);

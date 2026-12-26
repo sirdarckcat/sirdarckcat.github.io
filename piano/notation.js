@@ -17,7 +17,7 @@
 // 5. Bar by bar each voice is cut into values and rests (writeVoice) and beamed (putBeams).
 // 6. What can only be told by reading on comes last: the signs (putSigns) and the clefs (putClefs).
 
-import { AS_ONE } from './chart.js';
+import { AS_ONE, whereStruck } from './chart.js';
 import { countUpTo, countWhile } from './song.js';
 import { keyFromSignature, noteName } from './theory.js';
 
@@ -1173,21 +1173,14 @@ function timingPlayed(chart, strikes, frames, placeOf, swing) {
   const stretchOf = (notes) => swing?.stretch(notes.reduce((sum, { tick }) => sum + tick, 0) / notes.length) ?? 1;
   const perSecond = even.map((parts, i) => parts * stretchOf([...strikes[i].R, ...strikes[i].L]));
   const mean = (notes) => Math.min(end - 1, notes.reduce((sum, note) => sum + placeOf(note.tick), 0) / notes.length);
-  // A chord is where its notes are on average, not where the first of them is. One that is rolled is where it begins, or where the other
-  // hand strikes meanwhile if that does not roll as well.
-  const beginning = (notes) => Math.min(end - 1, placeOf(firstTick(notes)));
+  // The chart knows a first beat that is struck before its line: no step is written before the bar that it belongs to there.
+  const from = strikes.map(({ step }) => (step < 0 ? 0 : frames[chart.steps[step].bar - frames[0].number].from));
   const raw = new Float64Array(strikes.length);
   const rolled = new Uint8Array(strikes.length); // the sides that roll
   strikes.forEach(({ R, L }, i) => {
-    const all = [...R, ...L];
-    const [right, left] = [spreadOf(chart, R), spreadOf(chart, L)];
-    let place = mean(all);
-    if (Math.max(right, left) > AS_ONE || spreadOf(chart, all) > 2 * AS_ONE) {
-      if (L.length && right > 2 * left) [rolled[i], place] = [1, mean(L)];
-      else if (R.length && left > 2 * right) [rolled[i], place] = [2, mean(R)];
-      else [rolled[i], place] = [3, beginning(all)];
-    }
-    raw[i] = Math.max(i ? raw[i - 1] : 0, place);
+    const struck = whereStruck([...R, ...L], placeOf, tickToTime);
+    rolled[i] = struck.rolled;
+    raw[i] = Math.max(i ? raw[i - 1] : 0, from[i], Math.min(end - 1, struck.place));
   });
   const habits = (graces, starts) => {
     const heard = [];
@@ -1199,7 +1192,7 @@ function timingPlayed(chart, strikes, frames, placeOf, swing) {
     return habitsOf(heard, frames, starts);
   };
   let { spread, fine, extra, sixteenths } = habits(null);
-  const graces = playOrnaments(chart, strikes, raw, { mean, perSecond: even, spread, sixteenths, swing });
+  const graces = playOrnaments(chart, strikes, raw, { mean, from, perSecond: even, spread, sixteenths, swing });
   if (graces.some(Boolean)) ({ spread, fine, extra } = habits(graces, [spread]));
   const strength = perSecond.map((parts) => 1 / Math.min(Math.max(spread * parts, 0.2 * PARTS), 2.2 * PARTS));
   const plain = new Uint8Array(strikes.length);
@@ -1304,7 +1297,7 @@ function putOrnaments({ tickToTime }, strikes, frames, { raw, onGrid, near }) {
 // share of all strikes). One that swings has none, as good as, but its late eighths are short as well.
 const OFTEN = 0.15;
 const SURE = 5; // so many times the spread away is something else for sure
-function playOrnaments(chart, strikes, raw, { mean, perSecond, spread, sixteenths, swing }) {
+function playOrnaments(chart, strikes, raw, { mean, from, perSecond, spread, sixteenths, swing }) {
   const { tickToTime } = chart;
   const doubt = Math.min(SURE, 2 * Math.sqrt(1.3 + Math.log(1 + (swing ? 0 : 100 * sixteenths))));
   const graces = new Uint8Array(strikes.length);
@@ -1342,7 +1335,7 @@ function playOrnaments(chart, strikes, raw, { mean, perSecond, spread, sixteenth
     if (found.length > OFTEN * times.length) return;
     for (const { first, main } of found) {
       const chord = strikes.slice(first, main + 1).flatMap((strike) => strike[other]);
-      const place = Math.max(mean([...chord, ...strikes[main][hand]]), first ? raw[first - 1] : 0);
+      const place = Math.max(mean([...chord, ...strikes[main][hand]]), from[main], first ? raw[first - 1] : 0);
       for (let i = first; i <= main; i++) {
         if (i < main) graces[i] |= h + 1;
         raw[i] = place;

@@ -278,6 +278,65 @@ test('a tap that was meant for what stood there before does nothing', async () =
   });
 });
 
+test('nor does it strike a key of the piano, which sounds at the press and does not wait for the tap', async () => {
+  await on('start', {}, async (page) => {
+    const result = await page.evaluate(() => {
+      const { hand, go } = window;
+      const card = hand.middle('.part-pages [data-id="way-keys"]');
+      const out = {};
+      // The card is tapped, the piano comes up under the finger, and `gap` ms later a key is struck there or at `place`.
+      const then = (gap, place = card) => {
+        go('start');
+        hand.wait(5000);
+        hand.press(...card);
+        hand.wait(30);
+        go('keys');
+        hand.wait(gap);
+        hand.sent();
+        hand.tap(...place);
+        return hand.sent();
+      };
+      for (const gap of [60, 170, 330]) out[`again after ${gap}`] = then(gap);
+      const key = document.elementFromPoint(...card).closest('.part-keys .k');
+      out.onKey = Boolean(key);
+      const other = [...document.querySelectorAll('.part-keys .k')]
+        .find((one) => Math.abs(one.getBoundingClientRect().x - card[0]) > 100 && one.getBoundingClientRect().y > 0);
+      const box = other.getBoundingClientRect();
+      // Whoever goes on elsewhere means it, and so does a calm next press on the same place.
+      const struck = (midi) => `key ${midi} down,key ${midi} up`;
+      out.elsewhere = then(60, [box.x + box.width / 2, box.bottom - 8]).join() === struck(other.dataset.midi);
+      out.later = then(420).join() === struck(key.dataset.midi);
+      return out;
+    });
+    const none = { 'again after 60': [], 'again after 170': [], 'again after 330': [] };
+    assert.deepEqual(result, { ...none, onKey: true, elsewhere: true, later: true });
+  });
+  // The menu, closed with a tap beside it, goes from over the piano.
+  await on('follow-chord', { size: [1024, 768] }, async (page) => {
+    const result = await page.evaluate(() => {
+      const { hand, go, fixture } = window;
+      go('keys');
+      const keys = document.querySelector('.part-keys').getBoundingClientRect();
+      const [x, y] = [200, keys.bottom - 60];
+      const onKey = () => Boolean(document.elementFromPoint(x, y).closest('.part-keys .k'));
+      const under = onKey();
+      hand.tap(...hand.middle('.sg-menu'));
+      hand.wait(5000);
+      hand.sent();
+      hand.tap(x, y);
+      const out = { under, closed: [Boolean(fixture.model.menu), ...hand.sent(), onKey()] };
+      hand.wait(100);
+      hand.tap(x, y);
+      out.again = hand.sent();
+      hand.wait(400);
+      hand.tap(x, y);
+      out.later = hand.sent().map((one) => one.replace(/\d+ /, ''));
+      return out;
+    });
+    assert.deepEqual(result, { under: true, closed: [false, 'menu close', true], again: [], later: ['key down', 'key up'] });
+  });
+});
+
 test('leaving practice drops every tap for half a second, and the finger that was already on the glass', async () => {
   await on('follow-chord', {}, async (page) => {
     const result = await page.evaluate(() => {
@@ -470,18 +529,20 @@ test('play that stops by itself does not take a tap on "I played it", or on Paus
   });
 });
 
-test('the keys of the piano are never held back, and a click that no pointer made is always taken', async () => {
+test('nothing but a change of screen holds back a key of the piano, and a click that no pointer made is always taken', async () => {
   await on('screen-keys', {}, async (page) => {
     const result = await page.evaluate(() => {
       const { hand, go } = window;
       const out = {};
+      // Play stops and goes on with taps on one place, and the hand that waits over the keys strikes at once.
       const key = hand.middle('.part-keys .k.w[data-midi="60"]');
-      go('start');
-      hand.wait(5000);
-      hand.press(...key);
-      go('keys');
-      hand.wait(40);
-      hand.tap(...key);
+      for (const [state, tapped] of [['paused', '.sg-pause'], ['playing', '.sg-main']]) {
+        hand.wait(5000);
+        hand.press(...hand.middle(tapped));
+        go('keys', { state });
+        hand.wait(40);
+        hand.tap(...key);
+      }
       out.key = hand.sent();
       // What a screen reader or another tool presses.
       go('summary');
@@ -497,7 +558,8 @@ test('the keys of the piano are never held back, and a click that no pointer mad
       out.after = hand.sent();
       return out;
     });
-    assert.deepEqual(result, { key: ['key 60 down', 'key 60 up'], tool: ['again'], after: ['menu open', 'back'] });
+    const struck = ['key 60 down', 'key 60 up'];
+    assert.deepEqual(result, { key: [...struck, ...struck], tool: ['again'], after: ['menu open', 'back'] });
   });
 });
 

@@ -141,6 +141,7 @@ async function installSheet({ w, h, like }) {
     return ids.get(chart);
   };
   const frame = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0)));
+  const brush = document.createElement('canvas').getContext('2d');
 
   window.sheet = {
     lay, tools, own, root, actions, score, frame, page: null, rules: null, facts: null,
@@ -173,6 +174,8 @@ async function installSheet({ w, h, like }) {
         range, loop, leads: mode === 'along', grid,
       };
       window.sheet.facts = facts;
+      const begun = display.sections.filter(({ barFrom, barTo }) => barTo >= barFrom && barFrom > 0);
+      window.sheet.doubles = new Set(begun.map(({ barFrom }) => barFrom - 1));
       window.sheet.page = lay.turnPage(fresh ? null : window.sheet.page, shown.practice.step, window.sheet.rules);
       return shown;
     },
@@ -209,13 +212,14 @@ async function installSheet({ w, h, like }) {
       return { l, t, r, b, w: wide, h: high, x: (l + r) / 2, y: (t + b) / 2 };
     },
     // A bar that is in sight as engraving.js has it, item by item, each with its box on the screen; `ink`: what is drawn at a place of a
-    // staff, by the look of it ('black', 'done', 'dim', null for the sheet); `look`: the same for a glyph or a line, wherever it has ink.
+    // staff, by the look of it ('black', 'done', 'dim', null for the sheet); `look`: the same for a glyph or a line, wherever it has ink;
+    // `places`: where one has its own ink, clear of the edge of that, in spaces, as `ink` is asked, and `at` in px of the screen.
     written(bar) {
-      const { page, rules: { grid, loop, range }, facts, cells, front, boxOf } = window.sheet;
+      const { page, rules: { grid, loop, range }, facts, doubles, cells, front, boxOf } = window.sheet;
       const { first, last } = lay.endsOf({ barOf: facts.barOf, range });
       const unit = page.lines.findIndex((line) => line && line.from <= bar && bar <= line.to);
       const line = page.lines[unit];
-      const plan = lay.planLine(facts, grid, line, { repeat: loop ? { from: first, to: last } : null, end: last, cell: unit });
+      const plan = lay.planLine(facts, grid, line, { repeat: loop ? { from: first, to: last } : null, doubles, end: last, cell: unit });
       const planned = plan.bars[bar - line.from];
       const { lead, tail, beside } = planned;
       const width = planned.w / plan.space - lead - tail;
@@ -224,12 +228,10 @@ async function installSheet({ w, h, like }) {
       const at = boxOf(el);
       const drawn = el.querySelectorAll('.sc-ink > g:not(.sc-clef)')[bar - line.from];
       const paths = [...drawn.querySelectorAll('.sc-n path')].filter((path) => getComputedStyle(path).display !== 'none');
-      const point = drawn.ownerSVGElement.createSVGPoint();
       const down = plan.tops[facts.hands[0]];
+      const point = (hand, x, y) => new DOMPoint((x + lead) * UNITS, ((plan.tops[hand] - down) / plan.space + y) * UNITS);
       const ink = (hand, x, y) => {
-        point.x = (x + lead) * UNITS;
-        point.y = ((plan.tops[hand] - down) / plan.space + y) * UNITS;
-        const path = paths.find((one) => one.isPointInFill(point));
+        const path = paths.find((one) => one.isPointInFill(point(hand, x, y)));
         return path ? path.closest('.sc-n').getAttribute('class').replace('sc-n', '').trim() || 'black' : null;
       };
       const items = facts.hands.flatMap((hand) => staves[hand].items.map((item) => {
@@ -240,17 +242,28 @@ async function installSheet({ w, h, like }) {
         const py = (v) => at.t + plan.tops[hand] + (y + v) * plan.space;
         return { ...item, hand, box: { l: px(l), t: py(t), r: px(r), b: py(b) } };
       }));
+      const places = (item) => {
+        const isLine = item.kind === 'line'; // upright or level
+        const half = isLine && (item.x1 === item.x2 ? [item.w / 2, 0] : [0, item.w / 2]);
+        const [l, t, r, b] = isLine ? [item.x1 - half[0], item.y1 - half[1], item.x2 + half[0], item.y2 + half[1]] : GLYPHS[item.name].box;
+        const shape = isLine ? null : new Path2D(GLYPHS[item.name].d);
+        const [k, dx, dy] = isLine ? [1, 0, 0] : [item.size / UNITS, item.x, item.y];
+        return Array.from({ length: 81 }, (_, i) => [((i % 9) + 0.5) / 9, (Math.floor(i / 9) + 0.5) / 9]).flatMap(([across, below]) => {
+          const [x, y] = [l + across * (r - l), t + below * (b - t)];
+          if (shape && ![[-2, -2], [2, -2], [-2, 2], [2, 2]].every(([i, j]) => brush.isPointInPath(shape, x + i, y + j))) return [];
+          const place = { x: dx + k * x, y: dy + k * y };
+          return [{ ...place, at: point(item.hand, place.x, place.y).matrixTransform(drawn.getScreenCTM()) }];
+        });
+      };
       const look = (item) => {
         if (item.kind === 'line') return ink(item.hand, (item.x1 + item.x2) / 2, (item.y1 + item.y2) / 2);
-        const [l, t, r, b] = GLYPHS[item.name].box.map((v) => (v * item.size) / UNITS);
-        for (let i = 0; i < 81; i++) {
-          const [across, down] = [((i % 9) + 0.5) / 9, (Math.floor(i / 9) + 0.5) / 9];
-          const found = ink(item.hand, item.x + l + across * (r - l), item.y + t + down * (b - t));
+        for (const { x, y } of places(item)) {
+          const found = ink(item.hand, x, y);
           if (found) return found;
         }
         return null;
       };
-      return { unit, items, columns, ink, look, space: plan.space, el };
+      return { unit, items, columns, ink, look, places, space: plan.space, el };
     },
   };
 }
@@ -474,9 +487,16 @@ async function inspectFixtures({ themes }) {
         seen.least.edge = Math.min(seen.least.edge ?? Infinity, Math.round(tone * 100) / 100);
         if (tone < 1.9) bad(`the edge before line ${i}: ${tone.toFixed(2)} to 1`);
       }
-      const end = root.querySelectorAll('.sc-end').length;
-      if (end !== (page.lines.some((line) => !line || line.to - line.from + 1 < rules.cols) ? 1 : 0)) bad(`${end} times The end`);
-      seen.ends += end;
+      // The end of the song is said to the right of its last bar, clear of the line there, where that leaves room, and nowhere else.
+      const words = [...root.querySelectorAll('.sc-end .lbl')].map(box);
+      const closing = page.lines.findIndex((line) => line && line.to === facts.bars.length - 1);
+      const behind = closing < 0 ? null : box([...fronts[closing].querySelectorAll('.sc-bar')].pop()).r;
+      const free = grid.unit === 'row' ? closing >= 0 : closing >= 0 && page.lines[closing + 1] === null;
+      const room = free ? box(cells[grid.unit === 'row' ? closing : closing + 1]).r - behind : 0;
+      if (words.length > (room > 0 ? 1 : 0)) bad(`${words.length} times The end, with ${room} px behind the last bar`);
+      if (!words.length && room > 10 * grid.space) bad(`the end is not said, although it has ${room} px`);
+      if (words.some(({ l, r }) => l < behind + 0.8 * grid.space || r > own.r)) bad(`The end has no room: ${JSON.stringify(words)}`);
+      seen.ends += words.length;
       if (Object.values(blocks).length === 0 && !over) bad('nothing is due');
     }
   }
@@ -675,6 +695,119 @@ test('Back within what is in sight moves the mark and nothing else; a seek and a
     assert.deepEqual(wide.problems, []);
   } finally {
     await wide.context.close();
+  }
+});
+
+test('a pickup with a line to itself: the metre stands beside the key, the notes at the right end', async () => {
+  const three = {
+    key: [-3, false], metres: [[1, 4], [3, 2]],
+    R: `G4:24 ${'C5:12 D5:12 Eb5:12 D5:12 C5:12 Bb4:12 '.repeat(12)}`, L: `r:24 ${'C3:72 G3:72 '.repeat(6)}`,
+  };
+  for (const [name, room, notes] of [['the song', { w: 360, h: 455, like: 10 }, null], ['three halves, bar by bar', LEFT, three]]) {
+    const { context, page, problems } = await openSheet(room);
+    try {
+      const seen = await page.evaluate(async (written) => {
+        const { show, idle, own, boxOf, cells, front, root } = window.sheet;
+        show({ ...(written ? { chart: own.chartOf(written) } : {}), practice: { step: 0 } });
+        await idle();
+        const line = front(cells()[0]);
+        const of = (role) => window.sheet.written(0).items.filter((item) => item.role === role).map(({ box }) => box);
+        return {
+          bars: line.querySelectorAll('.sc-bar').length, space: window.sheet.rules.grid.space, end: boxOf(line).r,
+          key: boxOf(root.querySelector('.sc-clef')).r, metre: Math.min(...of('metre').map(({ l }) => l)),
+          first: Math.min(...of('head').map(({ l }) => l)), last: Math.max(...of('head').map(({ r }) => r)),
+        };
+      }, notes);
+      const { bars, space, end, key, metre, first, last } = seen;
+      const where = `${name}: ${JSON.stringify(seen)}`;
+      assert.equal(bars, 1, where);
+      assert.ok(metre - key > 0.3 * space && metre - key < 2 * space, where);
+      assert.ok(first > metre + 6 * space && end - last < 7 * space, where);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test('the end of the song: what has been played stays, and the words stand to the right of the last bar where they have room', async () => {
+  const tools = song();
+  const bar = (number) => stepsOf(tools, 'both', number, number);
+  for (const [room, first] of [[{ w: 1300, h: 240, like: 12.5 }, 87], [BESIDE, 90], [UNDER, 90]]) {
+    const { context, page, problems } = await openSheet(room);
+    try {
+      const steps = [...bar(first - 1), ...bar(first), ...stepsOf(tools, 'both', first + 1, 92)];
+      const seen = await page.evaluate(walk, { hands: 'both', steps });
+      assert.deepEqual([seen.problems, problems], [[], []], `${room.w}x${room.h}`);
+      const sight = () => page.evaluate(() => {
+        const { cells, front, numbers, root, boxOf } = window.sheet;
+        const words = [...root.querySelectorAll('.sc-end .lbl')].map(boxOf);
+        const bars = [...root.querySelectorAll('.sc-line.on .sc-bar')].map(boxOf);
+        const grey = cells().map((cell) => [...cell.querySelectorAll('.sc-line.on .sc-n')].every((el) => el.classList.contains('done')));
+        return { numbers: cells().map((cell) => numbers(front(cell)).join()), grey, words, right: Math.max(...bars.map(({ r }) => r)) };
+      });
+      const played = await sight();
+      const at = `${room.w}x${room.h}: ${JSON.stringify(played)}`;
+      const { length } = played.numbers;
+      assert.deepEqual([...played.numbers].sort(), Array.from({ length }, (_, i) => String(93 - length + i)), at);
+      assert.deepEqual([played.words, played.grey.filter(Boolean).length], [[], length - 1], at);
+      // Laid out so near the end the page has room behind the last bar, if bars stand side by side.
+      await page.evaluate((step) => {
+        window.sheet.show({ practice: { step } });
+        return window.sheet.idle();
+      }, bar(92)[0] - bar(91).length - bar(90).length - bar(89).length - 20);
+      await page.evaluate((step) => {
+        window.sheet.show({ practice: { step } });
+        return window.sheet.idle();
+      }, bar(92)[0]);
+      const begun = await sight();
+      assert.deepEqual(begun.numbers, ['92', ...Array(length - 1).fill('')]);
+      if (room === UNDER) assert.deepEqual(begun.words, [], 'never under the last bar');
+      else {
+        const [{ l, r }] = begun.words;
+        assert.ok(begun.words.length === 1 && l > begun.right + 8 && r < room.w, `${JSON.stringify(begun.words)} behind ${begun.right}`);
+      }
+    } finally {
+      await context.close();
+    }
+  }
+
+  // Rows that the song does not fill, with all there can be of room behind its last bar.
+  const { context, page, problems } = await openSheet({ w: 1000, h: 480, like: 12.5 });
+  try {
+    const seen = await page.evaluate(() => {
+      const { show, own, lay, root, boxOf } = window.sheet;
+      const chart = own.chartOf({
+        key: [0, false],
+        R: 'C5:24 D5:24 E5:24 F5:24 G5:24 F5:24 E5:24 D5:24 E5:24 G5:24 F5:24 D5:24 C5:96',
+        L: 'C3+G3:96 G2+G3:96 C3+G3:48 G2+G3:48 C3+G3:96',
+      });
+      const out = [];
+      for (let w = 480; w <= 1000; w += 20) {
+        const other = lay.scoreFor(w, 480, lay.scoreFacts(chart), { like: 12.5 });
+        show({ chart, other, practice: { step: 0 } });
+        const line = [...root.querySelectorAll('.sc-line.on')].find((el) => el.querySelector('.sc-no[data-bar="3"]'));
+        const words = [...root.querySelectorAll('.sc-end')];
+        const right = boxOf([...line.querySelectorAll('.sc-bar')].pop()).r;
+        const [text] = words.map((el) => el.firstElementChild);
+        const [left, end] = text ? [boxOf(text).l - right, w - boxOf(text).r] : [0, 0];
+        const size = text ? parseFloat(getComputedStyle(text).fontSize) : 0;
+        out.push({ w, room: w - other.pad - right, count: words.length, left, end, size, least: other.number, space: other.space });
+      }
+      return out;
+    });
+    assert.deepEqual(problems, []);
+    for (const { w, room, count, left, end, size, least, space } of seen) {
+      const at = `${w} px wide, ${room} px behind the last bar`;
+      assert.ok(count < 2, at);
+      const stands = `${at}: ${left} px before the words, ${end} behind, ${size} px`;
+      if (count) assert.ok(left >= 0.8 * space && end >= 0.8 * space && size >= least, stands);
+      else assert.ok(room < 10 * space, `${at}: the end is not said`);
+    }
+    const sizes = new Set(seen.map(({ size }) => size));
+    assert.ok(sizes.has(0) && sizes.size > 2, `without the words, with small ones and with large ones: ${[...sizes]}`);
+  } finally {
+    await context.close();
   }
 });
 
@@ -1222,6 +1355,156 @@ test('the block ends before the ink of the next step, and stays in the sheet wit
       await context.close();
     }
   }
+});
+
+// RUNS IN THE PAGE. What of the steps to come reaches under the blocks of a step or their lines: every place of it that has ink there must
+// be drawn on top of them, as it is on the sheet; and of what is due nothing may be lost for that.
+async function lookAhead({ hands = 'both', piece, steps, settings = {}, practice = {} }) {
+  const { show, written, root, boxOf } = window.sheet;
+  const wrong = [];
+  const seen = { idle: 0 };
+  const css = (el, key) => getComputedStyle(el)[key];
+  for (const step of steps) {
+    show({ hands, piece, settings, practice: { ...practice, step } });
+    const { items, ink, places } = written(window.sheet.facts.barOf[step]);
+    const top = [...root.querySelectorAll('.sc-next path')].map((path) => ({ path, clip: boxOf(path.ownerSVGElement) }));
+    // What is on top there: 'rim', or ink by its look.
+    const onTop = ({ x, y }) => {
+      const found = top.filter(({ path, clip: { l, t, r, b } }) => {
+        const point = new DOMPoint(x, y).matrixTransform(path.getScreenCTM().inverse());
+        const rim = path.closest('.sc-rim');
+        return x > l && x < r && y > t && y < b && (path.isPointInFill(point) || (rim && path.isPointInStroke(point)));
+      }).pop();
+      return found ? (found.path.closest('.sc-rim') && 'rim') || (found.path.closest('.dim') ? 'dim' : 'black') : null;
+    };
+    const last = Math.max(...items.filter((item) => item.step === step && item.at !== null).map(({ at }) => at));
+    let over = 0;
+    for (const el of root.querySelectorAll('.sc-due:not([hidden])')) {
+      const { l, t, r, b } = boxOf(el);
+      const near = 1.5; // px of its line, which is 2 px wide: less than half a px of ink under that is no loss
+      for (const item of items) {
+        const { role, hand, at } = item;
+        const later = item.step > step || (item.step < 0 && at !== null && at > last);
+        if (!el.classList.contains(`hand-${hand}`) || !['head', 'sign', 'dot', 'rest', 'ledger'].includes(role)) continue;
+        if (!later && item.step !== step) continue;
+        const under = places(item).filter(({ x, y, at: place }) => (
+          place.x > l - near && place.x < r + near && place.y > t - near && place.y < b + near && ink(hand, x, y)
+        ));
+        const off = under.filter(({ x, y, at: place }) => onTop(place) !== (later ? ink(hand, x, y) : null)).length;
+        const what = `${off} of ${under.length} places of the ${role} of step ${item.step}`;
+        if (off > (later ? 0 : under.length / 10)) wrong.push(`step ${step}, ${hand}: ${what}`);
+        if (!later || !under.length) continue;
+        over += 1;
+        const kind = `${role}${ink(hand, under[0].x, under[0].y) === 'dim' ? ' dim' : ''}`;
+        seen[kind] = (seen[kind] || 0) + 1;
+      }
+    }
+    if (!over) seen.idle += 1;
+    if (!over && top.length > 3) wrong.push(`step ${step}: something lies on the block, and nothing had to`);
+    for (const { path } of top) {
+      const [is, as] = path.closest('.sc-rim') ? [css(path, 'stroke'), css(root, 'backgroundColor')]
+        : [css(path, 'fill'), css(root.querySelector(path.closest('.dim') ? '.sc-line .dim' : '.sc-ink'), 'fill')];
+      if (is !== as) wrong.push(`step ${step}: ${is} on the block for ${as}`);
+    }
+  }
+  return { wrong: wrong.slice(0, 5), seen };
+}
+
+test('what comes next can be read where it reaches into the block that is due: it lies on top of that as it is on the sheet', async (t) => {
+  const tools = song();
+  const barOf = (hands, bar) => stepsOf(tools, hands, bar, bar);
+  const loop = (bar) => ({ settings: { loop: true }, practice: { range: { from: barOf('both', bar)[0], to: barOf('both', bar).at(-1) } } });
+  const six = barOf('both', 8);
+  const counted = {};
+  for (const [name, room, options] of [
+    ['a natural over the head before it', LAPTOP, { steps: [...six, ...barOf('both', 82)] }],
+    ['the same in one row', BESIDE, { steps: [...six, ...barOf('both', 82)] }],
+    ['the right hand alone', UNDER, { hands: 'right', steps: barOf('right', 8) }],
+    ['a bar that goes round', BESIDE, { steps: barOf('both', 41), ...loop(41) }],
+    ['heads beside a dot', BESIDE, { piece: 'dotted', steps: Array.from({ length: 24 }, (_, i) => i) }],
+    ['held', BESIDE, { piece: 'dotted', steps: [0, 1], practice: { state: 'paused' } }],
+    ['in doubt', BESIDE, { piece: 'dotted', steps: [0, 1], practice: { verdict: { kind: 'unsure', have: [], missing: [75], tries: 1 } } }],
+    ['behind the end of the stretch', BESIDE, { piece: 'dotted', steps: [0], practice: { range: { from: 0, to: 0 } } }],
+  ]) {
+    for (const theme of ['light', 'dark']) {
+      const { context, page, problems } = await openSheet(room, { theme });
+      try {
+        const { wrong, seen } = await page.evaluate(lookAhead, options);
+        assert.deepEqual([wrong, problems], [[], []], `${name}, ${theme}`);
+        for (const [kind, count] of Object.entries(seen)) counted[kind] = (counted[kind] || 0) + count;
+      } finally {
+        await context.close();
+      }
+    }
+  }
+  t.diagnostic(JSON.stringify(counted));
+  for (const kind of ['sign', 'head', 'head dim', 'ledger', 'idle']) assert.ok(counted[kind] > 1, `${kind}: ${counted[kind]}`);
+});
+
+// In the page: the head of the line that says where play is, a triangle 14 px wide and 9 px high (view-score.css), at each of these steps:
+// how often it stands at its 'usual' height, 'raised' or not at all ('bare'), and what is wrong with that. By the clock (`parts` of the way
+// to the next step) the line has left the block, or is about to.
+async function walkHead({ steps, parts, ...shown }) {
+  const { show, idle, root, boxOf } = window.sheet;
+  const seen = { usual: 0, raised: 0, bare: 0 };
+  const wrong = [];
+  const chart = shown.chart ?? window.sheet.tools.chart(shown.hands ?? 'both');
+  const meets = (x, top) => ({ l, t, r, b }) => {
+    const under = Math.max(0, t - top);
+    const half = 7 * (1 - under / 9) - 0.3;
+    return under < 9 && b > top + 0.3 && half > 0 && x + half > l && x - half < r;
+  };
+  for (const step of steps) {
+    for (const part of parts ?? [null]) {
+      const [from, to] = [step, step + 1].map((i) => chart.steps[i].time);
+      const byClock = { settings: { mode: 'listen' }, practice: { step, state: 'playing' }, songTime: from + part * (to - from) };
+      show({ practice: { step }, ...shown, ...(part === null ? {} : byClock) });
+      await idle();
+      const line = [...root.querySelectorAll('.sc-now')].find((one) => boxOf(one).t > -900);
+      const { x, t } = boxOf(line);
+      const edge = boxOf(line.parentNode).t;
+      const usual = edge + parseFloat(getComputedStyle(line).getPropertyValue('--sc-top'));
+      const blocks = [...root.querySelectorAll('.sc-due:not([hidden])')].map(boxOf)
+        .map(({ l, t: top, r, b }) => ({ l: l - 2, t: top - 2, r: r + 2, b: b + 2 })); // with their lines
+      const said = [...root.querySelectorAll('.sc-line.on :is(.lbl, .sc-no.on, .sc-let)')].map(boxOf);
+      const high = Math.min(...blocks.map((block) => block.t)); // the block it stands on
+      const kind = getComputedStyle(line, '::before').display === 'none' ? 'bare' : t < usual ? 'raised' : 'usual';
+      seen[kind] += 1;
+      const fail = (what) => wrong.push(`step ${step}, ${part ?? 'due'}, ${kind}, ${usual - t} px up: ${what}`);
+      if (kind === 'bare') {
+        if (high - 9 >= edge && !said.some(meets(x, high - 9))) fail('it has room on the block');
+      } else {
+        if (blocks.some(meets(x, t - 4))) fail('the block covers a part of it');
+        if (kind === 'raised' && (said.some(meets(x, t - 4)) || t - 4 < edge)) fail('something is written there');
+        if (kind === 'raised' && Math.abs(high - t - 5) > 1) fail('it does not stand on the block');
+      }
+    }
+  }
+  return { wrong, seen };
+}
+
+test('the line that says where play is keeps its whole head over a block that reaches up to it, or none for want of room', async (t) => {
+  const tools = song();
+  const bars = (hands, ...list) => list.flatMap((bar) => stepsOf(tools, hands, bar, bar));
+  const all = {};
+  for (const [name, room, options, kinds] of [
+    ['bars side by side', BESIDE, { steps: bars('both', 86, 87, 88) }, ['usual', 'raised']],
+    ['two rows, a number over the block', BESIDE, { hands: 'right', steps: bars('right', 53, 54) }, ['usual', 'bare']],
+    ['one bar in a row, and no band for the marks', UNDER, { steps: bars('both', 18, 86) }, ['usual', 'raised']],
+    ['under the names of the chords', LAPTOP, { settings: { chordNames: true }, steps: bars('both', 29, 86, 88) }, ['usual', 'raised']],
+    ['by the clock', LAPTOP, { parts: [0, 0.2, 0.5, 0.9], steps: bars('both', 29) }, ['usual', 'raised']],
+  ]) {
+    const { context, page, problems } = await openSheet(room);
+    try {
+      const { wrong, seen } = await page.evaluate(walkHead, options);
+      assert.deepEqual([wrong, problems], [[], []], name);
+      for (const [kind, count] of Object.entries(seen)) all[kind] = (all[kind] || 0) + count;
+      assert.deepEqual(Object.keys(seen).filter((kind) => seen[kind]), kinds, `${name}: ${JSON.stringify(seen)}`);
+    } finally {
+      await context.close();
+    }
+  }
+  t.diagnostic(JSON.stringify(all));
 });
 
 test('the end of a step is told when it comes, although the list of them stays the same one, and in lines drawn late', async () => {

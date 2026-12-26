@@ -5,10 +5,11 @@
 // does and gives back which keys are struck where and for how long. It shares nothing with the module.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { buildChart } from '../chart.js';
+import { parseMidi } from '../midifile.js';
 import { QUARTER, notate, placeOnStaff, strayNote } from '../notation.js';
-import { decodeSong } from '../song.js';
+import { decodeSong, songFromMidi } from '../song.js';
 import { keyFromSignature, noteName, transposeKey } from '../theory.js';
 
 const PPQ = 480;
@@ -1421,6 +1422,51 @@ test('random pieces played by hand: every step once, in order, near where it was
     }
   }
   assert.ok(shares / count > 0.9, `${((100 * shares) / count).toFixed(1)} % are written where they were meant to be`);
+});
+
+// The steps that are written in another bar than the one the chart counts them to, which is what the header, the sections and the loops go
+// by. That is never the bar before. `small`: those of which all is written small, `others`: the rest.
+function stepsApart(chart) {
+  const places = chart.steps.map(() => ({ bars: new Set(), isSmall: true }));
+  for (const { number, staves } of notate(chart).measures) {
+    for (const { step, grace } of HANDS.flatMap((hand) => staves[hand].voices.flatMap(({ events }) => events))) {
+      if (step < 0) continue;
+      places[step].bars.add(number);
+      if (!grace) places[step].isSmall = false;
+    }
+  }
+  const apart = chart.steps.filter(({ index, bar }) => !places[index].bars.has(bar));
+  for (const { index, bar } of apart) assert.ok(Math.min(...places[index].bars) > bar, `step ${index} is written before bar ${bar}`);
+  const small = apart.filter(({ index }) => places[index].isSmall);
+  return { small: small.length, others: apart.filter((step) => !small.includes(step)).map(({ index }) => index) };
+}
+
+test('random pieces played by hand: every step is written in the bar it is counted to', () => {
+  // A small note that is struck before a bar line is written behind it, beside the note that it leads to: that is all they differ by.
+  let [steps, small, others] = [0, 0, 0];
+  for (let seed = 1; seed <= 300; seed++) {
+    const [spread, bpm] = [[0.01, 100], [0.015, 90], [0.015, 120], [0.02, 60], [0.02, 120], [0.03, 100]][seed % 6];
+    const song = playedByHand(randomSong(seed), seed, spread, bpm);
+    for (const hands of ['both', 'right', 'left']) {
+      const chart = buildChart(song, { hands });
+      const apart = stepsApart(chart);
+      if (spread < 0.03) assert.deepEqual(apart.others, [], `seed ${seed}, ${hands}`);
+      steps += chart.steps.length;
+      small += apart.small;
+      others += apart.others.length; // where somebody plays so freely that it is no more than a guess
+    }
+  }
+  assert.ok(steps > 30000 && small < steps / 1000 && others < steps / 1000, `${small} small ones and ${others} others of ${steps}`);
+});
+
+const PROOF = process.env.PIANO_PROOF;
+test('the same holds for every MIDI file there is to try', { skip: !PROOF && 'needs MIDI files: set PIANO_PROOF to their folder' }, () => {
+  for (const name of readdirSync(PROOF).filter((file) => file.endsWith('.mid'))) {
+    const song = songFromMidi(parseMidi(readFileSync(`${PROOF}/${name}`)), { id: 'imported', title: name });
+    for (const hands of ['both', 'right', 'left']) {
+      assert.deepEqual(stepsApart(buildChart(song, { hands })).others, [], `${name}, ${hands}`);
+    }
+  }
 });
 
 // The same song with some chords of three keys or more rolled: `isRolled` tells which, by the hand and the tick where they are written.

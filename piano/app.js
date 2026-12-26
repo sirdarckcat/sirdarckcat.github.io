@@ -424,9 +424,10 @@ export function startApp({ root, createView, env = {} }) {
     return waitingLine({ keys, first: step.index === range.from && lastAdvance === null });
   }
 
-  // The beats a minute from a step on, at the tempo set.
+  // The beats a minute from a step on, at the tempo set. A first beat struck before the line of its bar has those of its bar.
   function bpmAt(step) {
-    const before = (chart.song.tempo || []).filter((one) => one.tick <= chart.steps[step].tick);
+    const from = Math.max(chart.steps[step].tick, barTick(step));
+    const before = (chart.song.tempo || []).filter((one) => one.tick <= from);
     return Math.round((before.length ? before[before.length - 1].bpm : songInfo.bpm) * settings.tempo);
   }
 
@@ -806,9 +807,11 @@ export function startApp({ root, createView, env = {} }) {
 
   // ---------------------------------------------------------------- the song and its chart
 
-  // The first step at or after a tick; the last step when there is none.
+  // The first step at or after a tick; the last step when there is none. The tick of a bar line stands for the whole bar, whose
+  // first beat may have been struck before it.
   function stepAtTick(tick) {
-    const found = chart.steps.findIndex((step) => step.tick >= tick);
+    const bar = chart.bars.find((one) => one.tick === tick);
+    const found = chart.steps.findIndex((step) => (bar ? step.bar >= bar.number : step.tick >= tick));
     return found < 0 ? lastStep() : found;
   }
 
@@ -932,7 +935,7 @@ export function startApp({ root, createView, env = {} }) {
     if (range.to === lastStep()) return Infinity;
     const last = chart.steps[range.to];
     const after = chart.steps[range.to + 1];
-    const line = spot ? chart.bars.find((bar) => bar.tick > last.tick) : chart.sections[after.section];
+    const line = spot ? chart.bars.find((bar) => bar.number > last.bar) : chart.sections[after.section];
     return line && line.tick > last.tick ? Math.min(after.time, line.time) : after.time;
   }
 

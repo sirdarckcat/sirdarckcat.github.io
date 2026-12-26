@@ -402,6 +402,13 @@ test('leadPlan: the choices, the place and the other ways in are in sight on eve
       }
     }
   }
+  // Beside the lead of a low window the other ways lose their sentences where there is no room for them, and the page keeps its own.
+  for (const width of [600, 640, 740, 768, 844, 1024]) {
+    for (let height = 480; height < 520; height += 3) {
+      const { spare, what, how } = leadPlan(visits.first, layoutAt(width, height));
+      assert.ok(spare >= 0 && what && how, `${width}x${height}: ${spare} px to spare, "${what} ${how}"`);
+    }
+  }
 });
 
 test('leadPlan: what the page says of itself gives way to that, its limits first and what becomes of the sound last', () => {
@@ -509,7 +516,7 @@ test('leadPlan: a keyboard at the foot of the page gives a quarter of its height
     const { model } = given[name] || own[name];
     const layout = layoutAt(width, height, model);
     const plan = leadPlan(model, layout);
-    return { board: plan.board, room: firstRoom(layout, plan.title.lines.length), said: saidIn(plan) };
+    return { board: plan.board, room: firstRoom(layout, plan.title.lines.length), said: saidIn(plan), fold: plan.fold };
   };
   const later = at('start-returning', 1440, 900);
   assert.deepEqual([later.board, later.room], [360, 360], 'all of its room where nothing else wants it');
@@ -524,7 +531,9 @@ test('leadPlan: a keyboard at the foot of the page gives a quarter of its height
   assert.ok(lower.board === 0 && lower.room > 160, `and it goes where that would leave no picture of it: ${JSON.stringify(lower)}`);
   for (const [width, height] of [[360, 640], [390, 844], [844, 390]]) {
     assert.equal(at('start', width, height).board, 0, `none at ${width}x${height}`);
+    assert.equal(at('start', width, height).fold, true, 'and what has gone begins under the edge there');
   }
+  assert.deepEqual([first.fold, lower.fold], [false, false], 'over a keyboard, and where one just had to go, it is reckoned with');
 });
 
 test('the ladder: thirteen steps of 5 dB whose zones are the sound check\'s own (quiet below -45 dBFS, loud above -10)', () => {
@@ -2665,6 +2674,88 @@ describe('in the browser', { concurrency: false }, () => {
     }
   });
 
+  test('start: no line of the page is cut by the edge of what is in sight: what has no room begins under it', async () => {
+    // Of all that stands on the page, what the edge runs through, by the px of it that show.
+    const cut = () => page.evaluate(() => {
+      const root = document.querySelector('.part-pages');
+      const edge = Math.min(...[root.querySelector('.pg > .st-picks'), root.querySelector('.pg-foot')]
+        .filter((el) => el && el.getClientRects().length).map((el) => el.getBoundingClientRect().top), window.innerHeight);
+      const main = root.querySelector('.pg-main');
+      const found = [...main.querySelectorAll('.btn, .boxed, .pg-board')].map((el) => [el.className, el.getBoundingClientRect()]);
+      const words = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+      while (words.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(words.currentNode);
+        if (words.currentNode.parentElement.closest('.vh, .pg-board')) continue;
+        for (const line of range.getClientRects()) found.push([words.currentNode.data.slice(0, 30), line]);
+      }
+      return found.filter(([, { top, bottom }]) => top < edge - 0.75 && bottom > edge + 0.75)
+        .map(([what, { top, bottom }]) => `${what}: ${Math.round(edge - top)} of ${Math.round(bottom - top)} px`);
+    });
+    // On a phone from the height of the smallest with the bars of a browser to that of the tallest, and on its side.
+    const tall = [320, 360, 375, 390, 412].flatMap((width) => Array.from({ length: 24 }, (_, i) => [width, 540 + 7 * i]));
+    const low = [600, 640, 740, 844].flatMap((width) => Array.from({ length: 12 }, (_, i) => [width, 324 + 17 * i]));
+    for (const name of ['start', 'pages:start-no-midi', 'pages:start-asking']) {
+      await open(name);
+      for (const [width, height] of [...tall, ...low, [768, 1024], [1024, 768], [1200, 608], [1440, 900]]) {
+        await resize(width, height);
+        assert.deepEqual(await cut(), [], `${name} ${width}x${height}`);
+      }
+    }
+    // It is not lost there: it begins right under the edge and can be scrolled to, down to its end.
+    for (const [width, height] of [[320, 568], [360, 640], [375, 553], [640, 360], [740, 340]]) {
+      await open('start', [width, height]);
+      const seen = await page.evaluate(() => {
+        const body = document.querySelector(window.fixture.view.layout().page.low ? '.part-pages .pg-main' : '.part-pages .pg-body');
+        const later = document.querySelector('.part-pages .st-later');
+        const under = (el) => el.getBoundingClientRect().bottom - body.getBoundingClientRect().bottom;
+        const begins = later.firstElementChild.getBoundingClientRect().top - body.getBoundingClientRect().bottom;
+        body.scrollTop = body.scrollHeight;
+        return { begins, ends: under(later.lastElementChild) };
+      });
+      assert.ok(seen.begins >= 0 && seen.begins <= 10 && seen.ends <= -6, `${width}x${height}: ${JSON.stringify(seen)}`);
+    }
+  });
+
+  test('start: while the browser asks, that is said in the place of the two choices, and nothing else on the page moves', async () => {
+    const laid = () => page.evaluate(() => [...document.querySelectorAll('.part-pages *')]
+      .filter((el) => !el.closest('.st-pick, .st-wait, .pg-board > *') && el.getClientRects().length)
+      .map((el) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return [el.tagName, el.getAttribute('class'), x, y, width, height].join(' ');
+      }));
+    const asks = (way) => page.evaluate((source) => {
+      const fx = window.fixture;
+      fx.show({ ...fx.model, input: { ...fx.model.input, source, status: source === 'none' ? 'off' : 'starting' } });
+    }, way);
+    for (const name of ['start', 'pages:start-changed', 'pages:start-staff', 'pages:start-solfege']) {
+      await open(name);
+      for (const size of [[320, 568], [360, 640], [375, 553], [390, 844], [844, 390], [750, 320], [768, 1024], [1024, 768], [1440, 900]]) {
+        await resize(...size);
+        const before = await laid();
+        for (const way of ['mic', 'midi']) {
+          await asks(way);
+          const where = `${name} ${size.join('x')} ${way}`;
+          assert.deepEqual(await laid(), before, where);
+          const seen = await page.evaluate(() => {
+            const box = (one) => document.querySelector(`.part-pages ${one}`).getBoundingClientRect();
+            const [wait, words, picks] = ['.st-wait', '.st-wait > span', '.st-pick'].map(box);
+            return {
+              hidden: getComputedStyle(document.querySelector('.part-pages .st-pick')).visibility,
+              covers: wait.top <= picks.top + 0.5 && wait.bottom >= picks.bottom - 0.5
+                && wait.left <= picks.left && wait.right >= picks.right,
+              clear: Math.min(words.top - wait.top, wait.bottom - words.bottom, words.left - wait.left, wait.right - words.right) - 3,
+            };
+          });
+          assert.ok(seen.hidden === 'hidden' && seen.covers && seen.clear >= 1, `${where}: ${JSON.stringify(seen)}`);
+        }
+        await asks('none');
+        assert.deepEqual(await laid(), before, `${name} ${size.join('x')}: answered`);
+        assert.equal(await page.locator('.part-pages .st-pick').isVisible(), true);
+      }
+    }
+  });
+
   test('start: both choices are in sight of every window, on a first visit and on later ones, and their words inside them', async () => {
     // px under the foot in the smallest windows where many settings were changed: of the other ways in, and in the low ones of the
     // line that names the settings.
@@ -3205,12 +3296,33 @@ describe('in the browser', { concurrency: false }, () => {
       const [, , part, names, , tempo, loop] = at;
       const under = ({ bottom }) => (bottom - size[1]) / size[1]; // the edge, in windows
       // Whoever cannot read the part looks for another way to show it where the sheet opens, and for other names right under
-      // that: they are in sight as well from 700 px on, and in a lower window begin at its edge. (A phone on its side, and the
-      // smallest upright, show no more than what to do.)
-      if (size[1] >= 600) assert.ok(under(part) <= 0 && names.top <= size[1], where);
-      if (size[1] >= 700) assert.ok(under(names) <= 0, where);
+      // that. (A phone on its side shows no more than what to do.)
+      if (size[1] >= 600) assert.ok(under(part) <= 0 && under(names) <= 0, where);
       if (size[1] >= 600) assert.ok(under(tempo) < 0.46 && under(loop) < 0.8, where);
       if (size[1] >= 900) assert.ok(under(tempo) <= 0, `the tempo is in sight in a tall window, ${where}`);
+    }
+  });
+
+  test('the menu: both rows that say how the notes are shown are in sight where it opens, and something of the next one', async () => {
+    // In the smallest windows of a phone the first of them, and something of the second: that there is more is seen there as well.
+    const SEEN = { '320x568': 1, '375x553': 1, '360x640': 2, '375x667': 2, '390x664': 2, '390x700': 2, '412x732': 2, '1280x720': 2 };
+    for (const name of ['menu', 'pages:menu-start', 'pages:menu-staff', 'pages:menu-solfege']) {
+      await open(name);
+      const faux = await page.evaluate(() => document.documentElement.classList.contains('faux'));
+      for (const [size, whole] of Object.entries(SEEN)) {
+        await resize(...size.split('x').map(Number));
+        // As the labels are drawn here, and at their full size, as on a device that has a condensed face.
+        for (const full of [false, true]) {
+          await page.evaluate((on) => document.documentElement.classList.toggle('faux', on), faux && !full);
+          const rows = Object.values(await places(
+            '.part-menu [data-id="score-staff"]', '.part-menu [data-id="names-solfege"]', '.part-menu [data-id="sw-chordNames"]',
+          ));
+          const edge = Number(size.split('x')[1]);
+          const where = `${name} ${size}${full ? ', full labels' : ''}: ${JSON.stringify(rows)}`;
+          assert.ok(rows[whole - 1].bottom <= edge && rows[whole].top <= edge - 12, where);
+          assert.ok(rows.every((row) => row.bottom - row.top >= 64), `a hand can hit them, ${where}`);
+        }
+      }
     }
   });
 

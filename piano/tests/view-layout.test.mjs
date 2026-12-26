@@ -673,6 +673,8 @@ test('the custom properties are the sizes the style sheets read, in px, and no m
   assert.equal(properties['--strip-name'], `${layout.strip.name}px`);
   assert.equal(properties['--strip-rail'], `${layout.strip.rail}px`);
   assert.equal(properties['--page-button'], `${layout.page.button}px`);
+  const air = [640, 699, 700, 844].map((height) => layoutProperties(layoutFor(390, height, FACTS.both))['--menu-air']);
+  assert.deepEqual(air, ['4px', '4px', '8px', '8px'], 'the menu stands closer in a low window');
   // With a sheet of music there is no strip whose sizes could be read; all others are there.
   const sheet = layoutProperties(layoutFor(390, 844, sheetMusic('both')));
   assert.deepEqual(Object.keys(sheet), Object.keys(properties).filter((name) => !name.startsWith('--strip-')));

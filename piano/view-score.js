@@ -16,8 +16,8 @@
  * - Nothing that is being read or is still to be read moves or changes. A line is turned when play has finished its
  *   first step behind it, and what follows comes up in its place: the eye finds the next bars where it goes for them.
  * - What is to be struck now stands on a block in the hand's colour, one in each staff that strikes. What is over is
- *   grey; what is to come is ink, and so is what has been struck for as long as it is to be held; what is outside the
- *   stretch is faint.
+ *   grey; what is to come is ink, even where it reaches into a block, and so is what has been struck for as long as it is to
+ *   be held; what is outside the stretch is faint.
  * - A verdict is told by its shape, a hand by its staff and by the corners of its block; colour only says it again.
  */
 
@@ -38,11 +38,14 @@ const PAD = 0.42; // of colour on either side of the heads and their signs
 const PAD_LEAST = 0.14; // on the left, where a repeat sign is near
 const OVER_STAFF = 0.85; // it stands out over and under the staff,
 const OVER_HEAD = 0.95; // or over and under a note beyond it: from the middle of the head
-const KEYLINE = 2.5; // px: its line and a little more, which what is to come stays clear of
+const LINE = 2; // px: the line round it (view-score.css),
+const KEYLINE = 2.5; // and a little more, which what is to come stays clear of
 const PASSING = ['beam', 'tie', 'tuplet', 'octave']; // what goes on over a column
 
 const FIRST_COLUMN = 1.4; // spaces from the beginning of a bar to its first note, at least
-const PLACE_HALF = 7; // px: half of the head of the line that says where play is (view-score.css)
+const PLACE_HALF = 7; // px: half of the head of the line that says where play is (view-score.css);
+const PLACE_OVER = 4; // it begins so far over the staff's band,
+const PLACE_UNDER = 5; // and its tip is so far in it
 const CROSSES_MOST = 3; // more wrong keys than this are not told apart,
 const CROSS_ROOM = 10; // nor more than there is room for: px of a column for each
 const AWAY = 'translate3d(0,-9999px,0)';
@@ -240,6 +243,7 @@ export function createScore(root, { onAction }) {
   const cuts = make(all, 'sc-cuts');
   const over = make(all, 'sc-over');
   const blocks = { R: make(over, 'sc-due hand-R'), L: make(over, 'sc-due hand-L') };
+  const coming = make(over, 'sc-next'); // what of the next steps would lie under them
   const strays = make(over, 'sc-strays');
   for (const block of Object.values(blocks)) block.hidden = true;
 
@@ -281,6 +285,7 @@ export function createScore(root, { onAction }) {
   let clockTime = null;
   let course = null; // the times and places it runs along, null until they are asked for
   const now = { made: null, at: '' }; // where it stands: the line of music, and its transform there
+  let raised = null; // the one whose head stands on the block
 
   let job = null; // the line that is being drawn ahead: { unit, line, work, made }
   let waiting = 0; // the handle of the next slice of it
@@ -445,6 +450,7 @@ export function createScore(root, { onAction }) {
       yield;
     }
 
+    plan.said = []; // px, from and to: where something is written over the bars
     const alone = sheet.unit === 'bar';
     const last = plan.bars[plan.bars.length - 1];
     const right = snap(last.x + last.w);
@@ -523,7 +529,10 @@ export function createScore(root, { onAction }) {
         const over = !above && !sheet.marks;
         const place = `left:${px(snap(over ? bar.x : x))}px${over ? `;--sc-edge:${px(1 - margin - bar.x)}px` : ''}`;
         html += `<div class="sc-lab${over ? ' over' : ''}" style="${place}">${letter}${number}</div>`;
-        from = x + (label.letter ? 1.5 * size : 0) + (label.number ? (0.5 * String(label.number).length + 0.6) * size : 0) + 6;
+        const wide = (label.letter ? 1.5 * size : 0) + (label.number ? (0.5 * String(label.number).length + 0.6) * size : 0);
+        const left = over ? Math.max(1 - margin, bar.x - wide / 2) : x;
+        plan.said.push([left, left + wide]);
+        from = x + wide + 6;
       }
       if (!label.chord || !chordSize) return;
       const own = placeAt(label);
@@ -537,9 +546,14 @@ export function createScore(root, { onAction }) {
       if (end > plan.w + 0.3 * chordSize) return; // it would be cut off
       const name = `<span class="lbl sym" translate="no">${chordHtml(label.chord)}</span>`;
       html += `<div class="sc-lab sc-chord" style="left:${px(at)}px">${name}</div>`;
+      plan.said.push([at, end]);
       from = end;
     });
-    if (swings) html += swingMarkup(Math.max(0, from));
+    if (swings) {
+      const x = Math.max(0, from);
+      html += swingMarkup(x);
+      if (!sheet.marks) plan.said.push([x, x + 3.5 * size]);
+    }
     return html ? `<div class="sc-rail" style="height:${rail}px">${html}</div>` : '';
   }
 
@@ -564,9 +578,15 @@ export function createScore(root, { onAction }) {
     if (word) word.hidden = from < Number(word.dataset.end) - (inHead ? sheet.head : 0);
   }
 
-  const endMarkup = (left, wide, middle) => (
-    `<div class="sc-end" style="left:${px(left)}px;width:${px(wide)}px;top:${px(middle)}px"><span class="lbl">The end</span></div>`
-  );
+  // The words behind the last bar of the song, in the middle of the room that is left there: from `left` on, `wide`. They stand a space
+  // clear of its line and are no smaller than the numbers of the bars; where that cannot be the line says it alone.
+  function endMarkup(left, wide, middle) {
+    const { number, space } = sheet;
+    const size = Math.min(1.5 * number, (wide - 2 * space) / labelEm('THE END'));
+    if (size < number) return '';
+    const place = `--fs:${px(size)}px;left:${px(left)}px;width:${px(wide)}px;top:${px(middle)}px`;
+    return `<div class="sc-end" style="${place}"><span class="lbl">The end</span></div>`;
+  }
 
   // ---------------------------------------------------------------- the page
 
@@ -635,13 +655,13 @@ export function createScore(root, { onAction }) {
   const sameBars = (one, other) => one.from === other.from && one.to === other.to;
   const holds = (cell, line) => (line ? cell.front !== null && sameBars(cell.front.line, line) : cell.front === null);
 
-  // Nothing comes after the last bar: the first cell without one says so, unless its own line had room for that.
+  // Nothing comes after the last bar. Where bars are turned one by one the place to the right of it says so; a row says it behind its
+  // own last bar (drawn), and those under it are left empty.
   function endCell(cell, i) {
     const el = doc.createElement('div');
     el.className = 'sc-line on';
     el.style.cssText = `width:${px(cell.w)}px;height:${sheet.rowH}px`;
-    const before = page.lines[(i + cells.length - 1) % cells.length];
-    if (before && !isShort(before, rules)) el.innerHTML = endMarkup(0, cell.w, (sheet.rail + sheet.marks + sheet.rowH) / 2);
+    if (sheet.unit === 'bar' && page.lines[i - 1]) el.innerHTML = endMarkup(0, cell.w, (sheet.rail + sheet.marks + sheet.rowH) / 2);
     cell.el.append(el);
     cell.back = { el };
   }
@@ -769,6 +789,9 @@ export function createScore(root, { onAction }) {
     return found ? { cell, made, bar, x: found.to, ats: found.ats } : null;
   }
 
+  // Whether ink is still to come: of a later step than the one that is due, or a rest behind that.
+  const isLater = (ink, { ats }) => (ink.step < 0 ? ink.at !== null && ink.at > Math.max(...ats) : ink.step > practice.step);
+
   // The box of the block behind the notes of a step in one staff, in UNITS as its ink; null where the hand does not strike.
   function blockBox(place, hand, step) {
     const inks = place.bar.inks[hand];
@@ -788,16 +811,19 @@ export function createScore(root, { onAction }) {
     const low = ((sheet.h - KEYLINE - place.cell.y - tops[facts.hands[0]]) / space) * UNITS;
     const lowest = heads.map((ink) => (ink.t + ink.b) / 2 + OVER_HEAD * UNITS);
     const b = Math.min(low, Math.max(top + (4 + OVER_STAFF) * UNITS, ...lowest));
+    // It ends before what stands beside its notes. What begins over them already lies on it (ahead), and then it ends right behind them:
+    // with a little of its colour before a sign, and with none before a note, whose stem stands in the place of its line.
     let r = edge + PAD * UNITS;
     for (const ink of inks) {
-      if (ink.step === step || PASSING.includes(ink.role)) continue;
-      if (ink.l >= edge - 1 && ink.t < b && ink.b > t) r = Math.min(r, ink.l - clear);
+      if (ink.step === step || PASSING.includes(ink.role) || ink.r <= edge || ink.t >= b || ink.b <= t) continue;
+      if (ink.l >= edge - 1) r = Math.min(r, Math.max(edge, ink.l - clear));
+      else if (isLater(ink, place)) r = Math.min(r, ink.role === 'sign' ? edge + PAD_LEAST * UNITS : edge);
     }
-    return { l, t, r: Math.max(r, edge), b, top };
+    return { l, t, r, b, top };
   }
 
   // A look through the block at what is written there, in the ink that reads on it: its own notes, one by one, what is held or
-  // silent in its column, and what passes. The neighbours it covers a part of are left out.
+  // silent in its column, and what passes. The neighbours it covers a part of are left out: those still to come lie on it (ahead).
   function lens(place, hand, step, box) {
     const { space, tops } = place.made.plan;
     const k = space / UNITS;
@@ -826,22 +852,50 @@ export function createScore(root, { onAction }) {
     return { left: place.cell.x + left, top: place.cell.y + top, w, h, html };
   }
 
+  // What is still to be struck can be read at any time. A sign may begin over the head that is due, and a head beside the dot of that:
+  // what of them would lie under the block or its line is written once more on top of it, just as it stands on the sheet, and with a rim
+  // of the sheet round it, so that it is not taken for a part of what is due. (A stem has none: it would cut through the beam it carries.)
+  function ahead(place, hand, box, { left, top, w, h }) {
+    const { space, tops } = place.made.plan;
+    const line = (LINE / space) * UNITS;
+    const inks = place.bar.inks[hand].filter((ink) => (
+      isLater(ink, place) && !PASSING.includes(ink.role)
+      && ink.l < box.r + line && ink.r > box.l - line && ink.t < box.b + line && ink.b > box.t - line
+    ));
+    if (!inks.length) return '';
+    const out = LINE + 1; // so that nothing is left of the line at the edge of the rim
+    const [x, y] = [place.cell.x + place.bar.x - left + out, place.cell.y + tops[facts.hands[0]] - top + out];
+    const written = (cls, some) => group(cls, x, y, space, pathsOf(some));
+    const rimmed = inks.filter(({ role }) => role !== 'stem' && role !== 'flag');
+    const isOutside = ({ step }) => step > rules.range.to;
+    return `<svg style="left:${px(left - out)}px;top:${px(top - out)}px" width="${px(w + 2 * out)}" height="${px(h + 2 * out)}" ` +
+      `focusable="false">${written('sc-rim', rimmed)}${written('', inks.filter((ink) => !isOutside(ink)))}` +
+      `${written('sc-n dim', inks.filter(isOutside))}</svg>`;
+  }
+
   // The blocks of the step that is due.
   function showDue(place) {
     const step = practice.step;
     const key = place ? `${step}|${place.made.unit}|${place.made.line.from}` : '';
     if (key !== dueKey) {
       dueKey = key;
+      let above = '';
+      let high = Infinity; // px from the edge of the line of music to the upper one of them, with its line
       for (const hand of ['R', 'L']) {
         const block = blocks[hand];
         const box = place && facts.hands.includes(hand) ? blockBox(place, hand, step) : null;
         block.hidden = !box;
         if (!box) continue;
-        const { left, top, w, h, html } = lens(place, hand, step, box);
+        const seen = lens(place, hand, step, box);
+        const { left, top, w, h, html } = seen;
         block.style.cssText = `left:${px(left)}px;top:${px(top)}px;width:${px(w)}px;height:${px(h)}px`;
         block.innerHTML = html;
         block.sound = [...block.querySelectorAll('.sc-key')];
+        above += ahead(place, hand, box, seen);
+        high = Math.min(high, top - LINE - place.cell.y);
       }
+      coming.innerHTML = above;
+      raiseHead(place, high);
     }
     if (!place) return;
     const { kind, have } = practice.verdict;
@@ -858,6 +912,24 @@ export function createScore(root, { onAction }) {
       const look = `${held || all ? ' line' : ''}${all ? ' heard' : ''}${kind === 'unsure' && !all ? ' unsure' : ''}`;
       block.className = `sc-due hand-${hand}${look}`;
     }
+  }
+
+  // The line that says where play is begins higher where the block would cover its head, so that this stands on the block: in the band of
+  // the marks, or over that where nothing is written. Where there is no room for it the block says it alone.
+  function raiseHead(place, high) {
+    if (raised) {
+      raised.style.top = '';
+      raised.classList.remove('bare');
+    }
+    raised = null;
+    const { rail, marks, number, chord } = sheet;
+    const up = rail + marks + PLACE_UNDER - high;
+    if (!place || up <= 0) return;
+    const isUnder = place.made.plan.said.some(([from, to]) => from < place.x + PLACE_HALF && to > place.x - PLACE_HALF);
+    const said = isUnder ? (rail + Math.max(1.25 * number, 0.8 * chord)) / 2 : 0; // px: that ends there, a number in its box or a name
+    raised = place.made.now;
+    if (up + PLACE_OVER > rail + marks - said) raised.classList.add('bare');
+    else raised.style.top = `${px(rail + marks - up)}px`;
   }
 
   // Wrong keys, each at its own place on the nearest staff, just before the block, and with a cross before it. Those that are
@@ -1164,6 +1236,7 @@ export function createScore(root, { onAction }) {
     strayKey = '';
     strays.replaceChildren();
     for (const block of Object.values(blocks)) block.hidden = true;
+    coming.replaceChildren();
     shownStep = -1;
     shownRevision = -1;
     shownResults = null;

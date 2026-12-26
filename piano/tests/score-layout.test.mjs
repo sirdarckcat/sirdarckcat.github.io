@@ -79,6 +79,24 @@ test('scoreFacts: every step is in a bar, every bar has its steps, and a chart i
   }
 });
 
+test('scoreFacts: a song for one hand has one staff, whichever hand was asked for, and the sheet of that hand', () => {
+  const line = 'C5:12 D5:12 E5:12 F5:12 G5:24 E5:24 '.repeat(12);
+  for (const [hand, other, piece] of [
+    ['right', 'left', { R: line, L: 'r:24' }],
+    ['left', 'right', { R: 'r:24', L: line.replaceAll('5', '3') }],
+  ]) {
+    const [both, own, none] = ['both', hand, other].map((asked) => scoreFacts(chartOf({ key: [0, false], ...piece }, asked)));
+    const staff = [hand === 'right' ? 'R' : 'L'];
+    assert.deepEqual(both.hands, staff);
+    assert.deepEqual(own.hands, staff);
+    for (const [name, w, h, like] of ROOMS) {
+      assert.deepEqual(scoreFor(w, h, both, { like }), scoreFor(w, h, own, { like }), `${hand}: ${name}`);
+    }
+    // Asked for the hand that has nothing to strike, the sheet is empty and says so in the staff of that hand.
+    assert.deepEqual(none.hands, [hand === 'right' ? 'L' : 'R']);
+  }
+});
+
 test('scoreFacts: what the rows need grows with their bars, and is less than what the widest of them needs', () => {
   for (const hands of HANDS) {
     const { rows, usual, cell, notation, hands: staves } = scoreFacts(song().chart(hands));
@@ -560,6 +578,60 @@ test('loopSheet: the bars behind a loop fill what it leaves, and a sheet that ne
   assert.equal(loopSheet(facts, rows, { first: 20, last: 20 }), rows);
 });
 
+test('loopSheet: in a loop that goes round the bars with the signs have room enough, as large as the others and on their staff', (t) => {
+  // Rooms in which that was tight at some place of the song, and at the end one in which it nowhere is.
+  const rooms = [
+    [674, 299, 10], [701, 314, 10], [1024, 308, 10], [1366, 404, 12.5], [1440, 336, 12.5], [1512, 352, 12.5], [614, 184, 10],
+    [1200, 474, 12.5],
+  ];
+  const seen = { loops: 0, smaller: 0, fewer: 0 };
+  for (const facts of [...HANDS.map((hands) => song().chart(hands)), chartOf(PIECES.metres)].map(scoreFacts)) {
+    const { notation: { measures }, bars: { length }, hands } = facts;
+    for (const [w, h, like] of rooms) {
+      for (const grain of [1, 1 / 2]) {
+        const sheet = sheetFor(facts, scoreFor(w, h, facts, { like }), grain);
+        for (let first = 0; sheet.unit === 'bar' && first < length; first++) {
+          const last = first + sheet.cols + (first === 0 && sheet.pickup ? 1 : 0);
+          if (last >= length) break;
+          // The cells of the loop, and the share of what it needs that the tighter one of its ends has.
+          const cellsOn = (one) => {
+            const plans = [];
+            for (let bar = first; bar <= last; bar = plans.at(-1).bars.at(-1).index + 1) {
+              const line = { from: bar, to: bar === 0 && one.pickup ? 1 : bar };
+              plans.push(planLine(facts, one, line, { repeat: { from: first, to: last }, end: last, cell: 1 }));
+            }
+            const shareOf = ({ space }, { index, w: wide, lead, tail, beside }) => (
+              (wide / space - lead - tail) / barNeeds(measures[index], hands, beside).least
+            );
+            return { plans, share: Math.min(...[plans[0], plans.at(-1)].flatMap((plan) => plan.bars.map((bar) => shareOf(plan, bar)))) };
+          };
+          const round = loopSheet(facts, sheet, { first, last });
+          const loop = `${hands.join('')} at ${w}x${h}, ${1 / grain} px to one, bars ${first} to ${last}`;
+          const where = `${loop}: ${round.cols} of ${round.space} px`;
+          const { plans, share } = cellsOn(round);
+          const usual = usualTops(facts, round);
+          assert.ok(share >= 1 / 1.15 - TINY, `${where}, and an end has ${share} of what it needs`);
+          for (const { space, tops, bars } of plans) {
+            const isLevel = hands.every((hand) => Math.abs(tops[hand] - usual[hand]) < TINY);
+            assert.ok(space === round.space && isLevel, `${where}, but bar ${bars[0].index} of ${space} px at ${JSON.stringify(tops)}`);
+          }
+          seen.loops += 1;
+          if (round === sheet) continue;
+          assert.ok(cellsOn(sheet).share < 1 / 1.15, `${where}, and nothing asked for that`);
+          assert.ok(Math.abs(round.space / grain - Math.round(round.space / grain)) < TINY && Number.isInteger(round.cellW), where);
+          const isFewer = round.cols < sheet.cols;
+          const least = isFewer || sheet.cols < 3 ? 1 / 1.15 : 0.9; // two bars stay two
+          const isNear = round.space >= least * sheet.space && round.cols >= Math.max(2, sheet.cols - 1);
+          assert.ok(isNear, `${where}, not ${sheet.cols} of ${sheet.space}`);
+          seen[isFewer ? 'fewer' : 'smaller'] += 1;
+        }
+      }
+    }
+  }
+  assert.ok(seen.smaller > 40 && seen.fewer > 0 && seen.loops > 3 * seen.smaller, JSON.stringify(seen));
+  t.diagnostic(JSON.stringify(seen));
+});
+
 test('planLine: no ink leaves the sheet, whatever clefs stand at the head of a row and however many signs', () => {
   const treble = { key: [0, false], R: 'C5:24 E5:24 G5:24 C6:24 '.repeat(6), L: 'F4:24 A4:24 C5:24 E5:24 '.repeat(6) };
   const deep = { key: [0, false], R: 'C5:96 '.repeat(40), L: `${'C3+G3:96 '.repeat(20)}C1+G1:96${' C3+G3:96'.repeat(19)}` };
@@ -660,7 +732,7 @@ const same = (one, other) => (one && other ? one.from === other.from && one.to =
 /**
  * The reader: goes through steps one after the other, as they are played, and looks at the page at each of them.
  * @returns {{ page: object, turned: number, waits: number }}  the last page, how often a line was turned, and the most lines that
- *   showed what had been played after the first step of a line was done
+ *   showed what had been played after the first step of a line was done, although something follows that they could show
  */
 function follow(rules, steps, where, before = null) {
   const { bars, barOf, units, range, loop, leads = false } = rules;
@@ -722,12 +794,14 @@ function follow(rules, steps, where, before = null) {
         assert.ok(!same(one, page.lines[i]), `${at}: line ${i} is another one with the same bars`);
         assert.ok(page.when[i] === 'past' || i === page.at || (silent && begun), `${at}: line ${i} was still to be read`);
         assert.ok(i !== next.at || late, `${at}: the line play is in was changed under the eye`);
+        assert.ok(one, `${at}: line ${i} was cleared for nothing`);
         assert.ok(begun || late || single, `${at}: line ${i} was turned while the first step of this one was still to be struck`);
       });
-      if (begun && !next.still) {
+      // Where the song ends behind what is ahead nothing asks for the place of what has been played.
+      if (begun && !next.still && from && (loop || from.to < bars.length - 1)) {
         const left = next.lines.filter((one, i) => i !== next.at && next.when[i] === 'past').length;
         waits = Math.max(waits, left);
-        assert.ok(ahead === units - 1 || next.lines.includes(null), `${at}: ${ahead} lines are ahead`);
+        assert.equal(ahead, units - 1, `${at}: so many lines are ahead`);
       }
     }
     page = next;
@@ -796,14 +870,51 @@ test('turnPage: a line with one step is turned to as that is due, and those with
   };
   //                        bar 0, three steps         bar 1     bar 2    bar 5, two steps      bar 6, two
   assert.deepEqual(walk(1), ['0!', '0!', '0!', '1!', '2!', '5!', '5!', '6!', '6!']);
-  assert.deepEqual(walk(2), ['0! 1', '0! 1', '0! 1', '2 1!', '2! 5', '2- 5!', '6 5!', '6! 5-', '6! end']);
-  assert.deepEqual(walk(3), ['0! 1 2', '0! 1 2', '0! 1 2', '5 1! 2', '5 6 2!', '5! 6 2-', '5! 6 end', '5- 6! end', 'end 6! end']);
+  assert.deepEqual(walk(2), ['0! 1', '0! 1', '0! 1', '2 1!', '2! 5', '2- 5!', '6 5!', '6! 5-', '6! 5-']);
+  assert.deepEqual(walk(3), ['0! 1 2', '0! 1 2', '0! 1 2', '5 1! 2', '5 6 2!', '5! 6 2-', '5! 6 2-', '5- 6! 2-', '5- 6! 2-']);
   // In play-along the clock is still in the bar of the step before: that one stays until the next step is struck.
   const leads = { leads: true };
-  assert.deepEqual(walk(2, leads), ['0! 1', '0! 1', '0! 1', '0- 1!', '2! 1-', '2- 5!', '6 5!', '6! 5-', '6! end']);
-  assert.deepEqual(walk(3, leads), ['0! 1 2', '0! 1 2', '0! 1 2', '0- 1! 2', '5 1- 2!', '5! 6 2-', '5! 6 end', '5- 6! end', 'end 6! end']);
+  assert.deepEqual(walk(2, leads), ['0! 1', '0! 1', '0! 1', '0- 1!', '2! 1-', '2- 5!', '6 5!', '6! 5-', '6! 5-']);
+  assert.deepEqual(walk(3, leads), ['0! 1 2', '0! 1 2', '0! 1 2', '0- 1! 2', '5 1- 2!', '5! 6 2-', '5! 6 2-', '5- 6! 2-', '5- 6! 2-']);
   // Where there is room for a silent bar and for what comes after the next one as well nothing is left out.
   assert.deepEqual(walk(4).slice(0, 6), ['0! 1 2 3', '0! 1 2 3', '0! 1 2 3', '4 1! 2 3', '4 5 2! 3', '4- 5! 2- 3-']);
+});
+
+test('turnPage: where the song ends nothing is cleared, and there is only room behind its last bar on a page that began near it', () => {
+  const facts = scoreFacts(song().chart('both'));
+  const last = facts.bars.length - 1;
+  const walk = (grid, from, more = {}) => {
+    const rules = rulesFor(facts, grid, { pickup: false, ...more });
+    let page = null;
+    const seen = [];
+    for (let step = facts.bars[from].firstStep; step < facts.barOf.length; step++) {
+      page = turnPage(page, step, rules);
+      const text = `${show(page)}${page.cuts.length ? ` | ${page.cuts}` : ''}`;
+      if (text !== seen[seen.length - 1]) seen.push(text);
+    }
+    return seen;
+  };
+  assert.equal(last, 92);
+  // Four bars in one row, as in a wide window: the last one comes to stand at the left, the edge of what has been turned behind it, and
+  // the bars that were played before it stay where they are.
+  assert.deepEqual(walk([1, 4], 88), [
+    '88! 89 90 91', '88- 89! 90 91', '92 89! 90 91 | 1', '92 89- 90! 91 | 1', '92 89- 90- 91! | 1', '92! 89- 90- 91- | 1',
+  ]);
+  assert.deepEqual(walk([1, 3], 89), ['89! 90 91', '89- 90! 91', '92 90! 91 | 1', '92 90- 91! | 1', '92! 90- 91- | 1']);
+  assert.deepEqual(walk([2, 1], 91), ['91! 92', '91- 92!']);
+  // A page that is laid out so near the end has room behind it, and nothing is ever to be read to the right of that.
+  assert.deepEqual(walk([1, 4], 91), ['91! 92 end end', '91- 92! end end']);
+  assert.deepEqual(walk([1, 4], 91, { leads: true }), ['91! 92 end end', '91- 92! end end']);
+  // Back over the last bars goes through what stands there still.
+  const rules = rulesFor(facts, [1, 4], { pickup: false });
+  let page = null;
+  for (let step = facts.bars[88].firstStep; step < facts.barOf.length; step++) page = turnPage(page, step, rules);
+  const back = [91, 90, 89, 88].map((bar) => {
+    page = turnPage(page, facts.bars[bar].lastStep, rules);
+    return show(page);
+  });
+  assert.deepEqual(back, ['92 89- 90- 91!', '92 89- 90! 91', '92 89! 90 91', '88! 89 90 91']);
+  assert.equal(nextTurn(turnPage(null, facts.bars[last].firstStep, rules), rules), null);
 });
 
 test('turnPage: the very same page as long as nothing changes, so that a step costs nothing', () => {

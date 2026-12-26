@@ -79,7 +79,8 @@ import { GLYPHS, UNITS, WEIGHTS } from './music-glyphs.js';
  * A bar that has been put in its place.
  * @typedef {object} Bar
  * @property {number} width  as asked for
- * @property {number} left  where the bar begins: 0, but for a pickup what is left over before it, which stays empty
+ * @property {number} left  where the bar begins: 0, but for a pickup what is left over before its music. That stays empty, but for a
+ *   metre at its beginning
  * @property {number} right  where the bar line behind it is to be drawn: at `width`, but for the last bar of a row that tells of a
  *   new metre. That stands behind the line, with an `x` beyond it, and the staff goes on under it to `width`
  * @property {Column[]} columns  one for every place where a note is struck, a note goes on that is tied to an earlier
@@ -200,8 +201,9 @@ export function barReach(measure, beside = {}) {
  * Puts a bar in its place.
  *
  * Both staves share the columns. Longer notes get more room than short ones, though less than in proportion, and
- * the bar fills the width it is given; a pickup only takes what its music asks for, and stands at the right end. In a
- * width below barNeeds().least the columns are pushed together, and things may touch.
+ * the bar fills the width it is given; a pickup only takes what its music asks for, and stands at the right end, while its
+ * metre stays at the left one, beside the key. In a width below barNeeds().least the columns are pushed together, and things may
+ * touch.
  *
  * Bar lines and staff lines are not among the items. The bar line on either side may be as thick as WEIGHTS.bar, half of
  * it on this bar.
@@ -228,7 +230,7 @@ export function engraveBar(measure, { width, hands = HANDS, ...beside }) {
     spaced.columns.forEach((column, i) => {
       if (column.places[hand]) x.set(column.places[hand], xs[i]);
     });
-    const items = lead ? lead.items[hand].map((item) => moved(item, left)) : [];
+    const items = lead ? [...lead.items[hand]] : [];
     drawPlaces(layout, x, items);
     drawBeams(layout, x, items);
     drawTies(layout, x, {

@@ -68,6 +68,7 @@ const SAID_MS = 1000; // how long play-along says what became of a step
 const PIPS_MOST = 8;
 const ROW_GAP = 9; // between the things of the sign's word row
 const CHIP_GAP = 5;
+const CLOSE = { gap: 6, chipGap: 4 }; // the same two where only that makes room for the names of the keys that were heard
 const MARK = 14; // the mark of one key of a chord: a square for the left hand, a disc for the right
 const ICON = 22; // the mark inside a state word
 const ICON_GAP = 8;
@@ -1412,12 +1413,17 @@ export function createSign(roots, { onAction }) {
       // The keys of a chord come before the level while it is being built, and after a strike that was not sure: which of
       // them were heard is what the next strike needs. After a wrong key the level comes first: the message names that key.
       const wantsKeys = building || state.key === 'unsure';
-      let row = ask(wordWidth, {
+      const keys = {
         names: facts.chips.map(chipWidth),
         marks: facts.pending.length,
         compact: building ? facts.chips.length + facts.pending.length : 0,
         prefer: wantsKeys ? 'chips' : 'meter',
-      });
+      };
+      let row = ask(wordWidth, keys);
+      // After such a strike everything in the row stands closer before the keys that were heard go without their names.
+      const closer = state.key === 'unsure' && row.chips === 'none' ? ask(wordWidth, { ...keys, ...CLOSE }) : row;
+      put('close', closer.chips !== row.chips, (on) => top.classList.toggle('close', on));
+      if (closer.chips !== row.chips) row = closer;
       liveMost = 0;
       if (state.live) {
         // While keys sound, 'Hears' and up to three names stand where the word stood: the row must hold both.

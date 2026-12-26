@@ -9,7 +9,8 @@
 //
 // - Each step has a timing window around the moment it is due: 45 percent of the gap to its
 //   nearer neighbour at the tempo being played, but no less than 60 and no more than 180 ms. A
-//   strike inside it is a 'hit', one before it 'early', one after it 'late'.
+//   strike inside it is a 'hit', one before it 'early', one after it 'late'. A chord that is
+//   rolled, one key after the other, is in time from its first key to its last (offBy).
 // - A strike is known only once the source reports it, and the report comes late. Part of the
 //   delay is the source's own analysis, which its events state (time - onsetTime) and which is
 //   taken off exactly. The rest (audio buffers, the way to the page, the player's own habit)
@@ -51,6 +52,8 @@
 // the end of the loop and its start. The target of a loop's first step is given those keys too,
 // and a key both hands strike there goes to the step played next, as the chart has such keys go
 // to the step after (alsoRound).
+
+import { AS_ONE, whereStruck } from './chart.js';
 
 // Targets queued behind the current one, unless another number is asked for: so far a source can follow a player who
 // has moved on.
@@ -147,21 +150,32 @@ function beatsInBar(signature) {
 }
 const beatNote = (signature) => (signature && isCount(signature.den) ? signature.den : 4);
 
+// The bar a step belongs to, or null where the chart does not say. In a song that somebody has played
+// that is not always the last one to begin before the step: a first beat may be struck a little
+// before the line of its bar (see chart.js).
+function barOf(chart, step) {
+  const bars = chart && Array.isArray(chart.bars) ? chart.bars : [];
+  return (Number.isFinite(step.bar) && bars.find((bar) => bar && bar.number === step.bar)) || null;
+}
+
 // Where a step sits in its bar: { beat, num, into }. `beat` is the length of one beat in seconds
 // at the written tempo, `num` the beats in a bar, and `into` how many beats after its bar line
-// the step comes (from 0 to less than `num`, with fractions). A beat is the note value the time
-// signature counts in; a chart that does not say is taken to be in 4/4 at 120, the step on a
-// bar line.
+// the step comes (from 0 to less than `num`, with fractions; a little less than 0 for a first beat
+// that is struck before its line). A beat is the note value the time signature counts in; a chart
+// that does not say is taken to be in 4/4 at 120, the step on a bar line.
 function placeInBar(chart, step) {
   const song = (chart && chart.song) || {};
-  const tempo = inForce(song.tempo, step.tick);
+  const bar = barOf(chart, step);
+  const isEarly = bar !== null && step.tick < bar.tick;
+  const at = isEarly ? bar.tick : step.tick; // what is in force from the line on holds for its first beat
+  const tempo = inForce(song.tempo, at);
   const bpm = tempo && isCount(tempo.bpm) ? tempo.bpm : 120;
   const signatures = Array.isArray(song.timeSignatures) ? song.timeSignatures : [];
   // A pickup bar (bar 0 of a chart) has a signature of its own that only measures the pickup.
   // In the music it is the end of a whole bar of the signature after it, and that is the bar to
   // count: its beats are placed by how far they are from the bar line that follows them.
   const pickup = step.bar === 0 && signatures.length > 1;
-  const signature = pickup ? signatures[1] : inForce(signatures, step.tick);
+  const signature = pickup ? signatures[1] : inForce(signatures, at);
   const num = beatsInBar(signature);
   const den = beatNote(signature);
   let into = Number.isFinite(step.beat) ? step.beat - 1 : 0;
@@ -169,7 +183,9 @@ function placeInBar(chart, step) {
   // Inside the bar whatever the chart says, and on the beat when it is as good as on it.
   into = ((into % num) + num) % num;
   if (Math.abs(into - Math.round(into)) < 1e-6) into = Math.round(into) % num;
-  return { beat: (60 / bpm) * (4 / den), num, into };
+  const beat = (60 / bpm) * (4 / den);
+  if (isEarly && Number.isFinite(bar.time - step.time)) into = (step.time - bar.time) / beat;
+  return { beat, num, into };
 }
 
 // The time of every step, in seconds at the written tempo, made usable whatever the chart holds:
@@ -180,6 +196,17 @@ function stepTimes(steps) {
     if (Number.isFinite(step.time)) last = Math.max(last, step.time);
     return last;
   });
+}
+
+// How long after the first key of a step its last one is struck, in seconds at the written tempo, where it is a chord that a hand
+// rolls: one key after the other. 0 for one that is struck together, which nobody does to the millisecond either.
+function rollOf({ notes }) {
+  const struck = (Array.isArray(notes) ? notes : []).filter((note) => note && Number.isFinite(note.time));
+  const times = struck.map(({ time }) => time);
+  const took = Math.max(...times) - Math.min(...times); // of no notes at all it is less than anything
+  if (!(took > AS_ONE)) return 0;
+  const asItIs = (time) => time;
+  return whereStruck(struck.map(({ hand, time }) => ({ hand, tick: time })), asItIs, asItIs).rolled ? took : 0;
 }
 
 // A list of key numbers, ascending, each once.
@@ -265,8 +292,8 @@ export function countsAsTry(event, since) {
  *
  * @param {object} chart  a Chart from chart.js. Read, never changed: `steps` (`time`, `tick`, `bar`, `beat`,
  *   `notes`, `held`, `also`, `section`), `sections` (`label`, `name`), `duration`, `song.tempo` /
- *   `song.timeSignatures` for the bars and beats of play-along, and `context` (`tick`, `midi`), `bars` (`tick`)
- *   and `song.ppq` for the targets of a loop.
+ *   `song.timeSignatures` for the bars and beats of play-along, `bars` (`number`, `tick`, `time`) for those and the
+ *   targets of a loop, and `context` (`tick`, `midi`) and `song.ppq` for the latter.
  * @param {object} [options]
  * @param {'wait' | 'tempo'} [options.mode='wait']  'tempo' is play-along; anything else is wait mode
  * @param {{ from: number, to: number } | null} [options.loop=null]  see `setLoop`
@@ -323,7 +350,9 @@ export function countsAsTry(event, since) {
  * less the keys of the first step itself, ascending, each once. A loop of one step is its own first and last
  * step. Steps, notes and bars are placed by their `tick`: a chart that has no `context`, or no ticks, adds
  * nothing to the two lists, and one with no `bars` has no bar lines (the loop is then over at the step that
- * follows its last, and nothing is added before its first).
+ * follows its last, and nothing is added before its first). A step that is struck before the line of the bar it
+ * belongs to (`bar`), as people play a first beat, counts as struck on that line for this and for all that is said of
+ * bars below.
  *
  * A key struck twice in a loop. A key that a step strikes and the other hand strikes around it as well is struck
  * twice: whichever strike comes first counts for the step, and the other may land while the next step is waited
@@ -406,6 +435,10 @@ export function countsAsTry(event, since) {
  * strikes. Until then nothing is known of it but that it lies between 0 and 0.35 s, and a strike gets the benefit
  * of the doubt: it is timed with the delay, of those, that puts it nearest the moment its step was due. So a
  * strike is called early or late, and its `offset` is other than 0, only if it was so whatever the delay is.
+ * A chord that is rolled (one hand strikes its keys one after the other, with more than 55 ms from the first to the last)
+ * is matched with its last key. It is in time from when its first key is due until its last one is: its `offset` is 0
+ * all the while, and counted from the nearer of the two before and after. It is waited for from its last key on, and
+ * tells nothing of the delay.
  * `tick` gives a step up when a strike that still counts could no longer be reported, going by
  * `state.latency` and the reporting time of the source's latest matches (80 ms until it has made three). Where
  * the next step leaves room, a strike counts until 100 ms after the window, but not into the window of the next
@@ -527,6 +560,7 @@ export function createSession(chart, options) {
   const sections = chart && Array.isArray(chart.sections) ? chart.sections : [];
   const count = steps.length;
   const times = stepTimes(steps);
+  const rolls = steps.map(rollOf);
   // What the chart says of the hand that is not practised, in the order its notes are struck, and
   // of its bar lines, in ticks, for the targets of a loop (alsoRound). A chart put together by hand
   // may say nothing of either.
@@ -629,6 +663,12 @@ export function createSession(chart, options) {
   // Where a step is in the song, in ticks: NaN, which no tick is before or after, when the chart does not say.
   const tickOf = (index) => (Number.isFinite(steps[index].tick) ? steps[index].tick : NaN);
 
+  // The same for telling its bar: a first beat that is struck before its line is on it.
+  function barTickOf(index) {
+    const bar = barOf(chart, steps[index]);
+    return bar && bar.tick > tickOf(index) ? bar.tick : tickOf(index);
+  }
+
   // Adds to `keys` what the other hand strikes from tick `from` up to tick `to`, and returns them.
   function struckFrom(from, to, keys) {
     if (!(from < to)) return keys;
@@ -673,9 +713,10 @@ export function createSession(chart, options) {
     // one after its last step, the last bar of the song going on to its end.
     let begins = -Infinity;
     let barEnds = Infinity;
+    const [firstIn, lastIn] = [barTickOf(from), barTickOf(to)];
     for (const line of barLines) {
-      if (line <= firstTick && line > begins) begins = line;
-      if (line > lastTick && line < barEnds) barEnds = line;
+      if (line <= firstIn && line > begins) begins = line;
+      if (line > lastIn && line < barEnds) barEnds = line;
     }
     // Where the chart has no bar line to go by, a loop begins with its first step, and is over
     // with the step that follows its last.
@@ -919,7 +960,7 @@ export function createSession(chart, options) {
     // A step given up joins the row of those that may still come late, less the ones out of reach
     // even of a strike reported as slowly as can be. A step finished any other way ends the row.
     gone = status === 'miss' ? gone.filter((entry) => inReach(entry, t - REPORT_LIMIT)) : [];
-    if (status === 'miss') gone.push({ step, due: clockOf(times[step]), keys: targetOf(step).notes, timed: false });
+    if (status === 'miss') gone.push({ step, due: clockOf(times[step] + rolls[step]), keys: targetOf(step).notes, timed: false });
     settle(step, status, offset);
     came = { step, away: status === 'miss' ? Infinity : Math.abs(offset ?? 0) };
     out.push(status === 'miss' ? { type: 'miss', step } : { type: 'advance', step, status, offset });
@@ -936,6 +977,10 @@ export function createSession(chart, options) {
     return clamp((WINDOW_SHARE * Math.min(before, after, round)) / scale, WINDOW_MIN, WINDOW_MAX);
   }
 
+  // How far from being in time a strike is that was made `away` real seconds after its step fell due
+  // (delay taken off): a chord that is rolled is in time until its last key is due as well.
+  const offBy = (index, away) => (away > 0 ? Math.max(0, away - rolls[index] / scale) : away);
+
   // How long after it was due (delay taken off) a step is waited for before it is given up, in
   // real seconds. Giving up makes the source listen for the next step, and that moment parts the
   // strikes: one made less than the report time before it is heard too late to count for this
@@ -949,6 +994,7 @@ export function createSession(chart, options) {
   //   lost only after a step that was not struck at all. They do not get all of it, because a
   //   strike lost that way has its own step given up in turn, and so on down the run.
   // - A step is never given up before a strike made right on time can have been reported.
+  // - A chord that is rolled is struck with its last key: all this is reckoned from when that is due.
   // The last step of the range has nothing close behind it (the end, or the count-in of the
   // loop), unless the loop is played round in time: then its first step is the next.
   function patience(index) {
@@ -956,7 +1002,7 @@ export function createSession(chart, options) {
     const window = windowOf(index);
     const closing = index >= last;
     if (closing && !seam) return report + window + LATE_ROOM;
-    const slack = (closing ? seam.gap : times[index + 1] - times[index]) / scale - report;
+    const slack = ((closing ? seam.gap : times[index + 1] - times[index]) - rolls[index]) / scale - report;
     const room = slack - windowOf(closing ? first : index + 1);
     const late = room >= window ? Math.min(window + LATE_ROOM, room) : clamp(LATE_SHARE * slack, 0, window);
     return report + late;
@@ -971,8 +1017,10 @@ export function createSession(chart, options) {
   // When the strike of an event was made, on the clock of `now`, as far as the source can tell.
   const strikeTime = (event, t) => t - (reportTime(event) || 0);
 
-  // Adds the raw offset of a strike to the measure of the delay, which is known once there are enough.
-  function measure(raw) {
+  // Adds the raw offset of a strike to the measure of the delay, which is known once there are enough. (A chord that is
+  // rolled tells how long the player took for it, and nothing of the delay.)
+  function measure(raw, index) {
+    if (rolls[index]) return;
     latencies.add(raw);
     const measured = latencies.value();
     if (measured === null) return;
@@ -1013,15 +1061,16 @@ export function createSession(chart, options) {
     // made, and strikes late that came through slow audio. While the delay is not known, a strike
     // is timed with the delay, of all there can be, that puts it nearest its step.
     const delay = state.latencyKnown ? state.latency : clamp(raw, 0, LATENCY_MAX);
-    const offset = raw - delay;
+    const away = raw - delay;
+    const offset = offBy(step, away);
     // In a run of equal chords a strike of the step before would be called an early one of this step, and so would every
     // right strike after it to the end of the run.
     if (ahead === 0 && came && came.step === step - 1 && targetOf(step).notes.every((key) => targetOf(step - 1).notes.includes(key))) {
       const back = clockOf(times[step]) - clockOf(times[step - 1]);
-      if (Math.abs(offset + back) < Math.min(Math.abs(offset), came.away)) {
+      if (Math.abs(offBy(step - 1, away + back)) < Math.min(Math.abs(offset), came.away)) {
         const late = gone.find((entry) => entry.step === step - 1);
         if (late) Object.assign(late, { timed: true, keys: [] });
-        measure(raw + back);
+        measure(raw + back, step - 1);
         out.push({ type: 'again', step });
         return;
       }
@@ -1029,7 +1078,7 @@ export function createSession(chart, options) {
     const window = windowOf(step);
     complete(offset < -window ? 'early' : offset > window ? 'late' : 'hit', offset, out, t);
     // A strike is judged by the delay measured before it, then adds to the measure.
-    measure(raw);
+    measure(raw, step);
   }
 
   // In play-along mode, a strike the source calls wrong may be a step given up just before, coming
@@ -1046,7 +1095,7 @@ export function createSession(chart, options) {
     const late = keys.length ? gone.find((entry) => keys.every((key) => entry.keys.includes(key))) : undefined;
     if (!late) return false;
     late.keys = late.keys.filter((key) => !keys.includes(key));
-    if (!late.timed) measure(struck - late.due);
+    if (!late.timed) measure(struck - late.due, late.step);
     late.timed = true;
     return true;
   }
@@ -1201,7 +1250,8 @@ export function createSession(chart, options) {
         // Whether a step's time has gone by is asked in song time. Whenever the loop comes round the
         // song clock is anchored at `t`, so the song time of `t` is then exact, and no step of the
         // new pass can seem overdue because a huge `t` swallowed the little that is added to it.
-        while (timed && state.running && songAt(t) >= times[state.position] + (state.latency + patience(state.position)) * scale) {
+        const lastDue = () => times[state.position] + rolls[state.position];
+        while (timed && state.running && songAt(t) >= lastDue() + (state.latency + patience(state.position)) * scale) {
           complete('miss', null, out, t);
         }
       });
