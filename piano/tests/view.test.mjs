@@ -815,7 +815,7 @@ test('by keyboard alone: the controls come first, and what comes up has the focu
     assert.deepEqual(await seen(), { title: heading, focus: 'nothing' });
     // And the title is the page's own again once the view has gone.
     await page.evaluate(() => window.fixture.view.destroy());
-    assert.equal(await page.title(), 'Piano practice: fixtures of the view');
+    assert.equal(await page.title(), 'Piano: fixtures of the view');
   });
 });
 

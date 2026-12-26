@@ -318,7 +318,7 @@ describe('the page', () => {
         words: document.querySelector('.part-pages').innerText.replace(/\s+/g, ' '),
         buttons: [...document.querySelectorAll('.part-pages button')].map((button) => button.dataset.id),
       }));
-      assert.match(first.title, /Where Is My Husband!/i);
+      assert.equal(first.title, 'Piano', 'the page is called what it is, not after a song');
       assert.match(first.words, /WHERE IS MY HUSBAND!/i);
       // (In one of its two wordings: in a list, or in the run of a text.)
       const kept = /nothing is recorded (and nothing is|or) sent anywhere/i;

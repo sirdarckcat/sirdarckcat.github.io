@@ -202,8 +202,8 @@ test('bandPlan: the heading at its size, a second label only where there is room
     const plan = bandPlan({ title: 'Sound check', sub: '1 of 4' }, layout);
     assert.ok(plan.sub && plan.size >= (layout.page.head * 5) / 6, `${width}x${height}: ${JSON.stringify(plan)}`);
   }
-  assert.equal(bandPlan({ title: 'Piano practice', menu: true }, phone).caption, false);
-  assert.equal(bandPlan({ title: 'Piano practice', menu: true }, desk).caption, true);
+  assert.equal(bandPlan({ title: 'Piano', menu: true }, phone).caption, false);
+  assert.equal(bandPlan({ title: 'Piano', menu: true }, desk).caption, true);
   const long = bandPlan({ title: 'Chorus one, the second time round with the long ending (take 2)', menu: true }, phone);
   assert.deepEqual([long.size, long.sub], [22, false], 'a heading far too long is set at the least size and cut by the style sheet');
 });
@@ -2051,7 +2051,7 @@ function checkPage(seen, fixture, where) {
   if (page === 'start') {
     const plan = startPlan(model);
     const s = marked.start;
-    assert.deepEqual([marked.band.title, marked.band.menu], ['Piano practice', true]);
+    assert.deepEqual([marked.band.title, marked.band.menu], ['Piano', true]);
     assert.deepEqual(acts, ['start'], `${where}: one big button`);
     assert.deepEqual([main.input, main.brass], [plan.main, true], `${where}: the big button is the way in chosen last`);
     assert.equal(main.foot, layout.page.columns !== 2, `${where}: in a wide window it stands under the words it belongs to`);

@@ -999,8 +999,8 @@ export function barWords(bar, input) {
 // ---------------------------------------------------------------- markup
 
 const PAGE_NAMES = {
-  start: 'Piano practice', soundcheck: 'Sound check', trouble: 'Trouble', summary: 'Summary', failed: 'Piano practice',
-  loading: 'Piano practice',
+  start: 'Piano', soundcheck: 'Sound check', trouble: 'Trouble', summary: 'Summary', failed: 'Piano',
+  loading: 'Piano',
 };
 const label = (text, cls = '', size = 0) => (
   `<span class="lbl${cls ? ` ${cls}` : ''}"${size ? ` style="--fs:${size}px"` : ''}>${textHtml(text)}</span>`
@@ -1416,7 +1416,7 @@ export function createPages(root, { onAction }) {
     };
     // In a wide window the big button stands under the words it belongs to, and the foot of the page is the keyboard's.
     const wide = layout.page.columns === 2;
-    put(slots.band, bandHtml({ title: 'Piano practice', menu: true }, layout));
+    put(slots.band, bandHtml({ title: 'Piano', menu: true }, layout));
     put(slots.song, songHtml(said));
     put(slots.picks, waitingHtml(start.waiting) + picksHtml(model.settings, layout, lack));
     put(slots.about, aboutHtml(model, start, said, layout));
@@ -1560,7 +1560,7 @@ export function createPages(root, { onAction }) {
 
   function drawFailed(model, layout) {
     const { message, hint } = model.failed;
-    put(slots.band, bandHtml({ title: 'Piano practice' }, layout));
+    put(slots.band, bandHtml({ title: 'Piano' }, layout));
     put(slots.said, `<p class="txt">${textHtml(message)}</p>${hint ? `<p class="fd-hint">${textHtml(hint)}</p>` : ''}`);
     const buttons = [
       { act: 'menu', id: 'menu', cls: '', forms: [{ text: 'Open a MIDI file' }, { text: 'Open a file' }, { text: 'Menu' }] },
@@ -1575,7 +1575,7 @@ export function createPages(root, { onAction }) {
     trouble: drawTrouble,
     summary: drawSummary,
     failed: drawFailed,
-    loading: (model, layout) => put(slots.band, bandHtml({ title: 'Piano practice' }, layout)),
+    loading: (model, layout) => put(slots.band, bandHtml({ title: 'Piano' }, layout)),
   };
 
   // ---- what the person does
