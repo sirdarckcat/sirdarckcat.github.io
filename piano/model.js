@@ -41,7 +41,8 @@
  * @property {Trouble | null} trouble
  * @property {{ message: string, hint: string } | null} failed  the song could not be loaded
  * @property {Menu | null} menu  not null while the menu is open, over whichever screen
- * @property {{ id: number, text: string } | null} notice  a short passing notice; another id is another notice
+ * @property {{ id: number, text: string, short: string } | null} notice  a passing notice; another id is another notice.
+ *   `short` says the same where there is room for one line only
  */
 
 /**
@@ -75,9 +76,12 @@
  *   most sound by themselves) and for the screen keys (on): this is the value for the input chosen, and setting it
  *   changes that one
  * @property {number} transpose  semitones, -12 to 12
+ * @property {'names' | 'staff'} score  how the part is shown: the notes by their names, or as sheet music. Whatever is said in
+ *   words names the notes all the same
  * @property {'letters' | 'solfege'} names  what the notes are called, wherever one is named: C D E or Do Re Mi. Until the
  *   person has chosen, the language of the browser decides (words.js namesFor)
- * @property {boolean} chordNames  the names of the chords stand over the bars of the part
+ * @property {boolean} chordNames  the names of the chords stand over the bars of the part. Kept apart for the note names (on
+ *   at first) and for sheet music (off): this is the value for the one shown, and setting it changes that one
  * @property {'auto' | 'light' | 'dark'} theme
  */
 
@@ -251,8 +255,8 @@
  * @typedef {{ type: 'again' } | { type: 'next' }} SummaryAction
  *
  * @typedef {{ type: 'menu', open: boolean }} MenuAction  on every screen; opening it pauses play
- * @typedef {{ type: 'set', key: string, value: * }} SetAction  a key of Settings and its new value, on every screen. 'names',
- *   'chordNames' and 'theme' change what is seen and leave play alone
+ * @typedef {{ type: 'set', key: string, value: * }} SetAction  a key of Settings and its new value, on every screen. 'score',
+ *   'names', 'chordNames' and 'theme' change what is seen and leave play alone
  * @typedef {{ type: 'import', file: File }} ImportAction
  * @typedef {{ type: 'song', id: string }} SongAction  the app's own song or the imported one
  * @typedef {{ type: 'forget-song', id: string }} ForgetSongAction

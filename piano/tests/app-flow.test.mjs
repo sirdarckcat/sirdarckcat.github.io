@@ -348,7 +348,7 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
     });
   });
 
-  test('a browser in Spanish: the notes are Do Re Mi, until the person says otherwise in the middle of play', SLOW, async () => {
+  test('a browser in Spanish: Do Re Mi, until the person says otherwise in the middle of play; there sheet music too', SLOW, async () => {
     await withPage(async (page, open) => {
       const called = async () => {
         const { settings, song, practice } = await look(page);
@@ -364,11 +364,20 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       assert.deepEqual(await called(), ['solfege', 'Si\u266d minor', line('La', 'Si\u266d')]);
       await page.evaluate(() => T.view.send({ type: 'set', key: 'names', value: 'letters' }));
       assert.deepEqual(await called(), ['letters', 'B\u266d minor', line('A', 'B\u266d')]);
+      const shown = async () => {
+        const { settings } = await look(page);
+        return [settings.score, settings.chordNames];
+      };
+      assert.deepEqual(await shown(), ['names', true]);
+      await page.evaluate(() => T.view.send({ type: 'set', key: 'score', value: 'staff' }));
+      assert.deepEqual(await shown(), ['staff', false]);
+      assert.deepEqual(await called(), ['letters', 'B\u266d minor', line('A', 'B\u266d')], 'what is said stays in names');
       assert.deepEqual(await page.evaluate(() => T.play(2, T.screenKey)), ['hit', 'hit'], 'play goes on where it was');
       await page.evaluate(() => T.app.destroy());
       await open();
       await page.evaluate(() => T.boot());
       assert.deepEqual(await called(), ['letters', 'B\u266d minor', null]);
+      assert.deepEqual(await shown(), ['staff', false]);
     }, { locale: 'es-ES' });
   });
 

@@ -5,6 +5,7 @@
 
 const SCREENS = ['loading', 'failed', 'start', 'soundcheck', 'practice', 'summary', 'trouble'];
 const THEMES = ['auto', 'light', 'dark'];
+const SCORES = ['names', 'staff'];
 const NAMES = ['letters', 'solfege'];
 const MODES = ['follow', 'along', 'listen'];
 const HANDS = ['both', 'right', 'left'];
@@ -19,7 +20,7 @@ const LEVELS = ['none', 'quiet', 'good', 'loud'];
 const WAYS = ['mic', 'midi', 'keys', 'listen'];
 const SETTING_KEYS = [
   'mode', 'hands', 'input', 'tempo', 'through', 'loop', 'octaves', 'autoAdvance', 'accompany', 'headphones', 'clicks', 'keySounds',
-  'transpose', 'names', 'chordNames', 'theme',
+  'transpose', 'score', 'names', 'chordNames', 'theme',
 ];
 const MODEL_KEYS = [
   'screen', 'theme', 'song', 'chart', 'settings', 'input', 'start', 'practice', 'soundcheck', 'summary', 'trouble', 'failed', 'menu',
@@ -120,6 +121,7 @@ export function checkModel(model) {
     }
     need(isCount(settings.autoAdvance), 'settings.autoAdvance must be a count');
     need(Number.isInteger(settings.transpose) && Math.abs(settings.transpose) <= 12, 'settings.transpose must be -12 to 12');
+    need(SCORES.includes(settings.score), 'settings.score');
     need(NAMES.includes(settings.names), 'settings.names');
     need(THEMES.includes(settings.theme) && settings.theme === model.theme, 'settings.theme must be the theme');
   }
@@ -321,8 +323,9 @@ export function checkModel(model) {
   }
 
   const notice = model.notice;
-  if (notice !== null && need(isObject(notice) && (isText(notice.id) || Number.isFinite(notice.id)), 'notice must be { id, text }')) {
-    need(worded(notice.text, 'notice.text') && notice.text !== '', 'a notice must say something');
+  const marked = isObject(notice) && (isText(notice.id) || Number.isFinite(notice.id));
+  if (notice !== null && need(marked, 'notice must be { id, text, short }')) {
+    for (const key of ['text', 'short']) need(worded(notice[key], `notice.${key}`) && notice[key] !== '', 'a notice must say something');
   }
   return problems;
 }

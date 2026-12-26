@@ -1097,9 +1097,9 @@ async function openFixture(width, height, theme, fixture = 'follow-chord') {
 /**
  * Runs in the page: shows every fixture in turn and looks at what the sign drew. Returns the problems found (one
  * sentence each) and a few numbers. It knows nothing of view-sign.js: what must be on show is worked out here
- * from the Model and the Display, and from the expectations it is handed.
+ * from the Model and the Display, and from the expectations it is handed. `score`: how the part is shown above it.
  */
-async function auditInPage({ names, expected, labels, lines }) {
+async function auditInPage({ names, expected, labels, lines, score }) {
   const problems = [];
   const numbers = {
     fixtures: 0, texts: 0, smallest: Infinity, weakestText: Infinity, weakestMark: Infinity, hiddenSentences: 0, clippedNames: [],
@@ -1112,6 +1112,8 @@ async function auditInPage({ names, expected, labels, lines }) {
   const { buildDisplay } = await import('../view-data.js');
   const { iconSvg } = await import('../view-glyphs.js');
   const theme = document.documentElement.dataset.theme || 'auto';
+  const music = score === 'staff' ? await import('../score-load.js') : null;
+  if (music) await music.loadScore();
   // The names after 'Hears' change at most four times a second: the page's clock jumps a second before each change of them.
   const realNow = performance.now.bind(performance);
   let skew = 0;
@@ -1201,8 +1203,10 @@ async function auditInPage({ names, expected, labels, lines }) {
     skew += 1000;
     window.fixture.errors.length = 0;
     // What play-along says of a step stays for a second: a Model that has passed no step ends it before the next is shown.
-    window.fixture.show({ ...fixture.model, practice: { ...fixture.model.practice, lastAdvance: null } });
-    window.fixture.show({ ...fixture.model, theme, settings: { ...fixture.model.settings, theme } });
+    const settings = { ...fixture.model.settings, theme, score };
+    if (music) music.scoreFacts(fixture.model.chart); // with the song written down its sheet is there at once
+    window.fixture.show({ ...fixture.model, settings, practice: { ...fixture.model.practice, lastAdvance: null } });
+    window.fixture.show({ ...fixture.model, theme, settings });
     if (fixture.songTime !== undefined) window.fixture.view.frame({ songTime: fixture.songTime });
     // A fixture that says nothing of what is heard is silent: the page it would be opened in has heard nothing yet.
     skew += 1000; // where the notes are called otherwise than in the last one, its names have changed just now
@@ -1310,13 +1314,13 @@ async function auditInPage({ names, expected, labels, lines }) {
     const rowsOfPlace = all('.sg-row', roots.place).filter(shown);
     if (rowsOfPlace.length === 2 && overlap(rectOf(rowsOfPlace[0]), rectOf(rowsOfPlace[1])) > 1) say('the rows of the place line overlap');
     // The count-in stands in the place of the sign, which is not seen for as long. It may be taller than the sign, into the
-    // empty foot of the keyboards: it covers nothing that is drawn there, and nothing of the strip.
+    // empty foot of the keyboards: it covers nothing that is drawn there, and nothing of the strip or the sheet.
     if (Number(getComputedStyle(q('.sg-sign', roots.sign)).opacity) !== (counting ? 0 : 1)) {
       say(`the sign is ${counting ? '' : 'not '}on show`);
     }
     if (counting) {
       const block = rectOf(roots.count);
-      if (overlap(rectOf(q('.part-strip')), block) > 1) say('the count-in covers the strip');
+      if (overlap(rectOf(q(layout.score ? '.part-score' : '.part-strip')), block) > 1) say('the count-in covers the music');
       for (const el of all('.part-keys *')) {
         if (el.children.length || !shown(el) || overlap(rectOf(el), block) <= 1) continue;
         say(`the count-in covers .${el.getAttribute('class')} of the keyboards`);
@@ -1872,11 +1876,11 @@ async function auditInPage({ names, expected, labels, lines }) {
 }
 
 /** Runs the audit of every fixture at one size and theme, and fails with all it found. */
-async function audit(t, width, height, theme) {
+async function audit(t, width, height, theme, score = 'names') {
   const { context, page, trouble } = await openFixture(width, height, theme);
   try {
     const { problems, numbers } = await page.evaluate(auditInPage, {
-      names: ALL_NAMES, expected: EXPECTED, labels: LABEL_OF, lines: WARNING_LINES,
+      names: ALL_NAMES, expected: EXPECTED, labels: LABEL_OF, lines: WARNING_LINES, score,
     });
     const mine = trouble.errors.filter((error) => /view-sign/.test(error));
     const others = trouble.errors.filter((error) => !/view-sign/.test(error));
@@ -1904,7 +1908,7 @@ async function audit(t, width, height, theme) {
     assert.equal(silent.lit, 0, 'silence lights no segment');
     if (loud.lit === 0) assert.ok(width < 400 || height < 400, 'the meter has its place on every screen but the smallest');
     assert.deepEqual(numbers.clippedNames.filter((name) => name !== 'sign:long-names'), [], 'only a name of sixty characters is cut short');
-    if (SIZES.some(([w, h]) => w === width && h === height)) {
+    if (score === 'names' && SIZES.some(([w, h]) => w === width && h === height)) {
       const own = numbers.noName.filter((name) => name !== 'sign:long-names' && name !== 'sign:many-sections');
       assert.deepEqual(own, [], 'the names of the song have their place');
       assert.deepEqual(numbers.noTempo, [], 'the tempo has its place');
@@ -1930,6 +1934,14 @@ for (const [width, height] of SIZES) {
 for (const [width, height] of MORE_SIZES) {
   test(`in the browser at ${width}x${height} (an edge of the Layout): every fixture drawn as its Model says`, async (t) => {
     await audit(t, width, height, 'light');
+  });
+}
+
+// A sheet of music takes the second row of the place line of a phone held upright, and on a narrow one with it the name of
+// the section.
+for (const [width, height] of [[360, 640], [390, 844]]) {
+  test(`in the browser at ${width}x${height} under a sheet of music: every fixture drawn as its Model says`, async (t) => {
+    await audit(t, width, height, 'light', 'staff');
   });
 }
 

@@ -7,6 +7,7 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="../style.css">
 <link rel="stylesheet" href="../view-strip.css">
+<link rel="stylesheet" href="../view-score.css">
 <link rel="stylesheet" href="../view-keys.css">
 <link rel="stylesheet" href="../view-sign.css">
 <link rel="stylesheet" href="../view-pages.css">
@@ -27,11 +28,12 @@
 <!--
   A hand-written Model in the real view.
 
-    tests/views.html?fixture=<name>&theme=light|dark|auto&names=letters|solfege&chords=0|1&w=<px>&h=<px>
+    tests/views.html?fixture=<name>&theme=light|dark|auto&score=names|staff&names=letters|solfege&chords=0|1&w=<px>&h=<px>
 
   fixture  a name from tests/fixtures/models.js (FIXTURE_NAMES), or <owner>:<name> for a fixture of
            tests/fixtures/models-<owner>.js (see the head of models.js). Without it: the list.
   theme    the Model's theme (default auto: the system's).
+  score    how the part is shown: by the names of its notes or as sheet music; without it as the fixture has it.
   names    what the notes are called, chords: whether the names of the chords are shown; without them as the fixture
            has it. The sentences of the fixture stay in the names they were written in.
   w, h     the size of the view in px (default: the window).
@@ -40,15 +42,17 @@
   errors seen, and whatever was written to console.error: the view reports there what a part threw), actions
   (every action the view sent, in order), model (the Model on show), layout (the Layout for it: view-layout.js
   layoutFor of the view's size, the chart's facts and the settings it depends on, made as the view makes its own;
-  view.layout() gives the view's own object),
+  view.layout() gives the view's own object, which has its sheet of music as soon as that is loaded: ready waits for it),
   display (view-data.js buildDisplay for that chart, layout and naming, or null), view (the view itself: render, frame,
   heard, layout, destroy), tools (fixtureTools) and show(model) to draw another Model. The page answers
   a few actions itself, so that the sheet, the themes and the names can be tried by hand: 'menu' opens and closes the
-  menu, 'set' of 'theme', 'names' and 'chordNames' changes the setting, 'pause' holds play, and what goes on lets it.
+  menu, 'set' of 'theme', 'score', 'names' and 'chordNames' changes the setting, 'pause' holds play, and what goes on lets it.
+  A fixture may name Models that are shown before its own (`before`), where what is seen depends on the way there.
   `document.documentElement.dataset.ready` is '1' when the fixture is drawn and 'error' when it could not be.
 -->
 <div id="view"></div>
 <script type="module">
+import { scoreFacts, scoreFor } from '../score-layout.js';
 import { buildDisplay, chartFacts } from '../view-data.js';
 import { measureLettering } from '../view-glyphs.js';
 import { layoutFor } from '../view-layout.js';
@@ -59,6 +63,7 @@ const params = new URLSearchParams(location.search);
 const name = params.get('fixture') || '';
 const theme = ['light', 'dark'].includes(params.get('theme')) ? params.get('theme') : 'auto';
 const asked = { theme };
+if (['names', 'staff'].includes(params.get('score'))) asked.score = params.get('score');
 if (['letters', 'solfege'].includes(params.get('names'))) asked.names = params.get('names');
 if (['0', '1'].includes(params.get('chords'))) asked.chordNames = params.get('chords') === '1';
 const width = Number(params.get('w')) || 0;
@@ -119,7 +124,7 @@ async function show() {
       if (action.type === 'menu') {
         const menu = action.open ? fixture.model.menu || menuOver(model) : null;
         state.show({ ...model, menu });
-      } else if (action.type === 'set' && ['theme', 'names', 'chordNames'].includes(action.key)) {
+      } else if (action.type === 'set' && ['theme', 'score', 'names', 'chordNames'].includes(action.key)) {
         state.show(withSettings(model, { [action.key]: action.value }));
       } else if (model.practice && (action.type === 'pause' || (action.type === 'main' && model.practice.state === 'paused'))) {
         const held = model.practice.state !== 'paused';
@@ -132,13 +137,22 @@ async function show() {
   state.view = view;
   state.show = (model) => {
     state.model = model;
-    const { mode, names, chordNames } = model.settings;
+    const { mode, names, chordNames, score } = model.settings;
     const facts = { ...chartFacts(model.chart), screenKeys: model.input.source === 'keys', names, pause: mode === 'follow' };
-    state.layout = layoutFor(root.clientWidth, root.clientHeight, facts);
+    const sheet = score === 'staff' && model.screen === 'practice'; // the pages are the same either way
+    const staff = sheet ? { score, staff: scoreFacts(model.chart), scoreFor, chordNames } : {};
+    state.layout = layoutFor(root.clientWidth, root.clientHeight, { ...facts, ...staff });
     state.display = model.chart ? buildDisplay(model.chart, state.layout, { names, chordNames }) : null;
     view.render(model);
   };
-  state.show(withSettings(fixture.model, asked));
+  const way = [...(fixture.before || []), fixture.model].map((model) => withSettings(model, asked));
+  way.forEach(state.show);
+  if (state.layout?.score) {
+    // The sheet comes when the view has loaded what draws it. It is then led the same way.
+    for (let i = 0; i < 500 && !view.layout()?.score; i++) await new Promise((done) => setTimeout(done, 20));
+    if (!view.layout()?.score) throw new Error('The sheet of music has not come.');
+    way.forEach(state.show);
+  }
   if (fixture.songTime !== undefined) view.frame({ songTime: fixture.songTime });
   if (fixture.heard) view.heard(fixture.heard);
   return undefined;

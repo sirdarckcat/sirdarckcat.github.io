@@ -13,7 +13,8 @@
   content="Learn one song at the piano: the page listens through the microphone and moves on when it hears the right keys.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230F1318'/%3E%3Crect x='5' y='5' width='9' height='22' fill='%23FFC414'/%3E%3Crect x='18' y='5' width='9' height='22' fill='%232F62EE'/%3E%3C/svg%3E">
 <!-- Every module that main.js imports, itself or through another, or a slow connection would fetch them one after the
-     other. (tests/view-pages.test.mjs holds the list against the imports.) -->
+     other. (tests/view-pages.test.mjs holds the list against the imports.) What only sheet music needs is not among them:
+     score-load.js fetches it when the page stands. -->
 <link rel="modulepreload" href="app.js">
 <link rel="modulepreload" href="chart.js">
 <link rel="modulepreload" href="engine-worker.js">
@@ -22,6 +23,7 @@
 <link rel="modulepreload" href="midi-in.js">
 <link rel="modulepreload" href="midifile.js">
 <link rel="modulepreload" href="playback.js">
+<link rel="modulepreload" href="score-load.js">
 <link rel="modulepreload" href="session.js">
 <link rel="modulepreload" href="song.js">
 <link rel="modulepreload" href="soundcheck.js">
@@ -37,6 +39,7 @@
 <link rel="modulepreload" href="view-keys.js">
 <link rel="modulepreload" href="view-layout.js">
 <link rel="modulepreload" href="view-menu.js">
+<link rel="modulepreload" href="view-opening.js">
 <link rel="modulepreload" href="view-pages.js">
 <link rel="modulepreload" href="view-sign.js">
 <link rel="modulepreload" href="view-strip.js">
@@ -117,6 +120,7 @@ that.</p></noscript>
 <!-- After the words, so that those are painted while these are still on their way. -->
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="view-strip.css">
+<link rel="stylesheet" href="view-score.css">
 <link rel="stylesheet" href="view-keys.css">
 <link rel="stylesheet" href="view-sign.css">
 <link rel="stylesheet" href="view-pages.css">

@@ -28,7 +28,7 @@ import { createSynth as realSynth } from './synth.js';
 import { createTransport } from './transport.js';
 import { rehearsalLetter } from './view-data.js';
 import {
-  askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, darkLine, deafLine, emptyBarsNotice,
+  askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, darkLine, darkNotice, deafLine, emptyBarsNotice,
   emptyHandNotice, failedWords, importErrorLine, keyLabel, keyTitle, movedOnLine, namesFor, placeTitle, roundNotice, silentNotice,
   spotText, stateLine, storageLine, titleFromFileName, tuningLine, unsureLine, waitingLine, wrongLine,
 } from './words.js';
@@ -364,8 +364,9 @@ export function startApp({ root, createView, env = {} }) {
   // sounds on moves nobody's place.
   const here = () => (screen === 'summary' ? range.from : session ? position() : place);
 
-  function showNotice(text, seconds = NOTICE_SECONDS) {
-    notice = { id: ++noticeCount, text };
+  // `words`: words.js NoticeWords
+  function showNotice(words, seconds = NOTICE_SECONDS) {
+    notice = { id: ++noticeCount, ...words };
     noticeUntil = wall() + seconds;
     touch();
   }
@@ -554,7 +555,7 @@ export function startApp({ root, createView, env = {} }) {
     const handsBusy = moving() && !listening() && (input.source === 'mic' || input.source === 'midi');
     if (handsBusy && screen === 'practice' && !store.noted && !notice) {
       store.setNoted(true);
-      showNotice(darkLine());
+      showNotice(darkNotice());
     }
   }
 

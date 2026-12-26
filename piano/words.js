@@ -264,11 +264,27 @@ export function deafLine(code) {
 }
 
 /**
- * That the browser does not keep the screen on: said once, and in the menu for as long as it is so.
+ * What a passing notice says.
+ * @typedef {object} NoticeWords
+ * @property {string} text
+ * @property {string} short  the same in so few words that they stand on one line of a phone: sheet music goes on right under it
+ */
+
+/**
+ * That the browser does not keep the screen on, and what helps: in the menu for as long as it is so.
  * @returns {string}
  */
 export function darkLine() {
   return 'The screen may go dark here. Set a longer screen time-out.';
+}
+
+/**
+ * The passing notice of the same, once.
+ * @returns {NoticeWords}
+ */
+export function darkNotice() {
+  const text = 'The screen may go dark.';
+  return { text, short: text };
 }
 
 /**
@@ -339,10 +355,11 @@ export function spotText(counts, input) {
  * @param {number} facts.pass  which time round this was, from 1
  * @param {number} facts.confirmed  steps confirmed in it
  * @param {number} facts.steps  steps of the stretch
- * @returns {string} 'Round 2: 14 of 16 confirmed.'
+ * @returns {NoticeWords} 'Round 2: 14 of 16 confirmed.', 'Round 2: 14 of 16.'
  */
 export function roundNotice({ pass, confirmed, steps }) {
-  return `Round ${pass}: ${confirmed} of ${steps} confirmed.`;
+  const count = `Round ${pass}: ${confirmed} of ${steps}`;
+  return { text: `${count} confirmed.`, short: `${count}.` };
 }
 
 // 'n cents flat' as far as it goes, or '' for a piano that is in tune or not measured.
@@ -489,19 +506,19 @@ export function noKeyboardWarning() {
 
 /**
  * Trouble starting sound at all, for an input that needs none of the microphone's wording.
- * @returns {string} the passing notice shown when the app has to stay silent
+ * @returns {NoticeWords} the passing notice shown when the app has to stay silent
  */
 export function silentNotice() {
-  return 'This browser gives no sound. The rest works.';
+  return { text: 'This browser gives no sound. The rest works.', short: 'No sound in this browser.' };
 }
 
 /**
  * The notice when the hands asked for have nothing to play in a song.
  * @param {'right' | 'left'} hands
- * @returns {string} 'This song has no left hand. Showing both.'
+ * @returns {NoticeWords} 'This song has no left hand. Showing both.', 'No left hand in this song.'
  */
 export function emptyHandNotice(hands) {
-  return `This song has no ${hands} hand. Showing both.`;
+  return { text: `This song has no ${hands} hand. Showing both.`, short: `No ${hands} hand in this song.` };
 }
 
 /**
@@ -509,8 +526,9 @@ export function emptyHandNotice(hands) {
  * @param {'right' | 'left'} hands
  * @param {number} first  first of the bars
  * @param {number} last
- * @returns {string} 'Bar 11: no left hand. Looping the section.'
+ * @returns {NoticeWords} 'Bar 11: no left hand. Looping the section.', 'Bar 11: no left hand.'
  */
 export function emptyBarsNotice(hands, first, last) {
-  return `${barsTitle(first, last)}: no ${hands} hand. Looping the section.`;
+  const short = `${barsTitle(first, last)}: no ${hands} hand.`;
+  return { text: `${short} Looping the section.`, short };
 }

@@ -556,6 +556,13 @@
   color: var(--ground);
 }
 
+/* On the small flags under a sheet of music it is smaller, or it would lie on the name. */
+.part-keys .with-score .fq {
+  width: clamp(min(24px, 0.6em), 0.3em, 32px);
+  height: clamp(min(24px, 0.6em), 0.3em, 32px);
+  border-width: min(3px, 0.07em);
+}
+
 .part-keys .fg.ok .fq,
 .part-keys .fg.miss .fq {
   display: grid;

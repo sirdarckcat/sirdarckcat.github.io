@@ -649,12 +649,13 @@ describe('follow mode: the whole song with scripted screen keys', () => {
     world.play(steps);
     assert.equal(world.model.screen, 'practice', 'no summary: play goes round');
     assert.equal(world.practice.step, section.firstStep);
-    assert.deepEqual(world.model.notice, { id: 1, text: `Round 1: ${steps} of ${steps} confirmed.` });
+    const all = `Round 1: ${steps} of ${steps}`;
+    assert.deepEqual(world.model.notice, { id: 1, text: `${all} confirmed.`, short: `${all}.` });
     assert.equal(world.practice.results[section.firstStep].status, 'pending', 'the session has cleared the pass');
     // Second time round, one step moved on by the player.
     world.view.send({ type: 'main' });
     world.play(steps - 1);
-    assert.deepEqual(world.model.notice, { id: 2, text: `Round 2: ${steps - 1} of ${steps} confirmed.` });
+    assert.deepEqual([world.model.notice.id, world.model.notice.text], [2, `Round 2: ${steps - 1} of ${steps} confirmed.`]);
     assert.equal(world.model.screen, 'practice');
     // The notice passes.
     world.run(7);
@@ -1495,7 +1496,7 @@ describe('follow mode paused: what is struck meanwhile counts for nothing, and o
     assert.equal(world.practice.section, 2);
     const others = {
       hands: 'right', transpose: 1, tempo: 0.7, through: true, loop: true, octaves: true, autoAdvance: 0,
-      names: 'solfege', chordNames: false, theme: 'dark',
+      score: 'staff', names: 'solfege', chordNames: true, theme: 'dark',
     };
     for (const [key, value] of Object.entries(others)) {
       await holds(`${key} ${value}`, async () => {
@@ -1907,7 +1908,7 @@ describe('play-along: counted in, timed, at several tempos', () => {
     world.view.send({ type: 'main' });
     playAlong(world, { stopAt: () => world.model.notice !== null });
     assert.equal(world.model.screen, 'practice');
-    assert.deepEqual(world.model.notice, { id: 1, text: 'Round 1: 12 of 12 confirmed.' });
+    assert.deepEqual(world.model.notice, { id: 1, text: 'Round 1: 12 of 12 confirmed.', short: 'Round 1: 12 of 12.' });
     assert.equal(world.practice.step, 0);
     assert.equal(world.practice.state, 'countin');
     assert.equal(world.practice.countIn.of, 7);
@@ -2278,6 +2279,30 @@ describe('transport: playback events through the synth, by the clock', () => {
     assert.equal(deck.transport.position, 0);
   });
 
+  test('until its first note is due the song stands at the place it starts from, and never before it', () => {
+    const deck = createDeck(playback);
+    const { transport } = deck;
+    const starts = [
+      ['play', 40, () => transport.play(40, deck.now)],
+      ['seek', 20, () => transport.seek(20, deck.now)],
+      ['another tempo', 20.5, () => transport.setTempo(0.5, deck.now)],
+      ['pause at once, and play', 20.5, () => {
+        transport.pause(deck.now);
+        assert.equal(transport.position, 20.5, 'the place of the start is kept');
+        transport.play(transport.position, deck.now);
+      }],
+    ];
+    for (const [what, place, begin] of starts) {
+      if (what === 'another tempo') deck.now += 0.56; // half a second of song after the seek
+      begin();
+      assert.equal(transport.songTimeAt(deck.now), place, what);
+      const { now } = deck;
+      const heard = [0.01, 0.03, 0.059].map((later) => transport.pump(now + later).songTime);
+      assert.deepEqual(heard, [place, place, place], what);
+      near(transport.pump(now + 0.08).songTime, place + 0.02 * transport.tempo, 1e-9, `${what}: it runs from its first note on`);
+    }
+  });
+
   test('a stretch that ends before the song is closed on the clock, and play stops by itself', () => {
     const from = chart.sections[2].time;
     const to = chart.sections[3].time;
@@ -2512,6 +2537,46 @@ describe('listen mode: the app plays the stretch', () => {
       playback.between(pedalled.time, pedalled.time + 0.5 - 0.06 + AHEAD),
       { anchor: at + 0.06, songStart: pedalled.time },
     );
+    world.end();
+  });
+
+  test('it starts at the step chosen: no other one is named before, by Play, Back and Forward and with another tempo', async () => {
+    const world = await createWorld().boot();
+    await world.act({ type: 'listen' });
+    const { chart } = world;
+    world.view.send({ type: 'pause' });
+    // What is named and where the part stands from an action on, for a moment: the steps in order, and the earliest song time.
+    const seenAfter = (action) => {
+      const [models, frames] = [world.view.models.length, world.view.frames.length];
+      world.view.send(action);
+      world.run(0.1);
+      const steps = world.view.models.slice(models).map((model) => model.practice.step);
+      return { steps: steps.filter((step, i) => step !== steps[i - 1]), from: Math.min(...world.view.frames.slice(frames)) };
+    };
+    const check = (seen, step, what) => {
+      assert.equal(seen.steps[0], step, what);
+      assert.ok(seen.steps.every((one, i) => i === 0 || one > seen.steps[i - 1]), `${what}: ${seen.steps}`);
+      const { time } = chart.steps[step];
+      assert.ok(seen.from >= time, `${what}: the part stands at ${seen.from} s, and the step is at ${time} s`);
+    };
+    for (const [index, section] of chart.sections.entries()) {
+      await world.act({ type: 'section', index });
+      assert.deepEqual([world.practice.state, world.practice.step], ['paused', section.firstStep]);
+      check(seenAfter({ type: 'main' }), section.firstStep, `Play at section ${index}`);
+      world.run(3);
+      const at = world.practice.step;
+      const back = seenAfter({ type: 'back' });
+      assert.ok(back.steps[0] < at && chart.steps[back.steps[0]].bar !== chart.steps[back.steps[0] - 1]?.bar, 'to the start of a bar');
+      check(back, back.steps[0], `Back in section ${index}`);
+      const forward = seenAfter({ type: 'forward' });
+      check(forward, forward.steps[0], `Forward in section ${index}`);
+      // A tempo tried while it plays, exactly as a step begins.
+      const here = world.practice.step;
+      for (let guard = 0; world.practice.step === here && guard < 600; guard++) world.run(1 / 60);
+      const next = world.practice.step;
+      check(seenAfter({ type: 'set', key: 'tempo', value: index % 2 ? 1 : 0.8 }), next, `another tempo in section ${index}`);
+      world.view.send({ type: 'pause' });
+    }
     world.end();
   });
 
@@ -3565,8 +3630,10 @@ describe('storage: missing, throwing, full or holding rubbish', () => {
         loop: 1,
         autoAdvance: -4,
         transpose: 'x',
+        score: ['staff'],
         names: 'doremi',
         chordNames: 'no',
+        staffChords: 'yes',
         theme: null,
         extra: { deep: true },
       }),
@@ -3581,7 +3648,7 @@ describe('storage: missing, throwing, full or holding rubbish', () => {
     const world = await started('keys', { storage });
     assert.deepEqual(world.model.settings, {
       mode: 'follow', hands: 'left', input: 'keys', tempo: 1, through: false, loop: false, octaves: false, autoAdvance: 0, accompany: false,
-      headphones: false, clicks: true, keySounds: true, transpose: 0, names: 'letters', chordNames: true, theme: 'auto',
+      headphones: false, clicks: true, keySounds: true, transpose: 0, score: 'names', names: 'letters', chordNames: true, theme: 'auto',
     });
     assert.equal(world.model.song.builtIn, true);
     assert.equal(world.practice.step, 0);
@@ -3616,7 +3683,8 @@ describe('storage: missing, throwing, full or holding rubbish', () => {
     first.end();
     assert.deepEqual(stored(storage, 'settings'), {
       mode: 'follow', hands: 'both', input: 'keys', tempo: 0.7, through: false, loop: false, octaves: true, autoAdvance: 3,
-      accompany: false, headphones: false, clicks: true, keySounds: true, midiSounds: false, transpose: 0, chordNames: true, theme: 'light',
+      accompany: false, headphones: false, clicks: true, keySounds: true, midiSounds: false, transpose: 0, score: 'names', chordNames: true,
+      staffChords: false, theme: 'light',
     }, 'what the notes are called was not chosen, and is not kept as if it had been');
     assert.deepEqual(stored(storage, 'best'), { 'where-is-my-husband|both|follow|Chorus 1': { confirmed: 71, steps: 71 } });
     const second = await createWorld({ storage }).boot();
@@ -4364,13 +4432,14 @@ describe('the hidden page and the wake lock', () => {
   });
 
   test('a frame that may not keep the screen on is not asked to; the person is told once, and the menu goes on saying so', async () => {
-    const LINE = 'The screen may go dark here. Set a longer screen time-out.';
+    // (The notice says that it is so, and the menu what helps.)
+    const [NOTICE, LINE] = ['The screen may go dark.', 'The screen may go dark here. Set a longer screen time-out.'];
     const storage = createStorage({ [`${STORE}checked`]: 'true' });
     for (const lacking of [{ forbidden: ['screen-wake-lock'] }, { wakeLock: 'missing' }, { wakeLock: 'refuses' }]) {
       storage.map.delete(`${STORE}noted`);
       const world = await started('mic', { storage, ...lacking });
       assert.equal(world.lockRequests, lacking.wakeLock === 'refuses' ? 1 : 0);
-      assert.equal(world.model.notice.text, LINE);
+      assert.equal(world.model.notice.text, NOTICE);
       world.run(7);
       assert.equal(world.model.notice, null);
       await world.act({ type: 'menu', open: true });
@@ -4832,7 +4901,7 @@ describe('the summary: again, next, a hard spot looped', () => {
     world.play(2);
     assert.equal(world.model.screen, 'practice');
     assert.equal(world.practice.step, 9, 'round it goes');
-    assert.deepEqual(world.model.notice, { id: 1, text: 'Round 1: 2 of 2 confirmed.' });
+    assert.deepEqual(world.model.notice, { id: 1, text: 'Round 1: 2 of 2 confirmed.', short: 'Round 1: 2 of 2.' });
     world.play(3);
     assert.equal(world.practice.step, 10);
     // Back stays inside the spot.
@@ -5023,14 +5092,15 @@ describe('the summary: again, next, a hard spot looped', () => {
 
 // ------------------------------------------------------------------ what the notes are called
 
-describe('what the notes are called, and the chord names: changed at any moment, and nothing else is', () => {
+describe('names or sheet music, what the notes are called, the chord names: changed at any moment, and nothing else is', () => {
   const checked = () => createStorage({ [`${STORE}checked`]: 'true' });
+  const show = (world, value) => world.view.send({ type: 'set', key: 'score', value });
   const call = (world, value) => world.view.send({ type: 'set', key: 'names', value });
   const chords = (world, value) => world.view.send({ type: 'set', key: 'chordNames', value });
 
-  // A Model without the two settings and without the words that name a note.
+  // A Model without the three settings and without the words that name a note.
   const wordless = (model) => {
-    const { settings: { names, chordNames, ...settings }, song: { keyName, ...song }, practice, soundcheck, summary } = model;
+    const { settings: { score, names, chordNames, ...settings }, song: { keyName, ...song }, practice, soundcheck, summary } = model;
     return {
       ...model,
       chart: null,
@@ -5067,8 +5137,24 @@ describe('what the notes are called, and the chord names: changed at any moment,
     rewords(world, () => chords(world, false));
     assert.deepEqual([world.model.settings.chordNames, said()], [false, solfege]);
     rewords(world, () => chords(world, true));
+    // As sheet music: what is said stays in the same names, and the chord names are a choice of their own for each of the two.
+    const shown = () => [world.model.settings.score, world.model.settings.chordNames, said()];
+    rewords(world, () => show(world, 'staff'));
+    assert.deepEqual(shown(), ['staff', false, solfege]);
+    rewords(world, () => chords(world, true));
+    assert.deepEqual(shown(), ['staff', true, solfege]);
+    rewords(world, () => show(world, 'names'));
+    rewords(world, () => chords(world, false));
+    assert.deepEqual(shown(), ['names', false, solfege]);
+    rewords(world, () => show(world, 'staff'));
+    assert.deepEqual(shown(), ['staff', true, solfege]);
     rewords(world, () => call(world, 'letters'));
-    assert.deepEqual([world.model.settings.names, world.model.settings.chordNames, said()], ['letters', true, letters]);
+    assert.deepEqual(shown(), ['staff', true, letters]);
+    rewords(world, () => chords(world, false));
+    rewords(world, () => show(world, 'names'));
+    assert.deepEqual(shown(), ['names', false, letters]);
+    rewords(world, () => chords(world, true));
+    assert.deepEqual([world.model.settings.names, ...shown()], ['letters', 'names', true, letters]);
   };
 
   test('follow with the microphone: waiting, a wrong key said, a chord half built, paused', async () => {
@@ -5136,7 +5222,7 @@ describe('what the notes are called, and the chord names: changed at any moment,
     }
   });
 
-  // Play-along or listen twice over, the second time with one of the two changed at every tenth frame: both visits must have
+  // Play-along or listen twice over, the second time with one of the three changed at every tenth frame: both visits must have
   // done and shown the same, moment by moment. Returns what that was.
   async function twice(build, play) {
     const visits = [];
@@ -5147,8 +5233,10 @@ describe('what the notes are called, and the chord names: changed at any moment,
       const change = () => {
         if (!changing || frame++ % 10) return;
         changes += 1;
-        if (changes % 3) call(world, world.model.settings.names === 'letters' ? 'solfege' : 'letters');
-        else chords(world, !world.model.settings.chordNames);
+        const { score, names, chordNames } = world.model.settings;
+        if (changes % 3 === 0) show(world, score === 'names' ? 'staff' : 'names');
+        else if (changes % 3 === 1) call(world, names === 'letters' ? 'solfege' : 'letters');
+        else chords(world, !chordNames);
       };
       play(world, change);
       assert.ok(!changing || changes > 50);
@@ -5220,10 +5308,12 @@ describe('what the notes are called, and the chord names: changed at any moment,
     const booted = world.boot();
     assert.equal(world.model.screen, 'loading');
     call(world, 'solfege');
-    assert.deepEqual([world.model.settings.names, world.model.song.keyName], ['solfege', '']);
+    show(world, 'staff');
+    assert.deepEqual([world.model.settings.names, world.model.settings.score, world.model.song.keyName], ['solfege', 'staff', '']);
     await booted;
-    assert.deepEqual([world.model.screen, world.model.song.keyName], ['start', 'Si\u266d minor']);
+    assert.deepEqual([world.model.screen, world.model.settings.score, world.model.song.keyName], ['start', 'staff', 'Si\u266d minor']);
     call(world, 'letters');
+    show(world, 'names');
     eachWay(world, 'B\u266d minor', 'Si\u266d minor', () => world.model.song.keyName);
     assert.deepEqual(world.model.start, { returning: false, place: '' }, 'and it is no visit that was practised in');
     assert.deepEqual([world.contexts.length, world.mics.length], [0, 0], 'nothing is asked of the browser');
@@ -5288,6 +5378,27 @@ describe('what the notes are called, and the chord names: changed at any moment,
     world.end();
   });
 
+  test('names or sheet music, once chosen, is what every later visit begins with, and the chord names as they were for each', async () => {
+    const storage = createStorage();
+    const first = await createWorld({ storage }).boot();
+    show(first, 'staff');
+    assert.deepEqual([first.model.settings.score, first.model.settings.chordNames], ['staff', false]);
+    show(first, 'Sheet music'); // nonsense changes nothing
+    first.end();
+    const second = await started('keys', { storage });
+    assert.deepEqual([second.model.settings.score, second.model.settings.chordNames], ['staff', false]);
+    second.play(3);
+    chords(second, true);
+    show(second, 'names');
+    chords(second, false);
+    second.end();
+    const third = await createWorld({ storage }).boot();
+    assert.deepEqual([third.model.settings.score, third.model.settings.chordNames], ['names', false]);
+    show(third, 'staff');
+    assert.equal(third.model.settings.chordNames, true);
+    third.end();
+  });
+
   test('until they are chosen the browser\'s first language says what the notes are called; once chosen they stay', async () => {
     const visit = async (navigator, storage = createStorage()) => {
       const world = await createWorld({ navigator, storage }).boot();
@@ -5304,6 +5415,7 @@ describe('what the notes are called, and the chord names: changed at any moment,
     ]) {
       const { world, called, key } = await visit(navigator);
       assert.deepEqual([called, key], [names, names === 'letters' ? 'B\u266d minor' : 'Si\u266d minor']);
+      assert.equal(world.model.settings.score, 'names', 'whoever says Do Re Mi may or may not read music: it is not guessed');
       assert.equal(world.storage.map.has(`${STORE}settings`), false, 'nothing is kept that nobody chose');
       world.end();
     }
@@ -5336,7 +5448,8 @@ describe('where the browser gives less than it should', () => {
       world.expectedErrors = audio === 'throws' ? 1 : 0;
       await world.act({ type: 'start', input: 'keys' });
       assert.equal(world.model.screen, 'practice');
-      assert.deepEqual(world.model.notice, { id: 1, text: 'This browser gives no sound. The rest works.' });
+      const silent = { text: 'This browser gives no sound. The rest works.', short: 'No sound in this browser.' };
+      assert.deepEqual(world.model.notice, { id: 1, ...silent });
       world.play(71);
       assert.equal(world.model.summary.confirmed, 71, 'the wall clock stands in for the audio clock');
       assert.equal(world.synth.length, 0);
@@ -6080,7 +6193,8 @@ describe('the checker: what a view may count on in every Model', () => {
       [seen.menu, (model) => (model.menu.songs[0].current = false)],
       [seen.menu, (model) => (model.menu.importError = 'Bad file!')],
       [seen.menu, (model) => (model.menu.version = '')],
-      [seen.menu, (model) => (model.notice = { id: 1, text: '' })],
+      [seen.menu, (model) => (model.notice = { id: 1, text: '', short: 'x' })],
+      [seen.menu, (model) => (model.notice = { id: 1, text: 'x' })],
     ];
     cases.forEach(([model, change], index) => assert.ok(broken(model, change).length > 0, `case ${index}`));
   });

@@ -45,7 +45,7 @@ export const FIXTURE_NAMES = Object.freeze([
 
 const SETTINGS = Object.freeze({
   mode: 'follow', hands: 'both', input: 'mic', tempo: 1, through: false, loop: false, octaves: false, autoAdvance: 3, accompany: false,
-  headphones: false, clicks: true, keySounds: true, transpose: 0, theme: 'auto', names: 'letters', chordNames: true,
+  headphones: false, clicks: true, keySounds: true, transpose: 0, theme: 'auto', score: 'names', names: 'letters', chordNames: true,
 });
 const NO_SONG = Object.freeze({ id: '', title: '', artist: '', keyName: '', bpm: 0, builtIn: true });
 const NOT_RETRYABLE = ['insecure-context', 'unsupported', 'blocked-by-embedder', 'midi-unsupported'];
@@ -399,7 +399,7 @@ export function fixtures(tools) {
     model: model({
       settings: { loop: true },
       practice: practice(both, { step: 0, lastAdvance: null, message: 'Play all five keys.' }),
-      notice: { id: 1, text: 'Round 2: 64 of 71 confirmed.' },
+      notice: { id: 1, text: 'Round 2: 64 of 71 confirmed.', short: 'Round 2: 64 of 71.' },
     }),
   };
 

@@ -501,7 +501,7 @@ button {
 }
 
 /* A passing notice: a block of the band over the place line or the heading of a page, there for a few seconds. One that
-   needs more lines grows down from there. */
+   needs more lines grows down from there; over sheet music none does (view.js), for what stands right under it is read. */
 .view-notice {
   z-index: 10;
   display: flex;

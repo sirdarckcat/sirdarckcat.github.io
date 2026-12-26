@@ -1,6 +1,6 @@
 // Photographs fixtures of the view (tests/views.html) at given sizes and themes.
 //
-//   node tests/views-shots.mjs --out DIR [--fixtures a,b] [--sizes 390x844,844x390] [--themes light,dark] [--scale 2]
+//   node tests/views-shots.mjs --out DIR [--fixtures a,b] [--sizes 390x844,844x390] [--themes light,dark] [--scale 2] [--score staff]
 //
 //   --out DIR      where the pictures go (made if missing). Required.
 //   --fixtures     names from tests/fixtures/models.js, or <owner>:<name> for a part's own
@@ -9,6 +9,7 @@
 //                  (360x640, 390x664, 390x844, 844x390, 640x360, 768x1024, 1024x768, 1440x900).
 //   --themes       light, dark. Default: both.
 //   --scale        device scale factor (default 2: the pictures are twice the CSS size).
+//   --score        names, staff: the part by the names of its notes or as sheet music. Default: as the fixture says.
 //
 // One browser for everything, one window per size, motion reduced (a picture never catches a transition half
 // way). Prints every file it wrote as `<fixture>-<width>x<height>-<theme>.png`, then what went wrong, if
@@ -27,12 +28,13 @@ const READY_TIMEOUT = 20000;
 
 function usage(problem) {
   if (problem) console.error(problem);
-  console.error('usage: node tests/views-shots.mjs --out DIR [--fixtures a,b] [--sizes 390x844,844x390] [--themes light,dark] [--scale 2]');
+  console.error('usage: node tests/views-shots.mjs --out DIR [--fixtures a,b] [--sizes 390x844,844x390] [--themes light,dark]' +
+    ' [--scale 2] [--score names|staff]');
   process.exit(2);
 }
 
 function readArguments(argv) {
-  const options = { out: '', fixtures: [...FIXTURE_NAMES], sizes: DEFAULT_SIZES, themes: ['light', 'dark'], scale: 2 };
+  const options = { out: '', fixtures: [...FIXTURE_NAMES], sizes: DEFAULT_SIZES, themes: ['light', 'dark'], scale: 2, score: '' };
   for (let i = 0; i < argv.length; i++) {
     const [flag, joined] = argv[i].split('=', 2);
     const value = joined !== undefined ? joined : argv[++i];
@@ -43,6 +45,7 @@ function readArguments(argv) {
     else if (flag === '--sizes') options.sizes = list;
     else if (flag === '--themes') options.themes = list;
     else if (flag === '--scale') options.scale = Number(value);
+    else if (flag === '--score') options.score = value;
     else usage(`unknown option ${flag}`);
   }
   if (!options.out) usage('--out DIR is required');
@@ -50,6 +53,7 @@ function readArguments(argv) {
   for (const size of options.sizes) if (!/^\d{3,4}x\d{3,4}$/.test(size)) usage(`"${size}" is not a size like 390x844`);
   for (const theme of options.themes) if (!['light', 'dark'].includes(theme)) usage(`"${theme}" is not a theme (light, dark)`);
   if (!(options.scale >= 1 && options.scale <= 4)) usage('--scale must be 1 to 4');
+  if (!['', 'names', 'staff'].includes(options.score)) usage(`"${options.score}" is no way to show the part (names, staff)`);
   return options;
 }
 
@@ -91,10 +95,19 @@ try {
         where = `${fixture} ${size} ${theme}`;
         const file = path.join(outDir, `${fixture.replace(/[^A-Za-z0-9_-]+/g, '-')}-${size}-${theme}.png`);
         try {
-          await page.goto(`${server.url}/tests/views.html?fixture=${encodeURIComponent(fixture)}&theme=${theme}`, { waitUntil: 'load' });
+          const asked = `fixture=${encodeURIComponent(fixture)}&theme=${theme}${options.score ? `&score=${options.score}` : ''}`;
+          await page.goto(`${server.url}/tests/views.html?${asked}`, { waitUntil: 'load' });
           await page.waitForFunction(() => Boolean(document.documentElement.dataset.ready), null, { timeout: READY_TIMEOUT });
           const failed = await page.evaluate(() => window.fixture.error);
           if (failed) problems.push(`${where}: ${failed}`);
+          // On a page sheet music, or why there is none, comes a moment after the rest.
+          await page.evaluate(async () => {
+            const { model } = window.fixture;
+            if (!model || !model.chart || model.settings.score !== 'staff') return;
+            const { loadScore, onScore, scoreReady } = await import('../score-load.js');
+            await loadScore();
+            while (!scoreReady(model.chart)) await new Promise((done) => onScore(done));
+          });
           await page.screenshot({ path: file });
           written += 1;
           console.log(file);

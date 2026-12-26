@@ -298,7 +298,7 @@ export function tilePlace(plan, lane, strip, height) {
 // stack can end in (measured against the plain bold fallback and the narrow faces; the browser test holds the
 // real widths against it): a label that is thought a little too wide is pushed out a little too early, one that
 // is thought too narrow would be overprinted.
-function labelEm(text) {
+export function labelEm(text) {
   let em = 0;
   for (const char of text) {
     if (char === '\u266d') em += 0.37;

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildChart } from '../chart.js';
+import { scoreFacts, scoreFor } from '../score-layout.js';
 import { decodeSong } from '../song.js';
 import { isBlackKey } from '../theory.js';
 import {
@@ -804,6 +805,34 @@ test('a Display may be kept for every layout with the same key: what the axis an
   assert.ok(shared > 10 && different.size > 10, `${different.size} axes, and ${shared} layouts that share one`);
 });
 
+test('with a sheet of music for the strip the display says the same of every step, on an axis that no name widens', () => {
+  const chart = charts.both;
+  const staves = { score: 'staff', staff: scoreFacts(chart), scoreFor };
+  for (const names of ['letters', 'solfege']) {
+    const facts = { ...chartFacts(chart), names };
+    const layouts = { strip: layoutFor(390, 844, facts), score: layoutFor(390, 844, { ...facts, ...staves }) };
+    assert.ok(layouts.strip.strip && !layouts.strip.score && layouts.score.score && !layouts.score.strip);
+    const { strip, score } = Object.fromEntries(
+      Object.entries(layouts).map(([part, layout]) => [part, buildDisplay(chart, layout, { names, chordNames: false })]),
+    );
+    // Everything but where it stands in the strip: x, and how far a held key reaches there.
+    const said = ({ x, R, L, ...step }) => ({ ...step, hands: [R, L].map((view) => view && { ...view, holdTo: null }) });
+    assert.deepEqual(score.steps.map(said), strip.steps.map(said), names);
+    assert.deepEqual(score.windows.map((plan) => plan.at.length), layouts.score.panels.map(() => chart.steps.length));
+    let x = 0;
+    plainGaps(chart, { gapCap: 8 }).forEach((gap, i) => {
+      x += gap;
+      assert.equal(score.x[i], x, `${names}: step ${i}`);
+    });
+  }
+  // It is kept from one sheet to another as long as the keyboards have the same keys, and never taken for that of a strip.
+  const keyOf = (width, height, more = staves) => displayKey(layoutFor(width, height, { ...chartFacts(chart), ...more }));
+  assert.equal(keyOf(390, 844), keyOf(390, 848));
+  assert.equal(keyOf(360, 640), keyOf(390, 664), 'without keyboards every sheet has the same');
+  assert.notEqual(keyOf(390, 844), keyOf(360, 640));
+  assert.notEqual(keyOf(390, 844), keyOf(390, 844, {}));
+});
+
 test('the letter rows of a computer keyboard: white keys on two rows, the black ones above them, moved by octaves', () => {
   const bottom = ['KeyZ', 'KeyX', 'KeyC', 'KeyV', 'KeyB', 'KeyN', 'KeyM', 'Comma', 'Period', 'Slash'];
   const top = ['KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY', 'KeyU', 'KeyI', 'KeyO', 'KeyP', 'BracketLeft', 'BracketRight'];
@@ -910,8 +939,8 @@ test('the fixtures: every named Model is there, built on the real chart, at a st
     const { model } = fixture;
     screens.set(model.screen, (screens.get(model.screen) || 0) + 1);
     assert.equal(model.theme, model.settings.theme, name);
-    const { names, chordNames, mode } = model.settings;
-    assert.ok(['letters', 'solfege'].includes(names) && typeof chordNames === 'boolean', name);
+    const { names, chordNames, mode, score } = model.settings;
+    assert.ok(['letters', 'solfege'].includes(names) && typeof chordNames === 'boolean' && score === 'names', name);
     assert.equal(model.chart === null, ['loading', 'failed'].includes(model.screen), name);
     assert.equal(model.practice !== null, ['practice', 'summary'].includes(model.screen), name);
     for (const part of ['soundcheck', 'summary', 'trouble', 'failed']) {

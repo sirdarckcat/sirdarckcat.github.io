@@ -5,6 +5,8 @@
 // Built with the tools of models.js (see its head), on the real chart of the song. The sentences are written
 // here in the manner of the controller's (words.js, mic.js, soundcheck.js); none is a lyric of any song.
 
+import { chartOf } from './models-score.js';
+
 const FLAT = '\u266d';
 const SYLLABLES = { C: 'Do', D: 'Re', E: 'Mi', F: 'Fa', G: 'Sol', A: 'La', B: 'Si' };
 // The keys of a hard spot as the summary writes them ('B\u266d+D\u266d F'), in Do Re Mi.
@@ -14,14 +16,29 @@ const sung = (names) => names.replace(/[A-G]/g, (letter) => SYLLABLES[letter]);
 export const PAGES_FIXTURE_NAMES = Object.freeze([
   'start-no-midi', 'start-asking', 'start-keys', 'start-changed', 'start-along', 'start-long-title',
   'start-solfege', 'start-solfege-returning', 'start-solfege-sharps',
+  'start-staff', 'start-staff-returning', 'start-staff-solfege', 'start-staff-no-room',
   'soundcheck-first', 'soundcheck-loud', 'soundcheck-restarting', 'soundcheck-two-keys', 'soundcheck-one-lost', 'soundcheck-transposed',
   'soundcheck-solfege', 'soundcheck-solfege-finished',
   'trouble-unknown-code', 'trouble-two-ways', 'trouble-picked-mic',
   'summary-clean', 'summary-last-section', 'summary-mixed', 'summary-long-names', 'summary-one-wrong', 'summary-keys', 'summary-along-keys',
   'summary-notice', 'summary-solfege',
   'menu-start', 'menu-summary', 'menu-failed', 'menu-keys', 'menu-busy', 'menu-along', 'menu-one-hand', 'menu-one-bar', 'menu-no-midi',
-  'menu-limits', 'menu-solfege',
+  'menu-limits', 'menu-solfege', 'menu-staff', 'menu-staff-no-room',
 ]);
+
+// A study in 64ths, for both hands and with signs in every bar: as sheet music one bar of it is wider than a phone, and only on
+// a tall one is there room for it when that is turned on its side.
+const study = () => {
+  const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const line = (keysAt) => Array.from({ length: 8 * 64 }, (_, i) => (
+    `${keysAt(i % 64, i >> 6).map((midi) => names[midi % 12] + (Math.floor(midi / 12) - 1)).join('+')}:1.5`
+  )).join(' ');
+  return chartOf({
+    key: [0, false], parts: [0, 4 * 1920],
+    R: line((i, bar) => [0, 4].map((over) => 60 + ((7 * i + 5 * bar) % 24) + over)),
+    L: line((i, bar) => [36 + ((5 * i + 3 * bar) % 19)]),
+  });
+};
 
 /**
  * The fixtures of this file (PAGES_FIXTURE_NAMES).
@@ -90,6 +107,22 @@ export function fixtures(tools) {
       input: noInput,
     }),
   };
+  // As sheet music: a first visit, a later one with one hand from the middle of the song on, and one in Do Re Mi.
+  const staff = { score: 'staff', chordNames: false };
+  all['start-staff'] = { model: model({ screen: 'start', settings: staff, input: noInput }) };
+  all['start-staff-returning'] = {
+    model: model({
+      screen: 'start',
+      settings: { ...staff, hands: 'right', mode: 'along', tempo: 0.7 },
+      start: { returning: true, place: 'Bridge \u00b7 Bar 60' },
+      input: noInput,
+    }),
+  };
+  all['start-staff-solfege'] = { model: model({ screen: 'start', settings: { ...staff, names: 'solfege' }, input: noInput }) };
+  // A song from a file that has no room as sheet music on a phone.
+  const full = study();
+  const studySong = { id: 'imported-study', title: 'Study', artist: '', keyName: 'C major', bpm: 100, builtIn: false };
+  all['start-staff-no-room'] = { model: model({ screen: 'start', chart: full, song: studySong, settings: staff, input: noInput }) };
 
   // ---- sound check
 
@@ -386,7 +419,7 @@ export function fixtures(tools) {
       screen: 'summary',
       practice: clean,
       summary: summary(both, clean, { title: both.sections[2].name, next: { section: 3, name: both.sections[3].name } }),
-      notice: { id: 1, text: 'MIDI keyboard connected.' },
+      notice: { id: 1, text: 'MIDI keyboard connected.', short: 'MIDI keyboard connected.' },
     }),
   };
 
@@ -468,7 +501,7 @@ export function fixtures(tools) {
       settings: { hands: 'right' },
       practice: single,
       menu: menu(melody, single, { noHand: 'left', screenNote: 'The screen may go dark here. Set a longer screen time-out.' }),
-      notice: { id: 3, text: 'The microphone was unplugged. Another one is used now.' },
+      notice: { id: 3, text: 'The microphone was unplugged. Another one is used now.', short: 'Another microphone is used.' },
     }),
   };
   // The loop goes round one bar: the menu says which.
@@ -531,6 +564,15 @@ export function fixtures(tools) {
       settings: { names: 'solfege', chordNames: false, input: 'keys' }, input: input('keys', 'listening'), practice: under,
       menu: menu(both, under, { tuning: '' }),
     }),
+  };
+
+  // As sheet music, with the names of the chords all the same.
+  all['menu-staff'] = {
+    model: model({ settings: { score: 'staff', chordNames: true }, practice: under, menu: menu(both, under) }),
+  };
+  const early = practice(full, { step: 5 });
+  all['menu-staff-no-room'] = {
+    model: model({ chart: full, song: studySong, settings: staff, practice: early, menu: menu(full, early) }),
   };
 
   return all;

@@ -400,6 +400,9 @@ export function countLead(strip) {
 // How many slots a gap of `sixteenths` takes: its own length up to a beat, a quarter of the rest beyond.
 const gapSlots = (sixteenths) => (sixteenths <= BEAT_SLOTS ? sixteenths : BEAT_SLOTS + (sixteenths - BEAT_SLOTS) * LONG_GAP_RATE);
 
+// Where the Layout has no strip nobody draws along the axis; it is there all the same, with nothing pushed aside on it.
+const NO_STRIP = { gapCap: 8, ahead: Infinity, name: 25, slot: 26, laneR: { rows: 0 }, laneL: { rows: 0 } };
+
 function buildAxis(chart, { naming, views }, strip) {
   const steps = chart.steps;
   const sixteenth = chart.song.ppq / 4;
@@ -673,8 +676,8 @@ function panelNeeds(chart, score, panel) {
  * hand has nothing left to show in the old place.
  *
  * @param {import('./chart.js').Chart} chart
- * @param {import('./view-layout.js').Layout} layout  only the `gapCap`, `ahead`, `name` and `slot` of its strip, the `rows`
- *   of the lanes, and the `hand` and `white` of its panels are read
+ * @param {import('./view-layout.js').Layout} layout  only the `gapCap`, `ahead`, `name` and `slot` of its strip, where it has
+ *   one, the `rows` of the lanes, and the `hand` and `white` of its panels are read
  * @param {{ names?: 'letters' | 'solfege', chordNames?: boolean }} [options]  `names` ('letters'): what the notes and the
  *   roots of the chords are called; the layout should have been made for the same. `chordNames` (true): whether the
  *   harmony is shown; without it `chord` is '' at every step
@@ -682,7 +685,7 @@ function panelNeeds(chart, score, panel) {
  */
 export function buildDisplay(chart, layout, { names = 'letters', chordNames = true } = {}) {
   const score = scoreOf(chart, names === 'solfege' ? 'solfege' : 'letters');
-  const { x, xAtTick, end } = buildAxis(chart, score, layout.strip);
+  const { x, xAtTick, end } = buildAxis(chart, score, layout.strip || NO_STRIP);
   const steps = score.views.map((view, i) => {
     const tick = chart.steps[i].tick;
     const hand = (handView) => {
@@ -734,7 +737,7 @@ export function buildDisplay(chart, layout, { names = 'letters', chordNames = tr
  * @returns {string}
  */
 export function displayKey(layout) {
-  const { gapCap, ahead, name, slot, laneR, laneL } = layout.strip;
+  const { gapCap, ahead, name, slot, laneR, laneL } = layout.strip || NO_STRIP;
   const panels = layout.panels.map((panel) => `${panel.hand}${panel.white}`);
   return [gapCap, ahead, name, slot, laneR.rows, laneL.rows, ...panels].join('|');
 }

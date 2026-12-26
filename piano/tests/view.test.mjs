@@ -1,13 +1,15 @@
 // The view itself (view.js): what lies between the person and the parts. Which taps are taken, the keyboard and the
-// pedal, the focus and the title of someone who works without a pointer, the system's Back, and the letter rows of a
-// computer keyboard. It is looked at in a browser (Chromium, through Playwright), on the fixture page: hand-written
-// Models go in, actions come out. What the parts draw has tests of its own.
+// pedal, the focus and the title of someone who works without a pointer, the system's Back, the letter rows of a computer
+// keyboard, and which of two parts shows the music: the strip with the names of the notes or the sheet of music. It is
+// looked at in a browser (Chromium, through Playwright), on the fixture page: hand-written Models go in, actions come
+// out. What the parts draw has tests of its own.
 // Run with: node --test piano/tests/view.test.mjs
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { darkNotice, emptyBarsNotice, emptyHandNotice, roundNotice, silentNotice } from '../words.js';
 import { chromium } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
@@ -72,10 +74,10 @@ function takeInHand() {
     keys: (options = {}) => tools.model({
       settings: { input: 'keys' }, input: tools.input('keys', 'listening'), practice: tools.practice(chart, { step: 10, ...options }),
     }),
-    summary() {
+    summary(more = {}) {
       const practice = tools.practice(chart, { step: chart.sections[0].lastStep, finished: true });
       const summary = tools.summary(chart, practice, { title: 'Chorus 1', next: { section: 1, name: 'Verse 1' } });
-      return tools.model({ screen: 'summary', practice, summary });
+      return tools.model({ ...more, screen: 'summary', practice, summary });
     },
     start: () => tools.model({ screen: 'start' }),
   };
@@ -102,6 +104,67 @@ async function on(fixture, { size = [390, 844], touch = true, prepare = null } =
 }
 
 const sent = (page) => page.evaluate(() => window.hand.sent());
+
+// RUNS IN THE PAGE. `score`: what the two parts that can show the music are told, which of them shows, and where the place
+// is in it. The step they are at is read from what they draw.
+function readMusic() {
+  const { fixture } = window;
+  const { view, tools } = fixture;
+  const parts = { strip: '.part-strip', score: '.part-score' };
+  const shows = (el) => el.getClientRects().length > 0;
+  const drawn = {}; // how often something in a part changed, since the last time it was asked
+  for (const [name, selector] of Object.entries(parts)) {
+    const root = document.querySelector(selector);
+    const watch = new MutationObserver(() => {});
+    watch.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+    drawn[name] = () => watch.takeRecords().length > 0;
+  }
+  const along = (el) => new DOMMatrix(getComputedStyle(el).transform).m41;
+  const round = (px) => Math.round(px * 10) / 10;
+  window.score = {
+    tools,
+    // The setting as a tap on it changes it: nothing else is another.
+    set: (score, more = {}) => fixture.show({ ...fixture.model, settings: { ...fixture.model.settings, score, ...more } }),
+    shows: () => Object.keys(parts).filter((name) => shows(document.querySelector(parts[name]))).join(' and '),
+    // Which parts were drawn on since the last time.
+    drawn: () => Object.keys(parts).filter((name) => drawn[name]()).join(' and '),
+    // Where the music stands, in a view: how far the strip has run, or the bar and the notes that are marked on the sheet and
+    // where in its bar the line stands.
+    place(root = document) {
+      const [strip, sheet] = Object.values(parts).map((selector) => root.querySelector(selector));
+      if (shows(strip)) return { strip: round(along(strip.querySelector('.st-track'))) };
+      const line = [...sheet.querySelectorAll('.sc-now')].filter((el) => el.getBoundingClientRect().bottom > 0);
+      return {
+        bar: sheet.querySelector('.sc-no.on').textContent,
+        notes: [...sheet.querySelectorAll('.sc-due:not([hidden]) .sc-key')].map((el) => Number(el.dataset.midi)).sort((a, b) => a - b),
+        line: line.map((el) => round(along(el))),
+      };
+    },
+    // The same Model in a view of its own that has never shown anything else.
+    async afresh(songTime) {
+      const { createView } = await import('../view.js');
+      const box = document.createElement('div');
+      box.style.cssText = 'position:fixed;inset:0';
+      document.body.append(box);
+      const other = createView(box, { onAction() {} });
+      other.render(fixture.model);
+      if (songTime !== undefined) other.frame({ songTime });
+      const place = this.place(box);
+      other.destroy();
+      box.remove();
+      return place;
+    },
+    layout: () => view.layout(),
+  };
+}
+
+// The same for the tests of what shows the music. The sheet comes a moment after it was asked for the first time: `here`
+// waits for it, and for its step to be the one of the Model.
+const onMusic = (fixture, options, run) => on(fixture, options, async (page) => {
+  await page.evaluate(readMusic);
+  await run(page);
+});
+const here = (page) => page.waitForFunction(() => Boolean(window.fixture.view.layout().score), null, { timeout: 30000 });
 const openMenu = (page) => page.evaluate(() => {
   const { model, show, tools } = window.fixture;
   show({ ...model, menu: tools.menu(model.chart, model.practice) });
@@ -553,6 +616,57 @@ test('a passing notice covers the place line, or the heading of a page, and noth
   }
 });
 
+test('over a sheet a passing notice keeps to the place line, for what stands under it is read; over the strip it is whole', async () => {
+  const notices = [
+    roundNotice({ pass: 1, confirmed: 68, steps: 71 }), roundNotice({ pass: 12, confirmed: 148, steps: 162 }), darkNotice(),
+    silentNotice(), emptyHandNotice('right'), emptyBarsNotice('right', 11, 12),
+  ];
+  // px of the type on a phone 360 px wide. The one of a round is read with the hands on the keys: it is as large as whatever
+  // else is read there.
+  const least = [25, 24, 25, 24, 22, 20];
+  const sizes = [[320, 568], [360, 640], [390, 664], [390, 844], [430, 932], [640, 360], [844, 390], [768, 1024], [1440, 900]];
+  await onMusic('along', {}, async (page) => {
+    await page.evaluate(() => window.score.set('staff'));
+    await here(page);
+    for (const [width, height] of sizes) {
+      await page.setViewportSize({ width, height });
+      await page.waitForFunction(([w, h]) => {
+        const layout = window.score.layout();
+        return layout.width === w && layout.height === h;
+      }, [width, height]);
+      const seen = await page.evaluate((all) => {
+        const { fixture, score } = window;
+        const out = [];
+        for (const way of ['staff', 'names']) {
+          all.forEach((notice, i) => {
+            score.set(way);
+            fixture.show({ ...fixture.model, notice: { id: `${way} ${i}`, ...notice } });
+            const [box, words] = ['.view-notice', '.view-notice .txt'].map((one) => document.querySelector(one));
+            const [around, inside] = [box, words].map((el) => el.getBoundingClientRect());
+            const across = Math.min(inside.left - around.left, around.right - inside.right);
+            out.push({
+              way, text: words.textContent, size: parseFloat(getComputedStyle(words).fontSize), on: getComputedStyle(box).opacity,
+              top: around.top, bottom: around.bottom, music: score.layout().score?.y,
+              clear: Math.min(across, inside.top - around.top, around.bottom - inside.bottom) - 3,
+            });
+          });
+        }
+        fixture.show({ ...fixture.model, notice: null });
+        return out;
+      }, notices);
+      seen.forEach(({ way, text, size, on: shown, top, bottom, music, clear }, i) => {
+        const notice = notices[i % notices.length];
+        const where = `${way} ${width}x${height}: "${text}" at ${size} px, from ${top} to ${bottom}, the music from ${music}`;
+        assert.equal(shown, '1', where);
+        if (way === 'names') return assert.deepEqual([text, size >= 25], [notice.text, true], where);
+        assert.ok(top === 0 && bottom <= music + 1 && clear >= 0, where);
+        assert.ok(text === notice.text || text === notice.short, where);
+        return assert.ok(size >= (width >= 360 ? least[i % notices.length] : 18), where);
+      });
+    }
+  });
+});
+
 // ------------------------------------------------------------------------------------- keyboard and pedal
 
 test('on the summary the pedal goes on, or back to the start of the stretch', async () => {
@@ -736,23 +850,39 @@ test('a browser that translates the page leaves the names of the notes alone on 
   // Read as words, Do is a verb and La an article: 'That was Do.' would no longer name the key whose flag says Do. A flag is
   // a drawing, or marked, and so are the letters of the sections. (The article A and the I of 'I played it' are words.)
   const found = [];
-  const fixtures = ['solfege-wrong', 'solfege-chord', 'solfege-paused', 'solfege-along', 'wrong', 'unsure', 'building', 'follow-chord', 'screen-keys'];
+  const look = async (page, where) => {
+    const seen = await page.evaluate(() => {
+      const open = [];
+      let marked = 0;
+      const walker = document.createTreeWalker(document.querySelector('.view-practice') ?? document.body, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!/\b(Do|Re|Mi|Fa|Sol|La|Si|[B-HJ])\b|\bA\b(?! [a-z.])|\bI\b(?! played)/.test(node.nodeValue)) continue;
+        if (node.parentElement.closest('[translate="no"]')) marked += 1;
+        else if (!node.parentElement.closest('script, style')) open.push(node.nodeValue.trim().slice(0, 50));
+      }
+      return { open, marked };
+    });
+    for (const words of seen.open) found.push(`${where}: ${words}`);
+    assert.ok(seen.marked > 0, `${where}: there are names to leave alone`);
+  };
+  const fixtures = [
+    'solfege-wrong', 'solfege-chord', 'solfege-paused', 'solfege-along', 'wrong', 'unsure', 'building', 'follow-chord', 'screen-keys',
+  ];
   // (On the tablet the keys carry names too.)
   await Promise.all([[390, 844], [768, 1024], [1200, 608]].map(async (size) => {
-    for (const fixture of fixtures) await on(fixture, { size }, async (page) => {
-      const seen = await page.evaluate(() => {
-        const open = [];
-        let marked = 0;
-        const walker = document.createTreeWalker(document.querySelector('.view-practice') ?? document.body, NodeFilter.SHOW_TEXT);
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          if (!/\b(Do|Re|Mi|Fa|Sol|La|Si|[B-HJ])\b|\bA\b(?! [a-z.])|\bI\b(?! played)/.test(node.nodeValue)) continue;
-          if (node.parentElement.closest('[translate="no"]')) marked += 1;
-          else if (!node.parentElement.closest('script, style')) open.push(node.nodeValue.trim().slice(0, 50));
-        }
-        return { open, marked };
-      });
-      for (const words of seen.open) found.push(`${fixture} ${size.join('x')}: ${words}`);
-      assert.ok(seen.marked > 0, `${fixture}: there are names to leave alone`);
+    for (const fixture of fixtures) await on(fixture, { size }, (page) => look(page, `${fixture} ${size.join('x')}`));
+    // The same as sheet music: over it stand the letters of the sections and the names of the chords.
+    for (const names of ['letters', 'solfege']) await on('follow-chord', { size }, async (page) => {
+      await page.evaluate((called) => {
+        window.go('practice', { step: 0 }, { settings: { score: 'staff', names: called, chordNames: true } });
+      }, names);
+      await here(page);
+      const over = await page.evaluate(() => (
+        ['.sc-let', '.sc-chord'].map((one) => document.querySelectorAll(`.part-score ${one}`).length > 0)
+      ));
+      const where = `sheet music, ${names}, ${size.join('x')}`;
+      assert.deepEqual(over, [true, true], where);
+      await look(page, where);
     });
   }));
   assert.deepEqual(found, []);
@@ -973,4 +1103,353 @@ test('where the system forces its colours, what is lit, played or present still 
       });
     }
   }
+});
+
+// --------------------------------------------------------------------------- the strip or the sheet of music
+
+test('one part shows the music, the names of the notes or the sheet: the other is hidden and costs nothing', async () => {
+  await onMusic('follow-chord', { size: [768, 1024] }, async (page) => {
+    const first = await page.evaluate(() => {
+      const { score, fixture } = window;
+      fixture.view.frame({ songTime: 3 });
+      return [score.shows(), document.querySelector('.part-score').childElementCount, score.layout().score];
+    });
+    assert.deepEqual(first, ['strip', 0, null], 'nothing is there of a sheet nobody has asked for');
+    await page.evaluate(() => window.score.set('staff'));
+    await here(page);
+    const seen = await page.evaluate(() => {
+      const { score, fixture, go } = window;
+      const out = [];
+      // On through some steps, held, on, and all the frames of a second: whatever play does, one of the two is drawn on.
+      const play = (setting) => {
+        score.set(setting);
+        const layout = score.layout();
+        const which = [score.shows(), layout.strip === null, layout.score === null];
+        score.drawn();
+        const settings = { score: setting };
+        for (const [step, state] of [[11, 'playing'], [12, 'playing'], [12, 'paused'], [12, 'playing'], [14, 'playing'], [13, 'playing']]) {
+          go('practice', { step, state }, { settings });
+        }
+        const follow = score.drawn();
+        go('practice', { step: 13 }, { settings: { ...settings, mode: 'along' } });
+        score.drawn();
+        for (let i = 0; i < 30; i++) fixture.view.frame({ songTime: 4 + i / 30 });
+        out.push([setting, ...which, follow, score.drawn()]);
+      };
+      for (const setting of ['staff', 'names', 'staff', 'names']) play(setting);
+      return out;
+    });
+    const staff = ['staff', 'score', true, false, 'score', 'score'];
+    const names = ['names', 'strip', false, true, 'strip', 'strip'];
+    assert.deepEqual(seen, [staff, names, staff, names], 'the setting, what shows, no strip, no sheet, drawn on by steps and by frames');
+  });
+});
+
+test('the other way to show the part comes up in the middle of play where play is, with one render', async () => {
+  const twice = [['names', 40], ['staff', 47], ['names', 61], ['staff', 60]]; // the second time either part has been seen before
+  for (const [size, changes] of [[[390, 844], twice], [[1440, 900], twice.slice(0, 2)]]) {
+    await onMusic('along', { size }, async (page) => {
+      await page.evaluate(() => window.score.set('staff'));
+      await here(page);
+      const seen = await page.evaluate(async (all) => {
+        const { score, fixture, go } = window;
+        const { steps } = fixture.tools.chart('both');
+        const out = [];
+        // Play goes on for a step in the one way, stands at the next, with the clock `past` it (as a share of the way to the one
+        // after it), is held there or not, is put elsewhere while it is held or not, and then the other way is chosen.
+        const change = async (what, setting, mode, step, { past = null, held = false, moved = 0 } = {}) => {
+          const more = { settings: { mode, score: setting === 'staff' ? 'names' : 'staff' } };
+          go('practice', { step: step - 1 }, more);
+          go('practice', { step }, more);
+          let time = past === null ? undefined : steps[step].time * (1 - past) + steps[step + 1].time * past;
+          if (past !== null) fixture.view.frame({ songTime: time });
+          if (held) fixture.show({ ...fixture.model, practice: { ...fixture.model.practice, state: 'paused' } });
+          if (moved) {
+            go('practice', { step: step + moved, state: 'paused' }, more);
+            time = undefined;
+          }
+          score.set(setting);
+          const notes = steps[step + moved].notes.map(({ midi }) => midi);
+          out.push({ what: `${what}, then ${setting}`, place: score.place(), afresh: await score.afresh(time), notes });
+        };
+        for (const [setting, first] of all) {
+          await change('waiting for the player', setting, 'follow', first);
+          await change('playing along', setting, 'along', first + 5, { past: 0.4 });
+          await change('playing along, held', setting, 'along', first + 9, { past: 0.4, held: true });
+          await change('listening', setting, 'listen', first + 14, { past: 0.6 });
+          await change('listening, held', setting, 'listen', first + 20, { past: 0.6, held: true });
+          await change('listening, held and put elsewhere', setting, 'listen', first + 20, { past: 0.6, held: true, moved: -6 });
+        }
+        return out;
+      }, changes);
+      assert.equal(seen.length, 6 * changes.length);
+      for (const { what, place, afresh, notes } of seen) {
+        assert.deepEqual(place, afresh, `${size.join('x')}: ${what}`);
+        if (what.endsWith('staff')) assert.deepEqual(place.notes, notes, `${size.join('x')}: ${what}`);
+      }
+    });
+  }
+});
+
+test('sheet music that is still on its way, or cannot be fetched: the names stay, play goes on, and it comes by itself', async () => {
+  await onMusic('follow-chord', {}, async (page) => {
+    // The file that draws it is held back until the test lets it go.
+    let come = null;
+    const asked = () => new Promise((done) => { come = done; });
+    await page.route('**/view-score.js', (route) => come(route));
+    const step = (number) => page.evaluate(async (at) => {
+      window.go('practice', { step: at }, { settings: { score: 'staff' } });
+      const { scoreState } = await import('../score-load.js');
+      const { score } = window;
+      return [scoreState(), score.shows(), JSON.stringify(score.place()) === JSON.stringify(await score.afresh())];
+    }, number);
+
+    let request = asked();
+    assert.deepEqual(await step(11), ['coming', 'strip', true]);
+    const first = await request;
+    assert.deepEqual(await step(12), ['coming', 'strip', true]);
+    await first.abort();
+    await page.waitForFunction(async () => (await import('../score-load.js')).scoreState() === 'failed');
+    assert.deepEqual(await step(13), ['failed', 'strip', true]);
+    // Play asks again, and not at every step.
+    await page.evaluate(() => window.hand.wait(9000));
+    assert.deepEqual(await step(14), ['failed', 'strip', true]);
+    await page.evaluate(() => window.hand.wait(2000));
+    request = asked();
+    assert.deepEqual(await step(15), ['coming', 'strip', true]);
+    const second = await request;
+    // Nothing is drawn by a view that is gone when it comes.
+    await page.evaluate(async () => {
+      const { createView } = await import('../view.js');
+      const box = document.createElement('div');
+      box.id = 'gone';
+      document.body.append(box);
+      const view = createView(box, { onAction() {} });
+      view.render(window.fixture.model);
+      view.destroy();
+    });
+    await second.continue();
+    await here(page);
+    const seen = await page.evaluate(() => {
+      const { score, fixture } = window;
+      const notes = fixture.model.chart.steps[15].notes.map(({ midi }) => midi);
+      return { shows: score.shows(), notes, place: score.place(), gone: { ...document.getElementById('gone').dataset } };
+    });
+    assert.equal(seen.shows, 'score', 'it stands there without another render');
+    assert.deepEqual(seen.place.notes, seen.notes);
+    assert.deepEqual(seen.gone, {});
+  });
+});
+
+test('a song that cannot be written down keeps the names of its notes: the menu says so, and the console why, once', async () => {
+  await onMusic('follow-chord', {}, async (page) => {
+    const said = [];
+    page.on('console', (message) => said.push(message.text()));
+    await page.evaluate(() => window.score.set('staff'));
+    await here(page);
+    const seen = await page.evaluate(() => {
+      const { score, fixture } = window;
+      const { view, tools, model } = fixture;
+      const broken = Object.defineProperty({ ...model.chart }, 'tickToTime', { get() { throw new Error('no such rhythm'); } });
+      const out = [score.shows()];
+      for (const step of [10, 11]) {
+        view.render({ ...model, chart: broken, practice: tools.practice(broken, { step }) });
+        out.push(score.shows());
+      }
+      const practice = tools.practice(broken, { step: 11, state: 'paused' });
+      view.render({ ...model, chart: broken, practice, menu: tools.menu(broken, practice) });
+      out.push(document.querySelector('.part-menu [data-slot="notes"] .mn-note').textContent);
+      view.render(model);
+      return [...out, score.shows()];
+    });
+    assert.deepEqual(seen, ['score', 'strip', 'strip', 'This song cannot be shown as sheet music.', 'score']);
+    assert.equal(said.length, 1, said.join());
+    assert.match(said[0], /cannot be shown as sheet music.*no such rhythm/);
+  });
+});
+
+// RUNS IN THE PAGE. A chart like another whose rhythm says when it is read, which only the notation does: `window.read` holds
+// the names of those that were.
+function telling() {
+  window.read = [];
+  window.tells = (song, name) => Object.defineProperty({ ...song }, 'tickToTime', {
+    get() {
+      if (!window.read.includes(name)) window.read.push(name);
+      return song.tickToTime;
+    },
+  });
+}
+
+test('a song that is not written down yet is shown by its names till then: play goes on, and the sheet comes by itself', async () => {
+  await onMusic('along', {}, async (page) => {
+    await page.evaluate(telling);
+    const first = await page.evaluate(async () => {
+      const { fixture, score, tells } = window;
+      const { loadScore } = await import('../score-load.js');
+      await loadScore();
+      const { model, tools } = fixture;
+      const chart = tells(tools.chart('both'), 'the song');
+      const settings = { ...model.settings, score: 'staff' };
+      window.at = (step) => fixture.view.render({ ...model, chart, settings, practice: tools.practice(chart, { step }) });
+      const out = [];
+      for (const step of [20, 21]) {
+        window.at(step);
+        out.push([score.shows(), window.read.length]);
+      }
+      fixture.view.frame({ songTime: (chart.steps[21].time + chart.steps[22].time) / 2 });
+      return out;
+    });
+    assert.deepEqual(first, [['strip', 0], ['strip', 0]], 'no step waits for the song to be written down');
+    await here(page);
+    const seen = await page.evaluate(() => {
+      const { score, fixture, read } = window;
+      const { notes } = fixture.tools.chart('both').steps[21];
+      const there = { shows: score.shows(), read, place: score.place(), notes: notes.map(({ midi }) => midi) };
+      window.at(21);
+      return { ...there, again: score.place() };
+    });
+    assert.deepEqual([seen.shows, seen.read, seen.place.notes], ['score', ['the song'], seen.notes]);
+    assert.deepEqual(seen.place, seen.again, 'it stands where play is, with nothing drawn by the app');
+  });
+});
+
+test('other hands chosen in the menu over the sheet: the menu says so at once, the sheet follows when they are written down', async () => {
+  await onMusic('follow-chord', {}, async (page) => {
+    await page.evaluate(telling);
+    await page.evaluate(() => window.score.set('staff'));
+    await here(page);
+    const choose = (hands, { closed = false } = {}) => page.evaluate(([which, close]) => {
+      const { fixture, score, tells } = window;
+      const { model, tools } = fixture;
+      const chart = tells(tools.chart(which), which);
+      const practice = tools.practice(chart, { step: 6, state: 'paused' });
+      const settings = { ...model.settings, score: 'staff', hands: which };
+      const show = (menu) => fixture.view.render({ ...model, chart, practice, settings, menu });
+      fixture.view.render({ ...model, menu: tools.menu(model.chart, model.practice) });
+      const look = () => ({
+        pressed: document.querySelector('.part-menu [data-set="hands"][aria-pressed="true"]').dataset.value,
+        read: window.read.includes(which), shows: score.shows(), notes: score.place().notes.join(),
+      });
+      window.wanted = chart.steps[6].notes.map(({ midi }) => midi).join();
+      const was = score.place().notes.join();
+      show(tools.menu(chart, practice));
+      const out = [was, look()];
+      if (close) {
+        show(null);
+        out.push(look());
+      }
+      return [...out, window.wanted];
+    }, [hands, closed]);
+    const [both, open, right] = await choose('right');
+    assert.notEqual(both, right);
+    assert.deepEqual(open, { pressed: 'right', read: false, shows: 'score', notes: both });
+    await page.waitForFunction(() => window.score.place().notes.join() === window.wanted, null, { timeout: 30000 });
+    // Whoever is back at the sheet before that is done finds it there.
+    const [, still, back, left] = await choose('left', { closed: true });
+    assert.deepEqual(still, { pressed: 'left', read: false, shows: 'score', notes: both });
+    assert.deepEqual(back, { pressed: 'left', read: true, shows: 'score', notes: left });
+  });
+});
+
+test('what nobody sees is not drawn when sheet music comes: the pages and the menu behind practice stay as they were', async () => {
+  await onMusic('start', {}, async (page) => {
+    await page.evaluate(telling);
+    await page.evaluate(async () => {
+      const { fixture, tells } = window;
+      const { loadScore } = await import('../score-load.js');
+      await loadScore();
+      const { model, tools } = fixture;
+      const chart = tells(tools.chart('both'), 'the song');
+      const settings = { ...model.settings, score: 'staff' };
+      const practise = (state) => ({ screen: 'practice', start: null, practice: tools.practice(chart, { step: 0, state }) });
+      const show = (more) => fixture.view.render({ ...model, chart, settings, ...more });
+      show({}); // the start page, with an empty sheet as its picture
+      show({ ...practise('paused'), menu: tools.menu(chart, practise('paused').practice) });
+      show(practise('playing'));
+      window.drawn = [window.read.length];
+      const watch = new MutationObserver((list) => window.drawn.push(...list.map(({ target }) => target.className)));
+      for (const part of ['.part-pages', '.part-menu']) {
+        watch.observe(document.querySelector(part), { subtree: true, childList: true, attributes: true, characterData: true });
+      }
+    });
+    await here(page);
+    assert.deepEqual(await page.evaluate(() => [window.score.shows(), window.drawn]), ['score', [0]]);
+  });
+});
+
+test('with sheet music too the Layout is kept while nothing it is made from changes, and on a page the one there is', async () => {
+  await onMusic('follow-chord', { size: [360, 640] }, async (page) => {
+    await page.evaluate(() => window.score.set('staff'));
+    await here(page);
+    const seen = await page.evaluate(() => {
+      const { go, score, fixture } = window;
+      const out = [];
+      let was = null;
+      const look = (what) => {
+        const layout = score.layout();
+        const keys = document.querySelector('.part-keys').getClientRects().length;
+        // The page of the fixtures makes a Layout of its own for every Model.
+        const right = fixture.model.screen !== 'practice' || JSON.stringify(layout) === JSON.stringify(fixture.layout);
+        out.push([what, right, Boolean(layout.score), layout.panels.length, keys, layout === was]);
+        was = layout;
+      };
+      const settings = { score: 'staff', chordNames: false };
+      go('practice', {}, { settings });
+      look('sheet music');
+      go('practice', { state: 'paused' }, { settings });
+      look('paused');
+      go('practice', { step: 11 }, { settings });
+      look('the next step');
+      go('summary', { settings });
+      look('a page');
+      go('practice', { step: 12 }, { settings });
+      look('practice again');
+      go('practice', { step: 12 }, { settings: { ...settings, transpose: 3 } });
+      look('another key, of which the keyboards ask no more or less');
+      go('practice', { step: 12 }, { settings: { ...settings, transpose: 3, chordNames: true } });
+      look('the names of the chords, which take a line of the sheet');
+      go('practice', { step: 12 });
+      look('the names of the notes');
+      go('practice', { step: 12 }, { settings: { chordNames: false } });
+      look('the names of the chords, which the strip has room for either way');
+      return out;
+    });
+    assert.deepEqual(seen, [
+      // what changed, the right Layout, with a sheet, its keyboards, whether they are shown, the same Layout as before
+      ['sheet music', true, true, 0, 0, false],
+      ['paused', true, true, 0, 0, true],
+      ['the next step', true, true, 0, 0, true],
+      ['a page', true, true, 0, 0, true],
+      ['practice again', true, true, 0, 0, true],
+      ['another key, of which the keyboards ask no more or less', true, true, 0, 0, false],
+      ['the names of the chords, which take a line of the sheet', true, true, 0, 0, false],
+      ['the names of the notes', true, false, 2, 1, false],
+      ['the names of the chords, which the strip has room for either way', true, false, 2, 1, true],
+    ]);
+  });
+});
+
+test('a song is written down while a page is read, for who has chosen sheet music and for nobody else', async () => {
+  await onMusic('soundcheck', {}, async (page) => {
+    // A song tells when it is read for its rhythm, which only the notation does.
+    const open = (score) => page.evaluate(async (way) => {
+      const { loadScore } = await import('../score-load.js');
+      await loadScore(); // the start page has seen to that before
+      const { model, show, tools } = window.fixture;
+      const song = tools.chart('both');
+      window.read = window.read || new Set();
+      const chart = Object.defineProperty({ ...song }, 'tickToTime', {
+        get() {
+          window.read.add(way);
+          return song.tickToTime;
+        },
+      });
+      show({ ...model, chart, settings: { ...model.settings, score: way } });
+    }, score);
+    await open('names');
+    await open('staff');
+    await page.waitForFunction(() => window.read.size > 0, null, { timeout: 10000 });
+    assert.deepEqual(await page.evaluate(() => [...window.read]), ['staff']);
+    assert.equal(await page.evaluate(() => window.fixture.model.screen), 'soundcheck', 'and nobody has begun to play');
+  });
 });

@@ -11,9 +11,9 @@ import { buildChart } from '../chart.js';
 import { decodeSong } from '../song.js';
 import { keyFromSignature, noteName } from '../theory.js';
 import {
-  askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, darkLine, deafLine, emptyBarsNotice, emptyHandNotice,
-  failedWords, importErrorLine, INPUT_ABOUT, keyLabel, keyTitle, levelFinding, listOf, lowNotesFinding, midiTrouble, movedOnLine,
-  namesFor, noKeyboardWarning, placeTitle, roundNotice, silentNotice, spotText, stateLine, storageLine, titleFromFileName,
+  askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, darkLine, darkNotice, deafLine, emptyBarsNotice,
+  emptyHandNotice, failedWords, importErrorLine, INPUT_ABOUT, keyLabel, keyTitle, levelFinding, listOf, lowNotesFinding, midiTrouble,
+  movedOnLine, namesFor, noKeyboardWarning, placeTitle, roundNotice, silentNotice, spotText, stateLine, storageLine, titleFromFileName,
   transposedFinding, tuningFinding, tuningLine, unsureLine, waitingLine, wrongLine,
 } from '../words.js';
 
@@ -351,13 +351,17 @@ describe('the summary, the song map and the notices', () => {
     assert.ok(Object.isFrozen(INPUT_ABOUT));
   });
 
-  test('the notices', () => {
-    assert.equal(roundNotice({ pass: 2, confirmed: 14, steps: 16 }), 'Round 2: 14 of 16 confirmed.');
-    assert.equal(silentNotice(), 'This browser gives no sound. The rest works.');
-    assert.equal(emptyHandNotice('left'), 'This song has no left hand. Showing both.');
-    assert.equal(emptyHandNotice('right'), 'This song has no right hand. Showing both.');
-    assert.equal(emptyBarsNotice('left', 11, 11), 'Bar 11: no left hand. Looping the section.');
-    assert.equal(emptyBarsNotice('right', 0, 2), 'Pickup to bar 2: no right hand. Looping the section.');
+  test('the notices, and what they say where one line of a phone is all they have', () => {
+    const says = [
+      [roundNotice({ pass: 2, confirmed: 14, steps: 16 }), 'Round 2: 14 of 16 confirmed.', 'Round 2: 14 of 16.'],
+      [silentNotice(), 'This browser gives no sound. The rest works.', 'No sound in this browser.'],
+      [emptyHandNotice('left'), 'This song has no left hand. Showing both.', 'No left hand in this song.'],
+      [emptyHandNotice('right'), 'This song has no right hand. Showing both.', 'No right hand in this song.'],
+      [emptyBarsNotice('left', 11, 11), 'Bar 11: no left hand. Looping the section.', 'Bar 11: no left hand.'],
+      [emptyBarsNotice('right', 0, 2), 'Pickup to bar 2: no right hand. Looping the section.', 'Pickup to bar 2: no right hand.'],
+      [darkNotice(), 'The screen may go dark.', 'The screen may go dark.'],
+    ];
+    for (const [notice, text, short] of says) assert.deepEqual(notice, { text, short });
   });
 
   test('storage, said once and only when there is something to say', () => {

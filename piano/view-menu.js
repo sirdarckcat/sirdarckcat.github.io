@@ -1,15 +1,17 @@
 /**
- * view-menu.js: THE MENU. The sheet that opens over any screen: what to do and with which hands, what the notes are called,
- * tempo and loop, the song map, the input, the sound of the app, the songs and the opening of a MIDI file.
+ * view-menu.js: THE MENU. The sheet that opens over any screen: what to do and with which hands, how the part is shown and
+ * what the notes are called, tempo and loop, the song map, the input, the sound of the app, the songs and the opening of a
+ * MIDI file.
  *
  * WHAT IT IS GIVEN
  * - `root`: the sheet, an element of the view (view.js) which places it, makes it a dialog, shows and hides it, moves the
  *   focus in and out and keeps it inside, and closes the menu on Escape and on a tap beside the sheet. The part owns the
  *   children of root and nothing else.
  * - `update(state)` on every render while the menu is open, for the first time before the sheet is seen. `state` holds
- *   the Model (model.js), the Display (view-data.js; null without a song) and the letter rows (view-data.js letterKeys;
- *   null unless the screen keys are the input). Sizes come from the custom properties the view sets from the Layout:
- *   the part itself does not look at the Layout, and a new one changes nothing here but sizes.
+ *   the Model (model.js), the Display (view-data.js; null without a song), the letter rows (view-data.js letterKeys;
+ *   null unless the screen keys are the input) and `lack`, a sentence where sheet music has been chosen and there is none.
+ *   Sizes come from the custom properties the view sets from the Layout: the part itself does not look at the Layout, and a
+ *   new one changes nothing here but sizes.
  * - `onAction(action)` is the only way anything leaves the part. The Close button is marked `data-focus-first`: it gets
  *   the focus when the menu was opened from the keyboard.
  *
@@ -18,8 +20,9 @@
  *   own content has changed. The control used last stays where it is on the screen, whatever changes above it, and a
  *   control that has the focus keeps it.
  * - What one comes back for in the middle of practice (what to do, hands, tempo, loop) stands first, before the song
- *   map, and among it what the notes are called: whoever cannot read the names looks for that here, and finds it where the
- *   sheet opens. Without a song the opening of a file stands first.
+ *   map, and among it how the part is shown and what the notes are called: whoever cannot read them looks for that here. The
+ *   first of the two is in sight where the sheet opens, and the second right under it: in a window lower than 700 px it
+ *   begins at the lower edge. Without a song the opening of a file stands first.
  * - A choice is a button with `aria-pressed`, and its filled block says which one is chosen; a switch is a button with
  *   `role="switch"` and the word On or Off; a number is two buttons round its value in words. What cannot be used now
  *   is `aria-disabled`, still readable, and says why. Every control is 64 px high.
@@ -30,9 +33,10 @@
  * Its style sheet is view-pages.css, every selector under `.part-menu`.
  */
 
+import { loadScore } from './score-load.js';
 import { noteName, parseChord, symbolIn } from './theory.js';
 import { chordText, iconSvg, textHtml } from './view-glyphs.js';
-import { esc, keptHtml, leadOf, namesHtml, segment, sentenceHtml, whereIsKey } from './view-text.js';
+import { esc, keptHtml, leadOf, namesHtml, scoreHtml, segment, sentenceHtml, whereIsKey } from './view-text.js';
 import { barsTitle, INPUT_ABOUT } from './words.js';
 
 // ---------------------------------------------------------------- pure: numbers and words
@@ -270,11 +274,11 @@ function handsBlock({ model }) {
   );
 }
 
-function notesBlock({ model }) {
-  const { names, chordNames } = model.settings;
-  const such = `Over the bars of the part, such as ${keptHtml(`${chordExample(model.chart, names)}.`)}`;
+function notesBlock({ model, lack = '' }) {
+  const { score, names, chordNames } = model.settings;
+  const such = `Over the bars, such as ${keptHtml(`${chordExample(model.chart, names)}.`)}`;
   return (
-    `${head('Notes')}${namesHtml(names, 'mn-seg')}` +
+    `${head('Notes')}${scoreHtml(score, 'mn-seg', 2)}${note(lack)}${namesHtml(names, 'mn-seg')}` +
     `<div class="mn-list">${toggle('chordNames', Boolean(chordNames), 'Chord names', such)}</div>`
   );
 }
@@ -481,7 +485,8 @@ const BLOCKS = {
  * Makes the menu inside `root`: see the head of this file.
  * @param {HTMLElement} root
  * @param {{ onAction: (action: object) => void }} hooks
- * @returns {{ update: (state: { model: object, display: object | null, letters: object | null }) => void, destroy: () => void }}
+ * @returns {{ update: (state: { model: object, display: object | null, letters: object | null, lack: string }) => void,
+ *   destroy: () => void }}
  */
 export function createMenu(root, { onAction }) {
   const doc = root.ownerDocument;
@@ -532,6 +537,7 @@ export function createMenu(root, { onAction }) {
     if (!el || !root.contains(el) || el.getAttribute('aria-disabled') === 'true') return;
     const data = el.dataset;
     used = data.id;
+    if (data.set === 'score') loadScore(); // at once; and again where it could not be fetched
     if (data.set) {
       const raw = data.value;
       const value = BOOLEANS.has(data.set) ? raw === 'true' : Object.hasOwn(STEPPERS, data.set) ? Number(raw) : raw;

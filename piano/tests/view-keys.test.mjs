@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { scoreFacts, scoreFor } from '../score-layout.js';
 import { buildDisplay, chartFacts, keyBox, PIANO, whiteIndex } from '../view-data.js';
 import { CAP_HEIGHT, NAME_HEIGHT, nameWidth } from '../view-glyphs.js';
 import {
@@ -765,9 +766,11 @@ test('createKeys is only made in a page: the module itself touches nothing when 
 
 // ------------------------------------------------------------------------------------------- every step of the real chart
 
-// Calls `visit` for every keyboard at every step of a chart laid out for a window. `names`: what the notes are called.
-function walk(chart, width, height, { screenKeys = false, names = 'letters' }, visit) {
-  const layout = layoutFor(width, height, { ...chartFacts(chart), screenKeys, names });
+// Calls `visit` for every keyboard at every step of a chart laid out for a window. `names`: what the notes are called; `sheet`:
+// whether the keyboards stand under a sheet of music.
+function walk(chart, width, height, { screenKeys = false, names = 'letters', sheet = false }, visit) {
+  const staves = sheet && { score: 'staff', staff: scoreFacts(chart), scoreFor };
+  const layout = layoutFor(width, height, { ...chartFacts(chart), screenKeys, names, ...staves });
   const display = buildDisplay(chart, layout, { names });
   const practised = practisedOf(display);
   const count = display.steps.length;
@@ -861,7 +864,7 @@ function thickness(flag) {
 }
 
 // One choice of hands at one size: every step, as it is asked and under every verdict there is.
-function checkChart(hands, size, { screenKeys = false, names: called = 'letters', transpose = 0 } = {}) {
+function checkChart(hands, size, { screenKeys = false, names: called = 'letters', transpose = 0, sheet = false } = {}) {
   const chart = committed().tools.chart(hands, transpose);
   const [width, height] = sizeOf(size);
   const problems = [];
@@ -870,8 +873,8 @@ function checkChart(hands, size, { screenKeys = false, names: called = 'letters'
     leastName: Infinity, leastChord: Infinity, farthest: 0, thinnest: Infinity, besideWrong: 0, countsLeftOut: 0, higher: 0, flattest: 0,
   };
   const syllables = called === 'solfege';
-  const promised = flagFloorFor(width, height);
-  walk(chart, width, height, { screenKeys, names: called }, (ctx) => {
+  const promised = sheet ? MIN_TEXT * CAP_HEIGHT : flagFloorFor(width, height);
+  walk(chart, width, height, { screenKeys, names: called, sheet }, (ctx) => {
     const { layout, display, panel, at, step, next, window, shown, mine, practised, shows } = ctx;
     const where = `${hands} ${size}${screenKeys ? ' keys' : ''} ${called} step ${at} ${panel.hand}`;
     const say = (text) => problems.length < 12 && problems.push(`${where}: ${text}`);
@@ -902,7 +905,9 @@ function checkChart(hands, size, { screenKeys = false, names: called = 'letters'
       if (mark.hand !== hand) say(`key ${midi} is marked for the ${mark.hand} hand, and is the ${hand} hand's`);
     }
 
-    // ---- the flags of the step as it is asked
+    // ---- the flags of the step as it is asked. Under a low sheet a practised hand can have no row for them: the part plans
+    // none then, and the keys alone say what the step is.
+    if (!panel.flags.h && !panel.context) return;
     const edge = panel.context ? null : edgeSide(next, mine, window.low, window.count);
     const counts = {};
     for (const hand of mine) counts[hand] = step[hand] ? step[hand].run.length - step[hand].run.index : 0;
@@ -1085,12 +1090,12 @@ function checkChart(hands, size, { screenKeys = false, names: called = 'letters'
 
 // Every step for every choice of hands, with the notes called one way. `limits`: how far a flag may stand from its key, how
 // far a key may lie beside its flag when a wrong one is flagged too, in how many rows a wrong key may have no flag, and in
-// how many the count of a run may be left out.
-function checkSizes(t, { names, transpose = 0, sizes, limits }) {
+// how many the count of a run may be left out. `sheet`: under a sheet of music.
+function checkSizes(t, { names, transpose = 0, sizes, limits, sheet = false }) {
   for (const hands of HANDS) {
     for (const size of sizes) {
-      const { problems, seen } = checkChart(hands, size, { names, transpose });
-      const where = `${names}${transpose ? ` moved by ${transpose}` : ''}, ${hands} ${size}`;
+      const { problems, seen } = checkChart(hands, size, { names, transpose, sheet });
+      const where = `${names}${transpose ? ` moved by ${transpose}` : ''}${sheet ? ' under a sheet' : ''}, ${hands} ${size}`;
       assert.deepEqual(problems, [], where);
       assert.ok(
         seen.flags > 500 && seen.counts > 50 && seen.wrongRows > 1000,
@@ -1130,6 +1135,16 @@ test('every step of the real chart in Do Re Mi: the same, with names half as wid
   // they leave less room for anything else.
   const wider = { far: 145, beside: 185, leftOut: 60, uncounted: 2 };
   checkSizes(t, { names: 'solfege', transpose: 3, sizes: ['360x640', '390x844', '667x375', '768x1024'], limits: wider });
+});
+
+test('every step of the real chart under a sheet of music, where smaller keyboards are left: the same', (t) => {
+  const limits = { far: 110, beside: 140, leftOut: 0, uncounted: 0 };
+  checkSizes(t, { names: 'letters', sizes: ['390x844', '768x1024', '1024x768', '1440x900'], limits, sheet: true });
+  checkSizes(t, { names: 'solfege', transpose: 3, sizes: ['390x844', '768x1024'], limits, sheet: true });
+  // A phone on its side has room for keys and none for flags.
+  const { problems, seen } = checkChart('both', '932x430', { sheet: true });
+  assert.deepEqual(problems, []);
+  assert.ok(seen.steps > 500 && !seen.flags, `${seen.steps} keyboards-at-steps, ${seen.flags} flags`);
 });
 
 test('every step of the real chart with the screen keys as input (another Layout)', () => {
@@ -1368,14 +1383,16 @@ async function openFixture(size, { fixture = 'follow-chord', touch = false, moti
 
 // RUNS IN THE PAGE. Shows every fixture of the practice screen (the foundation's and this part's) in each theme
 // and looks at the keyboards: where everything is, what is marked, how large the lettering is, and how the
-// colours that were computed stand against each other.
-async function inspectFixtures({ themes }) {
+// colours that were computed stand against each other. `score`: 'staff' for the keyboards under a sheet of music.
+async function inspectFixtures({ themes, score = 'names' }) {
   const { fixtures: given } = await import('/tests/fixtures/models.js');
   const { fixtures: own } = await import('/tests/fixtures/models-keys.js');
   const part = await import('/view-keys.js');
   const { NAME_HEIGHT, CAP_HEIGHT } = await import('/view-glyphs.js');
   const { flagFloorFor } = await import('/view-layout.js');
   const { keyBox, letterKeys, letterStarts, whiteKey } = await import('/view-data.js');
+  const music = score === 'staff' ? await import('/score-load.js') : null;
+  if (music) await music.loadScore();
   const fx = window.fixture;
   const all = { ...given(fx.tools) };
   for (const [name, fixture] of Object.entries(own(fx.tools))) all[`keys:${name}`] = fixture;
@@ -1384,7 +1401,7 @@ async function inspectFixtures({ themes }) {
   const errors = [];
   const seen = {
     states: 0, keys: 0, flags: 0, lamps: 0, texts: 0, colours: 0, counts: 0, tabs: 0, letters: 0, higher: 0, octaves: new Set(),
-    leastText: Infinity, leastCapital: Infinity, least: {},
+    leastText: Infinity, leastCapital: Infinity, least: {}, sheets: 0, tick: 0,
   };
 
   const box = (el) => {
@@ -1456,7 +1473,10 @@ async function inspectFixtures({ themes }) {
         }
       };
       fx.errors.length = 0;
-      const model = { ...fixture.model, theme, settings: { ...fixture.model.settings, theme } };
+      // With sheet music the names of the chords are left out unless they are asked for.
+      const settings = { ...fixture.model.settings, theme, score, ...(score === 'staff' && { chordNames: false }) };
+      const model = { ...fixture.model, theme, settings };
+      if (music) music.scoreFacts(model.chart); // with the song written down its sheet is there at once
       fx.show(model);
       if (fixture.songTime !== undefined) fx.view.frame({ songTime: fixture.songTime });
       fx.view.heard(fixture.heard || { level: -120, notes: [] });
@@ -1464,11 +1484,17 @@ async function inspectFixtures({ themes }) {
       seen.states += 1;
 
       const layout = fx.view.layout();
+      if (layout.score) seen.sheets += 1;
       const display = fx.display;
       if (JSON.stringify(layout.panels) !== JSON.stringify(fx.layout.panels)) say('the page and the view disagree about the Layout');
       const root = view.querySelector('.part-keys');
       const origin = box(view.querySelector('.view-stage'));
       const rootBox = box(root);
+      if (!layout.panels.length) {
+        // A sheet that takes all the room leaves no keyboard, and then nothing of the part is to be seen.
+        if (rootBox.r > rootBox.l || rootBox.b > rootBox.t) say(`there is no keyboard, and the part is at ${short(rootBox)}`);
+        continue;
+      }
       const ground = backdrop(root);
       if (!same(rootBox, at(layout.hands, origin))) {
         say(`the part is at ${short(rootBox)}, and the Layout puts the hands at ${short(at(layout.hands, origin))}`);
@@ -1662,7 +1688,7 @@ async function inspectFixtures({ themes }) {
               if (!within(nameBox, blockBox)) say(`${who}: the name of ${flag.slot} leaves its block`);
               if (/strike|ok|miss/.test(flag.kind)) {
                 seen.leastCapital = Math.min(seen.leastCapital, size * CAP_HEIGHT);
-                if (size * CAP_HEIGHT < flagFloorFor(layout.width, layout.height) - 0.08) {
+                if (!layout.score && size * CAP_HEIGHT < flagFloorFor(layout.width, layout.height) - 0.08) {
                   say(`${who}: capitals of ${size * CAP_HEIGHT} px on ${flag.slot}`);
                 }
               }
@@ -1673,7 +1699,14 @@ async function inspectFixtures({ themes }) {
               say(`${who}: the badge of ${flag.slot} is ${showing(badge) ? 'shown' : 'missing'}`);
             }
             // The badge of the last flag reaches over the corner of its block into the margin of the screen.
-            if (showing(badge)) mineBoxes.push({ what: `the badge of ${flag.slot}`, box: box(badge), out: 5 });
+            if (showing(badge)) {
+              mineBoxes.push({ what: `the badge of ${flag.slot}`, box: box(badge), out: 5 });
+              // It lies on no more than a corner of the name, however small that is.
+              const [mark, name] = [box(badge), box(drawnName)];
+              const deep = Math.min(mark.b - name.t, name.r - mark.l) / flag.size;
+              seen.tick = Math.max(seen.tick, deep);
+              if (deep > 0.12) say(`${who}: the badge of ${flag.slot} reaches ${deep} em over the name`);
+            }
             const counter = node.querySelector('.fx');
             if (showing(counter) !== flag.count > 0) say(`${who}: the count of ${flag.slot} is ${showing(counter) ? 'shown' : 'missing'}`);
             if (showing(counter)) {
@@ -1990,6 +2023,26 @@ for (const size of SIZES) {
   });
 }
 
+// Under a sheet of music the keyboards are lower and the flags smaller, or there are none, and one keyboard is there for both
+// hands where otherwise there would be two.
+for (const size of ['390x844', '932x430', '768x1024', '1024x768', '1440x900']) {
+  test(`under a sheet of music at ${size}: every fixture of the practice screen`, async (t) => {
+    const { context, page, problems } = await openFixture(size);
+    try {
+      const { seen, errors, problems: found } = await page.evaluate(inspectFixtures, { themes: ['light'], score: 'staff' });
+      assert.deepEqual([...errors, ...problems.script].filter(isOurs), [], 'the keyboards threw');
+      assert.deepEqual(found, []);
+      assert.ok(seen.states >= 30 && seen.sheets === seen.states && seen.keys > 150, JSON.stringify({ ...seen, least: undefined }));
+      t.diagnostic(
+        `${seen.states} states, ${seen.keys} marked keys, ${seen.flags} flags, ${seen.lamps} lamps, least text ` +
+          `${Math.round(seen.leastText * 10) / 10} px, a tick reaches ${Math.round(seen.tick * 100) / 100} em over its name`,
+      );
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 // How far two colours are apart, as eyes see them (CIE Lab, delta E 1976): normal eyes, and the two kinds that do not tell
 // red from green (Machado, Oliveira and Fernandes 2009, severity 1).
 const EYES = {
@@ -2035,12 +2088,14 @@ test('neither hand is taken for the other, nor a key to strike for a wrong one, 
 });
 
 // RUNS IN THE PAGE. A keyboard part of its own, on a stage of its own, walked through every step of the chart
-// for each choice of hands: after each step the keys that are marked, and where every flag stands.
-async function inspectSteps({ sizes, handsList, names }) {
+// for each choice of hands: after each step the keys that are marked, and where every flag stands. `sheet`: under a sheet of
+// music.
+async function inspectSteps({ sizes, handsList, names, sheet = false }) {
   const part = await import('/view-keys.js');
   const { layoutFor, layoutProperties } = await import('/view-layout.js');
   const { buildDisplay, chartFacts } = await import('/view-data.js');
   const { spokenName } = await import('/view-glyphs.js');
+  const { scoreFacts, scoreFor } = await import('/score-layout.js');
   const fx = window.fixture;
   const problems = [];
   const report = [];
@@ -2055,7 +2110,8 @@ async function inspectSteps({ sizes, handsList, names }) {
     const chart = fx.tools.chart(hands);
     for (const size of sizes) {
       const [width, height] = size.split('x').map(Number);
-      const layout = layoutFor(width, height, { ...chartFacts(chart), screenKeys: false, names });
+      const staves = sheet && { score: 'staff', staff: scoreFacts(chart), scoreFor };
+      const layout = layoutFor(width, height, { ...chartFacts(chart), screenKeys: false, names, ...staves });
       const display = buildDisplay(chart, layout, { names });
       const count = display.steps.length;
       const practised = hands === 'both' ? ['L', 'R'] : [hands === 'right' ? 'R' : 'L'];
@@ -2145,7 +2201,10 @@ async function inspectSteps({ sizes, handsList, names }) {
               say(`step ${at} ${panel.hand}: key ${midi} is asked for, and lies outside the picture`);
             }
           }
-          if (!rows[index]) return;
+          if (!rows[index]) {
+            if (panel.flags.h || el.querySelector('.fg')) say(`step ${at} ${panel.hand}: flags without a row, or a row without flags`);
+            return;
+          }
           // The flags: every box of each inside the row, the names in the order of the keys, each pointer on its key.
           const rowBox = box(rows[index]);
           const visible = [...el.querySelectorAll('.fg')].filter((node) => !node.classList.contains('off'));
@@ -2231,6 +2290,11 @@ test('every step of the real chart in a keyboard of its own: phone and wide, all
       assert.equal(result.report.length, 6);
       for (const line of result.report) t.diagnostic(line);
     }
+    // Under a sheet of music: two keyboards with small flags, and one that only lights the keys.
+    const under = await page.evaluate(inspectSteps, { sizes: ['390x844', '932x430'], handsList: ['both'], names: 'letters', sheet: true });
+    assert.deepEqual(under.problems, []);
+    for (const line of under.report) t.diagnostic(`under a sheet, ${line}`);
+    assert.ok(/ 0 flags/.test(under.report[1]) && !/ 0 (flags|marked)/.test(under.report[0]), under.report.join());
     assert.deepEqual(problems.script.filter(isOurs), []);
     assert.deepEqual(problems.network, []);
   } finally {

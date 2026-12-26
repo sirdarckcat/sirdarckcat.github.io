@@ -175,11 +175,12 @@ export function createTransport({ synth }) {
     return true;
   }
 
-  // Where the song is heard to be: what the page shows.
+  // Where the song is heard to be: what the page shows. A start lies a little ahead of the clock (LEAD), and until it has come
+  // the song stands at the place it starts from: a moment before that place is in another step, on another page of the music.
   function heardAt(now) {
     if (handover && now < handover.until) return inSpan(handover.song + (now - handover.now) * handover.tempo);
     handover = null;
-    return inSpan(songAt(now));
+    return inSpan(songAt(Math.max(now, anchorNow)));
   }
 
   function play(songTime, now) {

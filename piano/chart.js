@@ -1,7 +1,7 @@
 // Turns a Song into what a player has to do: the steps to strike one after another, with the
 // bars, sections and timing the page needs to draw them and a practice session needs to judge them.
 
-import { countUpTo, countWhile, songBars, soundEnds, struckTogether } from './song.js';
+import { countUpTo, countWhile, SONG_LIMITS, songBars, soundEnds, struckTogether } from './song.js';
 import { transposeKey, transposeSymbol } from './theory.js';
 
 const PIANO_LOW = 21; // A0
@@ -28,11 +28,12 @@ const DEFAULT_SECTIONS = [{ label: 'Song', tick: 0 }];
  * One thing to play: a note, or the notes struck together.
  * @typedef {object} Step
  * @property {number} index  position in chart.steps
- * @property {number} tick  onset of the step: that of its earliest note
+ * @property {number} tick  onset of the step: that of its earliest note. The keys of a chord that is rolled slowly may be
+ *   struck up to half a second later than that, and single notes of the other hand, steps of their own, between them
  * @property {number} time  the same in seconds from tick 0 at the written tempo
  * @property {ChartNote[]} notes  the keys to strike, sorted by midi, each key once
  * @property {boolean} rolled  true when the notes are not all struck at the same tick (a rolled
- *   chord or a smear of grace notes)
+ *   chord, a smear of grace notes, or a chord as somebody has played it)
  * @property {number[]} held  keys of the selected hands still sounding when the step is struck
  *   (key still down, or caught by the pedal), ascending, without the step's own keys
  * @property {number[]} also  keys the hand that is not being practised strikes around this step,
@@ -77,6 +78,8 @@ const DEFAULT_SECTIONS = [{ label: 'Song', tick: 0 }];
  *   (middle C for both when there are no notes)
  * @property {number} duration  seconds at the written tempo to the end of the last note of
  *   either hand
+ * @property {<T extends { tick: number, dur: number, midi: number, hand: 'R' | 'L' }>(notes: T[]) => T[][]} together  which of
+ *   some notes of the song, sorted by tick, are struck together, by the rule the steps are made by
  * @property {(tick: number) => number} tickToTime  seconds from tick 0 at the written tempo;
  *   ticks before 0 and after the end are allowed
  * @property {(seconds: number) => number} timeToTick  the inverse of tickToTime; not rounded
@@ -96,13 +99,278 @@ const DEFAULT_SECTIONS = [{ label: 'Song', tick: 0 }];
  *   targets that follow, in order (possibly none)
  */
 
+// Which notes are one step. In a file that was written, those within a 64th: a chord that is rolled that quickly, or a smear of grace
+// notes. In one that somebody has played, where most notes are off the grid, chords are as far apart as hands make them, at any tempo. So
+// groups that follow each other within 55 ms are one there, if their keys are held together: for half as long as the shorter of two is,
+// at least. The notes of a trill are not, nor is a grace note with what it leads to. In both, what a hand strikes as one chord goes
+// together (see chordsOf) and is struck where its first key is. One that is rolled goes with what the other hand strikes meanwhile, if
+// that is a single thing: such a chord ends on the beat. (Where it begins on one, in a file that was written, the other hand is later.)
+export const AS_ONE = 0.055; // seconds
+const WRITTEN = 0.6; // share of the notes on the grid from which a file was written and not played
+const TELLING = 32; // notes: from fewer it cannot be told that somebody has played them
+function togetherOf(all, ppq, tickToTime) {
+  const spread = ppq / 16;
+  const grid = [ppq / 8, ppq / 6, ppq / 5, ppq / 7];
+  const isOnGrid = ({ tick }) => grid.some((step) => Math.abs(tick - Math.round(tick / step) * step) <= 1);
+  const withoutLater = (notes, chords) => {
+    if (chords.size === 0) return notes;
+    const later = new Set([...chords.values()].flatMap((chord) => chord.notes.slice(1)));
+    return notes.filter((note) => !later.has(note));
+  };
+  // Where the later keys of a rolled chord are says nothing: programs put them off the grid as well.
+  const written = mayBeRolled(all, ppq, tickToTime) ? chordsOf(all, { ppq, tickToTime, isPlayed: false }) : new Map();
+  const told = withoutLater(all, written);
+  const isPlayed = all.length >= TELLING && told.filter(isOnGrid).length < WRITTEN * told.length;
+  if (!isPlayed && written.size === 0) return (notes) => struckTogether(notes, spread);
+
+  const areHeld = (one, other) => one.hand !== other.hand && one.told.every((a) => other.told.every((b) => isHeldWith(a, b)));
+  // A step has no more keys than may be struck together in a song.
+  const isRoomFor = (group) => group.length < 2 || group.reduce((size, { notes }) => size + notes.length, 0) <= SONG_LIMITS.struckTogether;
+  const beginsOnBeat = ({ tick }) => [ppq / 4, ppq / 3].some((step) => Math.abs(tick - Math.round(tick / step) * step) <= 1);
+  // Whether a group begins before a rolled chord is over.
+  const isMeanwhile = (group, { until }) => group !== undefined && (
+    isPlayed ? tickToTime(group[0].tick) - tickToTime(until) <= AS_ONE : group[0].tick - until <= spread
+  );
+  return (notes) => {
+    const chords = !isPlayed && notes.length === all.length ? written : chordsOf(notes, { ppq, tickToTime, isPlayed });
+    const groups = []; // of chords
+    for (const keys of struckTogether(withoutLater(notes, chords), spread)) {
+      const group = keys.map((key) => chords.get(key) ?? { hand: key.hand, tick: key.tick, notes: [key], told: [key], until: null });
+      const last = groups[groups.length - 1];
+      const isOne = isPlayed && last && tickToTime(group[0].tick) - tickToTime(last[0].tick) <= AS_ONE && isRoomFor([...last, ...group])
+        && last.every((one) => group.every((other) => areHeld(one, other)));
+      if (isOne) last.push(...group);
+      else if (isRoomFor(group)) groups.push(group);
+      else groups.push(...group.map((chord) => [chord]));
+    }
+    const steps = [];
+    for (let i = 0; i < groups.length; i++) {
+      const [roll] = groups[i];
+      const next = groups[i + 1];
+      const goesWithNext = roll.until !== null && isMeanwhile(next, roll) && !isMeanwhile(groups[i + 2], roll)
+        && (isPlayed || !beginsOnBeat(roll)) && isRoomFor([...groups[i], ...next])
+        && groups[i].every(({ hand }) => hand === roll.hand) && next.every(({ hand }) => hand !== roll.hand);
+      const group = goesWithNext ? [...groups[i++], ...next] : groups[i];
+      const own = group.flatMap((chord) => chord.notes);
+      steps.push(group.length > 1 ? own.sort((a, b) => a.tick - b.tick || a.midi - b.midi) : own);
+    }
+    return steps;
+  };
+}
+
+// Whether two keys are held together for half as long as the shorter of them is, at least.
+const isHeldWith = (a, b) => a.midi !== b.midi
+  && Math.min(a.tick + a.dur, b.tick + b.dur) - Math.max(a.tick, b.tick) >= 0.5 * Math.min(a.dur, b.dur);
+
+// The chords among some notes that are struck one key after the other, by their first keys: those that are rolled (see isRoll), and in a
+// file that somebody has played what a hand strikes within 55 ms and holds together, however far from that the other hand is. Each is
+// { hand, tick, notes, told, until }: `hand` is null where it goes on from one hand to the other, `tick` that of its first key, `told` the
+// notes that tell how long it is held, and `until` the tick of its last key where it is rolled, else null.
+const ROLL = 0.1; // seconds from one key of a rolled chord to the next, on average ...
+const ROLL_MOST = 0.13; // ... and at most
+const QUICK = 0.07; // seconds: keys that follow each other as quickly as that, and all stay down, are a rolled chord wherever they are ...
+const EVEN = 0.45; // ... and if the first or the last is longer than that, and by so much of the whole over the average, it is not
+const PROGRAM = 1 / 15; // seconds from key to key where MuseScore rolls a chord
+const HANDFUL = 6; // keys: more than that a hand does not roll
+const RUN = 2; // so many times as far apart as the keys of a chord are what a hand strikes one after the other, at least
+const AT_ONCE = 0.015; // seconds: of keys that are struck so closely either may be the first
+function chordsOf(notes, timing) {
+  const { tickToTime, isPlayed } = timing;
+  const chords = new Map();
+  const hands = { L: [], R: [] };
+  for (const note of notes) hands[note.hand].push(note);
+  const add = (hand, own, isRolled) => {
+    const [first, last] = [own[0], own[own.length - 1]];
+    chords.set(first, { hand, tick: first.tick, notes: own, told: isRolled ? [first] : own, until: isRolled ? last.tick : null });
+  };
+
+  // First what both hands roll as one chord: `taken` is all that is in such a chord.
+  const taken = new Set();
+  // Where a hand stops that goes on from one of its keys at the pace of a rolled chord, with all of them down.
+  const runFrom = (own, from) => {
+    let end = own[from].tick + own[from].dur;
+    let to = from + 1;
+    for (; to < own.length && to - from <= HANDFUL && own[to].tick < end && !taken.has(own[to]); to++) {
+      if (own[to].tick > own[to - 1].tick && tickToTime(own[to].tick) - tickToTime(own[to - 1].tick) > ROLL_MOST) break;
+      end = Math.min(end, own[to].tick + own[to].dur);
+    }
+    return to;
+  };
+  // The chord that `one` rolls from `from` to `turn` and `other` goes on with from `start`, or null.
+  const goesOver = (one, from, turn, other, start) => {
+    if (tickToTime(other[start].tick) - tickToTime(one[turn - 1].tick) > ROLL_MOST || taken.has(other[start])) return null;
+    const to = runFrom(other, start);
+    const both = [...one.slice(from, turn), ...other.slice(start, to)];
+    const isOne = Math.max(turn - from, to - start) <= HANDFUL && isRoll(both, one[from - 1], other[to], timing, turn - from);
+    return isOne ? both : null;
+  };
+  for (const [own, other] of [[hands.L, hands.R], [hands.R, hands.L]]) {
+    let next = 0; // the first strike of the other hand that is not before what is looked at
+    for (let from = 0, end = 0; from < own.length; from = end) {
+      end = runFrom(own, from);
+      if (taken.has(own[from]) || own[end - 1].tick === own[from].tick) continue;
+      while (next < other.length && other[next].tick < own[from].tick) next++;
+      let both = null;
+      // The other hand after this one.
+      if (next < other.length && other[next].tick >= own[end - 1].tick) both = goesOver(own, from, end, other, next);
+      if (both === null) {
+        // Or before it, as far back as all that it strikes is still down.
+        let turn = next;
+        while (other[turn]?.tick === own[from].tick) turn++;
+        let start = turn;
+        const isPart = (k) => k >= 0 && !taken.has(other[k]) && !(own[from - 1]?.tick >= other[k].tick) && runFrom(other, k) === turn;
+        while (turn - start < HANDFUL && isPart(start - 1)) start--;
+        if (start < turn) both = goesOver(other, start, turn, own, from);
+      }
+      if (both === null) continue;
+      add(null, both, true);
+      for (const note of both) taken.add(note);
+    }
+  }
+
+  // Whether the other hand comes to these keys, or goes on from them, key by key, the same way and at the same pace: then they are part of
+  // an arpeggio that goes through both hands.
+  const isInSweep = (own, other) => {
+    const [first, last] = [own[0], own[own.length - 1]];
+    const pace = (tickToTime(last.tick) - tickToTime(first.tick)) / (own.length - 1);
+    const way = Math.sign(last.midi - first.midi);
+    const follows = (start, k, step) => {
+      let from = start;
+      for (let n = 0; n < 2; n++, k += step) {
+        if (k < 0 || k >= other.length) return false;
+        const gap = step * (tickToTime(other[k].tick) - tickToTime(from.tick));
+        if (gap < pace / 2 || gap > 1.5 * pace || step * way * (other[k].midi - from.midi) <= 0) return false;
+        from = other[k];
+      }
+      return true;
+    };
+    let after = 0;
+    let to = other.length;
+    while (after < to) {
+      const mid = (after + to) >> 1;
+      if (other[mid].tick <= last.tick) after = mid + 1;
+      else to = mid;
+    }
+    let before = after - 1;
+    while (before >= 0 && other[before].tick >= first.tick) before--;
+    return before === after - 1 && (follows(last, after, 1) || follows(first, before, -1));
+  };
+
+  for (const hand of ['L', 'R']) {
+    const own = hands[hand];
+    const other = hands[hand === 'L' ? 'R' : 'L'];
+    for (let from = 0, to = 0; from < own.length; from = to) {
+      to = from + 1;
+      if (taken.has(own[from])) continue;
+      const end = runFrom(own, from);
+      const isRolled = end - from > 1 && end - from <= HANDFUL && isRoll(own.slice(from, end), own[from - 1], own[end], timing)
+        && !(isPlayed && isInSweep(own.slice(from, end), other));
+      if (isRolled) to = end;
+      else if (isPlayed) to = chordEnd(own, from, tickToTime, taken);
+      if (to - from > 1) add(hand, own.slice(from, to), isRolled);
+    }
+  }
+  return chords;
+}
+
+// Whether a hand anywhere strikes a key a little after another that it holds. Most of what was written has nothing of the kind, and this
+// is quickly seen.
+function mayBeRolled(notes, ppq, tickToTime) {
+  // Of the keys that a hand has struck in a row, where the first and the last of them are and where one is let go.
+  const [first, last, end] = [{ L: -1, R: -1 }, { L: -1, R: -1 }, { L: -1, R: -1 }];
+  for (let i = 0; i < notes.length; i++) {
+    const { tick, dur, hand } = notes[i];
+    let isNew = tick >= end[hand];
+    if (!isNew && tick > last[hand]) {
+      const gap = tickToTime(tick) - tickToTime(last[hand]);
+      isNew = gap > ROLL_MOST;
+      if (!isNew && (gap > AT_ONCE || tick - first[hand] > ppq / 16)) return true;
+    }
+    if (isNew) first[hand] = tick;
+    last[hand] = tick;
+    end[hand] = isNew ? tick + dur : Math.min(end[hand], tick + dur);
+  }
+  return false;
+}
+
+// Where the chord ends that a hand strikes from `from` on, as somebody plays it: what is struck within 55 ms and held together. If the
+// hand strikes before or after that in hardly more time, it is no chord but part of a run.
+function chordEnd(own, from, tickToTime, taken) {
+  const timeOf = (i) => (i >= 0 && i < own.length ? tickToTime(own[i].tick) : NaN);
+  let to = from + 1;
+  while (to < own.length && to - from < SONG_LIMITS.struckTogether && !taken.has(own[to]) && timeOf(to) - timeOf(from) <= AS_ONE
+    && own.slice(from, to).every((key) => isHeldWith(key, own[to]))) to++;
+  for (; to - from > 1; to--) {
+    let pace = AT_ONCE;
+    for (let i = from + 1; i < to; i++) pace = Math.max(pace, timeOf(i) - timeOf(i - 1));
+    const isInRun = pace > AT_ONCE && (timeOf(from) - timeOf(from - 1) < RUN * pace || timeOf(to) - timeOf(to - 1) < RUN * pace);
+    if (!isInRun) break;
+  }
+  return to;
+}
+
+// Whether some strikes are a rolled chord: from its one end to the other, each key while those before it are down, and all held then. If a
+// key goes `before` them or comes `after` at the same pace, and is held with them, that is a run or a broken chord whose keys stay down.
+// In a file that was written they are let go together, and are off the grid: else each is meant where it is. (The pace of a program may put
+// them on it by chance.) Where somebody has played it takes three keys to tell, and they are held for longer than it took to strike them.
+// At `turn` it goes on from one hand to the other, at the pace it had.
+function isRoll(notes, before, after, { ppq, isPlayed, tickToTime }, turn = 0) {
+  const last = notes.length - 1;
+  const spread = ppq / 16;
+  const length = notes[last].tick - notes[0].tick;
+  const took = tickToTime(notes[last].tick) - tickToTime(notes[0].tick);
+  if (last < (isPlayed ? 2 : 1) || (isPlayed ? took <= AS_ONE : length <= spread)) return false;
+  // Two keys of each hand are as often a broken chord: they have to be quick.
+  if (took > last * (turn > 0 && last < 4 && turn < 3 && last - turn < 2 ? QUICK : ROLL)) return false;
+  const strikes = notes.map((note) => ({ note, time: tickToTime(note.tick), end: note.tick + note.dur }));
+  const gaps = strikes.slice(1).map(({ time }, i) => time - strikes[i].time);
+  const pace = Math.max(...gaps);
+  if (Math.min(...gaps) < 0 || pace > ROLL_MOST) return false;
+  if (Math.max(gaps[0], gaps[last - 1]) > Math.max(QUICK, took / last + EVEN * took)) return false;
+  if (turn > 0 && gaps[turn - 1] > (1.5 * (took - gaps[turn - 1])) / (last - 1) + AT_ONCE) return false;
+
+  const ends = strikes.map(({ end }) => end);
+  const [first, latest] = [Math.min(...ends), Math.max(...ends)]; // where a key of it is let go
+  const held = tickToTime(first) - strikes[last].time;
+  if (isPlayed) {
+    const isLong = ({ note, time, end }) => strikes.every((other) => (
+      other.note.hand !== note.hand || tickToTime(other.end) - strikes[last].time >= 0.4 * (tickToTime(end) - time)
+    ));
+    if (held < took || !strikes.every(isLong)) return false;
+  } else {
+    if (held < pace / 2 || latest - first > (last > 1 ? length + spread : 1)) return false;
+    const isOn = (part, { note: { tick } }) => {
+      const step = ppq / part;
+      return Math.abs(tick - Math.round(tick / step) * step) < (step % 1 ? 1 : 0.5);
+    };
+    if (turn > 0 && (isOn(8, strikes[turn]) || isOn(6, strikes[turn]))) return false;
+    const isMeant = [8, 6, 5, 7].some((part) => strikes.every((strike) => isOn(part, strike)));
+    const isByChance = gaps.every((gap) => Math.abs(gap - PROGRAM) < 0.002) && latest - first <= spread;
+    if (isMeant && (turn > 0 || !isByChance)) return false;
+  }
+
+  // One way, in steps of a chord and not of a scale.
+  const keys = strikes.map(({ note }) => note.midi);
+  const way = Math.sign(keys[last] - keys[0]);
+  const isOneWay = strikes.every((one, i) => strikes.every((other, k) => (
+    k <= i || other.time - one.time <= AT_ONCE || way * (keys[k] - keys[i]) > 0
+  )));
+  if (!isOneWay || Math.max(...keys) - Math.min(...keys) <= 2 * last) return false;
+  const isNear = (a, b) => tickToTime(b.tick) - tickToTime(a.tick) < 1.5 * pace;
+  return !(before && isNear(before, notes[0]) && before.tick + before.dur > notes[last].tick)
+    && !(after && isNear(notes[last], after) && first > after.tick);
+}
+
 /**
  * Builds the chart of a song for the hands being practised.
  *
  * Steps. Notes of the selected hands whose onsets fall within a 64th note (`ppq / 16` ticks) of
- * the first onset of a group are one step, which merges rolled chords and grace-note smears;
- * the step is `rolled` when the onsets differ. A key that occurs twice in a step is one note
- * of it, from its first onset to its last release.
+ * the first onset of a group are one step, which merges chords that are rolled quickly and smears of
+ * grace notes; in a file that somebody has played, so are keys within 55 ms that are held together (see
+ * `togetherOf`). A chord that is rolled more slowly is one step as well, up to a tenth of a second from
+ * key to key (see `isRoll`), but a run or a broken chord written as such is not. The step is `rolled`
+ * when the onsets differ. A key that occurs twice in a step is one note of it, from its first onset to
+ * its last release.
  *
  * Bars are those of song.js songBars, and so are their numbers: from 1, with a pickup as bar 0.
  *
@@ -163,7 +431,10 @@ export function buildChart(song, { hands = 'both', transpose = 0 } = {}) {
 
   const { tickToTime, timeToTick } = tempoMap(source.tempo?.length ? source.tempo : DEFAULT_TEMPO, ppq);
   const timeSignatures = source.timeSignatures?.length ? source.timeSignatures : DEFAULT_TIME_SIGNATURES;
-  const bars = songBars({ ppq, timeSignatures, endTick });
+  // A key that is let go a little after the last bar line does not make a bar of its own.
+  const lastStrike = notes.length ? notes[notes.length - 1].tick : 0;
+  const lastBarEnd = notes.length ? Math.max(lastStrike + 1, lastNoteEnd - ppq / 4) : endTick;
+  const bars = songBars({ ppq, timeSignatures, endTick: lastBarEnd });
   const barAt = (tick) => bars[Math.max(0, countWhile(bars, (bar) => bar.tick <= tick) - 1)];
   const chartNote = ({ midi, hand, tick, dur }) => {
     const time = tickToTime(tick);
@@ -177,8 +448,9 @@ export function buildChart(song, { hands = 'both', transpose = 0 } = {}) {
   const steps = [];
   const sections = [];
   const spread = ppq / 16;
-  const groups = struckTogether(selected, spread);
-  let noteIndex = 0;
+  const together = togetherOf(notes, ppq, tickToTime);
+  const groups = together(selected);
+  let firstNote = 0; // of those selected, the first that is not struck before the step in hand
   // The stretch of `others` that goes with the step in hand: both ends only ever move forward.
   let alsoFrom = 0;
   let alsoTo = 0;
@@ -193,8 +465,8 @@ export function buildChart(song, { hands = 'both', transpose = 0 } = {}) {
     const group = groups[index];
     const { tick } = group[0];
 
-    const own = keysOfStep(group, ends, noteIndex);
-    noteIndex += group.length;
+    while (selected[firstNote].tick < tick) firstNote++;
+    const own = keysOfStep(group, (note) => ends[selected.indexOf(note, firstNote)]);
     const held = ringing.heldAt(tick, own);
     ringing.strike(own);
 
@@ -267,6 +539,7 @@ export function buildChart(song, { hands = 'both', transpose = 0 } = {}) {
       high: notes.reduce((highest, note) => Math.max(highest, note.midi), notes.length ? PIANO_LOW : MIDDLE_C),
     },
     duration: tickToTime(lastNoteEnd),
+    together,
     tickToTime,
     timeToTick,
     stepAt: (seconds) => countWhile(steps, (step) => step.time < seconds),
@@ -356,21 +629,21 @@ function ringingKeys() {
 }
 
 // The keys of a step, ascending, from the notes struck together: a key that occurs twice among
-// them is one key, from its first onset to its last release. `ends[first]` is the tick the first
-// of the notes rings until, and so on. Each key is { midi, hand, tick, dur, rings }.
-function keysOfStep(group, ends, first) {
+// them is one key, from its first onset to its last release. `endOf` gives the tick that a note
+// rings until. Each key is { midi, hand, tick, dur, rings }.
+function keysOfStep(group, endOf) {
   if (group.length === 1) {
     const [{ midi, hand, tick, dur }] = group;
-    return [{ midi, hand, tick, dur, rings: ends[first] }];
+    return [{ midi, hand, tick, dur, rings: endOf(group[0]) }];
   }
   const keys = new Map();
-  group.forEach((note, i) => {
+  group.forEach((note) => {
     const key = keys.get(note.midi);
     if (key) {
       key.dur = Math.max(key.dur, note.tick + note.dur - key.tick);
-      key.rings = Math.max(key.rings, ends[first + i]);
+      key.rings = Math.max(key.rings, endOf(note));
     } else {
-      keys.set(note.midi, { midi: note.midi, hand: note.hand, tick: note.tick, dur: note.dur, rings: ends[first + i] });
+      keys.set(note.midi, { midi: note.midi, hand: note.hand, tick: note.tick, dur: note.dur, rings: endOf(note) });
     }
   });
   return [...keys.values()].sort((a, b) => a.midi - b.midi);

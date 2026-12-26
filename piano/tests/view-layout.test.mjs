@@ -1,6 +1,7 @@
 // Tests for layoutFor (view-layout.js): its invariants over every window from 320 x 320 to 1920 x 1200 in
 // steps of 10 px, for all three choices of hands, with the facts of the built-in song, in letters and in Do Re Mi,
-// with and without the Pause button. The sizes it gives at the windows people really use are printed as diagnostics.
+// with and without the Pause button, and, on a coarser grid, for the part as sheet music. The sizes it gives at the
+// windows people really use are printed as diagnostics.
 // Run with: node --test piano/tests/view-layout.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildChart } from '../chart.js';
+import { scoreFacts, scoreFor } from '../score-layout.js';
 import { decodeSong } from '../song.js';
 import { noteName } from '../theory.js';
 import { boardFor } from '../view-board.js';
@@ -426,15 +428,17 @@ test('Pause takes its room from the controls and the sign beside them, and from 
 
 test('in letters and without the Pause button every number is what the players know', () => {
   // The layout people have learnt to play from. A digest of every Layout on the grid, as it was before the names could be
-  // others and before there was a Pause button: whoever changes a size on purpose looks at the screens, and writes it anew.
+  // others, before there was a Pause button and before there was sheet music: whoever changes a size on purpose looks at the
+  // screens, and writes it anew.
   const sorted = (value) => {
     if (Array.isArray(value)) return value.map(sorted);
     if (!value || typeof value !== 'object') return value;
     return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])]));
   };
-  const known = ({ facts: { names, pause, ...facts }, controls: { pause: none, whole: big, ...controls }, ...layout }) => {
-    assert.deepEqual([names, pause, none, big], ['letters', false, null, controls.main]);
-    return JSON.stringify(sorted({ ...layout, facts, controls }));
+  const known = ({ facts: { names, pause, score, ...facts }, controls: { pause: none, whole: big, ...controls }, ...layout }) => {
+    const { score: sheet, ...rest } = layout;
+    assert.deepEqual([names, pause, none, big, score, sheet], ['letters', false, null, controls.main, 'names', null]);
+    return JSON.stringify(sorted({ ...rest, facts, controls }));
   };
   const digests = { both: '52050c591f59ad8f', right: '3651aef1a8a61253', left: '2fd2c2b46c52c39d' };
   for (const hands of HANDS) {
@@ -650,8 +654,8 @@ test('layoutFor is total: any numbers give a layout', () => {
   }
   assert.deepEqual(layoutFor(390, 844), layoutFor(390.2, 843.8), 'sizes are rounded to whole px');
   assert.deepEqual(layoutFor(390, 844, { hands: 'nonsense', whiteBoth: -3 }).facts, layoutFor(390, 844).facts);
-  const { names, pause } = layoutFor(390, 844, { names: 'german' }).facts;
-  assert.deepEqual([names, pause], ['letters', false], 'names nobody has heard of are letters');
+  const { names, pause, score } = layoutFor(390, 844, { names: 'german', score: 'tablature' }).facts;
+  assert.deepEqual([names, pause, score], ['letters', false, 'names'], 'names nobody has heard of are letters, in the strip');
 });
 
 test('the custom properties are the sizes the style sheets read, in px, and no more', () => {
@@ -669,6 +673,9 @@ test('the custom properties are the sizes the style sheets read, in px, and no m
   assert.equal(properties['--strip-name'], `${layout.strip.name}px`);
   assert.equal(properties['--strip-rail'], `${layout.strip.rail}px`);
   assert.equal(properties['--page-button'], `${layout.page.button}px`);
+  // With a sheet of music there is no strip whose sizes could be read; all others are there.
+  const sheet = layoutProperties(layoutFor(390, 844, sheetMusic('both')));
+  assert.deepEqual(Object.keys(sheet), Object.keys(properties).filter((name) => !name.startsWith('--strip-')));
 });
 
 test('rectIn measures a rectangle from the corner of the part it lies in', () => {
@@ -683,4 +690,259 @@ test('rectIn measures a rectangle from the corner of the part it lies in', () =>
     assert.ok(button.x >= 0 && button.y >= 0 && button.x + button.w <= controls.w && button.y + button.h <= controls.h, name);
   }
   assert.deepEqual(rectIn(layout.strip, layout.strip), { x: 0, y: 0, w: layout.strip.w, h: layout.strip.h });
+});
+
+// ------------------------------------------------------------------------------------------ the part as sheet music
+
+const STAVES = Object.fromEntries(HANDS.map((hands) => [hands, scoreFacts(CHARTS[hands])]));
+const sheetMusic = (hands, more) => ({ ...FACTS[hands], pause: true, score: 'staff', staff: STAVES[hands], scoreFor, ...more });
+const COARSE = [];
+for (let width = 320; width <= 1920; width += 40) {
+  for (let height = 320; height <= 1200; height += 40) COARSE.push([width, height]);
+}
+const barsIn = ({ rows, cols }) => rows * cols;
+const as = (value, wanted) => JSON.stringify(value) === JSON.stringify(wanted);
+
+// What a Layout with a sheet promises, as `fault` says it of one with the strip: what is round the music stays where it is, the
+// sheet comes first, and under it are keyboards that can be read, or none.
+function sheetFault(layout, width, height, facts) {
+  const names = layoutFor(width, height, { ...facts, score: 'names' });
+  const { score, panels, place, sign, controls, hands, count, margin } = layout;
+  if (!score) return 'no sheet';
+  if (layout.strip) return 'the strip as well';
+  for (const part of ['sign', 'signAt', 'controls', 'controlsAt', 'page', 'menu', 'type', 'margin']) {
+    if (!as(layout[part], names[part])) return `${part} is not what it is with the strip`;
+  }
+  const oneRow = { ...names.place, rows: 1, h: names.place.row };
+  if (!as(place, names.place) && !as(place, oneRow)) return 'the place line is neither what it is with the strip nor one row of it';
+
+  // Nothing overlaps, nothing is outside the view, and there is no gap.
+  const view = { x: 0, y: 0, w: width, h: height };
+  const blocks = [place, score, ...panels.map((panel) => panel.rect), sign, controls];
+  if (blocks.some((rect) => !whole(rect) || rect.w <= 0 || rect.h <= 0 || !inside(rect, view))) return 'a block is none or leaves the view';
+  if (blocks.some((rect, i) => blocks.slice(i + 1).some((other) => overlap(rect, other)))) return 'two blocks overlap';
+  const area = blocks.reduce((all, rect) => all + rect.w * rect.h, 0);
+  if (area !== width * height) return `the blocks cover ${area} px of ${width * height}`;
+  if (panels.some((panel) => !inside(panel.rect, hands)) || (!panels.length && hands.h)) return 'the hands area is another';
+  if (!inside(place, layout.notice) || bottom(layout.notice) > score.y + score.rail) return 'the notice covers more than place and rail';
+
+  // The sheet is the one for its rectangle. No keyboard takes a bar from it where two could be seen, nor makes its notes smaller
+  // than they can be read from the stool, unless it is the one that is played on.
+  const { x, y, ...sheet } = score;
+  const options = { like: width >= 1200 && height > 480 ? 12 : 10, chordNames: Boolean(facts.chordNames) };
+  const sheetIn = (h) => scoreFor(score.w, h, facts.staff, options);
+  if (!as(sheet, sheetIn(score.h))) return 'not the sheet for its rectangle';
+  const largest = sheetIn(sign.y - names.place.row);
+  if (!facts.screenKeys) {
+    if (barsIn(score) < Math.min(2, barsIn(largest))) return `${barsIn(score)} bar in sight, though there is room for two`;
+    if (score.space < Math.min(9, largest.space)) return `a space of ${score.space} px, though there is room for ${largest.space}`;
+  }
+
+  // The keyboards: of the hands that are practised, or one that has them both; with keys as wide as they are with the strip;
+  // and as high as it takes to tell which are lit, and to read the names on their flags where they have any.
+  const drawn = panels.map((panel) => panel.hand).join('');
+  const wanted = { both: ['RL', 'B'], right: ['R'], left: ['L'] }[facts.hands].concat(names.arrangement === 'one' ? 'B' : []);
+  if (drawn ? !wanted.includes(drawn) : facts.screenKeys) return `the keyboards are "${drawn}"`;
+  for (const { hand, context, rect, flags, keys, lamps, locator, band, keyW, white } of panels) {
+    const parts = [flags, keys, lamps, locator, band].filter((part) => part && part.h > 0);
+    if (context) return 'a keyboard nobody is asked to play on';
+    if (parts.some((part) => !whole(part) || !inside(part, rect))) return 'part of a keyboard leaves it';
+    if (parts.some((part, i) => parts.slice(i + 1).some((other) => overlap(part, other)))) return 'parts of a keyboard overlap';
+    if (parts.some((part) => overlap(count, part))) return 'the count-in covers a part of a keyboard';
+    if (bottom(flags) !== keys.y || bottom(keys) !== lamps.y) return 'flags, keys and lamps do not follow one another';
+    if (right(keys) !== right(rect) - margin || (!band && keys.x !== rect.x + margin)) return 'the keys do not keep to the margin';
+    const { keyW: least } = names.panels.find((panel) => panel.hand === hand) || { keyW: MIN_KEY_WIDTH };
+    if (keyW < 0.98 * least || Math.abs(keyW * white - keys.w) > 1e-6) return `${white} white keys of ${keyW.toFixed(1)} px`;
+    if (keys.h < (facts.screenKeys ? 48 : flags.h ? 32 : 40) || lamps.h < 6) return `keys of ${keys.h} px over lamps of ${lamps.h}`;
+    if (keys.h - 7 * keyW > height / 10) return `keys of ${keyW.toFixed(1)} x ${keys.h} px: far longer than a piano's`;
+    if (flags.h !== layout.flag.row) return 'one hand has another row of flags than the other';
+    if (flags.h && (layout.flag.single < 30 || layout.flag.chord < MIN_TEXT)) return `names of ${layout.flag.chord} px on the flags`;
+    const air = flags.h - flagNeeds(layout);
+    if (flags.h && (air < 0 || air > height / 10)) return `a row of flags ${flags.h} px high, ${air} px more than they need`;
+  }
+  if (panels.length === 2 && Math.abs(panels[0].rect.h - panels[1].rect.h) > 2) return 'the hands do not share the height evenly';
+
+  // The count-in is as it is with the strip: in the place of the sign, clear of what is above it, with a numeral of the same size.
+  if (count.x !== names.count.x || count.w !== names.count.w || bottom(count) !== bottom(names.count)) return 'the count-in is elsewhere';
+  if (overlap(count, score) || overlap(count, controls)) return 'the count-in covers the sheet or a control';
+  if (count.h < 0.75 * names.flag.single * CAP_HEIGHT) return `a count-in ${count.h} px high`;
+
+  // No empty band: neither over the rows of the sheet, nor between them or under them.
+  if (layout.slack.dead > height / 10) return `a dead band of ${layout.slack.dead} px`;
+  if ((score.h - score.rows * score.rowH) / (score.rows + 1) > height / 10) return `${score.rows} rows of ${score.rowH} px in ${score.h}`;
+  return '';
+}
+
+test('with sheet music all round it stays as it is, the sheet comes first, and what is left are keyboards that can be read', (t) => {
+  const ways = [
+    ...HANDS.map((hands) => [hands, {}]), ['both', { chordNames: true }], ['both', { names: 'solfege', pause: false }],
+    ['right', { chordNames: true, names: 'solfege' }],
+    // Other music: a melody for one hand, and two hands that need all the keys there are.
+    ['right', { alone: true, whiteRight: 10, whiteLeft: 1, whiteBoth: 10, chordRight: 1, chordLeft: 1 }],
+    ['both', { whiteRight: 30, whiteLeft: 30, whiteBoth: 52, chordRight: 6, chordLeft: 6 }],
+  ];
+  for (const [hands, more] of ways) {
+    const facts = sheetMusic(hands, more);
+    const faults = [];
+    const seen = { 'two keyboards with flags': 0, 'one keyboard with flags': 0, 'two keyboards': 0, 'one keyboard': 0, 'no keyboard': 0 };
+    for (const [width, height] of COARSE) {
+      const layout = layoutFor(width, height, facts);
+      const wrong = sheetFault(layout, width, height, facts);
+      if (wrong) faults.push(`${width}x${height}: ${wrong}`);
+      const { panels, flag } = layout;
+      seen[`${['no keyboard', 'one keyboard', 'two keyboards'][panels.length]}${flag.row ? ' with flags' : ''}`] += 1;
+    }
+    const what = `${hands} ${JSON.stringify(more)}`;
+    assert.deepEqual(faults.slice(0, 12), [], `${what}: ${faults.length} windows break a promise`);
+    t.diagnostic(`${what}: ${COARSE.length} windows; ${Object.entries(seen).map(([kind, count]) => `${kind} ${count}`).join(', ')}`);
+  }
+});
+
+test('two bars are in sight at arm\'s length in the windows people use, and four where there is room', (t) => {
+  // The bars, the space between two staff lines and the keyboards there are at the least: with their flags where 'names' stands,
+  // else with the keys of the step lit in them.
+  const least = {
+    both: [
+      [360, 640, 2, 9, 0], [390, 664, 2, 9, 0], [390, 844, 2, 9, 2, 'names'], [430, 932, 2, 9.5, 2, 'names'],
+      [667, 375, 2, 8, 1], [844, 390, 2, 10, 0], [932, 430, 2, 9, 1],
+      [768, 1024, 4, 9.5, 2, 'names'], [820, 1180, 4, 10, 2, 'names'], [834, 1112, 4, 9.5, 2, 'names'],
+      [1024, 768, 4, 9.5, 1, 'names'], [1180, 820, 4, 9.5, 1, 'names'],
+      [1200, 608, 3, 11, 1, 'names'], [1280, 720, 3, 12, 1, 'names'], [1440, 900, 4, 11, 1, 'names'], [1920, 1080, 6, 12, 1, 'names'],
+    ],
+    right: [
+      [360, 640, 2, 9, 1, 'names'], [390, 664, 2, 9, 1, 'names'], [390, 844, 3, 9, 1, 'names'], [430, 932, 3, 9.5, 1, 'names'],
+      [667, 375, 2, 9, 1], [844, 390, 4, 10, 0], [932, 430, 6, 10, 0],
+      [768, 1024, 6, 10, 1, 'names'], [820, 1180, 6, 10, 1, 'names'], [1024, 768, 6, 10, 1, 'names'],
+      [1200, 608, 4, 11, 1, 'names'], [1280, 720, 4, 12, 1, 'names'], [1440, 900, 6, 12, 1, 'names'], [1920, 1080, 8, 12, 1, 'names'],
+    ],
+  };
+  const onSide = { '667x375': [667, 375, 4, 9, 0], '844x390': [844, 390, 3, 10, 1, 'names'], '932x430': [932, 430, 4, 10, 1, 'names'] };
+  least.left = least.right.map((row) => onSide[`${row[0]}x${row[1]}`] || row);
+  for (const hands of HANDS) {
+    for (const [width, height, bars, space, keyboards, flags] of least[hands]) {
+      const { score, panels, flag } = layoutFor(width, height, sheetMusic(hands));
+      const under = panels.map((panel) => panel.keys.h).join(' and ');
+      const said = `${width}x${height}, ${hands}: ${score.rows} x ${score.cols} bars at ${score.space} px, `
+        + `${panels.length ? `keys of ${under} px${flag.row ? ` with names of ${flag.single} px` : ''}` : 'no keyboard'}`;
+      t.diagnostic(said);
+      assert.ok(barsIn(score) >= bars && score.space >= space, said);
+      assert.ok(panels.length >= keyboards && (!flags || flag.row > 0), said);
+    }
+  }
+});
+
+test('one hand alone on a phone on its side: a whole second line of its notes wins over the flags and over the keyboard', (t) => {
+  let [two, one] = [0, 0];
+  for (const hands of ['right', 'left']) {
+    for (const chordNames of [false, true]) {
+      const facts = sheetMusic(hands, { chordNames });
+      for (let width = 560; width <= 960; width += 10) {
+        for (let height = 320; height <= 440; height += 10) {
+          const { score, panels, flag, place, sign } = layoutFor(width, height, facts);
+          // The sheet that has all there is between the place line and the sign.
+          const most = scoreFor(score.w, sign.y - place.row, facts.staff, { like: 10, chordNames });
+          const under = panels.length ? `keys${flag.row ? ' and flags' : ''}` : 'no keys';
+          const said = `${width}x${height}, ${hands}: ${score.rows} x ${score.cols} bars at ${score.space} px, ${under}; `
+            + `${most.rows} x ${most.cols} at ${most.space} would fit`;
+          const whole = most.rows > 1 && most.cols >= score.cols && most.space >= 9;
+          if (score.rows > 1) two += 1;
+          else assert.ok(!whole, said);
+          // For less than a line, or for larger notes, nothing is given up.
+          if (score.rows === 1 && panels.length) one += 1;
+          if (score.rows === 1 && score.space > 10) assert.ok(panels.length, said);
+        }
+      }
+      // The keys that are played on stay.
+      for (const [width, height] of [[667, 375], [844, 390], [932, 430]]) {
+        assert.equal(layoutFor(width, height, { ...facts, screenKeys: true }).panels.length, 1, `${width}x${height}, ${hands}`);
+      }
+    }
+  }
+  t.diagnostic(`${two} windows with two lines, ${one} with one line over a keyboard`);
+  assert.ok(two > 300 && one > 300);
+});
+
+test('the names on small flags stand side by side in their row, in letters and in Do Re Mi', () => {
+  // Three half tones up, where the names have sharps and are widest.
+  const wide = buildChart(song, { transpose: 3 });
+  const chords = Object.fromEntries(['letters', 'solfege'].map((names) => [names, chordsOf(wide, names)]));
+  let [small, tight] = [0, 0];
+  for (const [width, height] of COARSE) {
+    if (Math.min(width, height) < 340) continue;
+    for (const names of ['letters', 'solfege']) {
+      const layout = layoutFor(width, height, sheetMusic('both', { names }));
+      if (!layout.flag.row) continue;
+      if (layout.flag.single < 45) small += 1;
+      const [panel] = layout.panels;
+      for (const chord of chords[names][panel.hand === 'B' ? 'both' : 'hand']) {
+        const size = flagSizeFor(layout, panel, chord);
+        const pad = flagPadFor(layout, panel, chord);
+        const room = panel.flags.w - chord.reduce((all, name) => all + nameWidth(name) + 2 * pad, 0) * size
+          - chord.length * 2 * FLAG.border - (chord.length - 1) * FLAG.gap;
+        const said = `${width}x${height}, ${chord}: ${room.toFixed(1)} px to spare, names of ${size} px, air of ${pad.toFixed(3)} em`;
+        assert.ok(size >= MIN_TEXT && size <= layout.flag.chord && pad > 0 && pad <= FLAG.padX && room > -1e-6, said);
+        // They give up air only where their row is full.
+        if (pad < FLAG.padX) tight += 1;
+        assert.ok(pad === FLAG.padX || room < 12, said);
+      }
+    }
+  }
+  assert.ok(small > 0 && tight > 0, `${small} windows with flags smaller than any beside the strip, ${tight} chords without all their air`);
+});
+
+test('keys that are played on come before the sheet, and are there wherever it is', () => {
+  for (const hands of HANDS) {
+    const facts = sheetMusic(hands, { screenKeys: true });
+    const faults = [];
+    for (const [width, height] of COARSE) {
+      if (Math.min(width, height) < 360) continue;
+      const wrong = sheetFault(layoutFor(width, height, facts), width, height, facts);
+      if (wrong) faults.push(`${width}x${height}: ${wrong}`);
+    }
+    assert.deepEqual(faults.slice(0, 12), [], `${hands}: ${faults.length} windows break a promise`);
+  }
+  for (const [width, height, space] of [[360, 640, 7], [390, 844, 9], [844, 390, 8], [768, 1024, 9], [1024, 768, 10], [1440, 900, 11]]) {
+    const listened = layoutFor(width, height, sheetMusic('both'));
+    const played = layoutFor(width, height, sheetMusic('both', { screenKeys: true }));
+    const keys = (layout) => Math.min(...layout.panels.map((panel) => panel.keys.h));
+    const said = `${width}x${height}: keys of ${keys(played)} px, ${keys(listened)} px where they are not played on`;
+    assert.ok(keys(played) >= (listened.panels.length ? keys(listened) : 0) && keys(played) >= 48, said);
+    assert.ok(barsIn(played.score) >= 2 && played.score.space >= space, `${said}: a space of ${played.score.space} px`);
+  }
+});
+
+test('what the sheet has no use for goes to the keyboards', () => {
+  let small = 0;
+  for (const hands of HANDS) {
+    const facts = sheetMusic(hands);
+    for (const [width, height] of COARSE) {
+      const { score, panels, flag } = layoutFor(width, height, facts);
+      if (!panels.length || flag.single >= 45) continue;
+      small += 1;
+      const less = scoreFor(score.w, score.h - 4, facts.staff, { like: width >= 1200 && height > 480 ? 12 : 10 });
+      const same = less && ['rows', 'cols', 'space'].every((what) => less[what] === score[what]);
+      assert.ok(!same, `${width}x${height}, ${hands}: the sheet is as large in ${score.h - 4} px as in ${score.h}, over small keyboards`);
+    }
+  }
+  assert.ok(small > 0);
+});
+
+test('without what a sheet takes, or without room to read one, it is the Layout with the strip', () => {
+  const facts = sheetMusic('both');
+  const { score, staff, scoreFor: how, ...plain } = facts;
+  const none = () => assert.fail('a sheet of nothing');
+  for (const [width, height] of NAMED) {
+    const strip = layoutFor(width, height, plain);
+    assert.deepEqual([strip.score, strip.facts.score], [null, 'names']);
+    for (const lacking of [{ staff: null, scoreFor: none }, { scoreFor: null }, { scoreFor: () => null }, { score: 'names' }]) {
+      assert.deepEqual(layoutFor(width, height, { ...facts, ...lacking }), strip, `${width}x${height} ${Object.keys(lacking)}`);
+    }
+    const layout = layoutFor(width, height, facts);
+    assert.deepEqual([layout.strip, layout.facts.score], [null, 'staff'], `${width}x${height}`);
+  }
+  // The windows nobody has are laid out all the same.
+  for (const [width, height] of [[0, 0], [NaN, undefined], [-5, 100], [319.6, 320.4], [100000, 50], ['390', '844']]) {
+    const layout = layoutFor(width, height, facts);
+    assert.equal(sheetFault(layout, layout.width, layout.height, facts), '', `${width} x ${height}`);
+  }
 });

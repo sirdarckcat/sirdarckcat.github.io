@@ -774,6 +774,7 @@ export function createKeys(root, { onAction }) {
 
     const el = make(root, 'div', `kp${panel.hand === 'B' ? '' : ` hand-${panel.hand}`}${panel.context ? ' ctx' : ''}`);
     el.dataset.hand = panel.hand;
+    if (layout.score) el.classList.add('with-score');
     place(el, rectIn(panel.rect, layout.hands));
 
     // What the picture is made of, all of it from the Layout: the keys, the shapes on them, the lamp row.

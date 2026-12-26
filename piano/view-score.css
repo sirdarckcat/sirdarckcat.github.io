@@ -1,0 +1,399 @@
+/* The rules of view-score.js. Every selector starts under .part-score; tokens and whatever two parts share are in style.css. */
+
+/* Sizes come from the Layout: the custom properties view-score.js sets on .sc (--sc-rail, --sc-marks, --sc-band, --sc-mark,
+   --sc-no, --sc-chord, --sc-space). Places are inline styles, written once when a piece is made. No media query decides where
+   anything stands or how large it is: they only choose the inks of a dark theme and of forced colours, and whether a turned line
+   may come up softly. */
+
+.part-score {
+  /* The three voices of the ink besides that of what is to come: played, outside the stretch, and the lines of the staves. */
+  --sc-done: #98A2AC;     /* 2.5:1 on sheet: there, and out of the way */
+  --sc-dim: #C2C9CF;
+  --sc-staff: #4C5660;
+  --sc-gap: #AEB8C1;
+  background: var(--sheet);
+  color: var(--ink);
+  touch-action: manipulation;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .part-score {
+    --sc-done: #697581;
+    --sc-dim: #3D4854;
+    --sc-staff: #8E99A4;
+    --sc-gap: #4B5763;
+  }
+}
+
+:root[data-theme="dark"] .part-score {
+  --sc-done: #697581;
+  --sc-dim: #3D4854;
+  --sc-staff: #8E99A4;
+  --sc-gap: #4B5763;
+}
+
+/* Everything in the right hand's colour here is a block with a line of ink round it, and is brass: that line is what it is told
+   from the sheet by. */
+.part-score .hand-R {
+  --hand: var(--brass);
+  --hand-ink: var(--brass-ink);
+  --hand-corner: calc(0.7 * var(--sc-space));
+}
+
+.part-score .sc,
+.part-score .sc-units,
+.part-score .sc-cuts,
+.part-score .sc-over {
+  position: absolute;
+  inset: 0;
+}
+
+/* Only bars are tapped: whatever lies over them lets the tap through. */
+.part-score .sc-cuts,
+.part-score .sc-over,
+.part-score .sc-now,
+.part-score .sc-ink,
+.part-score .sc-rail,
+.part-score .sc-marks {
+  pointer-events: none;
+}
+
+/* ---------------------------------------------------------------- lines of music */
+
+.part-score .sc-units {
+  isolation: isolate;
+}
+
+.part-score .sc-unit {
+  position: absolute;
+}
+
+/* A line has the sheet behind it: it comes up over the one it replaces, whose staves lie under its own, so that nothing but
+   the notes is seen to change. Until then it lies ready, out of sight. */
+.part-score .sc-line {
+  position: absolute;
+  left: 0;
+  top: 0;
+  background: var(--sheet);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.part-score .sc-line.on {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .part-score .sc-line.up {
+    transition: opacity 0.15s linear;
+  }
+}
+
+.part-score .sc-ink {
+  position: relative; /* over the line that marks the place */
+  display: block;
+  overflow: visible;
+  fill: var(--ink);
+}
+
+.part-score .sc-staff {
+  fill: var(--sc-staff);
+}
+
+.part-score .sc-n.done {
+  fill: var(--sc-done);
+}
+
+.part-score .sc-n.dim {
+  fill: var(--sc-dim);
+}
+
+/* A bar, as the thing to tap. */
+.part-score .sc-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.part-score[data-seek] .sc-bar {
+  cursor: pointer;
+}
+
+.part-score[data-seek] .sc-bar:active {
+  background: rgb(127 137 147 / 0.22);
+}
+
+/* A tie goes on into the bar beside its own, where that is the one it leads to. */
+.part-score .sc-line.through .sc-closed,
+.part-score .sc-line:not(.through) .sc-through,
+.part-score .sc-line.joined .sc-begun,
+.part-score .sc-line:not(.joined) .sc-joined {
+  display: none;
+}
+
+/* Where the sheet does not read on: the edge of what has been turned. */
+.part-score .sc-cut {
+  position: absolute;
+  background: var(--sc-gap);
+}
+
+/* ---------------------------------------------------------------- over the bars */
+
+.part-score .sc-rail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+}
+
+.part-score .sc-lab {
+  --fs: var(--sc-no);
+  position: absolute;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  font-size: var(--fs);
+  white-space: nowrap;
+}
+
+.part-score .sc-lab.over {
+  transform: translateX(max(-50%, var(--sc-edge)));
+}
+
+.part-score .sc-chord {
+  --fs: var(--sc-chord);
+}
+
+/* In the margin beside bars that are turned one by one it may go on over the first of them. */
+.part-score .sc-word {
+  z-index: 1;
+  color: var(--ink-2);
+}
+
+/* The capitals stand in the middle of their blocks: see view-strip.css, .st-lab. */
+.part-score .sc-lab .lbl {
+  height: 0.8em;
+  line-height: 0;
+  transform: translateY(calc(-0.042em * var(--cnd-y))) scaleY(var(--cnd-y));
+}
+
+.part-score .sc-lab .lbl::before {
+  content: "";
+  display: inline-block;
+  height: 0.8em;
+}
+
+.part-score .sc-no,
+.part-score .sc-let {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25em;
+  height: 1.25em;
+  padding: 0 0.22em;
+}
+
+.part-score .sc-let {
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+
+.part-score .sc-no {
+  color: var(--ink-2);
+}
+
+.part-score .sc-no.on {
+  background: linear-gradient(var(--ink), var(--ink));
+  color: var(--sheet);
+}
+
+.part-score .sc-end {
+  --fs: calc(1.5 * var(--sc-no));
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 0;
+  color: var(--ink-2);
+}
+
+/* ---------------------------------------------------------------- the ends of steps */
+
+.part-score .sc-marks {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: var(--sc-marks);
+  height: var(--sc-band);
+}
+
+.part-score .sc-m {
+  position: absolute;
+  top: calc((var(--sc-band) - var(--sc-mark)) / 2);
+  width: var(--sc-mark);
+  height: var(--sc-mark);
+  margin-left: calc(var(--sc-mark) / -2);
+  line-height: 0;
+}
+
+.part-score .sc-m > .ic {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.part-score:not([data-ear]) .s-miss {
+  color: var(--bad);
+}
+
+.part-score .s-skipped,
+.part-score .s-unconfirmed {
+  color: var(--ink-2);
+}
+
+/* Wrong keys struck at that step: a cross each. In the middle of the column where nothing else is said of the step, else on the
+   lower corner of its mark, smaller. */
+.part-score .sc-x {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: flex;
+  color: var(--bad);
+  transform: translate(-50%, -50%);
+}
+
+.part-score .sc-x .ic {
+  display: block;
+  width: calc(0.82 * var(--sc-mark));
+  height: calc(0.82 * var(--sc-mark));
+}
+
+.part-score .sc-x.n2 .ic {
+  width: calc(0.6 * var(--sc-mark));
+  height: calc(0.6 * var(--sc-mark));
+}
+
+.part-score .sc-x.n3 .ic {
+  width: calc(0.48 * var(--sc-mark));
+  height: calc(0.48 * var(--sc-mark));
+}
+
+.part-score .sc-m > .ic + .sc-x {
+  left: auto;
+  top: auto;
+  right: -4px;
+  bottom: -4px;
+  transform: none;
+}
+
+.part-score .sc-m > .ic + .sc-x .ic {
+  width: 9px;
+  height: 9px;
+}
+
+.part-score .sc-m .ic {
+  overflow: visible;
+}
+
+.part-score .sc-m .ic path {
+  paint-order: stroke;
+  stroke: var(--sheet);
+  stroke-width: 5;
+  stroke-linejoin: round;
+}
+
+/* ---------------------------------------------------------------- now */
+
+/* The place, through both staves: under the ink, so that nothing written is covered. */
+.part-score .sc-now {
+  position: absolute;
+  left: -1px;
+  top: var(--sc-top);
+  bottom: 0;
+  width: 3px;
+  background: var(--hair);
+  will-change: transform;
+}
+
+.part-score .sc-now::before {
+  content: "";
+  position: absolute;
+  left: -5.5px;
+  top: -4px;
+  border: 7px solid transparent;
+  border-top: 9px solid var(--ink);
+  border-bottom: 0;
+}
+
+/* What is to be struck now: a block in its hand's colour, square for the left hand and rounded for the right, with a keyline
+   round it, and the notes on it in the ink that reads there. */
+.part-score .sc-due {
+  --line: 0 0 0 2px var(--keyline);
+  position: absolute;
+  overflow: hidden;
+  background: var(--hand);
+  color: var(--hand-ink);
+  fill: var(--hand-ink);
+  border-radius: var(--hand-corner);
+  box-shadow: var(--line);
+}
+
+.part-score .sc-due svg {
+  display: block;
+}
+
+/* The lines go through it, and the notes stand out from them. */
+.part-score .sc-due .sc-staff {
+  fill: inherit;
+  opacity: 0.6;
+}
+
+/* Heard already, while the others of the chord are not. */
+.part-score .sc-due .heard {
+  opacity: 0.3;
+}
+
+/* Nothing is due yet, or not in this hand any more: an outline. */
+.part-score .sc-due.line {
+  background: var(--sheet);
+  fill: var(--ink);
+  box-shadow: var(--line), inset 0 0 0 3px var(--hand);
+}
+
+/* The app is in doubt: dashed, as everything on this page that is not confirmed. In ink, which is seen on either sheet. */
+.part-score .sc-due.unsure {
+  --line: 0 0 0 0 transparent;
+  outline: 2px dashed var(--ink);
+}
+
+/* Where a wrong key was struck. */
+.part-score .sc-strays svg {
+  position: absolute;
+  overflow: visible;
+}
+
+.part-score .sc-strays path {
+  fill: var(--bad);
+  stroke: var(--sheet);
+  stroke-width: 90;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+
+.part-score .sc-no-key path {
+  stroke-width: 6;
+}
+
+/* ---------------------------------------------------------------- forced colours */
+
+/* The sheet is a picture that says by its fills what is due and what has been played: it keeps the page's inks. */
+@media (forced-colors: active) {
+  .part-score {
+    background: var(--sheet);
+    color: var(--ink);
+    forced-color-adjust: none;
+  }
+}

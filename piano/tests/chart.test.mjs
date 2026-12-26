@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { buildChart, targetFor } from '../chart.js';
+import { createNoteMatcher } from '../matcher.js';
+import { createSession } from '../session.js';
 import { decodeSong, songBars, soundEnds } from '../song.js';
 
 const BEAT = 480;
@@ -275,6 +277,334 @@ test('notes within a 64th note of the first onset are merged, later ones are not
   );
   assert.deepEqual(chart.steps.map((step) => step.rolled), [false, true, false], 'only staggered onsets make a step rolled');
   assert.deepEqual(chart.steps.map((step) => step.tick), [0, 100, 300], 'the step is where its first note is');
+});
+
+// A run of single notes a few ms off the grid, as somebody plays them: what goes before the notes a test is about, so that the
+// song is taken for one that was played. It fills the first bars.
+const warmUp = (bars) => Array.from({ length: 16 * bars }, (_, i) => [(BEAT / 4) * i + (i % 2 ? 17 : -13) + 20, 90, 60 + (i % 12), 'R']);
+
+test('in a song somebody has played, keys struck within 55 ms are one step when they are held together', () => {
+  const from = 2 * BAR + BEAT;
+  const played = (notes) => [...warmUp(2), ...notes.map(([tick, ...rest]) => [from + tick, ...rest])];
+  const stepsOf = (notes, extra) => buildChart(makeSong(played(notes), extra)).steps.filter((step) => step.tick >= from)
+    .map((step) => step.notes.map((note) => note.tick - from));
+  const ms = (n) => Math.round(n * 0.96); // ticks, at 120 BPM
+  // A chord of one hand, its keys as far apart as fingers are, and then one of both hands.
+  const chord = [[7, 900, 60, 'R'], [7 + ms(25), 880, 64, 'R'], [7 + ms(40), 860, 67, 'R'], [7 + ms(53), 700, 48, 'L']];
+  assert.deepEqual(stepsOf(chord), [[7 + ms(53), 7, 7 + ms(25), 7 + ms(40)]], 'one step, its keys from the lowest up');
+  assert.deepEqual(stepsOf([[7, 900, 60, 'R'], [7 + ms(60), 880, 64, 'R']]), [[7], [7 + ms(60)]], 'farther apart they are two');
+  // A trill: each key is let go for the next one. And a grace note: it is short, or gone when its note comes.
+  assert.deepEqual(stepsOf([[7, ms(50), 60, 'R'], [7 + ms(50), ms(50), 62, 'R'], [7 + ms(100), ms(50), 60, 'R']]).length, 3);
+  assert.deepEqual(stepsOf([[7, ms(55), 71, 'R'], [7 + ms(45), 900, 72, 'R']]).length, 2);
+  // One key that is struck twice is two strikes, also where the other hand has not let go of it yet.
+  assert.deepEqual(stepsOf([[7, 900, 60, 'R'], [7 + ms(40), 900, 60, 'L']]).length, 2);
+  // How far apart is a matter of time, not of the beat: at half the speed the same ticks are twice as long.
+  const pair = [[7, 900, 60, 'R'], [7 + ms(50), 880, 64, 'R']];
+  assert.deepEqual(stepsOf(pair), [[7, 7 + ms(50)]]);
+  assert.equal(stepsOf(pair, { tempo: [{ tick: 0, bpm: 120 }, { tick: BAR, bpm: 60 }] }).length, 2);
+  // The keys of a step are never more than a step may have.
+  const crowd = Array.from({ length: 300 }, (_, i) => [3 + Math.floor(i / 50) * 33, 960, 21 + ((i * 7) % 88), i % 2 ? 'L' : 'R']);
+  const large = buildChart(makeSong(played(crowd), { tempo: [{ tick: 0, bpm: 1000 }] }));
+  assert.ok(large.together(large.song.notes).every((group) => group.length <= 64));
+  const wide = Array.from({ length: 80 }, (_, i) => [3 + Math.floor(i / 2) * 10, 960, 21 + i, i % 2 ? 'L' : 'R']);
+  const { steps } = buildChart(makeSong(played(wide), { tempo: [{ tick: 0, bpm: 1000 }] }));
+  assert.deepEqual(steps.slice(-2).map((step) => step.notes.length), [40, 40], 'more than that in both hands');
+});
+
+test('a song that was written keeps to the 64th, also where a few notes are off the grid, and so does one too short to tell', () => {
+  const written = Array.from({ length: 40 }, (_, i) => [(BEAT / 4) * i, 100, 60 + (i % 12), 'R']);
+  const loose = [[4 * BAR, 900, 60, 'R'], [4 * BAR + 40, 1000, 64, 'R']];
+  assert.equal(buildChart(makeSong([...written, ...loose])).steps.length, 42);
+  assert.equal(buildChart(makeSong([...warmUp(1), ...loose])).steps.length, 18);
+  assert.equal(buildChart(makeSong([...warmUp(2), ...loose])).steps.length, 33, 'with as many notes off the grid it was played');
+});
+
+test('in a song somebody has played, the keys of one hand are one step however far the other hand is from them', () => {
+  const at = 2 * BAR + BEAT + 9;
+  for (const bpm of [60, 90, 120, 180]) {
+    const ms = (n) => Math.round((n * BEAT * bpm) / 60000); // ticks
+    for (let ahead = 0; ahead <= 120; ahead += 6) {
+      for (const [first, second] of [['R', 'L'], ['L', 'R']]) {
+        const notes = [[at, 900, 72, first], [at + ms(ahead), 880, 48, second], [at + ms(ahead + 28), 890, 52, second]];
+        const { steps } = buildChart(makeSong([...warmUp(2), ...notes], { tempo: [{ tick: 0, bpm }] }));
+        const isOne = ms(ahead) <= Math.max(BEAT / 16, ms(55));
+        const found = steps.filter((step) => step.tick >= at).map(keys);
+        assert.deepEqual(found, isOne ? [[48, 52, 72]] : [[72], [48, 52]], `${first} is ${ahead} ms ahead at ${bpm} BPM`);
+      }
+    }
+  }
+});
+
+// A rolled chord as MuseScore 3 puts it into a file: one key after the other, at a pace of its own that is the same at any tempo, and
+// all of them are let go together.
+function arpeggio(at, inOrder, length, bpm) {
+  let apart = 64;
+  while (apart * inOrder.length > length) apart = Math.trunc((2 * apart) / 3);
+  return inOrder.map((midi, i) => {
+    const on = Math.trunc(Math.trunc((1000 * apart * i) / length) * (bpm / 120));
+    return [at + Math.trunc((length * on) / 1000), Math.trunc((length * (1000 - on)) / 1000) - 1, midi];
+  });
+}
+
+const LOW = [[48, 55], [45, 52, 60], [43, 50, 59, 65], [41, 48, 53, 57, 60], [36, 43, 48, 52, 55, 60]];
+const HIGH = LOW.map((chord) => chord.map((midi) => midi + 28));
+
+test('a chord that is rolled is one step in a file as programs write it, at any tempo and whichever hand rolls it', () => {
+  // Chords of every size, in turn: the left hand rolls under eighths of the right, the right over a held bass, both of them at once, and
+  // both one after the other as one long roll. Each is written with the sign and without.
+  const pieceOf = (length, bpm, isDown) => {
+    const rolled = [];
+    const plain = [];
+    let at = 0;
+    const strike = (hand, list, isRolled) => {
+      const low = Math.max(...LOW.flat());
+      const handOf = (midi) => hand ?? (midi > low ? 'R' : 'L');
+      const inOrder = [...list].sort((a, b) => (isDown ? b - a : a - b));
+      const together = list.map((midi) => [at, length - 1, midi]);
+      for (const [to, notes] of [[rolled, isRolled ? arpeggio(at, inOrder, length, bpm) : together], [plain, together]]) {
+        to.push(...notes.map((note) => [...note, handOf(note[2])]));
+      }
+    };
+    LOW.forEach((low, i) => {
+      const high = HIGH[i];
+      strike('L', low, true);
+      const tune = Array.from({ length: (2 * length) / BEAT }, (_, k) => [at + (k * BEAT) / 2, 200, 96 - k, 'R']);
+      rolled.push(...tune);
+      plain.push(...tune);
+      at += length;
+      strike('R', high, true);
+      strike('L', [38], false);
+      at += length;
+      strike('L', low, true);
+      strike('R', high, true);
+      at += length;
+      strike(null, [...low.slice(-3), ...high.slice(0, 3)], length > BEAT);
+      at += length;
+    });
+    return [rolled, plain];
+  };
+  for (const bpm of [48, 66, 92, 112, 120, 132, 144]) {
+    for (const length of [BAR, 2 * BEAT, BEAT]) {
+      for (const isDown of [false, true]) {
+        const tempo = [{ tick: 0, bpm }];
+        const [found, wanted] = pieceOf(length, bpm, isDown).map((notes) => buildChart(makeSong(notes, { tempo })).steps);
+        const label = `${bpm} BPM, ${length / BEAT} beats, ${isDown ? 'down' : 'up'}`;
+        assert.deepEqual(found.map((step) => [step.tick, keys(step)]), wanted.map((step) => [step.tick, keys(step)]), label);
+        assert.equal(found.filter((step) => step.rolled).length, length > BEAT ? 20 : 15, label);
+      }
+    }
+  }
+});
+
+test('in a song somebody has played a chord may be rolled as slowly as hands roll', () => {
+  const random = rng(7);
+  const uneven = (ms) => (random() - 0.5) * ms;
+  for (const bpm of [60, 90, 130]) {
+    const ticks = (ms) => Math.round((ms * BEAT * bpm) / 60000);
+    for (const pace of [20, 40, 60, 80, 90]) {
+      // Nearly all chords of the piece are rolled, up or down, by one hand or by both one after the other. A chord fills three beats, and
+      // the melody goes on over it.
+      const notes = [];
+      const wanted = [];
+      for (let bar = 0; bar < 16; bar++) {
+        const at = bar * BAR + 30;
+        const [low, high] = [LOW[1 + (bar % 3)], HIGH[1 + ((bar + 1) % 3)]];
+        const hands = [[['L', low]], [['R', high]], [['L', low], ['R', high.slice(0, 3)]], []][bar % 4];
+        const chord = hands.flatMap(([hand, list]) => list.map((midi) => [midi, hand]));
+        if (bar % 8 > 4) chord.reverse();
+        chord.forEach(([midi, hand], i) => {
+          const start = at + ticks(pace * i + uneven(0.3 * pace));
+          notes.push([start, at + 3 * BEAT + ticks(uneven(50)) - start, midi, hand]);
+        });
+        if (chord.length === 0) for (const [i, midi] of low.entries()) notes.push([at + ticks(uneven(25)), 3 * BEAT + i, midi, 'L']);
+        wanted.push((chord.length ? chord.map(([midi]) => midi) : [...low]).sort((a, b) => a - b));
+        notes.push([at + 3 * BEAT + ticks(uneven(25)), 400, 96 + (bar % 5), 'R']);
+        wanted.push([96 + (bar % 5)]);
+      }
+      const chart = buildChart(makeSong(notes, { tempo: [{ tick: 0, bpm }] }));
+      assert.deepEqual(chart.steps.map(keys), wanted, `${pace} ms from key to key at ${bpm} BPM`);
+    }
+  }
+});
+
+test('in a song somebody has played an arpeggio that goes on in the other hand is no rolled chord', () => {
+  const random = rng(11);
+  const [low, high] = [[36, 43, 48, 52], [55, 60, 64, 67]];
+  for (const bpm of [60, 90, 130]) {
+    const ticks = (ms) => Math.round((ms * BEAT * bpm) / 60000);
+    for (const pace of [90, 100, 110]) {
+      for (const isDown of [false, true]) {
+        // One hand strikes four keys and stays on them while the other one goes on with four more; and in the next bar the first hand
+        // rolls the same keys as a chord.
+        const [first, second] = isDown ? [[[...high].reverse(), 'R'], [[...low].reverse(), 'L']] : [[low, 'L'], [high, 'R']];
+        const notes = warmUp(2);
+        const wanted = [];
+        for (let bar = 2; bar < 14; bar++) {
+          const at = bar * BAR + BEAT + 9;
+          const isRoll = bar % 2 > 0;
+          const line = [first, ...(isRoll ? [] : [second])].flatMap(([list, hand]) => list.map((midi) => [midi, hand]));
+          const end = at + ticks(pace * 8);
+          const apart = isRoll ? Math.min(pace, 80) : pace;
+          line.forEach(([midi, hand], i) => {
+            const start = at + ticks(apart * i + (random() - 0.5) * 0.12 * apart);
+            notes.push([start, end - start, midi, hand]);
+          });
+          if (isRoll) wanted.push(line.map(([midi]) => midi).sort((a, b) => a - b));
+          else wanted.push(...line.map(([midi]) => [midi]));
+        }
+        const { steps } = buildChart(makeSong(notes, { tempo: [{ tick: 0, bpm }] }));
+        const found = steps.filter((step) => step.tick >= 2 * BAR + BEAT / 2).map(keys);
+        assert.deepEqual(found, wanted, `${pace} ms from key to key at ${bpm} BPM, ${isDown ? 'down' : 'up'}`);
+      }
+    }
+  }
+});
+
+test('as long as no hand rolls, the steps of a random song are what a slow reading of the rule makes them', () => {
+  const random = rng(20261226);
+  const whole = (below) => Math.floor(random() * below);
+  let played = 0;
+  for (let round = 0; round < 120; round++) {
+    const ppq = round % 3 ? 480 : 96;
+    const bpm = 40 + whole(160);
+    const ticks = (seconds) => (seconds * bpm * ppq) / 60;
+    const isLoose = round % 2 === 1;
+    // Each hand strikes one or more keys at once, and then nothing for as long as a rolled chord might go on.
+    const notes = [];
+    for (const [hand, low] of [['L', 30], ['R', 55]]) {
+      for (let tick = 0; tick < 24 * ppq; ) {
+        const keysAtOnce = new Set(Array.from({ length: 1 + whole(3) }, () => low + whole(40)));
+        for (const midi of keysAtOnce) notes.push([tick, 1 + whole(random() < 0.5 ? ppq / 4 : 3 * ppq), midi, hand]);
+        tick += Math.ceil(ticks(0.14) + (isLoose ? whole(ppq) : 0));
+        if (!isLoose) tick = Math.ceil(tick / (ppq / 4)) * (ppq / 4);
+        else if (random() < 0.5) tick = Math.max(tick, notes[whole(notes.length)][0] + whole(ticks(0.08)));
+      }
+    }
+    const song = makeSong(notes, { ppq, tempo: [{ tick: 0, bpm }] });
+    const chart = buildChart(song);
+    // A note goes with the notes before it while it starts within a 64th note of the first of them.
+    let groups = [];
+    for (const note of song.notes) {
+      const group = groups[groups.length - 1];
+      if (group && note.tick - group[0].tick <= ppq / 16) group.push(note);
+      else groups.push([note]);
+    }
+    // Where most notes are off the grid it was played: what follows within 55 ms and is held along with all of them joins them.
+    const offGrid = song.notes.filter(({ tick }) => [8, 7, 6, 5].every((part) => {
+      const off = tick % (ppq / part);
+      return Math.min(off, ppq / part - off) > 1 + 1e-9;
+    }));
+    if (song.notes.length >= 32 && offGrid.length > 0.4 * song.notes.length) {
+      const along = (a, b) => a.midi !== b.midi && Math.min(a.tick + a.dur, b.tick + b.dur) - b.tick >= Math.min(a.dur, b.dur) / 2;
+      groups = groups.reduce((made, group) => {
+        const [before] = made.slice(-1);
+        const close = before && chart.tickToTime(group[0].tick) - chart.tickToTime(before[0].tick) <= 0.055;
+        if (close && before.every((a) => group.every((b) => along(a, b)))) before.push(...group);
+        else made.push(group);
+        return made;
+      }, []);
+      played += 1;
+    }
+    assert.deepEqual(chart.together(song.notes), groups, `round ${round}`);
+  }
+  assert.ok(played > 30 && played < 90, `${played} of 120 songs were played`);
+});
+
+test('what a hand strikes one after the other is a step for each key where it is no rolled chord', () => {
+  // [what, the ticks from key to key, how long a key is held (null: until the last of the figure is over), the keys]
+  const up = [48, 52, 55, 60, 64, 67];
+  const figures = [
+    ['a run', BEAT / 8, null, [60, 62, 64, 65, 67, 69]],
+    ['a broken chord in 32nds, each key let go for the next one', BEAT / 8, BEAT / 8, up],
+    ['a broken chord in sixteenths, each key let go for the next one', BEAT / 4, BEAT / 4, up],
+    ['a broken chord in sixteenths whose keys stay down', BEAT / 4, null, up],
+    ['a broken chord in triplets whose keys stay down', BEAT / 6, null, up.slice(0, 3)],
+    ['a broken chord up and down', BEAT / 6, null, [48, 55, 60, 64, 60, 55]],
+    ['a trill', BEAT / 8, BEAT / 8, [72, 74, 72, 74, 72, 74]],
+    ['a trill whose keys overlap', BEAT / 8, BEAT / 5, [72, 74, 72, 74, 72, 74]],
+  ];
+  for (const bpm of [60, 90, 120, 140]) {
+    const ticks = (ms) => Math.round((ms * BEAT * bpm) / 60000);
+    for (const [what, apart, held, list] of figures) {
+      // Four times in a file that was written, and as somebody plays it, each key up to 6 ms off.
+      for (const isPlayed of [false, true]) {
+        const random = rng(bpm);
+        const off = () => (isPlayed ? 11 + ticks((random() - 0.5) * 12) : 0);
+        const notes = isPlayed ? warmUp(2) : [];
+        const from = 3 * BAR;
+        for (let time = 0; time < 4; time++) {
+          const at = from + 2 * time * BEAT;
+          const long = Math.max(BEAT, list.length * apart) - (isPlayed ? 14 : 0);
+          list.forEach((midi, i) => notes.push([at + i * apart + off(), held ?? long - i * apart, midi, 'R']));
+        }
+        const { steps } = buildChart(makeSong(notes, { tempo: [{ tick: 0, bpm }] }));
+        const found = steps.filter((step) => step.tick >= from - BEAT).map(keys);
+        // By its sound nobody can tell a quicker one from a chord, or from one that is rolled where the keys stay down.
+        const isTooQuick = isPlayed && (60000 * apart) / BEAT / bpm < (held ? 60 : 110);
+        const single = [0, 1, 2, 3].flatMap(() => list.map((midi) => [midi]));
+        if (!isTooQuick) assert.deepEqual(found, single, `${what} at ${bpm} BPM${isPlayed ? ', played' : ''}`);
+      }
+    }
+  }
+  // Grace notes: they are gone when the note comes that they lead to.
+  const grace = buildChart(makeSong([[0, BEAT, 60, 'R'], [BEAT - 60, 55, 71, 'R'], [BEAT, BEAT, 72, 'R'], [2 * BEAT - 80, 38, 71, 'R'],
+    [2 * BEAT - 40, 38, 74, 'R'], [2 * BEAT, BEAT, 72, 'R']]));
+  assert.deepEqual(grace.steps.map(keys), [[60], [71], [72], [71], [74], [72]]);
+});
+
+test('each note is in one step, however the hands roll into one another', () => {
+  const random = rng(11);
+  const whole = (below) => Math.floor(random() * below);
+  for (let round = 0; round < 300; round++) {
+    const notes = [];
+    const isLoose = round % 2 === 0;
+    for (let at = 0; notes.length < 120; at += isLoose ? whole(400) : (BEAT / 8) * whole(8)) {
+      let [midi, hand] = [30 + whole(30), random() < 0.5 ? 'L' : 'R'];
+      const [begin, pace, long] = [at, 5 + whole(110), 40 + whole(900)];
+      for (let i = whole(9); i >= 0; i--) {
+        notes.push([at, Math.max(1, random() < 0.2 ? whole(200) : begin + long - at + whole(30)), midi, hand]);
+        at += Math.max(0, pace + whole(20) - 10);
+        midi += whole(7);
+        if (random() < 0.25) hand = hand === 'L' ? 'R' : 'L';
+      }
+    }
+    const song = makeSong(notes, { tempo: [{ tick: 0, bpm: 60 + whole(120) }] });
+    const groups = buildChart(song).together(song.notes);
+    const all = groups.flat();
+    assert.ok(all.length === song.notes.length && new Set(all).size === all.length, `round ${round}: a note is lost or doubled`);
+    const isInOrder = (list, tickOf) => list.every((one, i) => i === 0 || tickOf(one) >= tickOf(list[i - 1]));
+    assert.ok(isInOrder(groups, (group) => group[0].tick), `round ${round}: the steps are not in order`);
+    assert.ok(groups.every((group) => isInOrder(group, (note) => note.tick)), `round ${round}: the keys of a step are not in order`);
+  }
+});
+
+test('whoever rolls a chord as slowly as it may be is through with it in Follow, with nothing wrong', () => {
+  const at = 2 * BAR + BEAT;
+  const apart = Math.round((0.09 * BEAT * 120) / 60);
+  const roll = [48, 55, 60, 64].map((midi, i) => [at + i * apart, 2 * BEAT - i * apart, midi, 'L']);
+  const chart = buildChart(makeSong([...warmUp(2), [at + 5, 700, 76, 'R'], ...roll, [at + 2 * BEAT + 11, 300, 74, 'R']]));
+  const [chord, next] = chart.steps.slice(-2);
+  assert.deepEqual([keys(chord), keys(next)], [[48, 55, 60, 64, 76], [74]]);
+  const session = createSession(chart, { mode: 'wait' });
+  const matcher = createNoteMatcher();
+  session.seek(chord.index, 0);
+  session.start(0);
+  matcher.setTarget(session.target());
+  const said = [];
+  for (const note of [...chord.notes, ...next.notes].sort((a, b) => a.tick - b.tick)) {
+    for (const event of matcher.noteOn(note.midi, note.time)) {
+      session.handle(event, note.time);
+      said.push([event.type, event.id]);
+      if (event.type === 'match') matcher.setTarget(session.target());
+    }
+  }
+  assert.deepEqual(said, [...Array.from({ length: 4 }, () => ['progress', chord.index]), ['match', chord.index], ['match', next.index]]);
+});
+
+test('a key that is let go a little after the last bar line makes no bar of its own', () => {
+  const bars = (dur) => buildChart(makeSong([[0, BEAT, 60, 'R'], [3 * BEAT, dur, 64, 'R']])).bars.length;
+  assert.deepEqual([BEAT, BEAT + 1, BEAT + BEAT / 4, BEAT + BEAT / 4 + 1].map(bars), [1, 1, 1, 2]);
+  assert.equal(buildChart(makeSong([[0, BEAT, 60, 'R'], [BAR, 10, 64, 'R']])).bars.length, 2, 'a strike needs its bar, however short');
 });
 
 test('a key that occurs twice in a step is one note of it', () => {
@@ -1028,13 +1358,11 @@ test('every step of a random song is what a slow reading of the song makes it', 
       const letters = { both: ['L', 'R'], right: ['R'], left: ['L'] }[hands];
       const selected = song.notes.filter((note) => letters.includes(note.hand));
       const ends = soundEnds(selected, song.pedal);
-      // The steps: a note goes with the notes before it while it starts within a 64th note of the first of them.
-      const groups = [];
-      selected.forEach((note, i) => {
-        const group = groups[groups.length - 1];
-        if (group && note.tick - group[0].note.tick <= ppq / 16) group.push({ note, end: ends[i] });
-        else groups.push([{ note, end: ends[i] }]);
-      });
+      // The steps are what is struck together (which notes are is told by the tests above), each note once and in order.
+      const endOf = new Map(selected.map((note, i) => [note, ends[i]]));
+      const groups = chart.together(selected).map((group) => group.map((note) => ({ note, end: endOf.get(note) })));
+      const inSteps = groups.flat().map(({ note }) => note);
+      assert.ok(inSteps.length === selected.length && new Set(inSteps).size === selected.length, `${label}: a note is lost or doubled`);
       assert.equal(chart.steps.length, groups.length, label);
       const bars = songBars(song);
       groups.forEach((group, i) => {

@@ -294,8 +294,11 @@ describe('the page', () => {
       }));
       assert.match(first.title, /Where Is My Husband!/i);
       assert.match(first.words, /WHERE IS MY HUSBAND!/i);
-      assert.match(first.words, /nothing is sent anywhere/i, 'what becomes of the sound is said before the microphone is asked for');
-      assert.deepEqual(first.buttons, ['menu', 'names-letters', 'names-solfege', 'way-midi', 'way-keys', 'way-listen', 'main']);
+      // (In one of its two wordings: in a list, or in the run of a text.)
+      const kept = /nothing is recorded (and nothing is|or) sent anywhere/i;
+      assert.match(first.words, kept, 'what becomes of the sound is said before it is asked for');
+      const choices = ['score-names', 'score-staff', 'names-letters', 'names-solfege'];
+      assert.deepEqual(first.buttons, ['menu', ...choices, 'way-midi', 'way-keys', 'way-listen', 'main']);
 
       await tap('way-keys');
       let now = await look();
@@ -549,6 +552,87 @@ describe('the page', () => {
       await page.reload();
       await hand.ready();
       assert.deepEqual((await page.evaluate(read)).chosen, ['letters']);
+    });
+  });
+
+  test('sheet music: chosen before the first key or in the middle of a bar, the same place, and kept', LIMIT, async () => {
+    // Where the music stands, and which of its notes are to be played.
+    const read = () => {
+      const seen = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+      const all = (selector) => [...document.querySelectorAll(selector)].filter(seen);
+      const midis = (selector) => all(selector).map((el) => Number(el.dataset.midi)).sort((a, b) => a - b);
+      return {
+        picture: midis('.part-pages .part-score .sc-due .sc-key'),
+        sheet: midis('.view-practice .part-score .sc-due .sc-key'),
+        strip: all('.part-strip').length,
+        chosen: all('[data-set="score"][aria-pressed="true"]').map((el) => el.dataset.value).join(),
+        chords: all('[data-id="sw-chordNames"]').map((el) => el.getAttribute('aria-checked')).join(),
+      };
+    };
+    const NOTHING = { picture: [], sheet: [], strip: 0, chosen: '', chords: '' };
+    // When the start page stood.
+    const init = () => {
+      new MutationObserver((changes, observer) => {
+        if (document.querySelector('#app')?.dataset.screen !== 'start') return;
+        observer.disconnect();
+        window.stood = performance.now();
+      }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-screen'] });
+    };
+    await withPage({ size: DESK, init }, async (hand) => {
+      const { page, look, tap, play, until } = hand;
+      const drawn = (where) => until((selector) => document.querySelector(selector), `${where} .part-score .sc-due .sc-key`);
+      const menu = () => page.locator('.sg-menu').tap();
+      const place = async () => {
+        const { section, bar, strike, flags } = await look();
+        return { section, bar, strike, flags };
+      };
+      assert.deepEqual(await page.evaluate(read), { ...NOTHING, chosen: 'names' });
+      await tap('score-staff');
+      await drawn('.part-pages');
+      assert.deepEqual(await page.evaluate(read), { ...NOTHING, picture: keysOf(CHART, 0), chosen: 'staff' });
+      const late = await page.evaluate(() => {
+        const alone = ['notation.js', 'engraving.js', 'music-glyphs.js', 'score-layout.js', 'view-score.js'];
+        const all = performance.getEntriesByType('resource');
+        return alone.map((file) => all.filter(({ name }) => name.endsWith(`/${file}`)).map(({ startTime }) => startTime > window.stood));
+      });
+      assert.deepEqual(late, Array(5).fill([true]), 'nobody waited for what it needs: it is asked for when the page stands, once');
+
+      // In the middle of a bar by the names of the notes, with those of the chords, and back.
+      await tap('way-keys');
+      await drawn('.view-practice');
+      await play(CHART, 0, 2);
+      assert.deepEqual(await page.evaluate(read), { ...NOTHING, sheet: keysOf(CHART, 3) });
+      let there = await place();
+      await menu();
+      assert.equal((await page.evaluate(read)).chords, 'false');
+      await tap('score-names');
+      assert.deepEqual(await page.evaluate(read), { ...NOTHING, strip: 1, chosen: 'names', chords: 'true' });
+      await tap('close');
+      assert.deepEqual(await place(), there);
+      await play(CHART, 3, 5);
+      there = await place();
+      await menu();
+      await tap('sw-chordNames');
+      await tap('score-staff');
+      await tap('sw-chordNames');
+      assert.deepEqual(await page.evaluate(read), { ...NOTHING, sheet: keysOf(CHART, 6), chosen: 'staff', chords: 'true' });
+      await tap('score-names');
+      assert.equal((await page.evaluate(read)).chords, 'false', 'each of the two keeps its own');
+      await tap('score-staff');
+      await tap('close');
+      assert.deepEqual(await place(), there);
+      await play(CHART, 6, 9);
+      assert.deepEqual(await page.evaluate(read), { ...NOTHING, sheet: keysOf(CHART, 10) });
+
+      // Another day it is as it was left.
+      await page.reload();
+      await hand.ready();
+      await drawn('.part-pages');
+      assert.equal((await page.evaluate(read)).chosen, 'staff');
+      await tap('main');
+      await drawn('.view-practice');
+      await menu();
+      assert.equal((await page.evaluate(read)).chords, 'true');
     });
   });
 

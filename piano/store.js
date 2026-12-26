@@ -17,6 +17,7 @@ const NAMES = ['settings', 'profile', 'places', 'best', 'song', 'current', 'chec
 const MODES = ['follow', 'along', 'listen'];
 const HANDS = ['both', 'right', 'left'];
 const INPUTS = ['mic', 'midi', 'keys'];
+const SCORES = ['names', 'staff']; // how the part is shown: the notes by their names, or as sheet music
 const THEMES = ['auto', 'light', 'dark'];
 const TEMPO_MIN = 0.4;
 const TEMPO_MAX = 1;
@@ -37,7 +38,7 @@ const PLACES_MAX = 8;
  * The settings of a first visit. Frozen.
  * @type {Readonly<{ mode: string, hands: string, input: string, tempo: number, through: boolean, loop: boolean,
  *   octaves: boolean, autoAdvance: number, accompany: boolean, headphones: boolean, clicks: boolean,
- *   keySounds: boolean, transpose: number, names: string, chordNames: boolean, theme: string }>}
+ *   keySounds: boolean, transpose: number, score: string, names: string, chordNames: boolean, theme: string }>}
  */
 export const DEFAULT_SETTINGS = Object.freeze({
   mode: 'follow',
@@ -53,6 +54,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   clicks: true,
   keySounds: true,
   transpose: 0,
+  score: 'names',
   names: 'letters',
   chordNames: true,
   theme: 'auto',
@@ -74,7 +76,7 @@ const numberOf = (value) => (typeof value === 'string' && value.trim() !== '' ? 
  */
 export function cleanSetting(key, value) {
   if (!Object.hasOwn(DEFAULT_SETTINGS, key)) return undefined;
-  const list = { mode: MODES, hands: HANDS, input: INPUTS, names: NOTE_NAMES, theme: THEMES }[key];
+  const list = { mode: MODES, hands: HANDS, input: INPUTS, score: SCORES, names: NOTE_NAMES, theme: THEMES }[key];
   if (list) return list.includes(value) ? value : undefined;
   if (typeof DEFAULT_SETTINGS[key] === 'boolean') return typeof value === 'boolean' ? value : undefined;
   const number = numberOf(value);
@@ -175,9 +177,10 @@ function cleanSong(raw) {
  *   write of something failed (it is tried again with every later change), 'ok' otherwise. Nothing else tells:
  *   no call here throws, and what could not be written is still held in memory until the page goes.
  * - `settings` is always a complete, valid, frozen Settings object. `setSetting` changes one of them, if the value can
- *   be one (cleanSetting), and returns what is now in force. Three are kept in another way than they are told:
+ *   be one (cleanSetting), and returns what is now in force. Four are kept in another way than they are told:
  *   `keySounds` is kept once for a MIDI keyboard, false at first, and once for the other inputs, and told and set for
- *   the one that `input` names; listen mode is a visit, so that the `mode` a later visit begins with, and
+ *   the one that `input` names; `chordNames` likewise once for sheet music, false at first, and once for the names, by
+ *   what `score` says; listen mode is a visit, so that the `mode` a later visit begins with, and
  *   `playMode` at any time, is the last one that was not 'listen'; and `names` is kept from the first time it is set, be
  *   it to what it was: before, it is what `options.names` says, on every visit anew.
  * - `profile` is what the engine's getProfile() returned, as plain JSON data, or null. `setProfile(null)` keeps
@@ -228,16 +231,24 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
 
   // The settings as they are written down: see `settings` above for what differs from those in force.
   const written = read('settings');
-  const kept = { ...cleanSettings(written), midiSounds: isObject(written) && written.midiSounds === true };
+  const on = (key) => isObject(written) && written[key] === true;
+  const kept = { ...cleanSettings(written), midiSounds: on('midiSounds'), staffChords: on('staffChords') };
   if (kept.mode === 'listen') kept.mode = DEFAULT_SETTINGS.mode;
   if (!isObject(written) || cleanSetting('names', written.names) === undefined) kept.names = undefined; // which JSON leaves out
   let listening = false;
   function inForce() {
-    const { midiSounds, ...told } = kept;
+    const { midiSounds, staffChords, ...told } = kept;
     if (listening) told.mode = 'listen';
     if (kept.input === 'midi') told.keySounds = midiSounds;
+    if (kept.score === 'staff') told.chordNames = staffChords;
     if (kept.names === undefined) told.names = cleanSetting('names', names) || DEFAULT_SETTINGS.names;
     return Object.freeze(told);
+  }
+  // Under which key a value is written down that is set for what is in force now.
+  function keptAs(key) {
+    if (key === 'keySounds' && kept.input === 'midi') return 'midiSounds';
+    if (key === 'chordNames' && kept.score === 'staff') return 'staffChords';
+    return key;
   }
   let settings = inForce();
   let profile = cleanProfile(read('profile'));
@@ -262,7 +273,7 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
       const clean = cleanSetting(key, value);
       if (clean === undefined) return settings;
       if (key === 'mode') listening = clean === 'listen';
-      if (clean !== 'listen') kept[key === 'keySounds' && kept.input === 'midi' ? 'midiSounds' : key] = clean;
+      if (clean !== 'listen') kept[keptAs(key)] = clean;
       settings = inForce();
       write('settings', kept);
       return settings;

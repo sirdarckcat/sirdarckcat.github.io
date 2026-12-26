@@ -1,7 +1,8 @@
 /* The rules of view-pages.js and view-menu.js. Every selector starts under .part-pages or .part-menu; tokens and
    whatever two parts share are in style.css. Nothing here is decided by a media query: sizes come from the custom
    properties the view sets from the Layout, and what depends on the shape of the window from the classes view-pages.js
-   puts on its root from the same Layout (pg-low, pg-cols2, pg-beside, pg-narrow). */
+   puts on its root from the same Layout (pg-low, pg-cols2, pg-beside, pg-line, pg-narrow), or from what a page holds
+   (pg-tight, pg-done). */
 
 /* ---------------------------------------------------------------- what the notes are called */
 
@@ -12,6 +13,20 @@
   display: inline-flex;
   gap: 0.3em;
   padding-bottom: 0.058em;
+}
+
+/* How the part is shown, in words, and sheet music with a clef and a note as well (view-text.js scoreHtml). */
+.part-pages .wd,
+.part-menu .wd {
+  font: 700 1em/1.08 var(--font-plain);
+  text-align: left;
+}
+
+.part-pages .clef,
+.part-menu .clef {
+  flex: none;
+  width: auto;
+  fill: currentColor;
 }
 
 /* ---------------------------------------------------------------- the pages: frame */
@@ -306,9 +321,13 @@
   grid-column: 2;
 }
 
-/* Where there is no height for that: the mark over the name, side by side. */
+/* Where there is no height for that: the mark over the name, side by side, and a long name takes width from the others. */
+.part-pages .alts.brief {
+  grid-template-columns: repeat(var(--alts), minmax(min-content, 1fr));
+}
+
 .part-pages .alts.brief .alt {
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: auto;
   gap: 4px;
   justify-items: center;
   padding: 5px 4px;
@@ -378,11 +397,11 @@
   display: block;
 }
 
-/* What can be chosen before the first note is played: a line each, what it is about in the voice of the facts over it, and
-   its values side by side as the two halves of one switch. The sound check has such a line under its level. */
+/* What can be chosen before the first note is played: what it is about in the voice of the facts over it, and its values side
+   by side as the two halves of one switch (view-pages.js picksPlan). The switches of two choices one under the other stand in
+   one column and are parted at one line; on a phone they are as wide as the page leaves them. The sound check has such a line
+   under its level. */
 .part-pages .st-picks {
-  display: grid;
-  gap: 8px;
   margin-top: 10px;
 }
 
@@ -391,23 +410,73 @@
 }
 
 .part-pages .st-pick {
-  display: flex;
+  display: grid;
+  grid-template-columns: max-content max-content;
+  gap: 8px 14px;
   align-items: center;
-  gap: 14px;
+  font-size: var(--title);
   font-weight: 700;
+  line-height: 1.15;
   color: var(--ink-2);
+}
+
+.part-pages.pg-narrow .st-pick {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
+.part-pages .st-pick.side {
+  grid-template-columns: repeat(4, max-content);
+}
+
+.part-pages .st-pick.side > :nth-child(3) {
+  margin-left: 14px;
+}
+
+/* Why there is no sheet music though it has been chosen: under both, as wide as they are and no wider. */
+.part-pages .st-lack {
+  grid-column: 1 / -1;
+  width: 0;
+  min-width: 100%;
+  font-weight: 400;
+}
+
+/* On a line of their own, in a low window: from margin to margin over the big button, and standing still as that does. */
+.part-pages.pg-line .st-picks {
+  flex: none;
+  margin: 0;
+  padding: 6px var(--page-pad);
+  border-top: 2px solid var(--hair);
+}
+
+.part-pages.pg-line .st-pick {
+  grid-template-columns: max-content max-content 1fr max-content;
+}
+
+.part-pages.pg-line .st-pick > :nth-child(3) {
+  justify-self: end;
+}
+
+.part-pages.pg-line .st-later {
+  margin-top: 0;
+  padding: 8px var(--page-pad);
 }
 
 .part-pages .segs {
   flex: none;
-  display: flex;
+  display: grid;
+  grid-template-columns: var(--halves, auto auto);
 }
 
 .part-pages .segs .pick {
+  gap: 7px;
   min-width: 0;
   min-height: 0;
   height: var(--pick);
-  padding: 0 12px;
+  padding: 0 10px;
+}
+
+.part-pages.pg-narrow .segs .pick {
+  padding: 0 6px;
 }
 
 .part-pages .segs .pick + .pick {
@@ -416,6 +485,14 @@
 
 .part-pages .segs .ns {
   font-size: calc(var(--pick) * 0.58);
+}
+
+.part-pages .segs .wd {
+  font-size: var(--word);
+}
+
+.part-pages .segs .clef {
+  height: calc(var(--pick) * 0.74);
 }
 
 /* Where practice goes on, in the box of a rehearsal mark, and under it how. */
@@ -437,6 +514,10 @@
 .part-pages .st-how {
   margin-top: 5px;
   max-width: 54ch;
+}
+
+.part-pages .st-setup + .st-how {
+  margin-top: 8px;
 }
 
 .part-pages .st-notes {
@@ -468,6 +549,39 @@
   margin-top: 0;
 }
 
+/* Where there is no height to spare, everything stands closer (view-pages.js leadPlan, which reckons with these measures). */
+.part-pages.pg-tight .two {
+  row-gap: 8px;
+  padding-top: 8px;
+}
+
+.part-pages.pg-line .two {
+  padding-top: 6px;
+  padding-bottom: 0;
+}
+
+.part-pages.pg-tight .st-facts {
+  margin-top: 6px;
+}
+
+.part-pages.pg-tight:not(.pg-line) .st-picks {
+  margin-top: 6px;
+}
+
+.part-pages.pg-tight .st-pick {
+  row-gap: 6px;
+}
+
+.part-pages.pg-tight .st-setup,
+.part-pages.pg-tight .st-what {
+  margin-top: 8px;
+}
+
+.part-pages.pg-tight .st-setup .boxed {
+  margin-bottom: 4px;
+  padding: 2px 9px 1px;
+}
+
 .part-pages .st-go {
   margin-top: 20px;
 }
@@ -481,9 +595,24 @@
   margin-top: auto;
 }
 
+/* The first bars lie on the page as a sheet of paper (view-opening.js), and are cut at its edge. In a low window they are drawn
+   larger than it and made smaller. */
+.part-pages .st-sheet {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  background: var(--sheet);
+  box-shadow: 0 -3px 0 var(--ink);
+}
+
+.part-pages .st-sheet .part-score {
+  transform: scale(var(--scale, 1));
+  transform-origin: 0 0;
+}
+
 /* ---------------------------------------------------------------- sound check */
 
-.part-pages .sc-now {
+.part-pages .pg-body > .sc-now {
   display: flex;
   align-items: center;
   padding: 0 var(--page-pad);
@@ -495,7 +624,7 @@
   display: none;
 }
 
-.part-pages .sc {
+.part-pages .pg-body > .sc {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px 56px;
@@ -1271,8 +1400,13 @@
   gap: 8px;
 }
 
+.part-menu .mn-seg + .mn-seg,
 .part-menu .mn-seg + .mn-list {
   margin-top: 8px;
+}
+
+.part-menu .mn-note + .mn-seg {
+  margin-top: 12px;
 }
 
 .part-menu .pick {
@@ -1283,6 +1417,14 @@
 
 .part-menu .ns {
   font-size: calc(var(--label) * 0.84);
+}
+
+.part-menu .wd {
+  font-size: calc(var(--page-text) * 1.08);
+}
+
+.part-menu .clef {
+  height: 40px;
 }
 
 /* A switch: its state as a word in a tab, dashed while it is off. */

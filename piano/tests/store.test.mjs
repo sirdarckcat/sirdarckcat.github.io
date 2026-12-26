@@ -62,7 +62,7 @@ describe('settings: always complete, always valid', () => {
   test('the settings of a first visit, which cannot be changed by accident', () => {
     assert.deepEqual(DEFAULT_SETTINGS, {
       mode: 'follow', hands: 'both', input: 'mic', tempo: 1, through: false, loop: false, octaves: false, autoAdvance: 3, accompany: false,
-      headphones: false, clicks: true, keySounds: true, transpose: 0, names: 'letters', chordNames: true, theme: 'auto',
+      headphones: false, clicks: true, keySounds: true, transpose: 0, score: 'names', names: 'letters', chordNames: true, theme: 'auto',
     });
     assert.ok(Object.isFrozen(DEFAULT_SETTINGS));
     assert.deepEqual(cleanSettings(undefined), DEFAULT_SETTINGS);
@@ -73,6 +73,7 @@ describe('settings: always complete, always valid', () => {
       mode: ['follow', 'along', 'listen'],
       hands: ['both', 'right', 'left'],
       input: ['mic', 'midi', 'keys'],
+      score: ['names', 'staff'],
       names: ['letters', 'solfege'],
       theme: ['auto', 'light', 'dark'],
     };
@@ -171,7 +172,7 @@ describe('storage that works', () => {
     assert.equal(store.status, 'ok');
     assert.deepEqual([...storage.map.keys()].sort(), NAMES.map((name) => PREFIX + name).sort());
     const { names, ...chosen } = DEFAULT_SETTINGS; // nobody has chosen what the notes are called
-    assert.deepEqual(stored(storage, 'settings'), { ...chosen, hands: 'left', tempo: 0.7, midiSounds: false });
+    assert.deepEqual(stored(storage, 'settings'), { ...chosen, hands: 'left', tempo: 0.7, midiSounds: false, staffChords: false });
     assert.deepEqual(stored(storage, 'places'), { 'where-is-my-husband': { tick: 2400 }, imported: { tick: 0 } });
     assert.deepEqual(stored(storage, 'song'), encodeSong(smallSong()), 'the song as encodeSong writes it');
     assert.equal(stored(storage, 'checked'), true);
@@ -191,7 +192,10 @@ describe('storage that works', () => {
     const store = createStore(storage);
     assert.equal(store.setSetting('transpose', '40').transpose, 12);
     const { settings } = store;
-    const none = [['mode', 'shred'], ['loop', 'yes'], ['volume', 11], ['midiSounds', true], ['__proto__', {}], ['tempo', NaN]];
+    const none = [
+      ['mode', 'shred'], ['loop', 'yes'], ['score', 'sheet'], ['volume', 11], ['midiSounds', true], ['staffChords', true],
+      ['__proto__', {}], ['tempo', NaN],
+    ];
     for (const [key, value] of none) assert.equal(store.setSetting(key, value), settings, key);
     assert.deepEqual(Object.keys(settings), Object.keys(DEFAULT_SETTINGS));
     assert.equal(storage.calls.setItem, 1);
@@ -213,6 +217,34 @@ describe('storage that works', () => {
     const older = createStore(holding({ settings: { input: 'midi', keySounds: true, midiSounds: 'yes' } }));
     assert.equal(older.settings.keySounds, false);
     assert.equal(older.setSetting('input', 'keys').keySounds, true);
+  });
+
+  test('how the part is shown is kept; the names of the chords with it, apart for the two: off on the staves until asked for', () => {
+    const storage = createStorage();
+    const store = createStore(storage);
+    assert.deepEqual([store.settings.score, store.settings.chordNames], ['names', true]);
+    const staff = store.setSetting('score', 'staff');
+    assert.deepEqual([staff.score, staff.chordNames], ['staff', false], 'who reads music does not read chord names');
+    assert.deepEqual(Object.keys(staff), Object.keys(DEFAULT_SETTINGS));
+    assert.deepEqual(staff, { ...DEFAULT_SETTINGS, score: 'staff', chordNames: false }, 'and nothing else is another');
+    assert.deepEqual(createStore(storage).settings, staff, 'on the next visit too');
+    // Each keeps the value it was given while it was shown.
+    assert.equal(store.setSetting('chordNames', true).chordNames, true);
+    store.setSetting('score', 'names');
+    assert.equal(store.setSetting('chordNames', false).chordNames, false);
+    assert.equal(store.setSetting('score', 'staff').chordNames, true);
+    assert.deepEqual([createStore(storage).settings.score, createStore(storage).settings.chordNames], ['staff', true]);
+    assert.equal(createStore(storage).setSetting('score', 'names').chordNames, false);
+    // Beside the sound of the keys, which is kept apart for the inputs: neither takes the other's place.
+    store.setSetting('input', 'midi');
+    assert.deepEqual([store.settings.keySounds, store.settings.chordNames], [false, true]);
+    store.setSetting('keySounds', true);
+    store.setSetting('chordNames', false);
+    assert.deepEqual([store.settings.keySounds, store.settings.chordNames], [true, false]);
+    // What an earlier version stored about the chords was said of the names, and says nothing about the staves.
+    const older = createStore(holding({ settings: { tempo: 0.6, chordNames: true, staffChords: 'yes', score: 'paper' } }));
+    assert.deepEqual([older.settings.score, older.settings.chordNames, older.settings.tempo], ['names', true, 0.6]);
+    assert.equal(older.setSetting('score', 'staff').chordNames, false);
   });
 
   test('what the notes are called: as the caller says until it is chosen, and as chosen on every visit after that', () => {
@@ -240,7 +272,7 @@ describe('storage that works', () => {
   });
 
   test('settings of an earlier version, and a name nobody knows: the caller says what the notes are called', () => {
-    const { names, chordNames, ...older } = DEFAULT_SETTINGS;
+    const { score, names, chordNames, ...older } = DEFAULT_SETTINGS;
     for (const settings of [{ ...older, tempo: 0.6 }, { ...older, tempo: 0.6, names: 'doremi' }, { ...older, tempo: 0.6, names: null }]) {
       const store = createStore(holding({ settings }), { names: 'solfege' });
       assert.deepEqual(store.settings, { ...DEFAULT_SETTINGS, tempo: 0.6, names: 'solfege' });
