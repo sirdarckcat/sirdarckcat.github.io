@@ -157,7 +157,7 @@ function dashedRing(cx, cy, outer, inner, dashes, share) {
  * `tick` confirmed · `cross` a wrong key · `ring` not confirmed (heard, not sure) · `skip` moved on by the
  * player · `early`, `late`, `miss` the three other ends of a step in play-along · `q` not sure · `tri` the
  * next step lies that way, and play · `pause` · `back` · `next` · `menu` · `again` · `loop` · `mic` ·
- * `micoff` · `midi` · `keys` (screen keys) · `listen` · `close`. A mark made of two shapes laid over one
+ * `micoff` · `midi` · `keys` (screen keys) · `listen` · `songs` · `close`. A mark made of two shapes laid over one
  * another has their paths separated by '|'.
  * @type {Readonly<Record<string, string>>}
  */
@@ -189,6 +189,8 @@ export const ICONS = Object.freeze({
   listen:
     'M2 8.5h4.4L12.6 3v18l-6.2-5.5H2zM15 7.6a6 6 0 0 1 0 8.8l-1.7-2a3.4 3.4 0 0 0 0-4.8z' +
     'M18.3 4.4a10.6 10.6 0 0 1 0 15.2l-1.7-2a8 8 0 0 0 0-11.2z',
+  songs:
+    'M7.4 4.8 22 2v14.8h-2.6V7.4L10 9.2v9.6H7.4z|M2 18.8a4 3.4 0 1 0 8 0 4 3.4 0 1 0-8 0z|M14 16.8a4 3.4 0 1 0 8 0 4 3.4 0 1 0-8 0z',
   close: 'M4.2 2 12 9.8 19.8 2 22 4.2 14.2 12 22 19.8 19.8 22 12 14.2 4.2 22 2 19.8 9.8 12 2 4.2z',
 });
 

@@ -9,6 +9,9 @@
 // Shown as sheet music, the part comes first instead: the room of the strip and the keyboards together is divided
 // anew (withSheet), and everything round it stays where it is. How a sheet fills a rectangle is not known here: the
 // function that knows comes with the facts (score-layout.js scoreFor), for the page begins without it (score-load.js).
+//
+// The words of the song, where they are asked for, get a band under the music (withLyrics; in withSheet: withWords). The
+// arrangement stays the one the window has without them, and whatever has something to spare pays: air first, then keys.
 
 import { CAP_HEIGHT, NAME_HEIGHT, nameWidth } from './view-glyphs.js';
 
@@ -108,6 +111,7 @@ const SLOT_PER_NAME = 0.96; // a sixteenth note is this many name sizes wide, pl
 const EMPTY_LANE = 12; // height of a lane of the strip that has no room for names: a band for its marks
 const CUSHION = 36; // an extra row is only added where this much height is still left for the rest
 const COUNT_GAP = 4; // px from that block to what is over it and to what is under it
+const COUNT_LEAST = Math.ceil(0.75 * SINGLE_FLOOR * CAP_HEIGHT); // px a count-in takes to be nearly as tall as the name on a flag
 
 // With sheet music every way to divide its room is weighed: the worth of the sheet, which is that of the bars in sight
 // times that of their size, and what the keyboards add. The sheet pays for keyboards with flags, or with lit keys only,
@@ -127,6 +131,19 @@ const SPACE_KEPT = 9; // px of a space no keyboard takes from the sheet but one 
 const PHONE_SIDE = 480; // a phone on its side is no higher than this
 const FLAG_LEAST = 30; // the names on such flags (capitals of 22 px): rather than smaller ones there are none
 const HIGH_STEP = 4; // px between two heights that are tried
+
+// The words of the song stand in a band under the music, as many rows of them as it has room for: one after the other, or two beside
+// each other where there is width instead of height.
+const LYRIC_SIZE = 27; // px of their type on a phone; it grows with the window,
+const LYRIC_SIZE_MOST = 40; // up to this
+const LYRIC_ROW = 1.3; // height of a row, in sizes of its type,
+const LYRIC_ROW_LEAST = 1.16; // and where every px is needed: accents and descenders just clear the edges
+const LYRIC_AIR = 8; // px over and under the rows together,
+const LYRIC_AIR_LEAST = 2; // and at the least
+const LYRIC_COLUMN = 240; // px a row beside another has at the least: three or four words
+const SPACE_LESS = 0.83; // the notes give up no more of their size for a second row of them than this leaves,
+const SPACE_STEPS = [0.96, 0.92, 0.88, SPACE_LESS]; // and only so much of the size they like as keeps the bars on the sheet
+const PLAYED_LEAST = 72; // and keys that are played on, where they are as high as this without the words, stay so
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
@@ -205,7 +222,7 @@ const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
 /**
  * Everything the parts need to know about the arrangement. All lengths are CSS px; rectangles are whole
- * numbers; place, strip or score, panels, sign and controls do not overlap and together cover the view.
+ * numbers; place, strip or score, lyrics, panels, sign and controls do not overlap and together cover the view.
  * @typedef {object} Layout
  * @property {number} width  the size it was made for (at least 320 each way)
  * @property {number} height
@@ -219,8 +236,8 @@ const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
  *   bottom row
  * @property {{ hands: 'both' | 'right' | 'left', whiteRight: number, whiteLeft: number, whiteBoth: number,
  *   chordRight: number, chordLeft: number, alone: boolean, screenKeys: boolean, names: 'letters' | 'solfege',
- *   pause: boolean, score: 'names' | 'staff' }} facts  the facts it was made for, with every one filled in; `score` is
- *   'staff' only where there is a sheet
+ *   pause: boolean, score: 'names' | 'staff', lyrics?: true }} facts  the facts it was made for, with every one filled in; `score`
+ *   is 'staff' only where there is a sheet, and `lyrics` is there only where there is a band for the words
  * @property {{ label: number, text: number, small: number }} type  font sizes: `label` for the condensed
  *   capitals (section, bar, state word, buttons), `text` for the message line and other running text read
  *   while playing, `small` for text that is read with the hands free (never used in the practice view)
@@ -230,6 +247,10 @@ const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
  * @property {(Rect & StripLayout) | null} strip  null where the part is shown as sheet music
  * @property {(Rect & import('./score-layout.js').ScoreLayout) | null} score  the sheet, as score-layout.js scoreFor fills its
  *   rectangle; null where the strip is shown
+ * @property {(Rect & { rows: 1 | 2, cols: 1 | 2, size: number, row: number }) | null} lyrics  the band for the words of the song,
+ *   under the strip or the sheet: `rows` lines under one another or two beside each other (`cols`), every one `row` px high and set
+ *   in type of `size` px (25 or more); what is left of its height is air. null where they are not asked for, and where not even
+ *   one line has room
  * @property {Rect} hands  the area the panels share; 0 px high where there are none
  * @property {PanelLayout[]} panels  one ('one') or two ('stack': the right hand first); none where a sheet of music leaves
  *   no room for one that could be read
@@ -259,7 +280,7 @@ const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
  * 40 on any phone from 360 x 560 upright and from 640 x 340 on its side, and wherever a window is larger
  * than those (for a chord of up to four keys in a hand; a key that stands alone gets 44 or more). In smaller
  * windows the guarantee is only that no name is set under 25 px (capitals of 18). In syllables, whose widths differ more,
- * it is given for every chord of the built-in song in every key it can be moved to; most others are narrower.
+ * it is given for every chord of a pop song in five flats in every key it can be moved to; most others are narrower.
  * @param {number} width
  * @param {number} height
  * @returns {number}
@@ -371,6 +392,12 @@ function nameCapFor(stripW, tag) {
 // Height a lane needs for `rows` names set `row` px apart; a lane without names keeps a band for its marks.
 const laneNeed = (rows, row) => (rows > 0 ? Math.ceil(rows * row) + STRIP_LANE_PAD : EMPTY_LANE);
 
+// How many of the first `count` rows of the strip each lane gets.
+function rowsWith(order, count) {
+  const R = order.slice(0, count).filter((lane) => lane === 'R').length;
+  return { R, L: count - R };
+}
+
 // The inside of the strip for the height it was given.
 function stripFor(stripW, stripH, facts, scale) {
   const { order } = laneWants(facts);
@@ -378,13 +405,9 @@ function stripFor(stripW, stripH, facts, scale) {
   const room = stripH - rail - 4;
   const tag = scale.tag;
   const cap = nameCapFor(stripW, tag);
-  const rowsWith = (count) => {
-    const R = order.slice(0, count).filter((lane) => lane === 'R').length;
-    return { R, L: count - R };
-  };
   // The largest names at which the lanes hold that many rows between them; 0 when not even the smallest do.
   const largest = (count) => {
-    const { R, L } = rowsWith(count);
+    const { R, L } = rowsWith(order, count);
     let size = cap;
     while (size >= MIN_TEXT && laneNeed(R, STRIP_ROW * size) + laneNeed(L, STRIP_ROW * size) > room) size -= 1;
     return size >= MIN_TEXT ? size : 0;
@@ -393,7 +416,7 @@ function stripFor(stripW, stripH, facts, scale) {
   // until the names have a good size, but never more of them than that takes.
   let count = order.length;
   while (count > 1 && (!largest(count) || (count > ROWS_ENOUGH[facts.hands] && largest(count) < Math.min(NAME_GOOD, cap)))) count -= 1;
-  const rows = rowsWith(count);
+  const rows = rowsWith(order, count);
   const name = Math.max(MIN_TEXT, largest(count));
   // Rows move apart before any height is left over.
   const stacked = rows.R + rows.L;
@@ -430,6 +453,12 @@ function stripFor(stripW, stripH, facts, scale) {
   };
 }
 
+// The place line on one row.
+function placeItem(label) {
+  const row = Math.round(label * 1.25);
+  return item('place', label + 2, label + 6, row, row + 6);
+}
+
 // The column of rows for one way of arranging the screen: which rows there are and what each can take.
 function columnFor(W, H, facts, scale, controlsAt, boards, hands = boards === 2 ? ['R', 'L'] : ['B']) {
   const { label, text, rail, control, lamp, u } = scale;
@@ -449,9 +478,8 @@ function columnFor(W, H, facts, scale, controlsAt, boards, hands = boards === 2 
   const signLines = signAt === 'row' && controlsAt === 'side' && contentW >= SIGN_LINE_WIDTH ? 1 : 2;
   const isContext = (hand) => stack && facts.hands !== 'both' && (facts.hands === 'right') !== (hand === 'R');
 
-  const items = [];
-  const placeRow = Math.round(label * 1.25);
-  items.push(item('place', label + 2, label + 6, placeRow, placeRow + 6));
+  const items = [placeItem(label)];
+  const placeRow = items[0].ideal;
 
   // The strip: at its least the first lane stacks two names and the second one (none, when that hand is not
   // practised); at its best every lane stacks the largest chord of its hand, in the smallest names set well apart
@@ -594,11 +622,17 @@ const sizeOf = (value) => Math.max(MIN_SIDE, Math.round(Number(value)) || 0);
  * on a phone on its side has a second line of its notes before it has a keyboard. Where not even one bar can be read it is the
  * Layout with the strip.
  *
+ * With the words of the song (`lyrics`) there is a band for them in every window from 360 x 640 upright and from 640 x 340 on its
+ * side, with one line at the least. The arrangement, the width of the keys and every promise above stay; the sheet has smaller notes
+ * sooner than fewer bars. A second line is there where it takes no row of names from the strip and no bar from the sheet; beside the
+ * first one it takes no more height than that alone. Without the fact no number is another than it was before there were words.
+ *
  * @param {number} width  of the view, CSS px
  * @param {number} height
  * @param {{ hands?: 'both' | 'right' | 'left', whiteRight?: number, whiteLeft?: number, whiteBoth?: number,
  *   chordRight?: number, chordLeft?: number, alone?: boolean, screenKeys?: boolean, names?: 'letters' | 'solfege',
- *   pause?: boolean, score?: 'names' | 'staff', staff?: object | null, scoreFor?: Function, chordNames?: boolean }} [facts]
+ *   pause?: boolean, score?: 'names' | 'staff', staff?: object | null, scoreFor?: Function, chordNames?: boolean,
+ *   lyrics?: boolean }} [facts]
  *   what the layout must know about the music and the settings, all of it optional
  *   (view-data's chartFacts gives the first seven). `hands`: which hands are practised ('both').
  *   `whiteRight`, `whiteLeft`, `whiteBoth`: how many white keys a keyboard needs to show the right hand, the left
@@ -609,7 +643,8 @@ const sizeOf = (value) => Math.max(MIN_SIDE, Math.round(Number(value)) || 0);
  *   called ('letters'); Do Re Mi is wider. `pause`: Pause stands beside the big button (false; in Follow it does).
  *   `score`: 'staff' to have the part as sheet music ('names'); that takes two things of score-layout.js: `staff`, what
  *   scoreFacts says of the chart, and `scoreFor` itself, which says how a sheet fills a rectangle. `chordNames`: whether
- *   the sheet has the names of the chords over it (false).
+ *   the sheet has the names of the chords over it (false). `lyrics`: whether the words of the song are to stand under the
+ *   music (false).
  * @returns {Layout}
  */
 export function layoutFor(width, height, facts = {}) {
@@ -619,19 +654,152 @@ export function layoutFor(width, height, facts = {}) {
   if (sheet) return sheet;
   const known = knownFacts(facts);
   const scale = scaleFor(W, H);
+  const column = columnThatFits(W, H, known, scale);
+  const layout = arranged(W, H, known, scale, column);
+  if (!facts?.lyrics) return layout;
+  // Another arrangement than without the words only where they have no room else.
+  const others = candidates(W, H, known, scale).filter((option) => option.needs <= H);
+  for (const option of [column, ...others]) {
+    const withWords = withLyrics(W, H, known, scale, option);
+    if (withWords) return withWords;
+  }
+  return layout;
+}
+
+// The arrangement a window gets for the part in the strip.
+function columnThatFits(W, H, known, scale) {
   const tried = candidates(W, H, known, scale);
   const fitting = tried.filter((option) => option.needs <= H);
   // No arrangement holds every floor (a window smaller than any phone): the one that misses by the least.
-  if (!fitting.length) return arranged(W, H, known, scale, tried.reduce((best, option) => (option.needs < best.needs ? option : best)));
+  if (!fitting.length) return tried.reduce((best, option) => (option.needs < best.needs ? option : best));
   // The first in the order of preference that fills the window; an arrangement that would leave a band of
   // the window empty (one keyboard in a tall window, say) gives way to the next.
   let best = null;
+  let least = Infinity;
   for (const option of fitting) {
-    const layout = arranged(W, H, known, scale, option);
-    if (layout.slack.dead <= H / 12) return layout;
-    if (!best || layout.slack.dead < best.slack.dead) best = layout;
+    const { dead } = arranged(W, H, known, scale, option).slack;
+    if (dead <= H / 12) return option;
+    if (dead < least) [best, least] = [option, dead];
   }
   return best;
+}
+
+// ---- with the words of the song
+
+// How the words can stand in a band that is so wide, the best way first. In a low window two lines beside each other come before two
+// under one another, and one line alone is always the last.
+function lyricWays({ contentW, margin }, H) {
+  const ways = [{ rows: 2, cols: 1 }, { rows: 1, cols: 1 }];
+  if ((contentW - 2 * margin) / 2 >= LYRIC_COLUMN) ways.splice(H <= PHONE_SIDE ? 0 : 1, 0, { rows: 1, cols: 2 });
+  return ways;
+}
+
+const lyricSize = ({ u }) => clamp(Math.round(LYRIC_SIZE * u ** 0.45), MIN_TEXT, LYRIC_SIZE_MOST);
+
+// The height of a band with so many lines of words that are liked at this size: the one it likes, and the least.
+const bandOf = (rows, size) => ({
+  liked: rows * Math.round(LYRIC_ROW * size) + LYRIC_AIR,
+  least: rows * Math.ceil(LYRIC_ROW_LEAST * MIN_TEXT) + LYRIC_AIR_LEAST,
+});
+
+// What stands in a band of this height.
+function lyricsIn(height, { rows, cols }, liked) {
+  const row = Math.min(Math.round(LYRIC_ROW * liked), Math.floor((height - LYRIC_AIR_LEAST) / rows));
+  return { rows, cols, size: clamp(Math.floor(row / LYRIC_ROW_LEAST), MIN_TEXT, liked), row };
+}
+
+// A row of the column by what it is and whose: 'keysR' is 'keys' of 'R'. The rows that both hands have must stay alike.
+const kindOf = (key) => key.split(/(?=[RLB]$)/);
+
+// Whole heights that add up to `total` or to a few px less, for rows that all go down together: `steps` has for each of them the height
+// it begins with and those it comes to one after the other, and none goes on before all have come as far. null where the last step is
+// still too high.
+function lowered(items, steps, total) {
+  const at = (k) => steps.map((heights) => heights[k]);
+  const sum = (heights) => heights.reduce((all, height) => all + height, 0);
+  const k = steps[0].findIndex((height, i) => sum(at(i)) <= total);
+  if (k < 0) return null;
+  const [low, high] = [at(k), at(Math.max(0, k - 1))];
+  const part = k > 0 ? (total - sum(low)) / (sum(high) - sum(low)) : 0;
+  const heights = low.map((height, i) => Math.floor(height + (high[i] - height) * part + 1e-9));
+  for (const kind of new Set(items.map(({ key }) => kindOf(key)[0]))) {
+    const alike = items.map((it, i) => i).filter((i) => kindOf(items[i].key)[0] === kind && heights[i] < high[i]);
+    if (sum(heights) + alike.length <= total) alike.forEach((i) => { heights[i] += 1; });
+  }
+  return heights;
+}
+
+// The Layout with the strip once more, with a band for the words under it; null where there is no room for one. The other rows of the
+// screen pay for it, those first that have something to spare (`stepsOf`), after what can go as a whole (`kept`).
+function withLyrics(W, H, known, scale, column) {
+  const { strip } = arranged(W, H, known, scale, column);
+  const under = column.items.findIndex(({ key }) => key === 'strip') + 1;
+  const items = [...column.items.slice(0, under), fixed('lyrics', 0), ...column.items.slice(under)];
+  const before = share(items, H);
+  const size = lyricSize(scale);
+
+  // What is there or not: the locators go first, then the second row of the place line. Names in the strip go for the only line of
+  // words, not for a second one.
+  const names = strip.laneR.rows + strip.laneL.rows;
+  const kept = [{ names, places: column.placeRows, locators: true }];
+  const without = (less) => kept.push({ ...kept[kept.length - 1], ...less });
+  without({ locators: false });
+  if (column.placeRows === 2) without({ places: 1 });
+  const cheap = kept.length;
+  for (let count = names - 1; count >= (known.hands === 'both' ? 3 : 2); count--) without({ names: count });
+
+  const { order } = laneWants(known);
+  const stripWith = (count, name) => {
+    const { R, L } = rowsWith(order, count);
+    return strip.rail + 4 + laneNeed(R, STRIP_ROW * name) + laneNeed(L, STRIP_ROW * name);
+  };
+  const keysEnough = known.screenKeys ? Math.max(72, 3 * column.keyW) : clamp(36 + 0.8 * column.keyW, 44, 76);
+  // The height a row has without the words, and how far it goes down for them. At the steps: air goes, and what is more than it
+  // likes; keys come down to what is enough; flags to what they like; names in the strip to 25 px; then everything, the band as
+  // well, to the least at which each promise holds, and at last, but for flags and names, to the least there is.
+  const stepsOf = (it, height, keeps, band) => {
+    const [kind, hand] = kindOf(it.key);
+    const level = (one) => Array(7).fill(one);
+    if (kind === 'lyrics') return [...level(band.liked).slice(2), band.least, band.least];
+    if (kind === 'locator') return level(keeps.locators ? height : 0);
+    if (kind === 'flags' && column.isContext(hand)) return level(height);
+    if (kind === 'flags') return [height, height, height, it.ideal, it.ideal, it.min, it.min];
+    // (The sign goes with them: a count-in about as high as the name on a flag stands in its place.)
+    if (kind === 'sign') return [height, height, height, it.ideal, it.ideal, it.min, Math.max(it.hard, COUNT_LEAST)];
+    if (kind === 'keys') return [height, it.ideal, keysEnough, keysEnough, keysEnough, it.min, it.hard];
+    if (kind === 'strip') {
+      if (keeps.names < names) return [height, ...level(stripWith(keeps.names, MIN_TEXT)).slice(1)];
+      // A strip with more rows than are enough would give one up before its names get smaller than this (stripFor).
+      const least = names > ROWS_ENOUGH[known.hands] ? Math.min(strip.name, NAME_GOOD) : MIN_TEXT;
+      const [close, small] = [stripWith(names, strip.name), stripWith(names, least)];
+      return [height, close, close, close, small, small, small];
+    }
+    const oneRow = kind === 'place' && keeps.places < column.placeRows;
+    const { ideal, min, hard } = oneRow ? placeItem(scale.label) : it;
+    return [oneRow ? ideal : height, ideal, ideal, ideal, ideal, min, hard];
+  };
+
+  const ways = lyricWays(column, H);
+  const attempts = [
+    ...ways.flatMap((way) => kept.slice(0, cheap).map((keeps) => ({ way, keeps, deepest: 5 }))),
+    ...ways.filter(({ rows }) => rows === 1).flatMap((way) => kept.map((keeps) => ({ way, keeps, deepest: 6 }))),
+  ];
+  for (const { way, keeps, deepest } of attempts) {
+    const band = bandOf(way.rows, size);
+    // A height that is less than the one of the next step is not raised by it.
+    const steps = items.map((it, i) => stepsOf(it, before[i], keeps, band).slice(0, deepest + 1)
+      .map((height, k, all) => Math.min(...all.slice(0, k + 1))));
+    const heights = lowered(items, steps, H);
+    if (!heights) continue;
+    heights[under - 1] += H - heights.reduce((all, height) => all + height, 0);
+    return arranged(W, H, { ...known, lyrics: true }, scale, {
+      ...column,
+      items: items.map((it, i) => fixed(it.key, heights[i])),
+      placeRows: keeps.places,
+      lyrics: lyricsIn(heights[under], way, size),
+    });
+  }
+  return null;
 }
 
 // ---- with sheet music
@@ -686,7 +854,7 @@ function boardsUnder(W, H, known, scale, names) {
     const [low, high] = (flags ? FLAGS_WORTH : LIT_WORTH).map((worth) => worth - loss);
     const good = high + (screenKeys ? PLAYED_WORTH : 0);
     return {
-      column: one, rows, least, located: liked + hands.length * (locator + 8), most, locator,
+      column: one, flags, rows, least, located: liked + hands.length * (locator + 8), most, locator,
       worth: [[least, low], [liked, good], [most, good + (most - liked) * SPARE_WORTH]],
     };
   }));
@@ -697,64 +865,125 @@ function boardsUnder(W, H, known, scale, names) {
 function withSheet(W, H, facts) {
   const { staff, scoreFor } = facts;
   if (!staff || typeof scoreFor !== 'function') return null;
-  const names = layoutFor(W, H, { ...facts, score: 'names' });
+  const names = layoutFor(W, H, { ...facts, score: 'names', lyrics: false });
   const { place, sign, controls } = names;
   const known = { ...names.facts, score: 'staff' };
   const scale = scaleFor(W, H);
   const options = { like: W >= 1200 && H > PHONE_SIDE ? SPACE_LIKED_WIDE : SPACE_LIKED, chordNames: Boolean(facts.chordNames) };
-  const sheets = new Map(); // height -> the sheet in it, or null: the same heights come up with every kind of keyboard
-  const sheetIn = (high) => {
-    if (!sheets.has(high)) sheets.set(high, scoreFor(place.w, high, staff, options));
-    return sheets.get(high);
+  const sheets = new Map(); // height and liked size -> the sheet in it, or null: the same heights come up with every kind of keyboard
+  const sheetOf = (high, like) => {
+    const key = `${high} ${like}`;
+    if (!sheets.has(key)) sheets.set(key, scoreFor(place.w, high, staff, { ...options, like }));
+    return sheets.get(key);
   };
-  const barsIn = ({ rows, cols }) => rows * cols;
+  const barsIn = (score) => (score ? score.rows * score.cols : 0);
+  // Where so many `bars` are to stand in it, and the size that is liked leaves room for fewer, that size gives way, no more than it must.
+  const sheetIn = (high, bars) => {
+    const sheet = sheetOf(high, options.like);
+    if (!sheet || barsIn(sheet) >= bars) return sheet;
+    const smaller = SPACE_STEPS.map((part) => sheetOf(high, part * options.like));
+    return smaller.find((one) => barsIn(one) >= bars) || sheet;
+  };
   const barsWorth = (bars) => BARS_WORTH[Math.min(bars, BARS_WORTH.length - 1)] + Math.max(0, bars - BARS_WORTH.length + 1) * BAR_WORTH;
 
   const lines = place.rows === 2 ? [place.h, place.row] : [place.h];
-  const largest = sheetIn(sign.y - lines[lines.length - 1]);
-  if (!largest) return null;
-  const tried = [];
-  // Weighs one division of the height; false where it leaves too little for a sheet, as every lower one does.
-  const weigh = (line, high, board) => {
-    const score = sheetIn(high);
-    if (!score) return false;
-    const kept = score.space >= Math.min(SPACE_KEPT, largest.space) && barsIn(score) >= Math.min(2, barsIn(largest));
-    if (!kept && !known.screenKeys && (board || line !== lines[lines.length - 1])) return true;
-    const worth = barsWorth(barsIn(score)) * along(SPACE_WORTH, score.space / options.like)
-      + (line === place.h ? PLACE_WORTH : 0) + (board ? along(board.worth, sign.y - line - high) : 0);
-    tried.push({ worth, line, high, score, board });
-    return true;
-  };
   const boards = boardsUnder(W, H, known, scale, names);
-  for (const line of lines) {
-    const room = sign.y - line;
-    if (!known.screenKeys) weigh(line, room, null);
-    for (const board of boards) {
-      let high = Math.floor((room - board.least) / HIGH_STEP) * HIGH_STEP;
-      while (high > 0 && weigh(line, high, board)) high -= HIGH_STEP;
+  // Every way to divide the height that a band for the words of `band` px leaves. So many `bars` are not given up lightly.
+  const divisions = (band = 0, bars = 0) => {
+    const tried = [];
+    const largest = sheetIn(sign.y - band - lines[lines.length - 1], bars);
+    if (!largest) return tried;
+    // Weighs one division of the height; false where it leaves too little for a sheet, as every lower one does.
+    const weigh = (line, high, board) => {
+      const score = sheetIn(high, bars);
+      if (!score) return false;
+      const kept = score.space >= Math.min(SPACE_KEPT, largest.space) && barsIn(score) >= Math.min(2, barsIn(largest));
+      if (!kept && !known.screenKeys && (board || line !== lines[lines.length - 1])) return true;
+      const room = sign.y - band - line - high; // for the keyboards
+      const worth = barsWorth(barsIn(score)) * along(SPACE_WORTH, score.space / options.like)
+        + (line === place.h ? PLACE_WORTH : 0) + (board ? along(board.worth, room) : 0);
+      tried.push({ worth, line, high, score, board, band, room });
+      return true;
+    };
+    for (const line of lines) {
+      const room = sign.y - band - line;
+      if (!known.screenKeys) weigh(line, room, null);
+      for (const board of boards) {
+        let high = Math.floor((room - board.least) / HIGH_STEP) * HIGH_STEP;
+        while (high > 0 && weigh(line, high, board)) high -= HIGH_STEP;
+      }
     }
-  }
-  if (!tried.length) return null;
+    return tried;
+  };
   const worthiest = (all) => all.reduce((best, one) => (one.worth > best.worth ? one : best));
-  let best = worthiest(tried);
-  // One hand alone on a phone on its side has one line of its notes over a keyboard with flags, or two lines without. Where the
-  // second line is a whole one it wins, over the flags and over the keyboard: it is as much again to read ahead.
-  if (known.hands !== 'both' && !known.screenKeys && W > H && H <= PHONE_SIDE && best.score.rows === 1) {
-    const two = tried.filter((one) => one.score.rows === 2 && one.score.cols >= best.score.cols && one.score.space >= SPACE_KEPT);
-    if (two.length) best = worthiest(two);
-  }
+  const bestOf = (tried) => {
+    const best = worthiest(tried);
+    // One hand alone on a phone on its side has one line of its notes over a keyboard with flags, or two lines without. Where the
+    // second line is a whole one it wins, over the flags and over the keyboard: it is as much again to read ahead.
+    if (known.hands !== 'both' && !known.screenKeys && W > H && H <= PHONE_SIDE && best.score.rows === 1) {
+      const two = tried.filter((one) => one.score.rows === 2 && one.score.cols >= best.score.cols && one.score.space >= SPACE_KEPT);
+      if (two.length) return worthiest(two);
+    }
+    return best;
+  };
 
-  const { line, high, score, board } = best;
-  const room = sign.y - line - high;
-  let rows = board ? board.rows : [];
-  if (board && room >= board.located) rows = rows.map((row) => (row.key.startsWith('locator') ? fixed(row.key, board.locator) : row));
+  // The rows of the keyboards in so much room: the locators are there where that is enough for them as well.
+  const rowsIn = (board, room) => (
+    room < board.located ? board.rows : board.rows.map((row) => (row.key.startsWith('locator') ? fixed(row.key, board.locator) : row))
+  );
+
+  // The best way with a band for the words. A second line of them is there wherever that takes no bar from the sheet: the keyboards
+  // stay what they are if they can, else they are others, most often the same without flags, else they go. One line is there at any
+  // price.
+  const withWords = (plain) => {
+    const size = lyricSize(scale);
+    const bars = barsIn(plain.score);
+    const smallest = SPACE_LESS * Math.min(plain.score.space, options.like);
+    const keysIn = ({ board, room }) => (board ? share(rowsIn(board, room), room)[1] : 0);
+    const played = known.screenKeys ? Math.min(PLAYED_LEAST, keysIn(plain)) : 0;
+    const isLike = ({ board }) => board?.column === plain.board?.column && board?.flags === plain.board?.flags;
+    // No height is left over that the words could have.
+    const isFull = ({ score, board, room }) => score.gap <= Math.max(plain.score.gap, H / 40) && (!board || room <= board.most + H / 40);
+    const isRead = (one) => one.score.space >= smallest && isFull(one) && (!played || keysIn(one) >= played);
+    const isWhole = (one) => barsIn(one.score) >= bars && isRead(one);
+    const whole = [isLike, ({ board }) => board && plain.board, ({ board }) => !board].map((is) => (one) => is(one) && isWhole(one));
+    const less = (one) => isLike(one) && one.score.rows >= plain.score.rows && isRead(one);
+
+    const ways = lyricWays(boards[0].column, H);
+    const low = ways.filter(({ rows }) => rows === 1);
+    const isTight = plain.score.space < SPACE_KEPT; // every px is for the notes then
+    const attempts = [
+      ...whole.flatMap((isEnough) => ways.slice(0, -1).map((way) => ({ way, isEnough, isTight }))),
+      ...whole.map((isEnough) => ({ way: ways[ways.length - 1], isEnough, isTight })),
+      ...low.map((way) => ({ way, isEnough: less, isTight })),
+      ...low.map((way) => ({ way, isEnough: () => true, isTight: true })),
+    ];
+    const divided = new Map(); // the same heights come up again
+    for (const { way, isEnough, isTight: tight } of attempts) {
+      const { liked, least } = bandOf(way.rows, size);
+      for (let band = tight ? least : liked; band > least - HIGH_STEP; band -= HIGH_STEP) {
+        const height = Math.max(band, least);
+        if (!divided.has(height)) divided.set(height, divisions(height, bars));
+        const enough = divided.get(height).filter(isEnough);
+        if (enough.length) return { ...bestOf(enough), lyrics: lyricsIn(height, way, size) };
+      }
+    }
+    return null;
+  };
+
+  const without = divisions();
+  if (!without.length) return null;
+  const plain = bestOf(without);
+  const best = (facts.lyrics && withWords(plain)) || plain;
+  const { line, high, score, board, band, room, lyrics = null } = best;
+  const rows = board ? rowsIn(board, room) : [];
   const heights = share(rows, room);
-  const items = [fixed('place', line), fixed('sheet', high), ...rows.map((row, i) => fixed(row.key, heights[i]))];
+  const items = [fixed('place', line), fixed('sheet', high), fixed('lyrics', band), ...rows.map((row, i) => fixed(row.key, heights[i]))];
   items.push(fixed(names.signAt === 'beside' ? 'bottom' : 'sign', sign.h));
   if (names.signAt === 'row' && names.controlsAt === 'row') items.push(fixed('controls', controls.h));
   const { column } = board || boards[0];
-  return arranged(W, H, known, scale, {
-    ...column, items, hands: board ? column.hands : [], placeRows: line === place.h ? place.rows : 1,
+  return arranged(W, H, lyrics ? { ...known, lyrics: true } : known, scale, {
+    ...column, items, hands: board ? column.hands : [], placeRows: line === place.h ? place.rows : 1, lyrics,
     music: { score, numeral: names.flag.single },
   });
 }
@@ -786,6 +1015,7 @@ function arranged(W, H, known, scale, column) {
   const { slackR, slackL, ...stripFields } = music ? { slackR: 0, slackL: 0 } : stripFor(contentW, sized.strip, known, scale);
   const strip = music ? null : { ...rect(0, top.strip, contentW, sized.strip), ...stripFields };
   const score = music ? { ...music.score, ...rect(0, top.sheet, contentW, sized.sheet) } : null;
+  const lyrics = column.lyrics ? { ...rect(0, top.lyrics, contentW, sized.lyrics), ...column.lyrics } : null;
 
   // ---- the keyboards and their flags
   const panels = column.hands.map((hand) => {
@@ -810,7 +1040,8 @@ function arranged(W, H, known, scale, column) {
     };
   });
   const lastPanel = panels[panels.length - 1] || null;
-  const handsY = lastPanel ? panels[0].rect.y : score.y + score.h;
+  const last = lyrics || score || strip; // of what is over the keyboards
+  const handsY = last.y + last.h;
   const hands = rect(0, handsY, contentW, lastPanel ? lastPanel.rect.y + lastPanel.rect.h - handsY : 0);
 
   const practised = panels.filter((panel) => !panel.context);
@@ -936,7 +1167,7 @@ function arranged(W, H, known, scale, column) {
   const notice = rect(place.x, place.y, place.w, Math.max(place.h, Math.round(scale.text * 1.16) + 6));
   // The count-in, for as long as it runs, instead of the sign, and up to the last thing drawn over the sign. Where the
   // sign has only one line to give it is a dark band, and the keyline of the block is all the gap it needs.
-  const over = lastPanel ? lastPanel.band || lastPanel.locator || lastPanel.lamps : score;
+  const over = lastPanel ? lastPanel.band || lastPanel.locator || lastPanel.lamps : last;
   const gap = sign.lines === 1 ? 0 : COUNT_GAP;
   const countEnd = sign.y + sign.h - gap;
   const numeral = Math.ceil((music ? music.numeral : single) * CAP_HEIGHT);
@@ -963,6 +1194,7 @@ function arranged(W, H, known, scale, column) {
     place,
     strip,
     score,
+    lyrics,
     hands,
     panels,
     flag,
@@ -1009,14 +1241,18 @@ export function flagSizeFor(layout, panel, names) {
   return clamp(chordFit(panel.flags.w, chordOf(names, flagPadFor(layout, panel, names))), layout.flag.min, layout.flag.chord);
 }
 
+// The space between two things in the menu, px, in windows `under` so many px high, and 8 in all others: as much as leaves in
+// sight, where the menu opens, both rows that say how the notes are shown and, from 900 px on, the tempo.
+const MENU_AIR = [{ under: 560, air: 1 }, { under: 690, air: 2 }, { under: 900, air: 4 }, { under: 980, air: 2 }, { under: 1080, air: 4 }];
+
 /**
  * The custom properties the view sets on its root element from a Layout: the sizes the style sheets of the
  * parts read, all lengths in px. A size that only a script needs is not here: it is read from the Layout.
  *
  * `--label`, `--text`, `--small` (type sizes) · where there is a strip `--strip-name`, `--strip-row`, `--strip-label`,
- * `--strip-rail`, `--strip-tag` · `--page-pad`, `--page-head`, `--page-band`, `--page-button`, `--page-footer`, `--page-text` ·
- * `--menu-air`, the space between two things in the menu. It is half as much in a window under 700 px, so that both rows that say
- * how the notes are shown are in sight there as well where the menu opens.
+ * `--strip-rail`, `--strip-tag` · where the words have a band `--lyric-size` and `--lyric-row` · `--page-pad`, `--page-head`,
+ * `--page-band`, `--page-button`, `--page-footer`, `--page-text` · `--menu-air`, the space between two things in the menu
+ * (MENU_AIR).
  * @param {Layout} layout
  * @returns {Record<string, string>} property name to value
  */
@@ -1033,13 +1269,14 @@ export function layoutProperties(layout) {
       '--strip-rail': px(layout.strip.rail),
       '--strip-tag': px(layout.strip.tag),
     }),
+    ...(layout.lyrics && { '--lyric-size': px(layout.lyrics.size), '--lyric-row': px(layout.lyrics.row) }),
     '--page-pad': px(layout.page.pad),
     '--page-head': px(layout.page.head),
     '--page-band': px(layout.page.band),
     '--page-button': px(layout.page.button),
     '--page-footer': px(layout.page.footer),
     '--page-text': px(layout.page.text),
-    '--menu-air': px(layout.height < 700 ? 4 : 8),
+    '--menu-air': px((MENU_AIR.find(({ under }) => layout.height < under) || { air: 8 }).air),
   };
 }
 

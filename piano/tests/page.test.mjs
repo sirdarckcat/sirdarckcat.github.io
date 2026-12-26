@@ -15,19 +15,24 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildChart } from '../chart.js';
-import { decodeSong } from '../song.js';
+import { parseMidi } from '../midifile.js';
+import { decodeSong, songFromMidi } from '../song.js';
 import { noteName } from '../theory.js';
+import { tuneBytes } from './fixtures/midi-bytes.js';
 import { chromium } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
 const PIANO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SONG = decodeSong(JSON.parse(fs.readFileSync(path.join(PIANO, 'songs/where-is-my-husband.json'), 'utf8')));
+const SONG_FILE = JSON.parse(fs.readFileSync(path.join(PIANO, 'songs/where-is-my-husband.json'), 'utf8'));
+const SONG = decodeSong(SONG_FILE);
 const CHART = buildChart(SONG, { hands: 'both', transpose: 0 });
 const STORE = 'piano-follow:v1:';
 const PHONE = { width: 390, height: 844 };
 const DESK = { width: 1440, height: 900 };
 const LIMIT = { timeout: 180000 }; // for a browser that hangs; each test takes a few seconds
 const WAIT = { timeout: 30000, polling: 50 };
+// The page for somebody who has no song yet comes with the view of the songs, and so does the button that leads to them.
+const NO_FIRST_PAGE = fs.existsSync(path.join(PIANO, 'view-songs.js')) ? false : 'view-songs.js is not here';
 const BUTTON = 64; // px: the least a button of the practice screen measures either way
 const NAME = 40; // px: the least height of the capitals that name a key to strike
 const TEXT = 25; // px: the least size of anything read while playing
@@ -92,6 +97,23 @@ after(async () => {
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+/** Leaves the song these tests play in the library of a browser, as if it had been opened on another day. */
+async function keepSong(context) {
+  const page = await context.newPage();
+  await page.goto(`${site.url}/empty.html`);
+  await page.evaluate(async (file) => {
+    const [{ indexedBox }, { decodeSong: decode }, { keptSong }] = await Promise.all([
+      import('./piano/library.js'), import('./piano/song.js'), import('./piano/tests/fixtures/boxes.js'),
+    ]);
+    const { record, contents } = keptSong(decode(file));
+    const box = indexedBox(indexedDB);
+    await box.open();
+    await box.put(record, contents, '');
+    box.close();
+  }, SONG_FILE);
+  await page.close();
+}
+
 /**
  * Opens the page in a browser context of its own (its own storage), runs `body(hand)` on it and closes it.
  * @param {object} options
@@ -99,12 +121,13 @@ after(async () => {
  * @param {'light' | 'dark'} [options.scheme]  the theme of the system
  * @param {string} [options.locale]  the language of the browser
  * @param {string} [options.at]  what is opened, from the root of the site
+ * @param {boolean} [options.bare]  nobody has opened a song in this browser yet
  * @param {Function} [options.init]  run in the page before anything of its own
  * @param {boolean} [options.stub]  the stub engine in place of engine.js
  * @param {RegExp} [options.expected]  lines of the console that belong to what is tested
  * @param {(hand: object) => Promise<void>} body  `hand` is what handOn returns
  */
-async function withPage({ size, scheme = 'light', locale = 'en-GB', at = 'piano/', init, stub = false, expected }, body) {
+async function withPage({ size, scheme = 'light', locale = 'en-GB', at = 'piano/', bare = false, init, stub = false, expected }, body) {
   const context = await browser.newContext({ viewport: size, colorScheme: scheme, locale, hasTouch: true });
   const problems = [];
   const page = await context.newPage();
@@ -122,6 +145,7 @@ async function withPage({ size, scheme = 'light', locale = 'en-GB', at = 'piano/
     if (response.status() >= 400) problems.push(`answered ${response.status()}: ${response.url()}`);
   });
   try {
+    if (!bare) await keepSong(context);
     if (init) await context.addInitScript(init);
     const stubFile = path.join(PIANO, 'tests/fixtures/stub-engine.js');
     if (stub) await context.route('**/piano/engine.js', (route) => route.fulfill({ path: stubFile }));
@@ -157,7 +181,7 @@ async function handOn(page, frame, context) {
     const counts = [...document.querySelectorAll('.part-pages [data-count]')].filter(seen);
     return {
       screen: document.querySelector('#app').dataset.screen,
-      menu: seen(document.querySelector('.part-menu')),
+      menu: [...document.querySelectorAll('.part-menu')].some(seen), // or the songs, which it leads to
       heading: text('.part-pages h1'),
       section: text('.sg-name'),
       bar: text('.sg-bar'),
@@ -324,7 +348,8 @@ describe('the page', () => {
       const kept = /nothing is recorded (and nothing is|or) sent anywhere/i;
       assert.match(first.words, kept, 'what becomes of the sound is said before it is asked for');
       const choices = ['score-names', 'score-staff', 'names-letters', 'names-solfege'];
-      assert.deepEqual(first.buttons, ['menu', ...choices, 'way-midi', 'way-keys', 'way-listen', 'main']);
+      const band = NO_FIRST_PAGE ? ['menu'] : ['songs', 'menu'];
+      assert.deepEqual(first.buttons, [...band, ...choices, 'way-midi', 'way-keys', 'way-listen', 'main']);
 
       await tap('way-keys');
       let now = await look();
@@ -574,7 +599,7 @@ describe('the page', () => {
       assert.deepEqual((await page.evaluate(read)).chosen, ['solfege']);
       await tap('names-letters');
       const named = await page.evaluate(read);
-      assert.deepEqual([named.chosen, / B flat minor/.test(named.facts)], [['letters'], true]);
+      assert.deepEqual([named.chosen, /\bB flat minor/.test(named.facts)], [['letters'], true]);
       await page.reload();
       await hand.ready();
       assert.deepEqual((await page.evaluate(read)).chosen, ['letters']);
@@ -879,19 +904,19 @@ describe('the page', () => {
     await withPage({ size: PHONE }, async (hand) => {
       const { page, look, tap, strike, summary } = hand;
       const open = async (name, buffer) => {
-        await page.locator('[data-id="file"]').setInputFiles({ name, mimeType: 'audio/midi', buffer });
+        await page.locator('.part-songs [data-id="file"]').setInputFiles({ name, mimeType: 'audio/midi', buffer });
       };
-      const songs = () => page.locator('.part-menu [data-id^="song-"]').allInnerTexts();
-      await page.locator('[data-id="menu"]:visible').tap();
+      const songs = () => page.locator('.part-songs [data-id^="song-"]').allInnerTexts();
+      await tap('songs');
       await open('notes.mid', Buffer.from('These are no notes at all.'));
-      await page.locator('.mn-err').waitFor();
-      assert.match(await page.locator('.mn-err').innerText(), /not a MIDI file/i);
-      assert.equal((await songs()).length, 1);
+      await page.locator('.part-songs .mn-err').waitFor();
+      assert.match(await page.locator('.part-songs .mn-err').innerText(), /not a MIDI file/i);
+      const were = (await songs()).length;
 
       await open('Morning tune.mid', file);
-      await hand.until(() => document.querySelectorAll('.part-menu [data-id^="song-"]').length === 2);
+      await hand.until(() => /Morning tune/.test(document.querySelector('.part-pages .st-song').textContent));
       await hand.settled();
-      await tap('close');
+      if ((await look()).menu) await tap('close');
       assert.match(await page.locator('.part-pages').innerText(), /Morning tune/i);
       await tap('way-keys');
       let now = await look();
@@ -917,10 +942,15 @@ describe('the page', () => {
       now = await look();
       assert.deepEqual([now.screen, now.heading, now.tally], ['summary', 'Song', { confirmed: 11, moved: 0, unplayed: 5 }]);
 
-      await page.locator('[data-id="menu"]:visible').tap();
-      await tap('forget-1');
-      await hand.until(() => document.querySelectorAll('.part-menu [data-id^="song-"]').length === 1);
-      assert.match((await songs())[0], /WHERE IS MY HUSBAND!/i);
+      // The other way to the songs leads through the menu.
+      await tap('menu');
+      await page.locator('.part-menu .mn-songs .btn').tap();
+      assert.equal((await songs()).length, were + 1);
+      await page.locator('.part-songs li', { hasText: 'Morning tune' }).locator('.sn-edit').tap();
+      await tap('ask');
+      await tap('forget');
+      await hand.until((count) => document.querySelectorAll('.part-songs [data-id^="song-"]').length === count, were);
+      assert.ok((await songs()).every((song) => !/Morning tune/i.test(song)), 'it is off the list');
       assert.equal(await page.evaluate((key) => localStorage.getItem(`${key}song`), STORE), null, 'nothing of it is left on the device');
     });
   });
@@ -991,16 +1021,34 @@ describe('the page', () => {
     });
   });
 
-  test('what may be refused: the microphone, the storage, and all of it in a sandboxed frame', LIMIT, async () => {
+  // What somebody opens where nothing is kept.
+  const TUNE = Buffer.from(tuneBytes({ bars: 4 }));
+  const TUNE_CHART = buildChart(songFromMidi(parseMidi(TUNE), { id: 'tune', title: 'Tune' }), { hands: 'both', transpose: 0 });
+  async function openTune({ frame, screen, look, settled }) {
+    assert.equal((await look()).screen, 'empty');
+    await frame.locator('.part-pages [type="file"]').setInputFiles({ name: 'Evening tune.mid', mimeType: 'audio/midi', buffer: TUNE });
+    await screen('start');
+    assert.match(await frame.locator('.part-pages').innerText(), /Evening tune/i);
+    // In full where the band of the page has room for it.
+    assert.match((await look()).notice, /^(This browser keeps nothing\. The song stays until the page is closed|Not kept in this browser)\.$/);
+    await settled();
+  }
+
+  const WITH_FIRST_PAGE = { ...LIMIT, skip: NO_FIRST_PAGE };
+  test('what may be refused: the microphone, the storage, and all of it in a sandboxed frame', WITH_FIRST_PAGE, async () => {
     const refuse = () => {
       navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
-      Object.defineProperty(window, 'localStorage', {
-        get() {
-          throw new DOMException('The operation is insecure.', 'SecurityError');
-        },
-      });
+      for (const name of ['localStorage', 'indexedDB']) {
+        Object.defineProperty(window, name, {
+          get() {
+            throw new DOMException('The operation is insecure.', 'SecurityError');
+          },
+        });
+      }
     };
-    await withPage({ size: PHONE, init: refuse }, async ({ page, look, tap, play, screen }) => {
+    await withPage({ size: PHONE, bare: true, init: refuse }, async (hand) => {
+      const { page, look, tap, play, screen } = hand;
+      await openTune(hand);
       await tap('main');
       await screen('trouble');
       const words = (await page.locator('.part-pages').innerText()).replace(/\s+/g, ' ');
@@ -1010,25 +1058,49 @@ describe('the page', () => {
       await page.waitForTimeout(2100);
       await page.locator('[data-id="way-keys"]').dispatchEvent('click', { detail: 1 });
       await screen('practice');
-      await play(CHART, 0, 3);
+      await play(TUNE_CHART, 0, 3);
       assert.equal((await look()).screen, 'practice');
       await page.locator('.sg-menu').tap();
-      assert.match(await page.locator('.part-menu').innerText(), /keeps nothing for this page/i, 'what is not kept is said');
+      const menu = page.locator('.part-menu:not(.part-songs)');
+      assert.match(await menu.innerText(), /keeps nothing for this page/i, 'what is not kept is said');
     });
 
     // What the frame was not given is not asked for, or the browser would note it on the console: it does for the
     // microphone alone, which the person has asked for.
     const expected = /Permissions policy violation: microphone/i;
-    await withPage({ size: DESK, at: 'frame.html', expected }, async ({ look, tap, strike, play, frame, screen }) => {
+    await withPage({ size: DESK, at: 'frame.html', bare: true, expected }, async (hand) => {
+      const { look, tap, strike, play, frame, screen } = hand;
       assert.equal(await frame.evaluate(() => window.origin), 'null');
+      await openTune(hand);
       assert.equal(await frame.locator('[data-id="way-midi"]').count(), 0, 'nor is it offered');
       await tap('main');
       await screen('trouble');
       await tap('way-keys');
-      await play(CHART, 0, 5);
-      await strike(keysOf(CHART, 6)[0] + 1);
+      await play(TUNE_CHART, 0, 6);
+      await strike(keysOf(TUNE_CHART, 7)[0] + 3); // (a finger right beside the key that is asked for is taken for it)
       const now = await look();
       assert.deepEqual([now.screen, now.word], ['practice', 'Wrong key']);
+    });
+  });
+
+  test('a browser that gives no answer about its songs: the first words, a page that waits, and on without', WITH_FIRST_PAGE, async () => {
+    const init = () => {
+      IDBFactory.prototype.open = () => ({});
+      localStorage.setItem('piano-follow:v1:current', '"own-1"'); // there was one
+      window.shown = [];
+      const note = () => {
+        const app = document.querySelector('#app');
+        const boot = document.querySelector('#boot');
+        if (!app || !boot) return;
+        const now = [app.dataset.screen || '', boot.getClientRects().length > 0 && boot.textContent].join();
+        if (now !== window.shown.at(-1)) window.shown.push(now);
+      };
+      new MutationObserver(note).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-screen'] });
+    };
+    await withPage({ size: PHONE, bare: true, init }, async ({ page }) => {
+      assert.deepEqual(await page.evaluate(() => window.shown), [',Loading the page.', 'loading,false', 'empty,false']);
+      const words = (await page.locator('.part-pages').innerText()).replace(/\s+/g, ' ');
+      assert.match(words, /The songs in this browser could not be read\. Reload the page to try again\./);
     });
   });
 });

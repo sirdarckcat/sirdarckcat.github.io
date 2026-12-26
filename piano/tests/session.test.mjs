@@ -3,7 +3,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { countsAsTry, createSession } from '../session.js';
 
@@ -1297,6 +1296,37 @@ test('play along: a first beat that is struck before its line is counted in to t
   // The bar after a pickup is counted in as ever.
   const song = struckEarly(makeChart([[0, [60]], [0.5, [62]], [1, [64]]], { pickup: 1 }), 1);
   assert.deepEqual(countInOf(song, { startStep: 1 }).events.map((event) => event.barBeat), [1, 2, 3, 4]);
+  // Small notes come farther ahead of the first beat that they lead to: these two after the fourth beat, the first by 0.37 s.
+  const small = makeChart([[0, [60]], [1.87, [62]], [1.935, [63]], [2, [64]], [2.5, [65]]]);
+  for (const index of [1, 2]) Object.assign(small.steps[index], { bar: 2, beat: 1 });
+  const toThem = countInOf(small, { startStep: 1 });
+  assert.deepEqual(toThem.events.map((event) => event.barBeat), [1, 2, 3, 4]);
+  near(toThem.before[3], 1 - 0.26, 'the line would be the next beat', 1e-3);
+});
+
+test('play along: a step that is struck a little after a beat is counted in like one on it', () => {
+  // By no more than somebody may be late: a tenth of a beat, or 40 ms where that is more. A 32nd later is meant.
+  const counted = (seconds, options) => {
+    const { events, before } = countInOf(makeChart([[seconds, [60]]], options));
+    return { beats: events.map((event) => event.barBeat).join(' '), last: before[before.length - 1] };
+  };
+  for (const [late, bpm] of [[0.004, 120], [0.012, 120], [0.045, 120], [0.09, 60], [0.036, 200]]) {
+    const beat = 60 / bpm;
+    for (const [on, beats] of [[0, '1 2 3 4'], [1, '1 2 3 4 1'], [2, '1 2 3 4 1 2'], [3, '1 2 3 4 1 2 3'], [4, '1 2 3 4']]) {
+      const what = `${1000 * late} ms after beat ${on + 1} at ${bpm} BPM`;
+      const played = counted(on * beat + late, { bpm });
+      assert.equal(played.beats, beats, what);
+      // The clicks fall on the beats of the song, and the step comes as late as it does there.
+      near(played.last, 1 + late / beat, what, 2e-3);
+      assert.equal(counted(on * beat, { bpm }).beats, beats, `on beat ${on + 1}`);
+    }
+  }
+  assert.equal(counted(0.02, { beatsPerBar: 5 }).beats, '1 2 3 4 5', 'a bar of five');
+  assert.equal(counted(0.02, { beatsPerBar: 3 }).beats, '1 2 3 1 2 3', 'two of three');
+  assert.equal(counted(0.035, { beatsPerBar: 6, den: 8, bpm: 180 }).beats, '1 2 3 4 5 6', 'eighths of a sixth of a second');
+  for (const [on, beats] of [[0, '1 2 3 4 1'], [1, '1 2 3 4 1 2'], [2, '1 2 3 4 1 2 3'], [3, '1 2 3 4']]) {
+    assert.equal(counted((on + 1 / 8) * 0.5).beats, beats, `a 32nd after beat ${on + 1}`);
+  }
 });
 
 test('play along: the count-in follows a change of tempo', () => {
@@ -5346,27 +5376,16 @@ test('random calls in any order never break the books', () => {
 
 // --------------------------------------------------------- the whole song
 
-// The session with the real things: the song of the app, the chart made of it, and the note
-// matcher as the input source. They are loaded when one of these tests asks for them, so that
-// the tests above need nothing but the session. Nothing of the song is printed: a failure speaks
-// of step numbers and counts, and why a song file does not decode is dropped, for the reason may
-// quote the file (it was made from a MIDI file that holds the lyrics).
-const SONG_FILE = fileURLToPath(new URL('../songs/where-is-my-husband.json', import.meta.url));
-
-async function wholeSong(hands) {
-  const [{ decodeSong }, { buildChart }, { createNoteMatcher }] = await Promise.all([
-    import('../song.js'),
+// The session with the real things: The Entertainer or another whole song, the chart made of it, and
+// the note matcher as the input source. They are loaded when one of these tests asks for them, so
+// that the tests above need nothing but the session.
+async function wholeSong(hands, song = null) {
+  const [{ SONG_FILE, songFrom }, { buildChart }, { createNoteMatcher }] = await Promise.all([
+    import('./fixtures/song.js'),
     import('../chart.js'),
     import('../matcher.js'),
   ]);
-  let song = null;
-  try {
-    song = decodeSong(JSON.parse(readFileSync(SONG_FILE, 'utf8')));
-  } catch {
-    song = null;
-  }
-  assert.ok(song, 'the song file holds a song (the reason it does not is kept out of the test output)');
-  return { chart: buildChart(song, { hands }), createNoteMatcher };
+  return { chart: buildChart(song ?? songFrom(readFileSync(SONG_FILE)), { hands }), createNoteMatcher };
 }
 
 // The steps that did not end as `expected(step)` says, told by number: '' when there are none.
@@ -5685,8 +5704,25 @@ test('a loop played with both hands: what the other hand strikes where the loop 
 });
 
 test('the whole song, one hand practised and both played: a section or a bar looped has no wrong strike where it comes round', async () => {
-  for (const hands of ['left', 'right']) {
-    const things = await wholeSong(hands);
+  // Both hands of the song begin every bar together. In these seven bars a hand rests at the beginning of one, or for all of the
+  // first or the last bar of a part, and the other plays on: a key for every beat, and a dot for a rest.
+  const keys = {
+    L: '.  .  .  .  | .  .  48 50 | 52 53 55 57 | 48 50 52 53 | 55 53 .  .  | .  .  .  .  | 48',
+    R: '72 74 76 77 | 79 77 76 .  | .  .  .  .  | .  .  .  .  | .  .  72 74 | 76 77 79 81 | 72',
+  };
+  const notes = Object.keys(keys).flatMap((hand) => keys[hand].split(/[ |]+/).flatMap((key, beat) => (
+    key === '.' ? [] : [{ tick: beat * 480, dur: 400, midi: Number(key), hand, vel: 80 }]
+  )));
+  const rests = {
+    ppq: 480,
+    notes: notes.sort((a, b) => a.tick - b.tick),
+    sections: [1, 4, 7].map((bar) => ({ tick: (bar - 1) * 1920, label: `From bar ${bar}` })),
+  };
+  // How many loops there are, and how many are played: in the song ten parts, 74 bars and 73 pairs of bars, for the last bar has no
+  // line after it. All of them are waited at, the bars also played in time, and so are the parts but for the last, those twice.
+  const cases = [['left', null, 157, 249], ['right', null, 157, 249], ['left', rests, 12, 20], ['right', rests, 11, 19]];
+  for (const [hands, song, offered, times] of cases) {
+    const things = await wholeSong(hands, song);
     const { chart } = things;
     const lines = chart.bars.map((bar) => bar.tick);
     // The loops the page offers: every section, and every bar and every two bars in a row that have steps.
@@ -5702,7 +5738,7 @@ test('the whole song, one hand practised and both played: a section or a bar loo
         if (inside.length) loops.push({ kind: `${size} bars`, loop: { from: inside[0].index, to: inside[inside.length - 1].index }, span });
       }
     }
-    assert.ok(loops.length > 150, `${hands}: ${loops.length} loops`);
+    assert.equal(loops.length, offered, `${hands}: loops`);
     // What went otherwise than every step hit each time round and no strike wrong: told by step numbers and counts.
     const failures = [];
     let played = 0;
@@ -5725,7 +5761,7 @@ test('the whole song, one hand practised and both played: a section or a bar loo
       run(spanned, i % 2 === 0, { mode: 'tempo', countInBeats: 0 });
       if (entry.kind === 'section') run(spanned, i % 2 === 1, { mode: 'tempo', countInBeats: 4 });
     });
-    assert.ok(played > 250, `${hands}: ${played} loops played`);
+    assert.equal(played, times, `${hands}: loops played`);
     assert.deepEqual(failures.slice(0, 6), [], `${hands}: ${failures.length} of ${played} loops`);
   }
 });

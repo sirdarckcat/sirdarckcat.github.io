@@ -1,9 +1,9 @@
 // The controller in a real browser: startApp() with the fake view of tests/fixtures and the real modules round it
-// (the song file fetched, localStorage, one AudioContext made in a click, synth.js, midi-in.js, mic.js with its
+// (IndexedDB with the songs, localStorage, one AudioContext made in a click, synth.js, midi-in.js, mic.js with its
 // worklet and worker). Three ways in: the screen keys through the first section, a stand-in for a MIDI keyboard,
-// and the microphone, which is Chromium's fake one playing clicks to the stub engine of tests/fixtures. And a browser
-// in another language, which says what the notes are called.
-// Run: node --test piano/tests/app-flow.test.mjs      (about twenty seconds; one browser, closed at the end)
+// and the microphone, which is Chromium's fake one playing clicks to the stub engine of tests/fixtures. A browser
+// in another language, which says what the notes are called. And the songs a person opens, from one visit to the next.
+// Run: node --test piano/tests/app-flow.test.mjs      (about half a minute; one browser, closed at the end)
 //
 // Nothing here depends on how well anything hears: the stub engine takes every click for the key it was told to
 // wait for (see its header), which is all that is needed to see a match move the session on.
@@ -36,7 +36,12 @@ const PAGE_HTML = `<!doctype html>
 
 // The page under test. The buttons are there because a browser gives sound and a microphone only to a real click.
 const PAGE_JS = `import { startApp } from './piano/app.js';
+import { indexedBox } from './piano/library.js';
+import { parseMidi } from './piano/midifile.js';
+import { decodeSong, encodeSong, songFromMidi } from './piano/song.js';
+import { keptSong } from './piano/tests/fixtures/boxes.js';
 import { createFakeView } from './piano/tests/fixtures/fake-view.js';
+import { tuneBytes } from './piano/tests/fixtures/midi-bytes.js';
 
 const T = (window.T = { view: null, app: null, contexts: [], midi: null, locks: [] });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -50,13 +55,42 @@ window.AudioContext = class extends RealContext {
   }
 };
 
+// What a visit before this one has left: the song these tests play.
+T.keep = async () => {
+  const { record, contents } = keptSong(decodeSong(await (await fetch('./piano/songs/where-is-my-husband.json')).json()));
+  const box = indexedBox(indexedDB);
+  await box.open();
+  await box.put(record, contents, '');
+  box.close();
+};
+// What the version before the library has left: the one song it kept, and what was played of it.
+T.keepOld = () => {
+  const song = songFromMidi(parseMidi(tuneBytes()), { id: 'imported', title: 'My old tune', credit: 'Imported from a MIDI file' });
+  const kept = {
+    song: encodeSong({ ...song, lyrics: [] }), current: 'imported', places: { imported: { tick: 4320 } },
+    best: { 'imported|both|follow|Song': { confirmed: 20, steps: 24 } },
+  };
+  for (const [name, value] of Object.entries(kept)) localStorage.setItem('${STORE}' + name, JSON.stringify(value));
+};
+
+// Starts the app and waits for the first page with something on it. Whatever came before that was the page that waits.
 T.boot = async (env = {}) => {
   T.view = createFakeView();
   T.app = startApp({ root: document.getElementById('app'), createView: T.view.createView, env });
-  const first = T.view.last.screen;
   await T.app.ready;
-  return [first, T.view.last.screen];
+  const screens = T.view.models.map((model) => model.screen);
+  if (screens.slice(0, -1).some((screen) => screen !== 'loading')) T.view.problems.push('drawn at the start: ' + screens);
+  return T.view.last.screen;
 };
+// One action after another, each with all that comes of it.
+T.act = async (...actions) => {
+  for (const action of actions) {
+    T.view.send(action);
+    await T.app.settled();
+  }
+};
+// Opens files together. The name of each says how many bars it has.
+T.open = (...names) => T.act({ type: 'import', files: names.map((name) => new File([tuneBytes({ bars: parseInt(name) })], name)) });
 for (const input of ['keys', 'midi', 'mic']) {
   document.getElementById('start-' + input).addEventListener('click', () => T.view.send({ type: 'start', input }));
 }
@@ -203,11 +237,12 @@ after(async () => {
 });
 
 /**
- * Runs `body(page, visit)` on a fresh page in a context of its own (its own localStorage; `options` are for the context)
- * and closes it. Whatever the test did, at the end no Model may have been unsound, nothing may have thrown on the page,
- * and the page may have asked the network for nothing but its own files.
+ * Runs `body(page, visit)` on a fresh page in a context of its own (its own localStorage and its own songs; `options` are for
+ * the context) and closes it. The song these tests play is kept there, unless it is to be `bare`. Whatever the test did, at the
+ * end no Model may have been unsound, nothing may have thrown on the page, and the page may have asked the network for nothing
+ * but its own files.
  */
-async function withPage(body, options = {}) {
+async function withPage(body, { bare = false, ...options } = {}) {
   const context = await browser.newContext(options);
   const page = await context.newPage();
   const log = [];
@@ -221,6 +256,7 @@ async function withPage(body, options = {}) {
   };
   try {
     await open();
+    if (!bare) await page.evaluate(() => T.keep());
     await body(page, open);
     assert.deepEqual(await page.evaluate(() => T.problems()), [], 'every Model rendered in the browser is sound');
     assert.deepEqual(
@@ -230,7 +266,7 @@ async function withPage(body, options = {}) {
     );
     const foreign = requests.filter((url) => !url.startsWith(`${site.url}/`) && !url.startsWith('blob:') && !url.startsWith('data:'));
     assert.deepEqual(foreign, [], 'the page asks the network for nothing but its own files');
-    assert.ok(requests.some((url) => url.endsWith('/piano/songs/where-is-my-husband.json')), 'the song is fetched');
+    if (bare) assert.deepEqual(requests.filter((url) => url.includes('/songs/')), [], 'and for no song');
   } catch (error) {
     const seen = await page
       .evaluate(() => JSON.stringify({ look: T.view && T.look(), problems: T.view && T.problems() }))
@@ -272,7 +308,7 @@ const SLOW = { timeout: 180000 }; // a limit for a browser that hangs; each test
 describe('the app in Chromium, with the fake view and the real modules', () => {
   test('screen keys: nothing before the click, then the whole first section, a summary, and the place kept', SLOW, async () => {
     await withPage(async (page, open) => {
-      assert.deepEqual(await page.evaluate(() => T.boot()), ['loading', 'start'], 'the first Model at once, the song a moment later');
+      assert.equal(await page.evaluate(() => T.boot()), 'start');
       let model = await look(page);
       assert.deepEqual(
         [model.song.id, model.song.keyName, model.chart.steps, model.input.source],
@@ -327,7 +363,7 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       assert.deepEqual([left.screen, left.practice.step, left.practice.section, left.practice.bar], ['practice', 87, 1, 11]);
       await page.evaluate(() => T.app.destroy());
       await open();
-      assert.deepEqual(await page.evaluate(() => T.boot()), ['loading', 'start']);
+      assert.equal(await page.evaluate(() => T.boot()), 'start');
       model = await look(page);
       assert.equal(model.settings.input, 'keys', 'the settings are back');
       await page.click('#start-keys');
@@ -535,5 +571,135 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       assert.ok(frames.every((time, i) => i === 0 || time >= frames[i - 1]), 'the song time only goes forward');
       assert.equal(await page.evaluate(() => T.contexts.length), 1);
     });
+  });
+});
+
+describe('the songs a person opens, in the storage of a real browser', () => {
+  const songsOf = (page) => page.evaluate(async () => {
+    await T.act({ type: 'menu', open: true, at: 'songs' });
+    return T.view.last.menu.songs.map(({ title, current, kept }) => [title, current, kept]);
+  });
+  const startKeys = async (page) => {
+    await page.click('#start-keys');
+    await page.waitForFunction(() => T.view.last.screen === 'practice' && T.view.last.input.status === 'listening', null, WAIT);
+  };
+  const said = async (page) => {
+    const { screen, song, notice } = await look(page);
+    return [screen, song.title, notice && notice.text];
+  };
+
+  test('two files are there on the next visit, each with its title, its place and its best pass; one deleted is gone', SLOW, async () => {
+    await withPage(async (page, open) => {
+      assert.equal(await page.evaluate(() => T.boot()), 'empty');
+      await page.evaluate(() => T.open('8 bars.mid', '4 bars.mid'));
+      assert.deepEqual(await said(page), ['start', '8 bars', '2 songs added.']);
+      const [first, second] = await page.evaluate(async () => {
+        await T.act({ type: 'menu', open: true, at: 'songs' });
+        const ids = T.view.last.menu.songs.map(({ id }) => id);
+        await T.act({ type: 'menu', open: false });
+        return ids;
+      });
+      // The whole of the first, and the second up to its sixth step.
+      await startKeys(page);
+      assert.deepEqual(await page.evaluate(() => T.play(24, T.screenKey)), new Array(24).fill('hit'));
+      assert.equal((await look(page)).screen, 'summary');
+      await page.evaluate((id) => T.act({ type: 'song', id }, { type: 'rename-song', id, title: ' The other  one ' }), second);
+      assert.deepEqual(await page.evaluate(() => T.play(5, T.screenKey)), new Array(5).fill('hit'));
+
+      const again = async () => {
+        await page.evaluate(() => T.app.destroy());
+        await open();
+        return page.evaluate(() => T.boot());
+      };
+      assert.equal(await again(), 'start');
+      assert.deepEqual(await said(page), ['start', 'The other one', null], 'the song that was on the stand');
+      await startKeys(page);
+      let { practice } = await look(page);
+      assert.deepEqual([practice.bar, practice.step], [2, 3], 'from the start of the bar it was left in');
+      assert.deepEqual(await songsOf(page), [['The other one', true, true], ['8 bars', false, true]]);
+      await page.evaluate((id) => T.act({ type: 'song', id }, { type: 'menu', open: true }), first);
+      const { song, menu } = await look(page);
+      assert.deepEqual([song.title, menu.sections.map(({ done }) => done)], ['8 bars', [1]], 'its best pass was all of it');
+
+      await page.evaluate((id) => T.act({ type: 'forget-song', id }), second);
+      assert.equal(await again(), 'start');
+      assert.deepEqual(await songsOf(page), [['8 bars', true, true]]);
+      const [places, best] = await page.evaluate(() => [T.stored('places'), T.stored('best')]);
+      assert.deepEqual([Object.keys(places), Object.keys(best)], [[first], [`${first}|both|follow|Song`]]);
+      await page.evaluate((id) => T.act({ type: 'forget-song', id }), first);
+      assert.equal((await look(page)).screen, 'empty', 'and without the last one the page is what it was');
+      assert.equal(await again(), 'empty');
+      ({ practice } = await look(page));
+      assert.equal(practice, null);
+    }, { bare: true });
+  });
+
+  test('the song of the version before moves in, with what was played of it, and its file takes its place', SLOW, async () => {
+    await withPage(async (page, open) => {
+      await page.evaluate(() => T.keepOld());
+      for (let visit = 1; visit <= 2; visit++) {
+        assert.equal(await page.evaluate(() => T.boot()), 'start');
+        await page.evaluate(() => T.app.settled());
+        assert.deepEqual(await said(page), ['start', 'My old tune', null]);
+        assert.deepEqual(await songsOf(page), [['My old tune', true, true]]);
+        assert.equal(await page.evaluate(() => T.stored('song')), null, 'it is in the library now, and there only');
+        await page.evaluate(() => T.app.destroy());
+        await open();
+      }
+      await page.evaluate(() => T.boot());
+      await page.evaluate(() => T.open('8 bars.mid'));
+      assert.deepEqual(await said(page), ['start', 'My old tune', 'Kept in Songs.']);
+      assert.deepEqual(await songsOf(page), [['My old tune', true, true]]);
+      await startKeys(page);
+      assert.equal((await look(page)).practice.bar, 4);
+      const { id } = (await look(page)).song;
+      const [places, best] = await page.evaluate(() => [T.stored('places'), T.stored('best')]);
+      assert.deepEqual([places[id].tick, best[`${id}|both|follow|Song`]], [4320, { confirmed: 20, steps: 24 }]);
+      assert.deepEqual([Object.keys(places), Object.keys(best).length], [[id], 1]);
+    }, { bare: true });
+  });
+
+  test('a browser that keeps no songs: it says so, and they can be played until the page is closed', SLOW, async () => {
+    const without = {
+      'none at all': () => Object.defineProperty(window, 'indexedDB', { value: undefined }),
+      'it throws when it is looked at': () => Object.defineProperty(window, 'indexedDB', {
+        get() {
+          throw new DOMException('The operation is insecure.', 'SecurityError');
+        },
+      }),
+      'it throws when it is opened': () => {
+        IDBFactory.prototype.open = () => {
+          throw new DOMException('The operation is insecure.', 'SecurityError');
+        };
+      },
+      'it fails': () => {
+        IDBFactory.prototype.open = () => {
+          const request = { error: new DOMException('A mutation operation was attempted.', 'InvalidStateError') };
+          setTimeout(() => request.onerror(new Event('error', { cancelable: true })));
+          return request;
+        };
+      },
+    };
+    for (const [what, prepare] of Object.entries(without)) {
+      await withPage(async (page, open) => {
+        const begins = async () => {
+          await page.evaluate(prepare);
+          await page.evaluate(() => T.boot());
+          const { screen, opening } = await look(page);
+          assert.deepEqual([screen, opening], ['empty', { busy: false, error: '', said: '' }], `${what}: nobody has lost anything`);
+        };
+        await begins();
+        await page.evaluate(() => T.open('8 bars.mid'));
+        const notice = 'This browser keeps nothing. The song stays until the page is closed.';
+        assert.deepEqual(await said(page), ['start', '8 bars', notice]);
+        await startKeys(page);
+        assert.deepEqual(await page.evaluate(() => T.play(2, T.screenKey)), ['hit', 'hit']);
+        await page.evaluate(() => T.open('4 bars.mid'));
+        assert.deepEqual(await songsOf(page), [['4 bars', true, false], ['8 bars', false, false]]);
+        await page.evaluate(() => T.app.destroy());
+        await open();
+        await begins();
+      }, { bare: true });
+    }
   });
 });

@@ -170,12 +170,13 @@ const sameStep = (a, b) => a.id === b.id && a.notes.join() === b.notes.join();
  * they are round a loop, are ahead and not behind: whoever begins the loop again is followed there.
  * These are the steps play went through one after the other, matched or passed over by a `setTarget`
  * to `then[0]`; any other target, `null` and `reset` begin anew.
- * Nobody is to be carried off by looking for a key, or by trying the next step once or twice. In the
- * app's song, with sixteen steps in the queue, players who strike one to six wrong keys near the right
- * one before they find it lose their place at one to five steps in a thousand, and fewer than one in a
- * hundred of those who play the last four to twelve steps again. Of those who slip and play on, close
- * to half are found again within four steps, and more than four in five within thirteen: repeated
- * notes say little about where in the song a player is.
+ * Nobody is to be carried off by looking for a key, or by trying the next step once or twice. In a pop
+ * song of 923 steps, with sixteen of them in the queue, players who strike one to six wrong keys near
+ * the right one before they find it lose their place at one to five steps in a thousand, and fewer than
+ * one in a hundred of those who play the last four to twelve steps again. Of those who slip and play on,
+ * close to half are found again within four steps, and more than four in five within thirteen: repeated
+ * notes say little about where in the song a player is. In a rag, which repeats fewer, it is three in
+ * five or more within four steps, and nearly all within thirteen.
  *
  * With `octaveTolerant`, keys are compared by pitch class: one struck key counts for every
  * target key with its note name, in any octave, and a key is `wrong` only when its note name is
@@ -187,7 +188,7 @@ const sameStep = (a, b) => a.id === b.id && a.notes.join() === b.notes.join();
  * and has the note name of a key to strike can be either of two things: the other hand playing
  * what is written, or the step played in another octave. Nothing about the key says which, and
  * each guess is wrong for somebody. Taken for the step, the other hand completes steps before
- * the practised hand has played them (in the app's song, played faultlessly with both hands,
+ * the practised hand has played them (in that pop song, played faultlessly with both hands,
  * that made 16 to 61 wrong keys in a play-through, and up to one step in three was matched
  * before it was played). Taken for the other hand, one hand played alone an octave or two away
  * is not heard wherever it lands on a key the other hand has (there, at 94 to 127 of the right

@@ -1,6 +1,6 @@
 // The words the controller puts on the screen (words.js): note names in the key of the song, in letters and as Do Re Mi,
-// the one line of the sign for every verdict, and the sentences of the summary, the sound check, the menu and the trouble
-// screen.
+// the one line of the sign for every verdict, and the sentences of the summary, the sound check, the songs, the menu and the
+// trouble screen.
 // Run: node --test piano/tests/words.test.mjs
 
 import assert from 'node:assert/strict';
@@ -11,10 +11,11 @@ import { buildChart } from '../chart.js';
 import { decodeSong } from '../song.js';
 import { keyFromSignature, noteName } from '../theory.js';
 import {
-  askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, darkLine, darkNotice, deafLine, emptyBarsNotice,
-  emptyHandNotice, failedWords, importErrorLine, INPUT_ABOUT, keyLabel, keyTitle, levelFinding, listOf, lowNotesFinding, midiTrouble,
-  movedOnLine, namesFor, noKeyboardWarning, placeTitle, roundNotice, silentNotice, spotText, stateLine, storageLine, titleFromFileName,
-  transposedFinding, tuningFinding, tuningLine, unsureLine, waitingLine, wrongLine,
+  addedLine, askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, cleanTitle, darkLine, darkNotice,
+  deafLine, emptyBarsNotice, emptyHandNotice, importErrorLine, INPUT_ABOUT, keyLabel, keyTitle, levelFinding, listOf,
+  lowNotesFinding, midiTrouble, missedLine, movedOnLine, namesFor, noKeyboardWarning, noLyricsLine, openedNotice, placeTitle,
+  refusedLine, roundNotice, silentNotice, spotText, stateLine, storageLine, titleFromFileName, transposedFinding, tuningFinding,
+  tuningLine, unopenedNotice, unsavedNotice, unsureLine, waitingLine, wrongLine,
 } from '../words.js';
 
 const SONG = decodeSong(JSON.parse(fs.readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8')));
@@ -420,7 +421,6 @@ describe('the sound check and the tuning', () => {
       noKeyboardWarning(),
       { code: 'no-midi-keyboard', message: 'No MIDI keyboard is connected. Plug one in and it is used at once.' },
     );
-    assert.deepEqual(failedWords(), { message: 'The song could not be loaded.', hint: 'Check the connection, then try again.' });
   });
 });
 
@@ -428,6 +428,7 @@ describe('importing: one readable sentence, and a title from the name of the fil
   test('the errors of the song modules become sentences for a person', () => {
     assert.equal(importErrorLine('too-large'), 'That file is too big to be a piano piece.');
     assert.equal(importErrorLine('unreadable'), 'That file could not be read.');
+    assert.equal(importErrorLine('too-many'), 'No more songs can be kept. Delete some first.');
     assert.equal(
       importErrorLine(new Error('Not a MIDI file: a MIDI file starts with "MThd". Choose a .mid or .midi file.')),
       'That is not a MIDI file. Choose a file that ends in .mid or .midi.',
@@ -475,6 +476,18 @@ describe('importing: one readable sentence, and a title from the name of the fil
     assert.equal(stack, 'This MIDI file is odd.');
   });
 
+  test('a title a person types: one line, nothing that cannot be seen, at most 80 characters', () => {
+    assert.equal(cleanTitle('  My\tsong \n for\u0007 two  '), 'My song for two');
+    assert.equal(cleanTitle('Snow_man (B\u266d minor)!'), 'Snow_man (B\u266d minor)!', 'what was typed is not a file name');
+    assert.equal(cleanTitle('\u200bA\u200e \u202egn\u2060os\u202c \ufeff'), 'A gnos', 'nor what turns the writing round or has no width');
+    assert.equal(cleanTitle('\u0645\u06cc\u200c\u062e'), '\u0645\u06cc\u200c\u062e', 'the joiners some scripts are written with stay');
+    assert.equal(cleanTitle('\u2028one\u2029two\u0085'), 'one two');
+    for (const none of ['', '   ', '\n\t', '\u200b\u200f', undefined, null, 7, {}, ['a']]) assert.equal(cleanTitle(none), '');
+    assert.equal(cleanTitle('x'.repeat(200)).length, 80);
+    assert.equal(cleanTitle(`${'x'.repeat(79)}\ud83c\udfb9 more`), 'x'.repeat(79), 'and no half of a character at the cut');
+    assert.equal(cleanTitle(`${'x'.repeat(78)}\ud83c\udfb9 more`), `${'x'.repeat(78)}\ud83c\udfb9`);
+  });
+
   test('the name of the file becomes a title', () => {
     assert.equal(titleFromFileName('My_Tune.mid'), 'My Tune');
     assert.equal(titleFromFileName('moonlight sonata.MIDI'), 'moonlight sonata');
@@ -494,5 +507,92 @@ describe('importing: one readable sentence, and a title from the name of the fil
       '<b>bold</b>',
       'plain text: showing it safely is the view\'s business, as with every text',
     );
+  });
+});
+
+describe('the songs that are kept: what has become of the files that were opened', () => {
+  const added = { as: 'added', name: 'one.mid', id: 'own-1', lyrics: false, kept: true, full: false, instead: '', error: null };
+  const known = { ...added, as: 'known' };
+  const refused = (name, error) => ({ ...added, as: 'refused', name, id: '', kept: false, error });
+  const loose = { ...added, kept: false };
+  const full = { ...loose, full: true };
+  const noMidi = new Error('Not a MIDI file: a MIDI file starts with "MThd". Choose a .mid or .midi file.');
+
+  test('one file: whether it is kept, whether it has lyrics, whether it was there', () => {
+    const stays = 'The song stays until the page is closed.';
+    const says = [
+      [[added], 'Kept in Songs.', 'Kept in Songs.'],
+      [[{ ...added, lyrics: true }], 'Kept in Songs, with its lyrics.', 'Kept, with its lyrics.'],
+      [[known], 'This one was in Songs already.', 'In Songs already.'],
+      [[loose], `This browser keeps nothing. ${stays}`, 'Not kept in this browser.'],
+      [[{ ...loose, lyrics: true }], `This browser keeps nothing. ${stays}`, 'Not kept in this browser.'],
+      [[full], `There was no room to keep it. ${stays}`, 'No room to keep it.'],
+      [[refused('a.mid', 'unreadable')], 'That file could not be read.', 'That file could not be used.'],
+    ];
+    for (const [taken, text, short] of says) assert.deepEqual(openedNotice(taken), { text, short });
+  });
+
+  test('several files: how many were added, how many were there, and which could not be used', () => {
+    assert.equal(addedLine([added, added, added, known]), '3 songs added. 1 was there already.');
+    assert.equal(addedLine([added, known, known]), '1 song added. 2 were there already.');
+    assert.equal(addedLine([known]), '1 song was there already.');
+    assert.equal(addedLine([known, known]), '2 songs were there already.');
+    assert.equal(addedLine([refused('a.mid', noMidi)]), '');
+    assert.equal(addedLine([]), '');
+    assert.equal(addedLine([loose, loose]), '2 songs added. This browser keeps nothing. They stay until the page is closed.');
+    const alone = 'This browser keeps nothing. It stays until the page is closed.';
+    assert.equal(addedLine([loose, known]), `1 song added. ${alone} 1 was there already.`);
+    const some = 'There was no room to keep 2 of them. They stay until the page is closed.';
+    assert.equal(addedLine([full, added, full]), `3 songs added. ${some}`);
+    assert.equal(addedLine([full]), '1 song added. There was no room to keep it. It stays until the page is closed.');
+    const both = [added, refused('notes.txt', noMidi), refused('big.mid', 'too-large'), added];
+    const why = 'That is not a MIDI file. Choose a file that ends in .mid or .midi.';
+    assert.equal(refusedLine(both), `2 files could not be used. notes.txt: ${why}`);
+    assert.equal(refusedLine([added, refused('', 'too-many')]), '1 file could not be used. No more songs can be kept. Delete some first.');
+    assert.equal(refusedLine([refused('notes.txt', noMidi)]), why, 'alone it needs no name');
+    const odd = refused('a\u0000b\n.mid', 'unreadable');
+    assert.equal(refusedLine([odd, added]), '1 file could not be used. a b .mid: That file could not be read.');
+    assert.equal(refusedLine([added, known]), '');
+    // In passing there is no time to read why, unless there is nothing else to be said.
+    assert.deepEqual(openedNotice(both), { text: '2 songs added. 2 files could not be used.', short: '2 added. 2 could not be used.' });
+    assert.deepEqual(openedNotice([known, refused('notes.txt', noMidi)]), {
+      text: '1 song was there already. 1 file could not be used.', short: '1 file could not be used.',
+    });
+    assert.deepEqual(openedNotice([refused('a.mid', noMidi), refused('b.mid', noMidi)]), {
+      text: `2 files could not be used. a.mid: ${why}`, short: '2 files could not be used.',
+    });
+    assert.equal(openedNotice([full, added, known]).text, addedLine([full, added, known]));
+    // Where there is no room for all of it, it is what nobody expects.
+    const shorts = [
+      [[added, added, known], '2 songs added.'], [[known, known], '2 songs were there already.'],
+      [[loose, loose], 'Not kept in this browser.'], [[loose, refused('a.mid', noMidi)], 'Not kept in this browser.'],
+      [[full, added], 'No room to keep them all.'],
+    ];
+    for (const [taken, short] of shorts) assert.equal(openedNotice(taken).short, short);
+  });
+
+  test('a song that is not given, not found or not written down, and a song without lyrics', () => {
+    assert.equal(missedLine(), 'The songs in this browser could not be read. Reload the page to try again.');
+    assert.deepEqual(unopenedNotice('missed'), { text: missedLine(), short: 'Reload the page to try again.' });
+    assert.equal(unopenedNotice('gone').text, 'That song is not here any more.');
+    assert.equal(unopenedNotice('unreadable').text, 'That song cannot be read any more. Open its file again, or delete it.');
+    assert.equal(unsavedNotice('title').text, 'The new title could not be saved.');
+    assert.equal(unsavedNotice('deleted').text, 'The song could not be deleted.');
+    assert.equal(noLyricsLine(false), 'None were found in its file.');
+    assert.equal(noLyricsLine(true), 'They were left out when it was opened. Open its file again to see them.');
+  });
+
+  test('what every one of these sentences keeps to', () => {
+    const notices = [
+      ...[added, { ...added, lyrics: true }, known, loose, full, refused('a.mid', 'too-large')].map((one) => openedNotice([one])),
+      openedNotice([added, known]), openedNotice([loose, full, refused('a.mid', 'too-many')]),
+      ...['missed', 'gone', 'unreadable'].map(unopenedNotice), ...['title', 'deleted'].map(unsavedNotice),
+    ];
+    const lines = notices.flatMap(({ text, short }) => [text, short]);
+    for (const line of [...lines, missedLine(), noLyricsLine(true), noLyricsLine(false)]) {
+      assert.match(line, /^[A-Z\d][^!]*\.$/, 'whole sentences, and none is shouted');
+      assert.doesNotMatch(line, /undefined|null|NaN|\[object|\s\s|IndexedDB|database|storage/i);
+    }
+    for (const { short } of notices) assert.ok(short.length <= 30, `a phone has one line for "${short}"`);
   });
 });

@@ -938,7 +938,7 @@ test('the fixtures: every named Model is there, built on the real chart, at a st
   const named = [
     'follow-chord', 'follow-melody', 'building', 'wrong', 'unsure', 'moved-on', 'paused', 'count-in', 'along', 'listen', 'right-hand-only',
     'left-hand-only', 'bridge', 'last-step', 'finished', 'start', 'start-returning', 'soundcheck', 'soundcheck-finished', 'summary',
-    'summary-along', 'summary-end-of-song', 'menu', 'menu-import-error', 'loading', 'failed', 'glyphs', 'solfege-chord', 'solfege-wrong',
+    'summary-along', 'summary-end-of-song', 'menu', 'menu-import-error', 'loading', 'empty', 'glyphs', 'solfege-chord', 'solfege-wrong',
     'solfege-paused', 'solfege-along', 'no-chord-names',
     ...MIC_ERROR_CODES.map((code) => `trouble-${code}`),
   ];
@@ -957,9 +957,9 @@ test('the fixtures: every named Model is there, built on the real chart, at a st
     assert.equal(model.theme, model.settings.theme, name);
     const { names, chordNames, mode, score } = model.settings;
     assert.ok(['letters', 'solfege'].includes(names) && typeof chordNames === 'boolean' && score === 'names', name);
-    assert.equal(model.chart === null, ['loading', 'failed'].includes(model.screen), name);
+    assert.equal(model.chart === null, ['loading', 'empty'].includes(model.screen), name);
     assert.equal(model.practice !== null, ['practice', 'summary'].includes(model.screen), name);
-    for (const part of ['soundcheck', 'summary', 'trouble', 'failed']) {
+    for (const part of ['soundcheck', 'summary', 'trouble']) {
       assert.equal(model[part] !== null, model.screen === part, `${name}: ${part}`);
     }
     if (model.chart) assert.equal(model.chart.hands, model.settings.hands, name);
@@ -986,7 +986,7 @@ test('the fixtures: every named Model is there, built on the real chart, at a st
     .filter((fixture) => fixture.model)
     .flatMap(({ model }) => [
       model.practice ? model.practice.message : '', model.notice ? model.notice.text : '',
-      model.trouble ? model.trouble.message + model.trouble.hint : '', model.failed ? model.failed.message + model.failed.hint : '',
+      model.trouble ? model.trouble.message + model.trouble.hint : '', model.opening.error + model.opening.said,
       model.menu ? model.menu.importError + model.menu.tuning + model.menu.storage : '',
       ...(model.soundcheck ? model.soundcheck.findings.map((finding) => finding.text) : []),
       ...(model.summary ? model.summary.spots.map((spot) => spot.text) : []),

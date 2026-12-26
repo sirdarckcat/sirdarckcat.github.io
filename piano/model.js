@@ -24,14 +24,15 @@
  */
 
 /**
- * The state of the whole page. `start`, `soundcheck`, `summary`, `trouble` and `failed` are there on the screen of their
- * name and null on every other.
+ * The state of the whole page. `start`, `soundcheck`, `summary` and `trouble` are there on the screen of their name and null
+ * on every other.
  *
  * @typedef {object} Model
- * @property {'loading' | 'failed' | 'start' | 'soundcheck' | 'practice' | 'summary' | 'trouble'} screen
+ * @property {'loading' | 'empty' | 'start' | 'soundcheck' | 'practice' | 'summary' | 'trouble'} screen  'empty' while there is
+ *   no song at all: the app comes without one
  * @property {'auto' | 'light' | 'dark'} theme  'auto' follows the system
  * @property {SongInfo} song
- * @property {import('./chart.js').Chart | null} chart  null on 'loading' and 'failed', and only there
+ * @property {import('./chart.js').Chart | null} chart  null on 'loading' and 'empty', and only there
  * @property {Settings} settings
  * @property {Input} input
  * @property {Start | null} start
@@ -39,7 +40,8 @@
  * @property {SoundCheck | null} soundcheck
  * @property {SummaryView | null} summary
  * @property {Trouble | null} trouble
- * @property {{ message: string, hint: string } | null} failed  the song could not be loaded
+ * @property {{ busy: boolean, error: string, said: string }} opening  what comes of the files chosen last, on every screen: the
+ *   same as `importBusy`, `importError` and `imported` of the menu, for the page 'empty', where no menu is open
  * @property {Menu | null} menu  not null while the menu is open, over whichever screen
  * @property {{ id: number, text: string, short: string } | null} notice  a passing notice; another id is another notice.
  *   `short` says the same where there is room for one line only
@@ -49,11 +51,10 @@
  * @typedef {object} SongInfo  all texts are empty and `bpm` is 0 while there is no song
  * @property {string} id
  * @property {string} title
- * @property {string} artist  a whole line: 'RAYE, arranged for piano', 'From your MIDI file'
  * @property {string} keyName  'B\u266d minor', or 'Si\u266d minor' as `settings.names` has it; '' when the song neither names a
  *   key nor fits one
  * @property {number} bpm  the tempo it begins at, rounded
- * @property {boolean} builtIn  the app's own song and not an imported one
+ * @property {boolean} lyrics  it has words (`chart.lyrics`)
  */
 
 /**
@@ -82,6 +83,7 @@
  *   person has chosen, the language of the browser decides (words.js namesFor)
  * @property {boolean} chordNames  the names of the chords stand over the bars of the part. Kept apart for the note names (on
  *   at first) and for sheet music (off): this is the value for the one shown, and setting it changes that one
+ * @property {boolean} lyrics  the words of the song are shown under the music, where it has any (on at first)
  * @property {'auto' | 'light' | 'dark'} theme
  */
 
@@ -213,20 +215,34 @@
  */
 
 /**
+ * What the sheet over the page shows: the menu, or the songs.
+ *
  * @typedef {object} Menu
+ * @property {'menu' | 'songs'} at  which of the two is open
  * @property {Array<{ index: number, letter: string, name: string, from: number, to: number, bars: string, done: number,
  *   current: boolean }>} sections  the map of the song: first and last step, the bars as text ('1\u20139'), the share of
  *   the best pass that was confirmed (0 to 1). Empty while there is no chart. The parts of a song that names no sections
  *   are called by their bars: the name 'Bars 9\u201316' already says what `bars` says
  * @property {'' | 'left' | 'right'} noHand  the hand this song has no notes for: it cannot be chosen
- * @property {Array<{ id: string, title: string, builtIn: boolean, current: boolean }>} songs  the app's own song, once
- *   loaded, and the imported one
- * @property {string} importError  why the file chosen last could not be used; '' again when the menu is opened anew
+ * @property {SongEntry[]} songs  those the person has opened from files, the one last used first
+ * @property {string} importError  why a file chosen last could not be used, or some of them; '' again when a sheet is opened anew
+ * @property {string} imported  what came of the files chosen last, where that is not to be seen otherwise: 'Three songs added.'
  * @property {boolean} importBusy
+ * @property {string} noLyrics  why there are no words to show; '' where the song has some
  * @property {string} tuning  what the app measured of the piano; '' until it has
  * @property {string} storage  why nothing can be kept between visits; '' when it can
  * @property {string} screenNote  that the screen may go dark here; '' where it is kept awake
  * @property {string} version
+ */
+
+/**
+ * @typedef {object} SongEntry  one song of the list
+ * @property {string} id
+ * @property {string} title
+ * @property {boolean} current  it is the one in use
+ * @property {number} seconds  how long it is at the written tempo; 0 where that is not known
+ * @property {boolean} lyrics  it has words
+ * @property {boolean} kept  it is there on a later visit too. False where the browser keeps nothing, or had no room for it
  */
 
 /**
@@ -238,7 +254,7 @@
  *   trouble page of a picked microphone forgets the pick and starts the one the browser gives; the sound check, where the
  *   list is, follows. ('retry' asks for the picked one again)
  * @typedef {{ type: 'listen' }} ListenAction  "Just listen": plays the song without any input
- * @typedef {{ type: 'retry' }} RetryAction  tries the input of the trouble page, or the song of the failed page, again
+ * @typedef {{ type: 'retry' }} RetryAction  tries the input of the trouble page again
  * @typedef {{ type: 'soundcheck-skip' } | { type: 'soundcheck-done' } | { type: 'soundcheck-again' }} CheckAction
  * @typedef {{ type: 'pick-mic', id: string }} PickMicAction  the microphone to use, from now on and on later visits
  *
@@ -254,19 +270,22 @@
  *   them, in whichever mode: from the summary, the practice screen or the menu, which it closes. Turns `loop` on
  * @typedef {{ type: 'again' } | { type: 'next' }} SummaryAction
  *
- * @typedef {{ type: 'menu', open: boolean }} MenuAction  on every screen; opening it pauses play
+ * @typedef {{ type: 'menu', open: boolean, at?: 'menu' | 'songs' }} MenuAction  on every screen; opening it pauses play. `at`: which
+ *   sheet, the menu where it is left out; while one is open it goes to the other
  * @typedef {{ type: 'set', key: string, value: * }} SetAction  a key of Settings and its new value, on every screen. 'score',
  *   'names', 'chordNames' and 'theme' change what is seen and leave play alone
- * @typedef {{ type: 'import', file: File }} ImportAction
- * @typedef {{ type: 'song', id: string }} SongAction  the app's own song or the imported one
- * @typedef {{ type: 'forget-song', id: string }} ForgetSongAction
+ * @typedef {{ type: 'import', files: File[] }} ImportAction  MIDI files, chosen or dropped on the page. They are read and kept; one
+ *   alone comes into use at once, which closes the songs
+ * @typedef {{ type: 'song', id: string }} SongAction  takes a song of the list into use; closes the songs
+ * @typedef {{ type: 'rename-song', id: string, title: string }} RenameSongAction
+ * @typedef {{ type: 'forget-song', id: string }} ForgetSongAction  deletes a song, with its place and best passes
  *
  * @typedef {{ type: 'key', midi: number, down: boolean, velocity?: number }} KeyAction  a key on the screen or of the
  *   letter rows; heard while the input is 'keys'
  *
  * @typedef {StartAction | ListenAction | RetryAction | CheckAction | PickMicAction | MainAction | PauseAction |
  *   ForwardAction | BackAction | SeekAction | SectionAction | LoopSpotAction | SummaryAction | MenuAction | SetAction |
- *   ImportAction | SongAction | ForgetSongAction | KeyAction} Action
+ *   ImportAction | SongAction | RenameSongAction | ForgetSongAction | KeyAction} Action
  */
 
 export {};

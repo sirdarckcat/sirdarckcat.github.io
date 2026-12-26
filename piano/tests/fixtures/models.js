@@ -24,6 +24,7 @@ import { decodeSong } from '../../song.js';
 import { nameIn, noteName } from '../../theory.js';
 import { rehearsalLetter } from '../../view-data.js';
 import { chordHtml, iconSvg, ICONS, nameSvg, STATUS_ICON, textHtml } from '../../view-glyphs.js';
+import { singTo } from './verses.js';
 
 /** The error codes of mic.js (describeError), each of which has a fixture `trouble-<code>`. */
 export const MIC_ERROR_CODES = Object.freeze([
@@ -40,14 +41,15 @@ export const FIXTURE_NAMES = Object.freeze([
   'start', 'start-returning', 'soundcheck', 'soundcheck-finished',
   ...MIC_ERROR_CODES.map((code) => `trouble-${code}`),
   'trouble-engine-failed-stopped', 'trouble-device-lost-ended', 'trouble-no-midi', 'trouble-midi-refused', 'trouble-midi-unsupported',
-  'summary', 'summary-along', 'summary-end-of-song', 'menu', 'menu-import-error', 'loading', 'failed', 'glyphs',
+  'summary', 'summary-along', 'summary-end-of-song', 'menu', 'menu-import-error', 'loading', 'empty', 'glyphs',
 ]);
 
 const SETTINGS = Object.freeze({
   mode: 'follow', hands: 'both', input: 'mic', tempo: 1, through: false, loop: false, octaves: false, autoAdvance: 3, accompany: false,
   headphones: false, clicks: true, keySounds: true, transpose: 0, theme: 'auto', score: 'names', names: 'letters', chordNames: true,
+  lyrics: true,
 });
-const NO_SONG = Object.freeze({ id: '', title: '', artist: '', keyName: '', bpm: 0, builtIn: true });
+const NO_SONG = Object.freeze({ id: '', title: '', keyName: '', bpm: 0, lyrics: false });
 const NOT_RETRYABLE = ['insecure-context', 'unsupported', 'blocked-by-embedder', 'midi-unsupported'];
 const CONFIRMED = ['hit', 'early', 'late'];
 const FILTERED =
@@ -61,8 +63,8 @@ const SHARP = '\u266f';
  * @param {object} songJson  the parsed song file (songs/where-is-my-husband.json)
  * @returns {object} tools:
  *   - `song`: the decoded Song.
- *   - `chart(hands = 'both', transpose = 0)`: the Chart (chart.js buildChart), the same object for the same
- *     arguments, so that Models share it as the controller's do.
+ *   - `chart(hands = 'both', transpose = 0, sung = false)`: the Chart (chart.js buildChart), the same object for the same
+ *     arguments, so that Models share it as the controller's do. `sung`: with words, those of verses.js.
  *   - `stepIn(chart, bar, nth = 0)`: the index of the nth step of a bar.
  *   - `keyLabel(chart, midi, names = 'letters')`: 'B♭' or 'Si♭', as the controller writes a key in a sentence.
  *   - `model(overrides)`: a whole Model. Without overrides: the practice screen, microphone listening, default
@@ -84,9 +86,10 @@ const SHARP = '\u266f';
 export function fixtureTools(songJson) {
   const song = decodeSong(songJson);
   const charts = new Map();
-  const chart = (hands = 'both', transpose = 0) => {
-    const key = `${hands}|${transpose}`;
-    if (!charts.has(key)) charts.set(key, buildChart(song, { hands, transpose }));
+  const sungSong = singTo(song);
+  const chart = (hands = 'both', transpose = 0, sung = false) => {
+    const key = `${hands}|${transpose}|${sung}`;
+    if (!charts.has(key)) charts.set(key, buildChart(sung ? sungSong : song, { hands, transpose }));
     return charts.get(key);
   };
   const signed = (name) => name.replaceAll('b', FLAT).replaceAll('#', SHARP);
@@ -96,10 +99,9 @@ export function fixtureTools(songJson) {
     return {
       id: song.id,
       title: song.title,
-      artist: `${song.artist}, arranged for piano`,
       keyName: key ? `${signed(nameIn(key.tonic, names))} ${key.mode === 'minor' ? 'minor' : 'major'}` : '',
       bpm: Math.round(one.song.tempo && one.song.tempo[0] ? one.song.tempo[0].bpm : 120),
-      builtIn: true,
+      lyrics: one.lyrics.length > 0,
     };
   };
   const stepIn = (one, bar, nth = 0) => one.steps.findIndex((step) => step.bar === bar) + nth;
@@ -110,6 +112,7 @@ export function fixtureTools(songJson) {
   function model(overrides = {}) {
     const settings = { ...SETTINGS, ...(overrides.settings || {}) };
     const one = 'chart' in overrides ? overrides.chart : chart(settings.hands, settings.transpose);
+    const { importBusy: busy = false, importError: error = '', imported: said = '' } = overrides.menu || {};
     return {
       screen: 'practice',
       theme: settings.theme,
@@ -121,7 +124,7 @@ export function fixtureTools(songJson) {
       soundcheck: null,
       summary: null,
       trouble: null,
-      failed: null,
+      opening: { busy, error, said },
       menu: null,
       notice: null,
       ...overrides,
@@ -160,6 +163,7 @@ export function fixtureTools(songJson) {
     const current = play ? play.section : one.steps[0].section;
     const done = [1, 0.86, 0.4, 0.12, 0, 0, 0, 0, 0, 0];
     return {
+      at: 'menu',
       sections: one.sections.map((section, index) => ({
         index,
         letter: rehearsalLetter(index),
@@ -171,8 +175,10 @@ export function fixtureTools(songJson) {
         current: index === current,
       })),
       importError: '',
+      imported: '',
       importBusy: false,
-      songs: [{ id: song.id, title: song.title, builtIn: true, current: true }],
+      songs: [{ id: song.id, title: song.title, current: true, seconds: 190, lyrics: one.lyrics.length > 0, kept: true }],
+      noLyrics: one.lyrics.length ? '' : 'This song has no lyrics.',
       tuning: 'The piano is 18 cents flat. Adjusted.',
       version: '1.0',
       storage: '',
@@ -594,7 +600,7 @@ export function fixtures(tools) {
     }),
   };
 
-  // The menu over the practice screen; and with a file that could not be used, beside a song imported earlier.
+  // The menu over the practice screen; and with a file that could not be used, beside a song opened earlier.
   const under = practice(both, { step: 10, state: 'paused', message: 'Paused. Nothing is counted.' });
   all.menu = { model: model({ practice: under, menu: menu(both, under) }) };
   all['menu-import-error'] = {
@@ -603,8 +609,8 @@ export function fixtures(tools) {
       menu: menu(both, under, {
         importError: 'That is not a MIDI file. Choose a file that ends in .mid or .midi.',
         songs: [
-          { id: tools.song.id, title: tools.song.title, builtIn: true, current: true },
-          { id: 'imported', title: 'Prelude in C', builtIn: false, current: false },
+          { id: tools.song.id, title: tools.song.title, current: true, seconds: 190, lyrics: false, kept: true },
+          { id: 'prelude', title: 'Prelude in C', current: false, seconds: 128, lyrics: false, kept: true },
         ],
         tuning: '',
         storage: 'This browser keeps nothing for this page. Settings last until the page is closed.',
@@ -613,12 +619,8 @@ export function fixtures(tools) {
   };
 
   all.loading = { model: model({ screen: 'loading', chart: null, input: noInput }) };
-  all.failed = {
-    model: model({
-      screen: 'failed', chart: null, input: noInput,
-      failed: { message: 'The song could not be loaded.', hint: 'Check the connection, then try again.' },
-    }),
-  };
+  // The first visit: the app comes without a song.
+  all.empty = { model: model({ screen: 'empty', chart: null, input: noInput }) };
 
   all.glyphs = { draw: drawGlyphs };
   return all;

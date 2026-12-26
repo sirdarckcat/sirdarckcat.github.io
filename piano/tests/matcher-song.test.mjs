@@ -1,44 +1,54 @@
-// Tests for the note matcher on the real song: a player at an exact keyboard (MIDI, or the keys
-// on the screen) gets through every step of the chart, with the targets the practice session hands
-// out, however the keys are found; and one who slips and plays on is found again.
-// Nothing of the song is printed: failures speak of step numbers, keys and counts, and a song
-// file that does not decode is reported without the reason, which may quote it
-// (matcher-song-damaged.test.mjs runs this file on damaged song files to see that it is so).
+// Tests for the note matcher on a real song, The Entertainer: a player at an exact keyboard (MIDI, or
+// the keys on the screen) gets through every step of the chart, with the targets the practice session
+// hands out, however the keys are found; and one who slips and plays on is found again.
 // Run: node --test piano/tests/matcher-song.test.mjs
-// PIANO_SONG=<path> plays that song file in place of the committed one.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { createNoteMatcher } from '../matcher.js';
-import { decodeSong } from '../song.js';
 import { buildChart } from '../chart.js';
 import { createSession } from '../session.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 
-// ------------------------------------------------------------- the song
+// ------------------------------------------------------------- the songs
 
-const SONG_FILE = process.env.PIANO_SONG || fileURLToPath(new URL('../songs/where-is-my-husband.json', import.meta.url));
+const song = songFrom(readFileSync(SONG_FILE));
 
-// The song in a file, or null when the file does not hold one. Why it does not is dropped here:
-// the reason may quote the file, and a syntax error that nothing catches is printed with the whole
-// line it was found on. The file was made from a MIDI file that has the lyrics in it, and text of
-// the song must not reach the test output (see the lyrics guard in song.test.mjs).
-function songIn(file) {
-  try {
-    return decodeSong(JSON.parse(readFileSync(file, 'utf8')));
-  } catch {
-    return null;
-  }
-}
+// A song made up by hand, in 4/4 at 120 to the minute: what each hand strikes, as [tick, key, how many ticks it is held].
+const madeUp = ({ left, right }) => ({
+  title: 'made up',
+  ppq: 480,
+  notes: [['L', left], ['R', right]].flatMap(([hand, notes]) => (
+    notes.map(([tick, midi, dur = 110]) => ({ tick, midi, dur, hand, vel: 80 }))
+  )),
+});
 
-const song = songIn(SONG_FILE);
+// What the song has not. The left hand rolls its first chord and its last, a 40th of a second from key to key; the right hand has
+// two quick notes and a rest after them; and before the left hand strikes a C, alone, the right hand has struck one twice (bar 2),
+// twice and once more with another key between (bar 3), and eleven times running (bar 4).
+const [F2, G2, A2, C3, E3, G3, C5, D5, E5, F5] = [41, 43, 45, 48, 52, 55, 72, 74, 76, 77];
+const bar = (number, beat = 1) => ((number - 1) * 4 + beat - 1) * 480;
+const rolled = (tick) => [C3, E3, G3].map((key, i) => [tick + 12 * i, key, 440]);
+const whatItHasNot = madeUp({
+  left: [
+    ...rolled(bar(1)), [bar(1, 3), A2, 440],
+    [bar(2), F2, 440], [bar(2, 3), C3, 440],
+    [bar(3), G2, 440], [bar(3, 3), C3, 440],
+    [bar(4), F2, 440], [bar(4, 4), C3, 440],
+    ...rolled(bar(5)),
+  ],
+  right: [
+    [bar(1), E5, 440], [bar(1, 2), D5, 55], [bar(1, 2.125), E5, 55], [bar(1, 2.25), F5],
+    [bar(2), D5], [bar(2, 1.5), C5], [bar(2, 2), C5],
+    [bar(3), D5], [bar(3, 1.5), C5], [bar(3, 1.75), C5], [bar(3, 2), D5], [bar(3, 2.5), C5],
+    ...Array.from({ length: 11 }, (_, i) => [bar(4, 1.25 + i / 4), C5]),
+    [bar(5), C5, 440], [bar(5), E5, 440],
+  ],
+});
 
-// The chart of the song for the hands being practised. Without a song, the test that asks for it
-// fails here.
-function chartOf(hands) {
-  assert.ok(song, `${SONG_FILE} is not a valid song file (decodeSong says why; the reason is kept out of the test output)`);
-  return buildChart(song, { hands });
-}
+// The chart of the song for the hands being practised, and that of what it has not.
+const chartOf = (hands, of = song) => buildChart(of, { hands });
+const chartsOf = (hands) => [song, whatItHasNot].map((of) => chartOf(hands, of));
 
 // ------------------------------------------------------------- a player
 
@@ -134,8 +144,12 @@ function assertEveryStepMatched(chart, { matched }, what) {
   assert.equal(matched.length, chart.steps.length, `${what}: the matcher stopped at step ${matched.length} of ${chart.steps.length}`);
 }
 
-// The steps that leave time for something else before them: at least `room` seconds since the step before.
-const withRoomBefore = (chart, room) => chart.steps.filter((step, i) => i > 0 && step.time - chart.steps[i - 1].time >= room);
+// The steps that leave time for something else before them: at least `room` seconds since the step before, at `speed` times the tempo.
+const withRoomBefore = (chart, room, speed = 1) => (
+  chart.steps.filter((step, i) => i > 0 && (step.time - chart.steps[i - 1].time) / speed >= room)
+);
+// With both hands the song goes on without a rest. At half its tempo there is time before every eighth note.
+const SLOWLY = 0.5;
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -151,30 +165,32 @@ function mulberry32(seed) {
 
 for (const hands of ['both', 'right', 'left']) {
   test(`played as written, every step is matched and no key is wrong (${hands})`, () => {
-    const chart = chartOf(hands);
-    assert.ok(chart.steps.length > 100, 'the song is there');
-    const result = follow(chart, asWritten(chart));
-    assert.deepEqual(result.wrong, []);
-    assertEveryStepMatched(chart, result, hands);
+    assert.ok(chartOf(hands).steps.length > 100, 'the song is there');
+    for (const chart of chartsOf(hands)) {
+      const result = follow(chart, asWritten(chart));
+      assert.deepEqual(result.wrong, [], chart.song.title);
+      assertEveryStepMatched(chart, result, chart.song.title);
+    }
   });
 }
 
 test('tapped, at half the tempo, far too fast or with a page slow to answer, it is still every step', () => {
-  const chart = chartOf('both');
   const ways = [
     { tap: 0.04 },
     { speed: 0.5 },
     { speed: 0.5, tap: 0.08 },
-    { speed: 3 }, // faster than hands can play, but a machine may be playing: a key is struck again within 35 ms
+    { speed: 3 }, // faster than hands can play, but a machine may be playing: a key is struck again within 45 ms
     { speed: 3, tap: 0.005 },
     { answerEvery: AHEAD + 1 }, // the target and its queue are all the matcher is ever told
     { speed: 2, answerEvery: 3 },
   ];
-  for (const { answerEvery, ...playing } of ways) {
-    const what = JSON.stringify({ answerEvery, ...playing });
-    const result = follow(chart, asWritten(chart, playing), { answerEvery });
-    assert.deepEqual(result.wrong, [], what);
-    assertEveryStepMatched(chart, result, what);
+  for (const chart of chartsOf('both')) {
+    for (const { answerEvery, ...playing } of ways) {
+      const what = `${chart.song.title}, ${JSON.stringify({ answerEvery, ...playing })}`;
+      const result = follow(chart, asWritten(chart, playing), { answerEvery });
+      assert.deepEqual(result.wrong, [], what);
+      assertEveryStepMatched(chart, result, what);
+    }
   }
 });
 
@@ -234,25 +250,25 @@ test('a step is played as the player can: key by key, with one finger, rolled, o
 
 test('a chord fumbled and tried again at once is matched, and none of its keys is wrong', () => {
   const chart = chartOf('both');
-  const roomy = new Set(withRoomBefore(chart, 0.45));
+  const roomy = new Set(withRoomBefore(chart, 0.45, SLOWLY));
   const held = 0.1; // s, how long every key stays down here
   let fumbled = 0;
   const presses = chart.steps.flatMap((step) => {
+    const due = step.time / SLOWLY;
     const name = step.notes[0].midi % 12;
     const left = step.notes.filter((note) => note.midi % 12 === name);
     const struck = step.notes.filter((note) => note.midi % 12 !== name);
-    if (!roomy.has(step) || struck.length === 0) return step.notes.map((note) => press(note.midi, note.time, note.time + held));
+    if (!roomy.has(step) || struck.length === 0) return step.notes.map((note) => press(note.midi, due, due + held));
     fumbled++;
-    const landed = Math.max(...left.map((note) => note.time));
     return [
       // the first try leaves out the lowest note of the chord, in every octave the chord has it ...
-      ...struck.map((note) => press(note.midi, step.time - 0.2, step.time - 0.17)),
+      ...struck.map((note) => press(note.midi, due - 0.2, due - 0.17)),
       // ... and at the second try that note lands first, the others one by one just after it
-      ...left.map((note) => press(note.midi, note.time, note.time + held)),
-      ...struck.map((note, i) => press(note.midi, landed + 0.003 * (i + 1), landed + 0.003 * (i + 1) + held)),
+      ...left.map((note) => press(note.midi, due, due + held)),
+      ...struck.map((note, i) => press(note.midi, due + 0.003 * (i + 1), due + 0.003 * (i + 1) + held)),
     ];
   });
-  assert.ok(fumbled >= 10, `only ${fumbled} chords of the song leave room for a second try`);
+  assert.ok(fumbled > 100, `only ${fumbled} chords of the song leave room for a second try`);
   for (const octaveTolerant of [false, true]) {
     const what = octaveTolerant ? 'with octave tolerance' : 'exact keys';
     const result = follow(chart, presses, { octaveTolerant });
@@ -265,10 +281,10 @@ test('a key that belongs to nothing is reported wrong once, against the step bei
   const chart = chartOf('both');
   const stray = chart.range.high + 1;
   assert.ok(stray <= 127);
-  const slips = withRoomBefore(chart, 0.5);
-  assert.ok(slips.length >= 10, `only ${slips.length} steps of the song leave room for a slip`);
-  const presses = asWritten(chart);
-  for (const step of slips) presses.push(press(stray, step.time - 0.3, step.time - 0.27));
+  const slips = withRoomBefore(chart, 0.5, SLOWLY);
+  assert.ok(slips.length > 100, `only ${slips.length} steps of the song leave room for a slip`);
+  const presses = asWritten(chart, { speed: SLOWLY });
+  for (const step of slips) presses.push(press(stray, step.time / SLOWLY - 0.3, step.time / SLOWLY - 0.27));
   const result = follow(chart, presses);
   assert.deepEqual(result.wrong, slips.map((step) => ({ step: step.index, key: stray })));
   assertEveryStepMatched(chart, result, 'with slips');
@@ -316,8 +332,8 @@ test('a player who slips and plays on is mostly found again, and is charged with
       charged += player.counted() - before;
     }
     const share = (most) => behind.filter((steps) => steps <= most).length / behind.length;
-    assert.ok(share(4) > 0.35, `${hands}: only ${share(4)} within four steps`);
-    assert.ok(share(13) > 0.8, `${hands}: only ${share(13)} within thirteen steps`);
+    assert.ok(share(4) > 0.55, `${hands}: only ${share(4)} within four steps`);
+    assert.ok(share(13) > 0.9, `${hands}: only ${share(13)} within thirteen steps`);
     assert.ok(charged < behind.length, `${hands}: ${charged} keys after ${behind.length} slips were counted wrong`);
   }
 });
@@ -356,6 +372,9 @@ test('nobody is carried off by looking for a key, or by trying the next step', (
 test('whoever plays the last steps again before going on is not carried off, and is charged with next to nothing', () => {
   for (const hands of ['both', 'right', 'left']) {
     const chart = chartOf(hands);
+    // Until it is clear that the player has gone back, a key of the passage is a wrong one like any other: that is
+    // about the first step of it, however many keys a step has.
+    const keysOfAStep = chart.steps.flatMap(keysOf).length / chart.steps.length;
     const random = mulberry32(9);
     for (const back of [4, 8, 12]) {
       let players = 0;
@@ -374,7 +393,7 @@ test('whoever plays the last steps again before going on is not carried off, and
       }
       const who = `${hands}, the last ${back} steps`;
       assert.ok(carriedOff <= players * 0.01, `${who}: ${carriedOff} of ${players} were carried off`);
-      assert.ok(charged <= players * 2.5, `${who}: ${charged} keys of ${players} players were counted wrong`);
+      assert.ok(charged <= players * 1.5 * keysOfAStep, `${who}: ${charged} keys of ${players} players were counted wrong`);
     }
   }
 });
@@ -383,18 +402,20 @@ test('whoever plays the last steps again before going on is not carried off, and
 
 for (const hands of ['right', 'left']) {
   test(`with the other hand played as well, every step is matched and no key is wrong (${hands} hand practised)`, () => {
-    const chart = chartOf(hands);
-    assert.ok(chart.context.length > 100, 'the other hand is there');
+    assert.ok(chartOf(hands).context.length > 100, 'the other hand is there');
     const ways = [];
     for (const first of [true, false]) {
       ways.push({ first }, { first, answerEvery: AHEAD + 1 }, { first, speed: 0.5 }, { first, speed: 3 }, { first, tap: 0.04 });
       ways.push({ first, speed: 0.5, tap: 0.08, answerEvery: 3 });
     }
-    for (const { answerEvery, first, ...playing } of ways) {
-      const what = `${hands} hand practised, ${JSON.stringify({ otherHandFirst: first, answerEvery, ...playing })}`;
-      const result = follow(chart, [...asWritten(chart, playing), ...otherHandAsWritten(chart, { ...playing, first })], { answerEvery });
-      assert.deepEqual(result.wrong, [], what);
-      assertEveryStepMatched(chart, result, what);
+    for (const chart of chartsOf(hands)) {
+      for (const { answerEvery, first, ...playing } of ways) {
+        const what = `${chart.song.title}, ${JSON.stringify({ otherHandFirst: first, answerEvery, ...playing })}`;
+        const presses = [...asWritten(chart, playing), ...otherHandAsWritten(chart, { ...playing, first })];
+        const result = follow(chart, presses, { answerEvery });
+        assert.deepEqual(result.wrong, [], what);
+        assertEveryStepMatched(chart, result, what);
+      }
     }
   });
 }
@@ -416,21 +437,22 @@ test('it is the keys the chart names for the other hand that do it: without them
 });
 
 test('the hands need not land together: with every key up to 20 ms early or late there is still no wrong key', () => {
-  // Sixty ways of being untidy. With three of them it went unnoticed that a key both hands strike
-  // could be the left hand's wrong key when the right hand had it first (the 44th way showed it).
+  // Sixty ways of being untidy: which of two keys lands first is another one in each, and what goes wrong only when one
+  // certain key of the other hand comes before one certain key of this one may show in a single way of many.
   for (const hands of ['right', 'left']) {
-    const chart = chartOf(hands);
-    for (let seed = 1; seed <= 60; seed++) {
-      const random = mulberry32(seed);
-      const shaken = (presses) =>
-        presses.map((one) => {
-          const by = (random() * 2 - 1) * 0.02;
-          return press(one.midi, one.on + by, one.off + by);
-        });
-      const what = `${hands} hand practised, seed ${seed}`;
-      const result = follow(chart, shaken([...asWritten(chart), ...otherHandAsWritten(chart)]));
-      assert.deepEqual(result.wrong, [], what);
-      assertEveryStepMatched(chart, result, what);
+    for (const chart of chartsOf(hands)) {
+      for (let seed = 1; seed <= 60; seed++) {
+        const random = mulberry32(seed);
+        const shaken = (presses) =>
+          presses.map((one) => {
+            const by = (random() * 2 - 1) * 0.02;
+            return press(one.midi, one.on + by, one.off + by);
+          });
+        const what = `${chart.song.title}, ${hands} hand practised, seed ${seed}`;
+        const result = follow(chart, shaken([...asWritten(chart), ...otherHandAsWritten(chart)]));
+        assert.deepEqual(result.wrong, [], what);
+        assertEveryStepMatched(chart, result, what);
+      }
     }
   }
 });
@@ -484,23 +506,25 @@ const matchedEarly = (chart, { matched, at }) => matched.filter((id, i) => at[i]
 
 test('with octave tolerance and both hands played as written, no key is wrong and the other hand completes no step', () => {
   // A key of the other hand with the note name of the key waited for could be that key in another
-  // octave. Counted as such whenever it comes, it had the matcher a step ahead of the player at
-  // a step in eight to one in three, with 16 to 46 wrong keys; the other hand is heard to be
-  // playing, and its keys are left to it.
-  const early = {
-    right: [],
-    // The melody has one B flat three times running before the left hand's B flats: who strikes a
-    // key three times is taken to mean it, so that nobody waits for good on a key that was struck.
-    left: [14],
-  };
-  for (const hands of ['right', 'left']) {
-    const chart = chartOf(hands);
-    for (const first of [true, false]) {
-      const what = `${hands} hand practised, other hand ${first ? 'first' : 'last'}`;
-      const result = follow(chart, [...asWritten(chart), ...otherHandAsWritten(chart, { first })], { octaveTolerant: true });
-      assertEveryStepMatched(chart, result, what);
-      assert.deepEqual(result.wrong, [], what);
-      assert.deepEqual(matchedEarly(chart, result), early[hands], `${what}: steps matched before they were played`);
+  // octave. Counted as such whenever it comes, it has the matcher a step ahead of the player at one
+  // step in seven to one in four of the song, with 33 to 78 wrong keys; the other hand is heard to
+  // be playing, and its keys are left to it.
+  const early = new Map([
+    [song, { right: [], left: [] }],
+    // Who strikes a key three times running is taken to mean it, so that nobody waits for good on a
+    // key that was struck: of the three Cs of the left hand that is the one in bar 4, its eighth step.
+    [whatItHasNot, { right: [], left: [7] }],
+  ]);
+  for (const [of, steps] of early) {
+    for (const hands of ['right', 'left']) {
+      const chart = chartOf(hands, of);
+      for (const first of [true, false]) {
+        const what = `${of.title}, ${hands} hand practised, other hand ${first ? 'first' : 'last'}`;
+        const result = follow(chart, [...asWritten(chart), ...otherHandAsWritten(chart, { first })], { octaveTolerant: true });
+        assertEveryStepMatched(chart, result, what);
+        assert.deepEqual(result.wrong, [], what);
+        assert.deepEqual(matchedEarly(chart, result), steps[hands], `${what}: steps matched before they were played`);
+      }
     }
   }
 });

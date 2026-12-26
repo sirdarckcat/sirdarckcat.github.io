@@ -1,6 +1,6 @@
 // Models for the pages and the menu (view-pages.js, view-menu.js) that tests/fixtures/models.js does not have:
-// the states of the start page, the sound check, the trouble page, the summary and the menu that are rare, long
-// or at a limit. Opened as tests/views.html?fixture=pages:<name>; tests/view-pages.test.mjs goes through them all.
+// the states of the first page, the start page, the sound check, the trouble page, the summary and the menu that are rare,
+// long or at a limit. Opened as tests/views.html?fixture=pages:<name>; tests/view-pages.test.mjs goes through them all.
 //
 // Built with the tools of models.js (see its head), on the real chart of the song. The sentences are written
 // here in the manner of the controller's (words.js, mic.js, soundcheck.js); none is a lyric of any song.
@@ -14,7 +14,8 @@ const sung = (names) => names.replace(/[A-G]/g, (letter) => SYLLABLES[letter]);
 
 /** Every fixture of this file, in the order they are listed here. */
 export const PAGES_FIXTURE_NAMES = Object.freeze([
-  'start-no-midi', 'start-asking', 'start-keys', 'start-changed', 'start-along', 'start-long-title',
+  'empty-solfege', 'empty-busy', 'empty-error', 'empty-errors',
+  'start-lyrics', 'start-no-midi', 'start-asking', 'start-keys', 'start-changed', 'start-along', 'start-long-title',
   'start-solfege', 'start-solfege-returning', 'start-solfege-sharps',
   'start-staff', 'start-staff-returning', 'start-staff-solfege', 'start-staff-no-room',
   'soundcheck-first', 'soundcheck-loud', 'soundcheck-restarting', 'soundcheck-two-keys', 'soundcheck-one-lost', 'soundcheck-transposed',
@@ -22,7 +23,7 @@ export const PAGES_FIXTURE_NAMES = Object.freeze([
   'trouble-unknown-code', 'trouble-two-ways', 'trouble-picked-mic',
   'summary-clean', 'summary-last-section', 'summary-mixed', 'summary-long-names', 'summary-one-wrong', 'summary-keys', 'summary-along-keys',
   'summary-notice', 'summary-solfege',
-  'menu-start', 'menu-summary', 'menu-failed', 'menu-keys', 'menu-busy', 'menu-along', 'menu-one-hand', 'menu-one-bar', 'menu-no-midi',
+  'menu-start', 'menu-summary', 'menu-empty', 'menu-keys', 'menu-busy', 'menu-along', 'menu-one-hand', 'menu-one-bar', 'menu-no-midi',
   'menu-limits', 'menu-solfege', 'menu-staff', 'menu-staff-no-room',
 ]);
 
@@ -53,8 +54,25 @@ export function fixtures(tools) {
   const noInput = input('none', 'off');
   const all = {};
 
+  // ---- no song yet
+
+  const empty = (more) => ({ model: model({ screen: 'empty', chart: null, input: noInput, ...more }) });
+  const opening = (more) => ({ opening: { busy: false, error: '', said: '', ...more } });
+  all['empty-solfege'] = empty({ settings: { names: 'solfege' } });
+  all['empty-busy'] = empty(opening({ busy: true }));
+  all['empty-error'] = empty(opening({ error: 'That is not a MIDI file. Choose one that ends in .mid, .midi or .kar.' }));
+  // As much as can be said of files: none of several could be used, the first has a long name, and more are being read.
+  all['empty-errors'] = empty(opening({
+    busy: true,
+    error:
+      '\u201cNocturne in E flat major opus 9 number 2 arranged for two hands (final).pdf\u201d is not a MIDI file. '
+      + '3 others could not be read either.',
+  }));
+
   // ---- start
 
+  // A song with words: that is said where it takes no line of its own.
+  all['start-lyrics'] = { model: model({ screen: 'start', chart: tools.chart('both', 0, true), input: noInput }) };
   // A browser without Web MIDI: the screen keys and just listening are the only other ways in.
   all['start-no-midi'] = { model: model({ screen: 'start', input: input('none', 'off', { midiAvailable: false }) }) };
   // The big button was tapped and the browser is asking for the microphone.
@@ -81,12 +99,8 @@ export function fixtures(tools) {
   all['start-along'] = { model: model({ screen: 'start', settings: { mode: 'along', tempo: 0.6 }, input: noInput }) };
   // A song opened from a file: a title as long as the controller lets one be, and nothing known about it.
   const longSong = {
-    id: 'imported-long',
-    title: 'Nocturne in E flat major opus 9 number 2 arranged for two hands by the teacher v3',
-    artist: '',
-    keyName: '',
-    bpm: 96,
-    builtIn: false,
+    id: 'nocturne', title: 'Nocturne in E flat major opus 9 number 2 arranged for two hands by the teacher v3', keyName: '', bpm: 96,
+    lyrics: false,
   };
   all['start-long-title'] = { model: model({ screen: 'start', song: longSong, input: noInput }) };
   // In Do Re Mi: a first visit, a later one, and one in a key with sharps (up a semitone).
@@ -121,7 +135,7 @@ export function fixtures(tools) {
   all['start-staff-solfege'] = { model: model({ screen: 'start', settings: { ...staff, names: 'solfege' }, input: noInput }) };
   // A song from a file that has no room as sheet music on a phone.
   const full = study();
-  const studySong = { id: 'imported-study', title: 'Study', artist: '', keyName: 'C major', bpm: 100, builtIn: false };
+  const studySong = { id: 'study', title: 'Study', keyName: 'C major', bpm: 100, lyrics: false };
   all['start-staff-no-room'] = { model: model({ screen: 'start', chart: full, song: studySong, settings: staff, input: noInput }) };
 
   // ---- sound check
@@ -443,8 +457,8 @@ export function fixtures(tools) {
 
   const under = practice(both, { step: 10, state: 'paused', message: 'Paused. Nothing is counted.' });
   const twoSongs = [
-    { id: tools.song.id, title: tools.song.title, builtIn: true, current: true },
-    { id: 'imported', title: 'Prelude in C', builtIn: false, current: false },
+    { id: tools.song.id, title: tools.song.title, current: true, seconds: 190, lyrics: false, kept: true },
+    { id: 'prelude', title: 'Prelude in C', current: false, seconds: 128, lyrics: false, kept: true },
   ];
 
   // Over the start page, before anything runs: the map sets where practice will start; no sound check yet.
@@ -457,16 +471,8 @@ export function fixtures(tools) {
       menu: menu(both, clean),
     }),
   };
-  // The song could not be loaded: another one can be opened all the same.
-  all['menu-failed'] = {
-    model: model({
-      screen: 'failed',
-      chart: null,
-      input: noInput,
-      failed: { message: 'The song could not be loaded.', hint: 'Check the connection, then try again.' },
-      menu: { ...menu(both, null, { songs: [], tuning: '' }), sections: [] },
-    }),
-  };
+  // Over the first page, where there is no song yet.
+  all['menu-empty'] = empty({ menu: { ...menu(both, null, { songs: [], tuning: '' }), sections: [] } });
   // The screen keys are the input: the menu says how the letter rows of a computer keyboard play.
   all['menu-keys'] = {
     model: model({
@@ -515,8 +521,8 @@ export function fixtures(tools) {
   // on the stand, sections with the longest labels, and some that are called by their bars.
   const wordyMenu = menu(both, under, {
     songs: [
-      { id: tools.song.id, title: tools.song.title, builtIn: true, current: false },
-      { id: longSong.id, title: longSong.title, builtIn: false, current: true },
+      { id: longSong.id, title: longSong.title, current: true, seconds: 262, lyrics: false, kept: false },
+      { id: tools.song.id, title: tools.song.title, current: false, seconds: 190, lyrics: false, kept: true },
     ],
     tuning: 'The piano is 31 cents sharp. Adjusted.',
     storage: 'This browser keeps nothing for this page. Settings last until the page is closed.',

@@ -678,6 +678,63 @@ test('a passing notice covers the place line, or the heading of a page, and noth
   }
 });
 
+test('on a page a passing notice lies over the whole heading, up to the buttons that are there, also over the next page', async () => {
+  // Each is another screen than the one before it, as in the app.
+  const names = ['start', 'soundcheck', 'empty', 'trouble-no-microphone', 'summary', 'start', 'summary-end-of-song'];
+  for (const size of [[320, 568], [360, 640], [390, 844], [740, 360], [768, 1024], [1280, 720]]) {
+    await on('start', { size }, async (page) => {
+      const seen = await page.evaluate(async (list) => {
+        const { fixture } = window;
+        const { fixtures } = await import(new URL('fixtures/models.js', document.baseURI).href);
+        const all = fixtures(fixture.tools);
+        const notice = { id: 'kept', text: 'Kept in Songs.', short: 'Kept.' };
+        return list.map((name) => {
+          fixture.show({ ...all[name].model, notice });
+          const heading = document.createRange();
+          heading.selectNodeContents(document.querySelector('.pg-title'));
+          const buttons = [...document.querySelectorAll('.pg-band button')].map((el) => el.getBoundingClientRect().left);
+          const [words, block] = [heading, document.querySelector('.view-notice')].map((one) => one.getBoundingClientRect().right);
+          return { name, words, block, free: Math.min(window.innerWidth, ...buttons) };
+        });
+      }, names);
+      for (const { name, words, block, free } of seen) {
+        const where = `${name}, ${size.join('x')}: the heading ends at ${words} px, the notice at ${block}, the buttons begin at ${free}`;
+        assert.ok(block >= words, where);
+        assert.ok(block <= free + 1 && block >= free - 4, where);
+      }
+    });
+  }
+});
+
+test('on a page a passing notice is whole where the band has room for it, and its short words where it has not', async () => {
+  const notices = [
+    { text: 'Kept in Songs, with its lyrics.', short: 'Kept, with its lyrics.' },
+    { text: 'This browser keeps nothing. The song stays until the page is closed.', short: 'Not kept in this browser.' },
+  ];
+  const whole = { '320x568': [], '360x640': [0], '390x844': [0], '740x360': [0], '768x1024': [0], '1024x768': [0, 1], '1280x720': [0, 1] };
+  await on('start', {}, async (page) => {
+    for (const [size, all] of Object.entries(whole)) {
+      const [width, height] = size.split('x').map(Number);
+      await page.setViewportSize({ width, height });
+      await page.waitForFunction(([w, h]) => {
+        const layout = window.fixture.view.layout();
+        return layout.width === w && layout.height === h;
+      }, [width, height]);
+      const seen = await page.evaluate((list) => list.map((notice, i) => {
+        window.fixture.show({ ...window.fixture.model, notice: { id: `${window.innerWidth} ${i}`, ...notice } });
+        const [block, words, band] = ['.view-notice', '.view-notice .txt', '.pg-band'].map((one) => document.querySelector(one));
+        const [around, inside] = [block, words].map((el) => el.getBoundingClientRect());
+        const [across, down] = [Math.min(inside.left - around.left, around.right - inside.right), around.bottom - inside.bottom];
+        return { text: words.textContent, clear: Math.min(across, down) - 3, over: around.bottom - band.getBoundingClientRect().bottom };
+      }), notices);
+      seen.forEach(({ text, clear, over }, i) => {
+        assert.equal(text, all.includes(i) ? notices[i].text : notices[i].short, size);
+        assert.ok(clear >= 0 && over <= 1, `${size}: "${text}" reaches ${over} px beyond the band, and is ${clear} px clear of its edge`);
+      });
+    }
+  });
+});
+
 test('over a sheet a passing notice keeps to the place line, for what stands under it is read; over the strip it is whole', async () => {
   const notices = [
     roundNotice({ pass: 1, confirmed: 68, steps: 71 }), roundNotice({ pass: 12, confirmed: 148, steps: 162 }), darkNotice(),

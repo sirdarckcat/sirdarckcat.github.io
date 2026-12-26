@@ -1,8 +1,9 @@
 // Standard MIDI File parser: the bytes of a .mid file in, plain data out.
 //
 // It reads what a piano lesson needs and nothing else: notes with their lengths, the sustain
-// pedal, the tempo map, time and key signatures and section markers. Lyrics and every other kind
-// of text in the file are skipped without being decoded, so nothing downstream can leak them.
+// pedal, the tempo map, time and key signatures, section markers, and the words that are sung.
+// How a file writes words is a matter of its own (lyrics.js): lyric and text events are handed on
+// as the bytes they are. Every other kind of text in the file is skipped without being decoded.
 //
 // The input is treated as hostile. Every read is checked against the end of its chunk, every loop
 // moves forward by at least one byte, and nothing is allocated from a length the file merely
@@ -19,7 +20,9 @@ const SUSTAIN_CONTROLLER = 64;
 const DEFAULT_BPM = 120; // what the MIDI standard assumes until a tempo event says otherwise
 const MICROSECONDS_PER_MINUTE = 60e6;
 
+const META_TEXT = 0x01;
 const META_TRACK_NAME = 0x03;
+const META_LYRIC = 0x05;
 const META_MARKER = 0x06;
 const META_END_OF_TRACK = 0x2f;
 const META_TEMPO = 0x51;
@@ -43,7 +46,8 @@ const truncated = (detail) => new Error(`Truncated MIDI file: ${detail}. It may 
  *   format: number, ppq: number,
  *   tracks: Array<{ index: number, name: string, channels: number[], isPercussion: boolean,
  *                   notes: Array<{ tick: number, dur: number, midi: number, vel: number, channel: number }>,
- *                   pedal: Array<{ down: number, up: number }> }>,
+ *                   pedal: Array<{ down: number, up: number }>,
+ *                   lyrics: Array<{ tick: number, bytes: string }>, texts: Array<{ tick: number, bytes: string }> }>,
  *   tempo: Array<{ tick: number, bpm: number }>,
  *   timeSignatures: Array<{ tick: number, num: number, den: number }>,
  *   keySignatures: Array<{ tick: number, accidentals: number, minor: boolean }>,
@@ -60,13 +64,17 @@ const truncated = (detail) => new Error(`Truncated MIDI file: ${detail}. It may 
  *   the very same tick is the same strike. A note-off with nothing to end is ignored, and a note
  *   still sounding at the end of its track ends there.
  * - `pedal` holds the spans the sustain pedal is down (controller 64 at 64 or more), sorted.
+ * - `lyrics` are the lyric events (type 5) of the track and `texts` its text events (type 1), in the
+ *   order of the file, less those without a byte. `bytes` is what the event holds, blanks and line
+ *   breaks among it, as a string of one character for each byte: what they mean is only known when
+ *   all of them have been seen (lyrics.js).
  * - `tempo` always starts with an entry at tick 0 (120 BPM when the file gives none) and
  *   `timeSignatures` likewise (4/4). Both are sorted and hold one entry per change. `bpm` is the
  *   roundest number that encodes to the file's microseconds per quarter note, so a file written
  *   at 116 BPM reads back as 116 and not 116.00008.
  * - `keySignatures` (possibly empty): `accidentals` is -7 to 7, negative for flats.
  * - `markers` are the marker meta events (type 6) with their text, in tick order, one of each
- *   where tracks repeat them. Lyrics, cue points, copyright and plain text events are dropped.
+ *   where tracks repeat them. Cue points, copyright and the names of instruments are dropped.
  * - Text (a track's `name`, which is the first of its names that is not blank, and the `text` of
  *   a marker) is read as UTF-8 when its bytes are well-formed UTF-8 and as Latin-1 when they are
  *   not. A run of control characters becomes one space, blanks at either end are dropped, and
@@ -160,6 +168,8 @@ function readTrack(data, start, end, index, found) {
   let status = 0;
   let name = '';
   const notes = [];
+  const lyrics = [];
+  const texts = [];
   const sounding = new Map(); // channel * 128 + pitch -> { note, depth }
   const pedalDown = new Map(); // channel -> tick the pedal went down
   const pedal = [];
@@ -241,7 +251,9 @@ function readTrack(data, start, end, index, found) {
       if (type === META_END_OF_TRACK) break;
       // The first name that says something is the track's name.
       if (type === META_TRACK_NAME) name = name || decodeText(data, body, pos);
-      else readMeta(type, data, body, length, tick, found);
+      else if (type === META_LYRIC || type === META_TEXT) {
+        if (length > 0) (type === META_LYRIC ? lyrics : texts).push({ tick, bytes: latin1(data, body, pos) });
+      } else readMeta(type, data, body, length, tick, found);
     } else if (first === 0xf0 || first === 0xf7) {
       pos++;
       const length = readVarLen();
@@ -285,6 +297,8 @@ function readTrack(data, start, end, index, found) {
       isPercussion: channels.length > 0 && channels.every((channel) => channel === PERCUSSION_CHANNEL),
       notes,
       pedal: mergeSpans(pedal),
+      lyrics,
+      texts,
     },
   };
 }

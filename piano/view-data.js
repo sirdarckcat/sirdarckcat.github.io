@@ -699,7 +699,7 @@ export function buildDisplay(chart, layout, { names = 'letters', chordNames = tr
       R: hand(view.R), L: hand(view.L), holds: view.holds, context: view.context,
     };
   });
-  // A bar begins at its line, or with its first step where somebody has struck that a little before the line.
+  // A bar begins at its line, or with its first step where that is struck a little before the line.
   const bars = score.bars.map((bar) => {
     const first = bar.firstStep <= bar.lastStep ? x[bar.firstStep] : Infinity;
     return { ...bar, x: Math.min(first, xAtTick(bar.tick)) };

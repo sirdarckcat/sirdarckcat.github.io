@@ -18,6 +18,9 @@
 <link rel="modulepreload" href="app.js">
 <link rel="modulepreload" href="chart.js">
 <link rel="modulepreload" href="engine-worker.js">
+<link rel="modulepreload" href="library.js">
+<link rel="modulepreload" href="lyric-rows.js">
+<link rel="modulepreload" href="lyrics.js">
 <link rel="modulepreload" href="matcher.js">
 <link rel="modulepreload" href="mic.js">
 <link rel="modulepreload" href="midi-in.js">
@@ -38,10 +41,12 @@
 <link rel="modulepreload" href="view-glyphs.js">
 <link rel="modulepreload" href="view-keys.js">
 <link rel="modulepreload" href="view-layout.js">
+<link rel="modulepreload" href="view-lyrics.js">
 <link rel="modulepreload" href="view-menu.js">
 <link rel="modulepreload" href="view-opening.js">
 <link rel="modulepreload" href="view-pages.js">
 <link rel="modulepreload" href="view-sign.js">
+<link rel="modulepreload" href="view-songs.js">
 <link rel="modulepreload" href="view-strip.js">
 <link rel="modulepreload" href="view-text.js">
 <link rel="modulepreload" href="words.js">
@@ -77,7 +82,7 @@
   font: inherit;
   font-weight: bold;
 }
-#app:not(:empty) + #boot {
+#app[data-screen] + #boot {
   display: none;
 }
 </style>
@@ -107,9 +112,12 @@ that.</p></noscript>
   addEventListener('error', ({ target }) => {
     if (target.rel === 'stylesheet') fail();
   }, true);
-  // By now every script has run or has failed: an app that has not drawn yet never will.
+  // By now every script has run or has failed. An app that runs looks for the songs before it draws anything, but only half as
+  // long as this: one that has not drawn by then never will.
   addEventListener('load', () => {
-    if (!app.dataset.screen) fail();
+    setTimeout(() => {
+      if (!app.dataset.screen) fail();
+    }, 500);
   });
   // The app may still come after this: what it draws hides the words.
   setTimeout(() => {
@@ -121,9 +129,11 @@ that.</p></noscript>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="view-strip.css">
 <link rel="stylesheet" href="view-score.css">
+<link rel="stylesheet" href="view-lyrics.css">
 <link rel="stylesheet" href="view-keys.css">
 <link rel="stylesheet" href="view-sign.css">
 <link rel="stylesheet" href="view-pages.css">
+<link rel="stylesheet" href="view-songs.css">
 <script type="module" src="main.js"></script>
 </body>
 </html>

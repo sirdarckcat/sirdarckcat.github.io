@@ -114,6 +114,7 @@ function makeSong(notes, extra = {}) {
     notes: list,
     pedal: [],
     chords: [],
+    lyrics: [],
     endTick: list.reduce((end, entry) => Math.max(end, entry.tick + entry.dur), 0),
     ...extra,
   };
@@ -166,7 +167,9 @@ const tooLong = (beats) =>
 // ------------------------------------------------------------- the ceilings
 
 test('the ceilings are the documented ones, and nothing can move them', () => {
-  assert.deepEqual(SONG_LIMITS, { notes: 50000, beats: 50000, struckTogether: 64, sections: 1000, tempoChanges: 50000, pedalSpans: 50000 });
+  assert.deepEqual(SONG_LIMITS, {
+    notes: 50000, beats: 50000, struckTogether: 64, sections: 1000, tempoChanges: 50000, pedalSpans: 50000, lyrics: 20000,
+  });
   assert.ok(Object.isFrozen(SONG_LIMITS));
   assert.throws(() => {
     SONG_LIMITS.notes = 1e9;
@@ -378,6 +381,10 @@ test('decodeSong and encodeSong refuse a song beyond a ceiling, and say which', 
   assert.equal(encodeSong(presses(50000)).pedal.length, 50000);
   invalid(presses(50001), 'Invalid song: it has 50001 pedal spans, and the most this app handles is 50000.', 'pedal');
 
+  const syllables = (count) => makeSong(long, { lyrics: row(count, (i) => ({ tick: i, text: 'la', joins: false, line: false })) });
+  assert.equal(encodeSong(syllables(20000)).lyrics.length, 20000);
+  invalid(syllables(20001), 'Invalid song: it has 20001 syllables, and the most this app handles is 20000.', 'lyrics');
+
   const beats = (count) => makeSong([[0, BEAT * count, 60, 'R']]);
   assert.equal(encodeSong(beats(50000)).endTick, BEAT * 50000);
   invalid(beats(50001), 'Invalid song: it is 50001 beats long, and the longest song this app handles is 50000 beats.', 'beats');
@@ -448,6 +455,22 @@ const HOSTILE = {
     },
     converted: { notes: 1, sections: ['A'.padEnd(60, 'a')] },
   },
+  // Words are never a reason to refuse a file: one with more than a song may have is a song without any.
+  'a syllable on every tick': {
+    bytes: () => flood(480, STRIKE, [1, 0xff, 0x05, 1, 0x61]),
+    converted: { notes: 1, sections: ['Song'] },
+  },
+  'lyric events of no length by the hundred thousand': {
+    bytes: () => flood(480, STRIKE, [0, 0xff, 0x05, 0]),
+    converted: { notes: 1, sections: ['Song'] },
+  },
+  'one syllable as long as the file': {
+    bytes: () => {
+      const text = new Uint8Array(TWO_MEGABYTES - 64).fill(0x61);
+      return midiFile(480, [[...STRIKE, 0, 0xff, 0x05, ...varLen(text.length), ...text, 0x83, 0x60, 0x80, 60, 0]]);
+    },
+    converted: { notes: 1, sections: ['Song'] },
+  },
   'a change of tempo on every tick': {
     bytes: () => flood(480, STRIKE, [1, 0xff, 0x51, 3, 0x07, 0xa1, 0x20, 1, 0xff, 0x51, 3, 0x07, 0xa1, 0x21]),
     refused: /^This MIDI file changes tempo \d{6} times, and the most this app handles is 50000\./,
@@ -488,6 +511,7 @@ test('two megabytes of whatever a file can hold are refused or converted, and qu
       const { song, chart } = convert(bytes);
       assert.equal(song.notes.length, converted.notes, name);
       assert.deepEqual(song.sections.map((section) => section.label), converted.sections, name);
+      assert.deepEqual([song.lyrics, chart.lyrics], [[], []], name);
       assert.equal(chart.steps.length, converted.notes, name);
     }
     const took = cpuMs() - start;
@@ -497,8 +521,8 @@ test('two megabytes of whatever a file can hold are refused or converted, and qu
 
 // Everything a song may have as much of as it may, in one file of two megabytes: 50000 notes
 // that are never let go, over 47900 beats, the pedal pressed 50000 times, 50000 changes of
-// tempo, a time signature in every bar, a thousand sections whose names collide, and markers by
-// the hundred thousand on one tick for what is left of the file.
+// tempo, a time signature in every bar, a thousand sections whose names collide, 20000 syllables,
+// and markers by the hundred thousand on one tick for what is left of the file.
 function everythingAtItsCeiling() {
   const right = [];
   const left = [];
@@ -522,11 +546,13 @@ function everythingAtItsCeiling() {
     const text = ascii(labels[i % labels.length]);
     markers.push(...varLen(i === 0 ? 0 : 1150), 0xff, 0x06, text.length, ...text);
   }
-  const used = 14 + [right, left, conductor, bars, markers].reduce((sum, body) => sum + 8 + body.length + END_OF_TRACK.length, 0);
+  const words = [];
+  for (let i = 0; i < 20000; i++) words.push(i === 0 ? 0 : 57, 0xff, 0x05, 3, 0x6c, 0x61, i % 3 ? 0x73 : 0x20);
+  const used = 14 + [right, left, conductor, bars, words, markers].reduce((sum, body) => sum + 8 + body.length + END_OF_TRACK.length, 0);
   for (let i = 0; used + 7 * (i + 1) <= TWO_MEGABYTES; i++) {
     markers.push(0, 0xff, 0x06, 3, 0x61 + (i % 26), 0x61 + (Math.floor(i / 26) % 26), 0x61 + (Math.floor(i / 676) % 26));
   }
-  return midiFile(24, [right, left, conductor, bars, markers]);
+  return midiFile(24, [right, left, conductor, bars, words, markers]);
 }
 
 test('a file with everything at its ceiling converts, and quickly', { timeout: 120000 }, () => {
@@ -539,6 +565,7 @@ test('a file with everything at its ceiling converts, and quickly', { timeout: 1
   assert.equal(song.tempo.length, 50000);
   assert.equal(song.pedal.length, 50000);
   assert.equal(song.sections.length, 1000);
+  assert.deepEqual([song.lyrics.length, chart.lyrics.length], [20000, 20000]);
   assert.ok(song.timeSignatures.length > 13000, `${song.timeSignatures.length} time signatures`);
   assert.ok(song.endTick > 47000 * 24 && song.endTick <= 50000 * 24, `${song.endTick} ticks`);
   assert.equal(chart.steps.length, 50000);
@@ -599,13 +626,18 @@ function convertedInAProcessOfItsOwn(bytes, megabytes) {
 }
 
 test('the worst files stay within the memory a page can spare', { timeout: 240000 }, () => {
-  // Measured: 160 to 195 megabytes for the process as a whole, of which Node itself has 45 before
+  // Measured: 160 to 210 megabytes for the process as a whole, of which Node itself has 45 before
   // it is given anything to do. The heap alone is held to 200 megabytes here, and the process to a
   // figure that leaves room for another machine's ways with memory.
   const flooded = convertedInAProcessOfItsOwn(HOSTILE['every key in turn with the pedal down'].bytes(), 200);
   assert.match(String(flooded.refused), /^This MIDI file has 5\d{5} notes/);
   assert.ok(flooded.maxRssMegabytes < 400, `${Math.round(flooded.maxRssMegabytes)} megabytes for a file that is refused`);
   assert.ok(flooded.cpuMs < CPU_LIMIT_MS, `${Math.round(flooded.cpuMs)} ms of processor time for a file that is refused`);
+
+  const sung = convertedInAProcessOfItsOwn(HOSTILE['a syllable on every tick'].bytes(), 200);
+  assert.equal(sung.steps, 1);
+  assert.ok(sung.maxRssMegabytes < 400, `${Math.round(sung.maxRssMegabytes)} megabytes for a file full of words`);
+  assert.ok(sung.cpuMs < CPU_LIMIT_MS, `${Math.round(sung.cpuMs)} ms of processor time for a file full of words`);
 
   const full = convertedInAProcessOfItsOwn(everythingAtItsCeiling(), 200);
   assert.equal(full.steps, 50000);
@@ -631,10 +663,13 @@ test('files of events thrown together at random are refused or converted, and no
   const pick = (list) => list[whole(list.length)];
   const start = cpuMs();
   let convertedFiles = 0;
+  let sungFiles = 0;
   for (let round = 0; round < 40; round++) {
     const ppq = pick([24, 96, 480, 960]);
     // Mostly small steps in time, now and then none at all, a long one or an enormous one.
     const step = () => pick([0, 0, 1, 1, 2, ppq / 8, ppq / 4, ppq, 4 * ppq, round % 7 === 0 ? 1e6 : ppq]);
+    // In every third file each note is sung to.
+    const syllableTo = (key) => (round % 3 === 0 ? [0, 0xff, 0x05, 2, 0x61 + (key % 26), key % 4 ? 0x20 : 0x2d] : []);
     const tracks = Array.from({ length: pick([1, 1, 2, 2, 3, 12]) }, () => {
       const body = [];
       const count = pick([10, 200, 3000, 12000]);
@@ -643,7 +678,7 @@ test('files of events thrown together at random are refused or converted, and no
         const channel = pick([0, 0, 0, 1, 9]);
         const key = pick([whole(128), 21 + whole(88), 60 + whole(12)]);
         const delta = varLen(step());
-        if (kind < 0.5) body.push(...delta, 0x90 | channel, key, 1 + whole(127));
+        if (kind < 0.5) body.push(...delta, 0x90 | channel, key, 1 + whole(127), ...syllableTo(key));
         else if (kind < 0.75) body.push(...delta, 0x80 | channel, key, 0);
         else if (kind < 0.85) body.push(...delta, 0xb0 | channel, 64, pick([0, 127, 63, 64]));
         else if (kind < 0.9) {
@@ -675,6 +710,8 @@ test('files of events thrown together at random are refused or converted, and no
       chart.steps.every((entry) => entry.notes.length >= 1 && entry.notes.length <= SONG_LIMITS.struckTogether), `round ${round}: steps`,
     );
     assert.equal(chart.steps.reduce((sum, entry) => sum + entry.notes.length, 0) <= song.notes.length, true, `round ${round}: keys`);
+    assert.equal(chart.lyrics.length, song.lyrics.length, `round ${round}: syllables`);
+    if (song.lyrics.length > 0) sungFiles++;
     // What was made is a song by the app's own rules: it can be stored and read back.
     assert.deepEqual(decodeSong(JSON.parse(JSON.stringify(encodeSong(song)))), song, `round ${round}: round trip`);
     for (const hands of ['right', 'left']) {
@@ -683,6 +720,7 @@ test('files of events thrown together at random are refused or converted, and no
     }
   }
   assert.ok(convertedFiles >= 15, `${convertedFiles} of 40 files made a song`);
+  assert.ok(sungFiles >= 5, `${sungFiles} of ${convertedFiles} songs had words`);
   const took = cpuMs() - start;
   assert.ok(took < 12 * CPU_LIMIT_MS, `took ${took.toFixed(0)} ms of processor time`);
 });

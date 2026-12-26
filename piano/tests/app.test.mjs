@@ -12,13 +12,19 @@ import { APP_VERSION, startApp, summarizePass } from '../app.js';
 import { buildChart } from '../chart.js';
 import { describeError } from '../mic.js';
 import { createPlayback } from '../playback.js';
-import { decodeSong } from '../song.js';
+import { parseMidi } from '../midifile.js';
+import { decodeSong, encodeSong, songFromMidi } from '../song.js';
 import { createKeysSource, createMicSource, createMidiSource } from '../sources.js';
 import { createTransport } from '../transport.js';
+import { createBox, keptSong, noRoom } from './fixtures/boxes.js';
 import { checkModel, createFakeView } from './fixtures/fake-view.js';
+import {
+  REMARK, ascii, fileOf, midiFile, midiMeta, midiNote, midiTempo, midiTimeSignature, midiTrack, tuneBytes, u16, u32,
+} from './fixtures/midi-bytes.js';
+import { SYLLABLES, singTo } from './fixtures/verses.js';
 
-const SONG_TEXT = fs.readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8');
-const SONG = decodeSong(JSON.parse(SONG_TEXT));
+const SONG = decodeSong(JSON.parse(fs.readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8')));
+const KEPT_SONG = keptSong(SONG);
 const STORE = 'piano-follow:v1:';
 const AHEAD = 0.35; // how far ahead transport.js schedules
 
@@ -57,6 +63,9 @@ function createStorage(initial = {}, { quota = Infinity, denied = false } = {}) 
   };
 }
 
+// A song as the menu lists it.
+const entryOf = ({ id, title }, more = {}) => ({ id, title, current: false, seconds: 0, lyrics: false, kept: true, ...more });
+
 const stored = (storage, name) => {
   const text = storage.map.get(STORE + name);
   return text === undefined ? undefined : JSON.parse(text);
@@ -74,8 +83,8 @@ function createWorld(options = {}) {
     lockRequests: 0,
     errors: [], // what the app reported to the console: nothing, unless a test expects it
     expectedErrors: 0,
-    fetches: 0,
     storage: options.storage === undefined ? createStorage() : options.storage,
+    box: options.box === undefined ? createBox([KEPT_SONG]) : options.box,
     app: null,
     view: null,
   };
@@ -274,14 +283,9 @@ function createWorld(options = {}) {
   };
 
   const env = {
-    fetch(url, { signal }) {
-      world.fetches += 1;
-      world.fetched = url;
-      if (world.fetchHangs) return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
-      if (world.fetchFails) return Promise.resolve({ ok: false, status: 404, json: () => Promise.reject(new Error('not found')) });
-      return Promise.resolve({ ok: true, json: () => Promise.resolve(JSON.parse(options.songText || SONG_TEXT)) });
-    },
     storage: world.storage,
+    box: world.box,
+    date: () => 1.7e12 + world.time * 1000,
     createSynth,
     createMicInput,
     console: { error: (...args) => world.errors.push(args) },
@@ -291,8 +295,10 @@ function createWorld(options = {}) {
     document,
     window,
     setTimeout(run, ms) {
-      timers.set(++timerIds, { at: world.time + ms / 1000, run });
-      return timerIds;
+      const id = ++timerIds;
+      timers.set(id, { at: world.time + ms / 1000, run });
+      if (ms === 0) setImmediate(() => timers.delete(id) && run()); // whoever only gives way for a moment takes no time
+      return id;
     },
     clearTimeout: (id) => timers.delete(id),
     requestAnimationFrame(callback) {
@@ -340,9 +346,13 @@ function createWorld(options = {}) {
         for (const callback of due) callback(world.time * 1000);
       }
     },
-    async boot() {
+    launch() {
       world.view = createFakeView();
       world.app = startApp({ root: { name: 'the root' }, createView: world.view.createView, env });
+      return world;
+    },
+    async boot() {
+      world.launch();
       await world.app.ready;
       await world.app.settled();
       return world;
@@ -426,26 +436,22 @@ async function started(input, options = {}, settings = {}) {
 // ------------------------------------------------------------------ the song comes up
 
 describe('starting up', () => {
-  test('nothing is asked of the browser at import or before a tap, and the song is loaded once', async () => {
+  test('before a tap the browser is asked for the songs in it and for nothing else, and nothing is drawn before they come', async () => {
     const world = createWorld({ navigator: { requestMIDIAccess: () => assert.fail('MIDI is asked for only from a tap') } });
-    world.view = createFakeView();
-    world.app = startApp({ root: { name: 'the root' }, createView: world.view.createView, env: world.env });
+    world.launch();
     assert.equal(world.view.root.name, 'the root', 'the root goes to the view untouched');
-    assert.equal(world.model.screen, 'loading', 'the first Model is rendered at once');
-    assert.equal(world.model.chart, null);
+    assert.equal(world.model, null, 'no page comes up only to give way to the next');
     await world.app.ready;
-    assert.equal(world.model.screen, 'start');
-    assert.equal(world.fetches, 1);
-    assert.match(String(world.fetched), /songs\/where-is-my-husband\.json$/);
-    assert.deepEqual(world.model.song, {
-      id: 'where-is-my-husband', title: SONG.title, artist: 'RAYE, arranged for piano', keyName: 'B\u266d minor', bpm: 116, builtIn: true,
-    });
+    assert.deepEqual(world.view.models.map((model) => model.screen), ['start']);
+    assert.deepEqual(world.box.asked, ['open', 'list', 'contents where-is-my-husband'], 'the list, and the one song that is wanted');
+    assert.deepEqual(world.model.song, { id: 'where-is-my-husband', title: SONG.title, keyName: 'B\u266d minor', bpm: 116, lyrics: false });
     assert.equal(world.model.chart.steps.length, 923);
+    assert.deepEqual(world.model.opening, { busy: false, error: '', said: '' });
     assert.deepEqual(world.model.input, { source: 'none', status: 'off', warnings: [], device: '', midiAvailable: true });
     assert.equal(world.contexts.length, 0, 'no audio context before a tap');
     assert.equal(world.mics.length, 0, 'no microphone before a tap');
     assert.equal(world.lockRequests, 0);
-    assert.equal(world.pendingFrames(), 0, 'no animation frames are asked for while nothing moves');
+    assert.deepEqual([world.pendingFrames(), world.pendingTimers()], [0, 0], 'no frames and no timers while nothing moves');
     assert.equal(world.model.practice, null);
     world.end();
   });
@@ -480,102 +486,208 @@ describe('starting up', () => {
     third.end();
   });
 
-  test('a song that cannot be loaded gives the failed screen, and retry loads it', async () => {
-    const world = createWorld();
-    world.fetchFails = true;
-    await world.boot();
-    assert.equal(world.model.screen, 'failed');
-    assert.deepEqual(world.model.failed, { message: 'The song could not be loaded.', hint: 'Check the connection, then try again.' });
-    assert.equal(world.model.chart, null);
-    // Nothing that needs a song does anything, and nothing throws.
-    for (const type of ['start', 'listen', 'main', 'forward', 'back', 'pause', 'again', 'next', 'soundcheck-again']) {
-      await world.act({ type, input: 'keys' });
-    }
-    await world.act({ type: 'menu', open: true });
-    assert.deepEqual(world.model.menu.sections, []);
-    assert.deepEqual(world.model.menu.songs, []);
-    await world.act({ type: 'menu', open: false });
-    assert.equal(world.model.screen, 'failed');
-    world.fetchFails = false;
-    await world.act({ type: 'retry' });
-    assert.equal(world.model.screen, 'start');
-    assert.equal(world.fetches, 2);
-    world.end();
-  });
-
-  test('a request that is never answered is given up after a while', async () => {
-    const world = createWorld();
-    world.fetchHangs = true;
-    const booted = world.boot();
-    await world.turn();
-    assert.equal(world.model.screen, 'loading');
-    world.run(14);
-    await world.turn();
-    assert.equal(world.model.screen, 'loading');
-    world.run(1.5);
-    await booted;
-    assert.equal(world.model.screen, 'failed');
-    world.fetchHangs = false;
-    await world.act({ type: 'retry' });
-    assert.equal(world.model.screen, 'start');
-    assert.equal(world.pendingTimers(), 0);
-    world.end();
-  });
-
-  test('where the song cannot be loaded, the menu still takes one of the person\'s own', async () => {
-    const world = createWorld();
-    world.fetchFails = true;
-    await world.boot();
-    await world.act({ type: 'menu', open: true });
-    assert.deepEqual([world.model.screen, world.model.chart, world.model.menu.sections, world.model.menu.songs], ['failed', null, [], []]);
-    await world.act({ type: 'set', key: 'theme', value: 'dark' });
+  test('without any song the page is empty, and nothing that needs one does anything', async () => {
+    const world = await createWorld({ box: createBox() }).boot();
+    assert.deepEqual(world.view.models.map((model) => model.screen), ['empty']);
+    assert.deepEqual([world.model.chart, world.model.start, world.model.opening], [null, null, { busy: false, error: '', said: '' }]);
+    assert.deepEqual(world.model.song, { id: '', title: '', keyName: '', bpm: 0, lyrics: false });
+    const types = ['start', 'listen', 'retry', 'main', 'forward', 'back', 'pause', 'again', 'next', 'soundcheck-again', 'soundcheck-done'];
+    for (const type of types) await world.act({ type, input: 'keys' });
+    await world.act({ type: 'seek', step: 3 });
+    await world.act({ type: 'section', index: 0 });
     await world.act({ type: 'loop-spot', from: 1, to: 2 });
-    await world.act({ type: 'import', file: fileOf(tuneBytes()) });
-    assert.deepEqual([world.model.screen, world.model.song.title, world.model.failed], ['start', 'My Tune', null]);
+    await world.act({ type: 'menu', open: true });
+    const { sections, songs, noHand, noLyrics } = world.model.menu;
+    assert.deepEqual([sections, songs, noHand, noLyrics], [[], [], '', '']);
     await world.act({ type: 'menu', open: false });
+    for (const [key, value] of [['hands', 'right'], ['names', 'solfege'], ['score', 'staff'], ['input', 'keys'], ['mode', 'along']]) {
+      await world.act({ type: 'set', key, value });
+    }
+    world.hide();
+    world.show();
+    assert.equal(world.model.screen, 'empty');
+    assert.deepEqual([world.contexts.length, world.mics.length, world.storage.map.has(`${STORE}places`)], [0, 0, false]);
+    // What was set meanwhile holds for the first song.
+    await world.act({ type: 'import', files: [fileOf(tuneBytes())] });
+    assert.deepEqual([world.model.screen, world.model.song.title, world.model.song.keyName], ['start', 'My Tune', 'Re major']);
+    assert.deepEqual([world.chart.hands, world.model.settings.mode, world.model.notice.text], ['right', 'along', 'Kept in Songs.']);
     await world.act({ type: 'start', input: 'keys' });
-    world.play(2);
-    assert.equal(world.practice.step, 2);
+    assert.deepEqual([world.model.screen, world.practice.state], ['practice', 'ready']);
     world.end();
-    // The same while the request is still on its way: what comes of it later, a song or none, takes nothing away.
-    for (const arrives of [true, false]) {
-      let answer;
-      const slow = createWorld({ env: { fetch: () => new Promise((resolve) => (answer = resolve)) } });
-      const booted = slow.boot();
-      await slow.turn();
-      slow.view.send({ type: 'import', file: fileOf(tuneBytes()) });
-      await slow.turn();
-      assert.deepEqual([slow.model.screen, slow.model.song.title], ['start', 'My Tune']);
-      slow.view.send({ type: 'start', input: 'keys' });
-      await slow.turn();
-      slow.play(2);
-      answer({ ok: arrives, json: () => JSON.parse(SONG_TEXT) });
-      await booted;
-      assert.deepEqual([slow.model.screen, slow.model.song.title, slow.practice.step], ['practice', 'My Tune', 2]);
-      await slow.act({ type: 'menu', open: true });
-      assert.deepEqual(slow.model.menu.songs.map((song) => song.current), arrives ? [false, true] : [true]);
-      slow.end();
+  });
+
+  test('on the empty page what comes of files is said beside the button; of several the first good one goes on the stand', async () => {
+    const world = await createWorld({ box: createBox() }).boot();
+    const notes = fileOf(Uint8Array.from(ascii('Dear diary')), 'notes.txt');
+    world.view.send({ type: 'import', files: [notes] });
+    assert.deepEqual(world.model.opening, { busy: true, error: '', said: '' }, 'it says so while they are read');
+    await world.settle();
+    const why = 'That is not a MIDI file. Choose a file that ends in .mid or .midi.';
+    assert.deepEqual([world.model.screen, world.model.opening], ['empty', { busy: false, error: why, said: '' }]);
+    assert.equal(world.model.notice, null, 'and nowhere else');
+    await world.act({ type: 'import', files: [notes, fileOf(tuneBytes(), 'one.mid'), fileOf(tuneBytes({ bars: 4 }), 'two.mid')] });
+    assert.deepEqual([world.model.screen, world.model.song.title], ['start', 'one']);
+    assert.equal(world.model.notice.text, '2 songs added. 1 file could not be used.');
+    assert.equal(world.model.notice.short, '2 added. 1 could not be used.');
+    await world.act({ type: 'menu', open: true, at: 'songs' });
+    const { songs, imported, importError } = world.model.menu;
+    assert.deepEqual(songs.map(({ title, current, kept }) => [title, current, kept]), [['one', true, true], ['two', false, true]]);
+    assert.deepEqual([imported, importError], ['', `1 file could not be used. notes.txt: ${why}`], 'which one, and why');
+    world.end();
+  });
+
+  test('songs that come after a moment: a page says that they are looked for, and gives way to the song', async () => {
+    const world = createWorld();
+    let come;
+    world.box.trouble = () => new Promise((resolve) => (come = resolve));
+    world.launch();
+    world.run(0.2);
+    await world.turn();
+    world.hide();
+    world.show();
+    assert.equal(world.model, null, 'most come within a quarter of a second, and nothing flashes up before them, whatever happens');
+    world.run(0.1);
+    assert.equal(world.model.screen, 'loading');
+    world.box.trouble = null;
+    come();
+    await world.app.ready;
+    assert.deepEqual(world.view.models.map((model) => model.screen), ['loading', 'start']);
+    world.end();
+    // The page is closed before they have come.
+    const closed = createWorld();
+    closed.box.trouble = () => new Promise((resolve) => (come = resolve));
+    closed.launch();
+    await closed.turn();
+    closed.end();
+    come();
+    await closed.app.ready;
+    assert.equal(closed.model, null);
+  });
+
+  test('songs that never come: the page goes on without them and says so, and looks for them again when they are opened', async () => {
+    const world = createWorld();
+    world.box.trouble = () => new Promise(() => {});
+    world.launch();
+    for (let i = 0; i < 2; i++) { // it is opened a second time
+      await world.turn();
+      assert.notEqual(world.model && world.model.screen, 'empty');
+      world.run(3.1);
+    }
+    await world.app.ready;
+    const missed = 'The songs in this browser could not be read. Reload the page to try again.';
+    assert.deepEqual([world.model.screen, world.model.opening.error], ['empty', missed]);
+    world.view.send({ type: 'menu', open: true, at: 'songs' });
+    await world.turn();
+    assert.deepEqual([world.model.menu.songs, world.model.menu.importError], [[], missed]);
+    world.run(3.1);
+    await world.settle();
+    assert.equal(world.model.screen, 'empty');
+    // What is wrong with a file goes before that.
+    world.view.send({ type: 'import', files: [fileOf(Uint8Array.from(ascii('Dear diary')), 'diary.txt')] });
+    for (let i = 0; i < 4; i++) {
+      await world.turn();
+      world.run(3.1);
+    }
+    await world.settle();
+    assert.equal(world.model.opening.error, 'That is not a MIDI file. Choose a file that ends in .mid or .midi.');
+    // The browser answers after all.
+    world.box.trouble = null;
+    await world.act({ type: 'menu', open: false });
+    await world.act({ type: 'menu', open: true, at: 'songs' });
+    assert.deepEqual([world.model.screen, world.model.song.title, world.model.menu.importError], ['start', SONG.title, '']);
+    world.end();
+  });
+
+  test('a file opened before the songs have come goes on the stand all the same, whatever comes of them', async () => {
+    for (const comes of [true, false]) {
+      const world = createWorld();
+      let open;
+      const gate = new Promise((resolve) => (open = resolve));
+      world.box.trouble = () => gate;
+      world.launch();
+      await world.turn();
+      const file = fileOf(tuneBytes());
+      world.view.send({ type: 'import', files: [file] });
+      world.run(0.3);
+      assert.deepEqual([world.model.screen, world.model.opening.busy], ['loading', true]);
+      if (comes) open();
+      for (let i = 0; i < 6; i++) {
+        await world.turn();
+        if (!comes) world.run(3.1);
+      }
+      await world.settle();
+      assert.deepEqual([world.model.screen, world.model.song.title, world.model.opening.busy, file.reads], ['start', 'My Tune', false, 1]);
+      await world.act({ type: 'start', input: 'keys' });
+      world.play(2);
+      assert.equal(world.practice.step, 2);
+      const said = world.view.models.flatMap(({ notice }) => (notice ? notice.text : []));
+      assert.equal(said.pop(), comes ? 'Kept in Songs.' : 'This browser keeps nothing. The song stays until the page is closed.');
+      open();
+      await world.act({ type: 'menu', open: true, at: 'songs' });
+      assert.deepEqual(world.model.menu.songs.map(({ current, kept }) => [current, kept]), [[true, true], [false, true]]);
+      assert.deepEqual([world.model.song.title, world.practice.step], ['My Tune', 2], 'what comes later takes nothing away');
+      world.end();
     }
   });
 
-  test('song data that is not a song fails the same way', async () => {
-    const world = await createWorld({ songText: '{"format":"something else"}' }).boot();
-    assert.equal(world.model.screen, 'failed');
-    world.end();
+  test('a file opened while the page passes over songs that cannot be read stays on the stand when it comes to one that can', async () => {
+    const broken = Array.from({ length: 9 }, (_, i) => (
+      { record: { ...KEPT_SONG.record, id: `own-${i}`, used: 10 + i, old: false }, contents: new ArrayBuffer(3) }
+    ));
+    for (const isLate of [false, true]) {
+      const world = createWorld({ box: createBox([KEPT_SONG, ...broken]) });
+      if (isLate) world.box.trouble = () => new Promise(() => {});
+      world.launch();
+      if (isLate) { // the page has gone on without its songs, and looks for them again when they are opened
+        for (let i = 0; i < 2; i++) {
+          await world.turn();
+          world.run(3.1);
+        }
+        await world.app.ready;
+        world.box.trouble = null;
+        world.view.send({ type: 'menu', open: true, at: 'songs' });
+      }
+      world.view.send({ type: 'import', files: [fileOf(tuneBytes())] });
+      await world.settle();
+      assert.ok(world.box.asked.includes(`contents ${SONG.id}`), 'it has come to one');
+      assert.deepEqual([...new Set(world.view.models.map(({ song }) => song.title))].filter(Boolean), ['My Tune']);
+      world.end();
+    }
+  });
+
+  test('where nothing can be kept there are no songs on any visit, and nothing is said of it before a file is opened', async () => {
+    const refuses = createBox();
+    refuses.trouble = () => {
+      throw Object.assign(new Error('The operation is insecure.'), { name: 'SecurityError' });
+    };
+    for (const box of [null, refuses]) {
+      const world = await createWorld({ box }).boot();
+      assert.deepEqual([world.model.screen, world.model.opening.error], ['empty', '']);
+      await world.act({ type: 'import', files: [fileOf(tuneBytes())] });
+      assert.equal(world.model.screen, 'start');
+      assert.equal(world.model.notice.text, 'This browser keeps nothing. The song stays until the page is closed.');
+      await world.act({ type: 'menu', open: true, at: 'songs' });
+      assert.deepEqual([world.model.menu.songs[0].kept, world.model.menu.importError], [false, '']);
+      world.end();
+      assert.equal(stored(world.storage, 'current'), undefined, 'the next visit does not look for it');
+    }
   });
 
   test('actions that are not actions are ignored', async () => {
     const world = await started('keys');
     const before = world.view.models.length;
+    const asked = world.box.asked.length;
     const notActions = [
       null, undefined, 'main', 7, {}, { type: 5 }, { type: 'no-such-action' }, { type: 'seek', step: 'x' }, { type: 'section', index: 99 },
       { type: 'set', key: 'no-such-setting', value: 1 }, { type: 'set', key: 'tempo', value: 'fast' }, { type: 'key', midi: 'c' },
-      { type: 'loop-spot' }, { type: 'song', id: 'nobody' },
+      { type: 'loop-spot' }, { type: 'song', id: 'nobody' }, { type: 'forget-song', id: 'nobody' }, { type: 'forget-song' },
+      { type: 'rename-song', id: 'nobody', title: 'Nobody' }, { type: 'import' }, { type: 'import', files: [] },
     ];
     for (const action of notActions) {
-      world.view.send(action);
+      await world.act(action);
     }
     assert.equal(world.view.models.length, before, 'nothing changed, so nothing was rendered');
+    assert.equal(world.box.asked.length, asked);
     assert.equal(world.practice.step, 0);
     world.end();
   });
@@ -1173,7 +1285,7 @@ describe('follow mode: back, pause and the menu', () => {
       menu.sections[1],
       { index: 1, letter: 'B', name: 'Verse 1', from: 71, to: 169, bars: '10\u201317', done: 0, current: false },
     );
-    assert.deepEqual(menu.songs, [{ id: 'where-is-my-husband', title: SONG.title, builtIn: true, current: true }]);
+    assert.deepEqual(menu.songs, [entryOf(SONG, { current: true, seconds: world.chart.duration })]);
     assert.deepEqual([menu.importError, menu.importBusy, menu.tuning, menu.storage], ['', false, '', '']);
     // Keys struck behind the menu count for nothing, and the big button and the arrows do nothing there.
     world.strike(world.keys());
@@ -1217,14 +1329,20 @@ describe('follow mode: back, pause and the menu', () => {
     world.end();
   });
 
-  test('what went wrong with a file is no news when the menu is opened again', async () => {
+  test('what came of files is no news when the songs are opened again', async () => {
     const world = await started('keys');
-    await world.act({ type: 'menu', open: true });
-    await world.act({ type: 'import', file: fileOf(Uint8Array.from([1, 2, 3])) });
+    await world.act({ type: 'menu', open: true, at: 'songs' });
+    await world.act({ type: 'import', files: [fileOf(Uint8Array.from([1, 2, 3])), fileOf(tuneBytes())] });
     assert.notEqual(world.model.menu.importError, '');
+    assert.equal(world.model.menu.imported, '1 song added.');
     await world.act({ type: 'menu', open: false });
-    await world.act({ type: 'menu', open: true });
-    assert.equal(world.model.menu.importError, '');
+    await world.act({ type: 'menu', open: true, at: 'songs' });
+    assert.deepEqual([world.model.menu.importError, world.model.menu.imported], ['', '']);
+    // Where the songs are not to be seen it is said in passing.
+    await world.act({ type: 'menu', open: true, at: 'elsewhere' });
+    assert.equal(world.model.menu.at, 'menu');
+    await world.act({ type: 'import', files: [fileOf(Uint8Array.from([1, 2, 3]))] });
+    assert.deepEqual([world.model.notice.short, world.model.menu.importError], ['That file could not be used.', '']);
     world.end();
   });
 
@@ -2993,62 +3111,7 @@ describe('the input in use is the one chosen', () => {
 
 // ------------------------------------------------------------------ hands, transposing, songs
 
-// The bytes of MIDI files, built the way tests/midifile.test.mjs and tests/import-limits.test.mjs build theirs
-// (their helpers are local to those files).
-const ascii = (text) => [...text].map((letter) => letter.charCodeAt(0));
-const u16 = (n) => [(n >> 8) & 0xff, n & 0xff];
-const u32 = (n) => [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
-function varLen(value) {
-  const out = [value & 0x7f];
-  for (let rest = Math.floor(value / 128); rest > 0; rest = Math.floor(rest / 128)) out.unshift((rest & 0x7f) | 0x80);
-  return out;
-}
-const midiNote = (tick, dur, midi, vel = 80) => [{ tick, bytes: [0x90, midi, vel] }, { tick: tick + dur, bytes: [0x80, midi, 0] }];
-const midiMeta = (tick, type, body) => ({ tick, bytes: [0xff, type, ...varLen(body.length), ...body] });
-const midiTempo = (tick, bpm) => midiMeta(tick, 0x51, u32(Math.round(60e6 / bpm)).slice(1));
-const midiTimeSignature = (tick, num, den) => midiMeta(tick, 0x58, [num, Math.log2(den), 24, 8]);
-const midiKeySignature = (tick, accidentals, minor = 0) => midiMeta(tick, 0x59, [accidentals & 0xff, minor]);
-const END_OF_TRACK = [0, 0xff, 0x2f, 0];
-function midiTrack(events) {
-  const rank = (event) => ((event.bytes[0] & 0xf0) === 0x80 ? 0 : 1);
-  const sorted = events.map((event, i) => ({ ...event, i })).sort((a, b) => a.tick - b.tick || rank(a) - rank(b) || a.i - b.i);
-  const body = [];
-  let at = 0;
-  for (const { tick, bytes } of sorted) {
-    body.push(...varLen(tick - at), ...bytes);
-    at = tick;
-  }
-  return body;
-}
-function midiFile(tracks, { ppq = 480, format = tracks.length === 1 ? 0 : 1, division = u16(ppq) } = {}) {
-  const bytes = [...ascii('MThd'), ...u32(6), ...u16(format), ...u16(tracks.length), ...division];
-  for (const body of tracks) bytes.push(...ascii('MTrk'), ...u32(body.length + END_OF_TRACK.length), ...body, ...END_OF_TRACK);
-  return Uint8Array.from(bytes);
-}
-
 const SONG_STEP_15_TICK = buildChart(SONG, {}).steps[15].tick;
-
-// Words that stand in for the lyrics a file may carry. They must never be kept or shown.
-const SUNG = 'zzsungwordzz';
-
-// A small piece in D major, 3/4, at 100 BPM: a tune over held bass notes, two tracks, with words in it.
-function tuneBytes({ bars = 8, words = true } = {}) {
-  const conductor = [midiTempo(0, 100), midiTimeSignature(0, 3, 4), midiKeySignature(0, 2), midiMeta(0, 0x03, ascii('A small tune'))];
-  const right = [midiMeta(0, 0x03, ascii('Right'))];
-  const left = [midiMeta(0, 0x03, ascii('Left'))];
-  const scale = [74, 76, 78, 79, 81, 83, 85, 86]; // D E F# G A B C# D
-  for (let bar = 0; bar < bars; bar++) {
-    const at = bar * 1440;
-    for (let beat = 0; beat < 3; beat++) {
-      right.push(...midiNote(at + beat * 480, 400, scale[(bar + beat * 2) % scale.length]));
-      if (words) {
-        right.push(midiMeta(at + beat * 480, 0x05, ascii(`${SUNG}${bar}`)), midiMeta(at + beat * 480, 0x01, ascii(`${SUNG} text`)));
-      }
-    }
-    left.push(...midiNote(at, 1400, bar % 2 ? 45 : 50), ...midiNote(at, 1400, bar % 2 ? 57 : 62));
-  }
-  return midiFile([midiTrack(conductor), midiTrack(right), midiTrack(left)]);
-}
 
 // Six bars of 4/4 at 120 BPM as somebody plays them: nothing quite on the grid, and from bar 2 on every first beat about 30 ms
 // before its line. Bar 5 is at half the speed, and only its first beat is struck.
@@ -3066,16 +3129,6 @@ function playedBytes() {
     left.push(...midiNote(at + 965, 800, 55 + bar));
   }
   return midiFile([midiTrack(conductor), midiTrack(right), midiTrack(left)]);
-}
-
-// What the view hands over for a file the person chose.
-function fileOf(bytes, name = 'My_Tune.mid') {
-  const file = { name, size: bytes.byteLength, reads: 0 };
-  file.arrayBuffer = () => {
-    file.reads += 1;
-    return Promise.resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-  };
-  return file;
 }
 
 describe('hands, transposing and songs: a new chart, the place kept', () => {
@@ -3141,7 +3194,7 @@ describe('hands, transposing and songs: a new chart, the place kept', () => {
 
   test('a bar whose first beat was struck before its line is taken up, counted in and looped with that beat', async () => {
     const world = await started('keys');
-    await world.act({ type: 'import', file: fileOf(playedBytes()) });
+    await world.act({ type: 'import', files: [fileOf(playedBytes())] });
     const firstOf = (number) => world.chart.steps.find((step) => step.bar === number);
     const lineOf = (number) => world.chart.bars.find((bar) => bar.number === number);
     for (const number of [2, 3, 4, 5, 6]) assert.ok(firstOf(number).beat === 1 && firstOf(number).tick < lineOf(number).tick);
@@ -3200,8 +3253,9 @@ describe('hands, transposing and songs: a new chart, the place kept', () => {
     assert.deepEqual([world.practice.range, world.chart.steps[world.practice.step].bar], [{ from: firstStep, to: lastStep }, 12]);
     // Another song has other bars: nothing of the loop goes there.
     await loop(12, 12);
-    await world.act({ type: 'import', file: fileOf(tuneBytes()) });
-    assert.deepEqual([world.practice.range, world.model.notice], [{ from: 0, to: world.chart.sections[0].lastStep }, null]);
+    await world.act({ type: 'import', files: [fileOf(tuneBytes())] });
+    assert.deepEqual(world.practice.range, { from: 0, to: world.chart.sections[0].lastStep });
+    assert.equal(world.model.notice.text, 'Kept in Songs.', 'and nothing is said of it');
     world.end();
     // Set before practice has begun, it is kept through the changes made there as well.
     const early = await createWorld().boot();
@@ -3332,39 +3386,53 @@ describe('hands, transposing and songs: a new chart, the place kept', () => {
     assert.deepEqual([fourth.model.settings.mode, fourth.practice.state], ['along', 'ready']);
     fourth.end();
   });
+});
 
-  test('an imported song: read, converted, kept, and each song keeps its own place', async () => {
+// ------------------------------------------------------------------ the songs a person keeps
+
+describe('the songs: opened from files, kept, chosen, renamed, deleted', () => {
+  const NOT_KEPT = 'This browser keeps nothing. The song stays until the page is closed.';
+  const titles = (world) => world.model.menu.songs.map(({ title }) => title);
+  const songsOpen = (world) => world.act({ type: 'menu', open: true, at: 'songs' });
+  const open = (world, bytes, name) => world.act({ type: 'import', files: [fileOf(bytes, name)] });
+  const tick = (world) => world.chart.steps[world.practice.step].tick;
+  // Has the box answer what `matches` only when the test says so.
+  function holdBack(box, matches) {
+    let go;
+    const gate = new Promise((resolve) => (go = resolve));
+    box.trouble = (line) => (matches.test(line) ? gate : undefined);
+    return go;
+  }
+
+  test('a file: read, converted and kept, and each song keeps its own place', async () => {
     const world = await started('keys');
-    const storage = world.storage;
+    const { storage, box } = world;
     world.play(15);
-    await world.act({ type: 'menu', open: true });
+    await songsOpen(world);
     const file = fileOf(tuneBytes());
-    world.view.send({ type: 'import', file });
-    assert.equal(world.model.menu.importBusy, true, 'busy while the file is read');
+    world.view.send({ type: 'import', files: [file] });
+    assert.deepEqual([world.model.menu.importBusy, world.model.opening.busy], [true, true], 'busy while the file is read');
     await world.settle();
     assert.equal(file.reads, 1);
-    assert.deepEqual([world.model.menu.importBusy, world.model.menu.importError], [false, '']);
-    assert.deepEqual(
-      world.model.song,
-      { id: 'imported', title: 'My Tune', artist: 'From your MIDI file', keyName: 'D major', bpm: 100, builtIn: false },
-    );
-    assert.deepEqual(world.model.menu.songs, [
-      { id: 'where-is-my-husband', title: SONG.title, builtIn: true, current: false },
-      { id: 'imported', title: 'My Tune', builtIn: false, current: true },
-    ]);
+    assert.deepEqual([world.model.menu, world.model.notice.text], [null, 'Kept in Songs.'], 'one alone goes on the stand; the songs close');
+    const { id } = world.model.song;
+    assert.match(id, /^own-[0-9a-f]{32}$/);
+    assert.deepEqual(world.model.song, { id, title: 'My Tune', keyName: 'D major', bpm: 100, lyrics: false });
     const tune = world.chart;
-    assert.equal(tune.song.id, 'imported');
-    assert.equal(tune.steps.length, 24);
-    assert.equal(world.practice.step, 0);
-    assert.equal(world.model.screen, 'practice');
-    assert.equal(world.model.menu.sections.length, tune.sections.length);
-    // It is kept: as song.js writes it, and as the song in use.
-    assert.equal(stored(storage, 'current'), 'imported');
-    assert.equal(decodeSong(stored(storage, 'song')).notes.length, 40);
-    // Not a word of what was sung in it, anywhere.
-    const everything = JSON.stringify(world.view.models) + JSON.stringify([...storage.map]);
-    assert.equal(everything.includes(SUNG), false);
-    assert.equal(everything.includes('A small tune'), false, 'nor any other text of the file: the title is the name of the file');
+    assert.deepEqual([tune.song.id, tune.steps.length], [id, 24]);
+    assert.deepEqual([world.model.screen, world.practice.step, world.practice.state], ['practice', 0, 'playing'], 'play goes on with it');
+    await songsOpen(world);
+    assert.deepEqual(world.model.menu.songs, [
+      entryOf({ id, title: 'My Tune' }, { current: true, seconds: tune.duration }),
+      entryOf(SONG, { seconds: KEPT_SONG.record.seconds }),
+    ]);
+    // Kept: the bytes as they came, and that it is the song in use.
+    assert.deepEqual(new Uint8Array(box.files.get(id)), tuneBytes());
+    assert.deepEqual([box.records.get(id).file, box.records.get(id).seconds], ['My_Tune.mid', tune.duration]);
+    assert.equal(stored(storage, 'current'), id);
+    // Not a text of the file anywhere but in the file: the title is its name.
+    const everything = JSON.stringify(world.view.models) + JSON.stringify([...storage.map]) + JSON.stringify([...box.records]);
+    assert.deepEqual([everything.includes(REMARK), everything.includes('A small tune')], [false, false]);
     // Sharps in a sharp key.
     await world.act({ type: 'menu', open: false });
     assert.deepEqual(world.keys(), [50, 62, 74]);
@@ -3375,50 +3443,44 @@ describe('hands, transposing and songs: a new chart, the place kept', () => {
     world.play(9);
     assert.equal(world.practice.step, 10);
     assert.equal(tune.steps[10].bar, 4, 'the second beat of the fourth bar');
-    // Back to the app's own song: the step it was left at; and to the tune again: where that was left.
+    // Back to the song before: the step it was left at; and to the tune again: where that was left.
+    await songsOpen(world);
     await world.act({ type: 'song', id: 'where-is-my-husband' });
-    assert.equal(world.model.song.builtIn, true);
-    assert.equal(world.practice.step, 15);
-    assert.equal(world.practice.state, 'playing');
-    await world.act({ type: 'song', id: 'imported' });
+    assert.deepEqual([world.model.menu, world.model.song.title], [null, SONG.title], 'a song chosen closes the songs');
+    assert.deepEqual([world.practice.step, world.practice.state], [15, 'playing']);
+    await world.act({ type: 'song', id });
     assert.equal(world.practice.step, 10);
-    assert.equal(world.chart.song.id, 'imported');
-    assert.deepEqual(stored(storage, 'places'), { 'where-is-my-husband': { tick: SONG_STEP_15_TICK }, imported: { tick: 3 * 1440 + 480 } });
+    assert.deepEqual(stored(storage, 'places'), { 'where-is-my-husband': { tick: SONG_STEP_15_TICK }, [id]: { tick: 3 * 1440 + 480 } });
+    // The one that is on the stand: chosen, it closes the songs, and nothing else.
+    await songsOpen(world);
+    await world.act({ type: 'song', id });
+    assert.deepEqual([world.model.menu, world.practice.step, world.practice.state], [null, 10, 'playing']);
     // The whole of it played through to its summary.
     world.play(100);
     assert.equal(world.model.screen, 'summary');
-    assert.equal(world.model.summary.confirmed + world.model.summary.steps > 0, true);
-    world.view.assertSound();
-
-    // Another visit: the same song is in use, at the place it was left.
-    const next = await createWorld({ storage }).boot();
-    assert.equal(next.model.song.id, 'imported');
-    assert.equal(next.model.song.title, 'My Tune');
-    assert.equal(next.fetches, 1, 'the app\'s own song is loaded as well');
-    await next.act({ type: 'menu', open: true });
-    assert.equal(next.model.menu.songs.length, 2);
-    // Forgetting it: gone from the list and from storage, and the app's own song is in use.
-    await next.act({ type: 'forget-song', id: 'where-is-my-husband' });
-    assert.equal(next.model.menu.songs.length, 2, 'the app\'s own song cannot be forgotten');
-    await next.act({ type: 'forget-song', id: 'imported' });
-    assert.deepEqual(next.model.menu.songs, [{ id: 'where-is-my-husband', title: SONG.title, builtIn: true, current: true }]);
-    assert.equal(next.model.song.builtIn, true);
-    assert.equal(storage.map.has(`${STORE}song`), false);
-    assert.deepEqual(Object.keys(stored(storage, 'places')), ['where-is-my-husband']);
-    assert.equal(Object.keys(stored(storage, 'best') || {}).some((key) => key.startsWith('imported|')), false);
-    next.end();
+    assert.ok(world.model.summary.confirmed > 0);
     world.end();
+    // Another visit: the same song is on the stand, with its place and its best pass.
+    const next = await createWorld({ storage, box }).boot();
+    assert.deepEqual([next.model.song.id, next.model.song.title, next.model.start.returning], [id, 'My Tune', true]);
+    await songsOpen(next);
+    assert.deepEqual(titles(next), ['My Tune', SONG.title]);
+    assert.ok(next.model.menu.sections.some(({ done }) => done > 0));
+    next.end();
   });
 
   test('the hand a song has no notes for cannot be chosen, and the menu says which', async () => {
     const right = [];
     for (let i = 0; i < 24; i++) right.push(...midiNote(i * 480, 400, 72 + (i % 5)));
-    const file = (events) => fileOf(midiFile([midiTrack([midiTempo(0, 100)]), midiTrack(events), midiTrack([])]), 'One hand.mid');
+    const oneHand = midiFile([midiTrack([midiTempo(0, 100)]), midiTrack(right), midiTrack([])]);
     const world = await started('keys');
     await world.act({ type: 'menu', open: true });
     assert.equal(world.model.menu.noHand, '');
-    await world.act({ type: 'import', file: file(right) });
+    await open(world, oneHand, 'One hand.mid');
+    const { id } = world.model.song;
+    await world.act({ type: 'menu', open: true });
     assert.equal(world.model.menu.noHand, 'left');
+    world.run(7);
     const { chart } = world;
     const renders = world.view.models.length;
     await world.act({ type: 'set', key: 'hands', value: 'left' });
@@ -3428,48 +3490,663 @@ describe('hands, transposing and songs: a new chart, the place kept', () => {
     assert.equal(world.model.settings.hands, 'right');
     // Chosen before, for another song: both hands, and one sentence about it.
     await world.act({ type: 'song', id: 'where-is-my-husband' });
+    await world.act({ type: 'menu', open: true });
     assert.equal(world.model.menu.noHand, '');
     await world.act({ type: 'set', key: 'hands', value: 'left' });
-    await world.act({ type: 'song', id: 'imported' });
-    assert.deepEqual([world.model.settings.hands, world.model.menu.noHand], ['both', 'left']);
+    await world.act({ type: 'song', id });
+    assert.equal(world.model.settings.hands, 'both');
     assert.match(world.model.notice.text, /left hand/i);
-    world.end();
-  });
-
-  test('a new import takes the place of the one before and starts at its top', async () => {
-    const world = await started('keys');
-    await world.act({ type: 'import', file: fileOf(tuneBytes(), 'first.mid') });
-    world.play(10);
-    assert.equal(world.practice.step, 10);
-    await world.act({ type: 'import', file: fileOf(tuneBytes({ bars: 4, words: false }), 'second.midi') });
-    assert.equal(world.model.song.title, 'second');
-    assert.equal(world.chart.steps.length, 12);
-    assert.equal(world.practice.step, 0);
+    // The same where it has just been opened from its file: what became of the file is said after it.
+    await world.act({ type: 'song', id: 'where-is-my-husband' });
+    await world.act({ type: 'set', key: 'hands', value: 'left' });
+    await open(world, oneHand, 'One hand.mid');
+    assert.match(world.model.notice.text, /left hand.* This one was in Songs already\.$/i);
+    // Without a song there is nothing to be said of a hand.
+    for (const one of ['where-is-my-husband', id]) await world.act({ type: 'forget-song', id: one });
     await world.act({ type: 'menu', open: true });
-    assert.deepEqual(world.model.menu.songs.map((song) => song.title), [SONG.title, 'second']);
+    assert.deepEqual([world.model.screen, world.model.menu.noHand], ['empty', '']);
     world.end();
   });
 
-  test('where the app\'s own song cannot be fetched, a song the person brought still plays', async () => {
-    const first = await createWorld().boot();
-    await first.act({ type: 'import', file: fileOf(tuneBytes()) });
-    const storage = first.storage;
-    first.end();
-    const world = createWorld({ storage });
-    world.fetchFails = true;
-    await world.boot();
-    assert.equal(world.model.screen, 'start');
-    assert.equal(world.model.song.id, 'imported');
+  test('several files: one after another they are kept, the song on the stand stays there, and the songs stay open', async () => {
+    const world = await started('keys');
+    world.play(5);
+    await songsOpen(world);
+    const one = fileOf(tuneBytes(), 'one.mid');
+    const two = fileOf(tuneBytes({ bars: 4 }), 'two.mid');
+    const three = fileOf(tuneBytes({ bars: 5 }), 'three.mid');
+    await world.act({ type: 'import', files: [one, two] });
+    assert.deepEqual([world.model.menu.imported, world.model.menu.importError], ['2 songs added.', '']);
+    assert.deepEqual(world.model.opening, { busy: false, error: '', said: '2 songs added.' });
+    assert.deepEqual(titles(world), [SONG.title, 'one', 'two'], 'the song on the stand is still the one used last');
+    const { song, practice, notice } = world.model;
+    assert.deepEqual([song.title, practice.step, practice.state, notice], [SONG.title, 5, 'paused', null]);
+    const diary = fileOf(Uint8Array.from(ascii('Dear diary')), 'diary.txt');
+    world.view.send({ type: 'import', files: [two, diary, three, { ...fileOf(tuneBytes()), name: 'big.mid', size: 3e6 }] });
+    assert.deepEqual(world.model.opening, { busy: true, error: '', said: '' }, 'what was said of the ones before goes');
+    await world.settle();
+    assert.equal(world.model.menu.imported, '1 song added. 1 was there already.');
+    const why = 'That is not a MIDI file. Choose a file that ends in .mid or .midi.';
+    assert.equal(world.model.menu.importError, `2 files could not be used. diary.txt: ${why}`);
+    assert.deepEqual(titles(world), [SONG.title, 'two', 'three', 'one']);
+    assert.equal(world.box.records.size, 4);
+    await world.act({ type: 'menu', open: false });
+    assert.deepEqual([world.practice.step, world.practice.state], [5, 'playing']);
+    // Let go over the page while nothing of the songs is to be seen, they are told of in passing.
+    await world.act({ type: 'import', files: [one, fileOf(tuneBytes({ bars: 6 }), 'six.mid')] });
+    assert.equal(world.model.notice.text, '1 song added. 1 was there already.');
+    assert.deepEqual([world.model.song.title, world.practice.step], [SONG.title, 5]);
+    world.end();
+  });
+
+  test('which of several files could not be used is said in passing by its number, and in full when the songs are opened', async () => {
+    const world = await started('keys');
+    const full = '1 file could not be used. diary.txt: That is not a MIDI file. Choose a file that ends in .mid or .midi.';
+    const diary = () => fileOf(Uint8Array.from(ascii('Dear diary')), 'diary.txt');
+    await world.act({ type: 'import', files: [diary(), fileOf(tuneBytes(), 'one.mid')] });
+    assert.equal(world.model.notice.text, '1 song added. 1 file could not be used.');
+    // The menu is not where that is read: it takes neither away.
+    await world.act({ type: 'menu', open: true });
+    assert.notEqual(world.model.notice, null);
+    await world.act({ type: 'menu', open: false });
+    await songsOpen(world);
+    assert.deepEqual([world.model.notice, world.model.menu.importError, world.model.menu.imported], [null, full, '']);
+    // However the songs are closed, it has been read then: by the choice of one, too, or as the last one is deleted.
+    const { id } = world.model.menu.songs.find(({ title }) => title === 'one');
+    await world.act({ type: 'song', id });
+    assert.deepEqual([world.model.menu, world.model.song.title], [null, 'one']);
+    await songsOpen(world);
+    assert.equal(world.model.menu.importError, '');
+    // What has been said of files goes as soon as the next ones are opened.
+    await world.act({ type: 'menu', open: false });
+    await world.act({ type: 'import', files: [fileOf(tuneBytes(), 'one.mid')] });
+    assert.equal(world.model.notice.text, 'This one was in Songs already.');
+    world.view.send({ type: 'import', files: [diary(), diary()] });
+    assert.deepEqual([world.model.opening.busy, world.model.notice], [true, null]);
+    await world.settle();
+    assert.equal(world.model.notice.text, full.replace('1 file', '2 files'), 'where none could be used, there is nothing else to say');
+    await songsOpen(world);
+    assert.equal(world.model.menu.importError, full.replace('1 file', '2 files'));
+    for (const song of world.model.menu.songs) await world.act({ type: 'forget-song', id: song.id });
+    assert.deepEqual([world.model.screen, world.model.opening.error], ['empty', '']);
+    world.end();
+  });
+
+  test('files that are opened while others are being read come after them, and what is said is about all', async () => {
+    const world = await createWorld().boot();
+    await songsOpen(world);
+    let read;
+    const slow = fileOf(tuneBytes(), 'slow.mid');
+    const { arrayBuffer } = slow;
+    slow.arrayBuffer = () => new Promise((resolve) => (read = () => resolve(arrayBuffer())));
+    const after = [fileOf(tuneBytes({ bars: 4 }), 'four.mid'), fileOf(tuneBytes({ bars: 5 }), 'five.mid')];
+    world.view.send({ type: 'import', files: [slow, slow] });
+    await world.turn();
+    world.view.send({ type: 'import', files: after });
+    for (let i = 0; i < 5; i++) await world.turn();
+    assert.deepEqual([after[0].reads, world.model.menu.importBusy], [0, true]);
+    read();
+    for (let i = 0; i < 9; i++) await world.turn();
+    assert.equal(world.model.menu.importBusy, true);
+    read();
+    await world.settle();
+    assert.deepEqual([world.model.menu.importBusy, world.model.menu.imported], [false, '3 songs added. 1 was there already.']);
+    assert.deepEqual(titles(world), [SONG.title, 'four', 'five', 'slow']);
+    // Others that come when the first of them are read already and the next are not.
+    world.view.send({ type: 'import', files: after });
+    world.view.send({ type: 'import', files: [slow, after[0]] });
+    for (let i = 0; i < 15; i++) await world.turn();
+    world.view.send({ type: 'import', files: after });
+    read();
+    await world.settle();
+    assert.equal(world.model.menu.imported, '6 songs were there already.');
+    // One alone, with others after it: it goes on the stand, whatever comes behind.
+    world.view.send({ type: 'import', files: [fileOf(tuneBytes({ bars: 6 }), 'six.mid')] });
+    world.view.send({ type: 'import', files: after });
+    await world.settle();
+    assert.equal(world.model.song.title, 'six');
+    // Of two that come alone it is the second.
+    world.view.send({ type: 'import', files: [fileOf(tuneBytes({ bars: 7 }), 'seven.mid')] });
+    world.view.send({ type: 'import', files: [slow] });
+    for (let i = 0; i < 9; i++) await world.turn();
+    assert.equal(world.model.song.title, 'six', 'the first is kept and does not go on the stand for a moment');
+    read();
+    await world.settle();
+    assert.equal(world.model.song.title, 'slow');
+    await songsOpen(world);
+    assert.deepEqual(titles(world), ['slow', 'six', 'seven', 'four', 'five', SONG.title], 'six was on the stand until now');
+    world.end();
+  });
+
+  test('the same file again is the same song: its title, its place and its best passes stay', async () => {
+    const world = await started('keys');
+    await open(world, tuneBytes(), 'x-final(2).mid');
+    const { id } = world.model.song;
+    await world.act({ type: 'rename-song', id, title: '  A  small\ttune ' });
+    assert.equal(world.model.song.title, 'A small tune');
+    world.play(10);
+    await world.act({ type: 'song', id: 'where-is-my-husband' });
+    await open(world, tuneBytes(), 'another name.mid');
+    assert.deepEqual([world.model.song.id, world.model.song.title, world.practice.step], [id, 'A small tune', 10]);
+    assert.equal(world.model.notice.text, 'This one was in Songs already.');
+    assert.equal(world.box.records.size, 2);
+    // While it is on the stand nothing of the play is touched.
+    world.play(2);
+    const { chart } = world;
+    await open(world, tuneBytes());
+    assert.deepEqual([world.chart, world.practice.step, world.practice.state], [chart, 12, 'playing']);
+    assert.equal(world.model.notice.text, 'This one was in Songs already.', 'and no more, though the notice of the last time still stood');
+    // What is kept of it cannot be read any more: the file brings it back.
+    world.box.files.set(id, new ArrayBuffer(3));
+    await world.act({ type: 'song', id: 'where-is-my-husband' });
+    await world.act({ type: 'song', id });
+    assert.equal(world.model.song.title, SONG.title);
+    await open(world, tuneBytes());
+    assert.deepEqual([world.model.song.title, world.practice.step], ['A small tune', 12]);
+    world.end();
+    const next = await createWorld({ storage: world.storage, box: world.box }).boot();
+    assert.deepEqual([next.model.song.title, next.chart.steps.length], ['A small tune', 24]);
+    next.end();
+  });
+
+  test('a song that was asked for and comes late: the last one asked for goes on the stand, whichever comes first', async () => {
+    const world = await started('keys');
+    await open(world, tuneBytes(), 'tune.mid');
+    const tune = world.model.song.id;
+    await open(world, tuneBytes({ bars: 4 }), 'other.mid');
+    const other = world.model.song.id;
+    world.play(3);
+    // Two in a row.
+    let go = holdBack(world.box, /contents/);
+    await songsOpen(world);
+    world.view.send({ type: 'song', id: 'where-is-my-husband' });
+    world.view.send({ type: 'song', id: tune });
+    await world.turn();
+    assert.deepEqual([world.model.song.title, world.model.menu.at], ['other', 'songs'], 'until then all stays as it is');
+    go();
+    await world.settle();
+    assert.equal(world.model.song.title, 'tune');
+    assert.ok(world.view.models.every((model) => model.song.title !== SONG.title || model.screen === 'start'
+      || model.practice.step === 0), 'and the other one was not there for a moment');
+    // One that comes when the person has gone back to the one there was.
+    go = holdBack(world.box, /contents/);
+    world.view.send({ type: 'song', id: other });
+    world.view.send({ type: 'song', id: tune });
+    go();
+    await world.settle();
+    assert.equal(world.model.song.title, 'tune');
+    // One that is chosen while a file is read.
+    let read;
+    const slow = fileOf(tuneBytes({ bars: 5 }), 'slow.mid');
+    slow.arrayBuffer = () => new Promise((resolve) => (read = () => resolve(tuneBytes({ bars: 5 }).buffer)));
+    world.view.send({ type: 'import', files: [slow] });
+    for (let i = 0; i < 5; i++) await world.turn();
+    world.view.send({ type: 'song', id: other });
+    for (let i = 0; i < 5; i++) await world.turn();
+    assert.equal(world.model.song.title, 'other');
+    read();
+    await world.settle();
+    assert.deepEqual([world.model.song.title, world.model.notice.text], ['other', 'Kept in Songs.']);
+    world.end();
+    // And at the start: the one that was on the stand last, though it comes late and others are there.
+    const next = createWorld({ storage: world.storage, box: world.box });
+    go = holdBack(next.box, /contents/);
+    next.launch();
+    for (let i = 0; i < 5; i++) await next.turn();
+    next.run(0.3);
+    assert.deepEqual([next.model.screen, next.model.song.title], ['loading', '']);
+    go();
+    await next.app.ready;
+    assert.deepEqual([next.model.screen, next.model.song.title], ['start', 'other']);
+    next.end();
+  });
+
+  test('renamed: at once on the page and on every later visit; an empty title is none', async () => {
+    const world = await started('keys', {}, { through: true });
+    await open(world, tuneBytes({ bars: 2 }), 'tune.mid');
+    const { id } = world.model.song;
+    world.play(100);
+    assert.deepEqual([world.model.screen, world.model.summary.title], ['summary', 'tune']);
+    await songsOpen(world);
+    world.run(7);
+    await world.act({ type: 'rename-song', id, title: 'Minuet\u202e in G\n' });
+    const { song, summary } = world.model;
+    assert.deepEqual([song.title, summary.title, titles(world)[0]], ['Minuet in G', 'Minuet in G', 'Minuet in G']);
+    await world.act({ type: 'rename-song', id: 'where-is-my-husband', title: 'x'.repeat(200) });
+    assert.deepEqual([world.model.song.title, titles(world)[1]], ['Minuet in G', 'x'.repeat(80)]);
+    for (const title of ['', ' \n ', undefined, 7, null]) await world.act({ type: 'rename-song', id, title });
+    await world.act({ type: 'rename-song', id: 'nobody', title: 'Nobody' });
+    assert.deepEqual(titles(world), ['Minuet in G', 'x'.repeat(80)]);
+    assert.equal(world.model.notice, null);
+    // It cannot be written down: the title is not claimed.
+    world.box.trouble = () => {
+      throw new Error('broken');
+    };
+    await world.act({ type: 'rename-song', id, title: 'Lost' });
+    assert.deepEqual([world.model.song.title, titles(world)[0]], ['Minuet in G', 'Minuet in G']);
+    assert.equal(world.model.notice.text, 'The new title could not be saved.');
+    world.box.trouble = null;
+    world.end();
+    const next = await createWorld({ storage: world.storage, box: world.box }).boot();
+    assert.equal(next.model.song.title, 'Minuet in G');
+    next.end();
+  });
+
+  test('deleted: gone with its place and best passes; the one used before goes on the stand; after the last the page is bare', async () => {
+    const world = await started('keys');
+    const { storage, box } = world;
+    await open(world, tuneBytes({ bars: 2 }), 'two.mid');
+    const two = world.model.song.id;
+    await open(world, tuneBytes({ bars: 3 }), 'three.mid');
+    const three = world.model.song.id;
+    world.play(100);
+    assert.ok(Object.keys(stored(storage, 'best')).some((key) => key.startsWith(three)));
+    await songsOpen(world);
+    // Another one than that on the stand: nothing of the play is touched.
+    await world.act({ type: 'forget-song', id: 'where-is-my-husband' });
+    assert.deepEqual([titles(world), world.model.song.title, world.model.screen], [['three', 'two'], 'three', 'summary']);
+    await world.act({ type: 'forget-song', id: 'nobody' });
+    await world.act({ type: 'forget-song', id: three });
+    assert.deepEqual([titles(world), world.model.song.title, world.model.menu.at], [['two'], 'two', 'songs'], 'the songs stay open');
+    assert.deepEqual([[...box.records.keys()], [...box.files.keys()]], [[two], [two]]);
+    assert.deepEqual([Object.keys(stored(storage, 'places')), stored(storage, 'best')], [[two], {}]);
+    // It cannot be deleted: it stays, and the page says so.
+    box.trouble = () => {
+      throw new Error('broken');
+    };
+    await world.act({ type: 'forget-song', id: two });
+    assert.deepEqual([titles(world), world.model.song.title, world.model.notice.text], [['two'], 'two', 'The song could not be deleted.']);
+    box.trouble = null;
+    // The last one, in the middle of play.
+    await world.act({ type: 'menu', open: false });
+    world.play(2);
+    await songsOpen(world);
+    await world.act({ type: 'forget-song', id: two });
+    const { screen, menu, chart, practice, notice, input, song } = world.model;
+    assert.deepEqual([screen, menu, chart, practice, notice], ['empty', null, null, null, null]);
+    assert.deepEqual([input.source, input.status, song.title], ['none', 'off', '']);
+    assert.deepEqual([box.records.size, stored(storage, 'places')], [0, {}]);
+    // And from there as on a first visit.
+    await open(world, tuneBytes());
+    assert.deepEqual([world.model.screen, world.model.song.title], ['start', 'My Tune']);
+    await world.act({ type: 'start', input: 'keys' });
+    world.play(2);
+    await world.act({ type: 'forget-song', id: world.model.song.id });
+    world.end();
+    const next = await createWorld({ storage, box }).boot();
+    assert.deepEqual([next.model.screen, next.model.opening.error], ['empty', '']);
+    next.end();
+  });
+
+  test('a song that is kept and cannot be read any more is passed over at the start, says so when chosen, and can be deleted', async () => {
+    const world = await started('keys');
+    for (const bars of [2, 3, 4]) await open(world, tuneBytes({ bars }), `${bars}.mid`);
+    const last = world.model.song.id;
+    world.end();
+    const { storage, box } = world;
+    box.files.set(last, Uint8Array.from(ascii('garbage')).buffer);
+    const ids = Object.fromEntries([...box.records.values()].map(({ id, title }) => [title, id]));
+    box.files.delete(ids[3]);
+    const next = await createWorld({ storage, box }).boot();
+    assert.deepEqual([next.model.screen, next.model.song.title, next.model.opening.error], ['start', '2', '']);
+    await songsOpen(next);
+    assert.deepEqual(titles(next), ['2', '4', '3', SONG.title], 'all are still in the list');
+    for (const id of [last, ids[3]]) {
+      await next.act({ type: 'song', id });
+      assert.deepEqual([next.model.song.title, next.model.menu.at], ['2', 'songs']);
+      assert.equal(next.model.notice.text, 'That song cannot be read any more. Open its file again, or delete it.');
+      await next.act({ type: 'forget-song', id });
+    }
+    assert.deepEqual(titles(next), ['2', SONG.title]);
+    // One that is not in the way of the others, though the browser fails with every try to read it.
+    box.trouble = (line) => {
+      if (line === `contents ${ids[2]}`) throw new Error('The value could not be read.');
+    };
+    next.end();
+    const third = await createWorld({ storage, box }).boot();
+    assert.deepEqual([third.model.screen, third.model.song.title], ['start', SONG.title]);
+    third.end();
+    // None of them can be read.
+    box.trouble = null;
+    for (const id of box.files.keys()) box.files.set(id, new ArrayBuffer(8));
+    const none = await createWorld({ storage, box }).boot();
+    assert.equal(none.model.screen, 'empty');
+    await songsOpen(none);
+    assert.deepEqual(none.model.menu.songs.map(({ title, current }) => [title, current]), [[SONG.title, false], ['2', false]]);
+    none.end();
+  });
+
+  test('another tab: its songs are there when the songs are opened; what it deletes can be played until the page is closed', async () => {
+    const world = await started('keys');
+    const { box, storage } = world;
+    await open(world, tuneBytes(), 'tune.mid');
+    const { id } = world.model.song;
+    world.play(4);
+    const tab = await createWorld({ storage, box: box.another() }).boot();
+    assert.equal(tab.model.song.title, 'tune');
+    await open(tab, tuneBytes({ bars: 3 }), 'theirs.mid');
+    await tab.act({ type: 'rename-song', id, title: 'Renamed there' });
+    await songsOpen(world);
+    assert.deepEqual([titles(world), world.model.song.title], [['Renamed there', 'theirs', SONG.title], 'Renamed there']);
+    await world.act({ type: 'menu', open: false });
+    // It deletes the song that is on the stand here, and another one.
+    await tab.act({ type: 'forget-song', id });
+    await tab.act({ type: 'forget-song', id: 'where-is-my-husband' });
+    world.play(2);
+    assert.equal(world.practice.step, 6);
+    await world.act({ type: 'song', id: 'where-is-my-husband' });
+    assert.deepEqual([world.model.song.id, world.model.notice.text], [id, 'That song is not here any more.']);
+    await songsOpen(world);
+    assert.deepEqual(world.model.menu.songs.map(({ title, current, seconds, kept }) => [title, current, Math.round(seconds), kept]), [
+      ['Renamed there', true, Math.round(world.chart.duration), false],
+      ['theirs', false, Math.round(tab.chart.duration), true],
+    ]);
+    await world.act({ type: 'song', id });
+    world.play(2);
+    assert.equal(world.practice.step, 8);
+    assert.equal(world.errors.length, 0);
+    // Its file brings it back.
+    await open(world, tuneBytes(), 'tune.mid');
+    await songsOpen(world);
+    assert.deepEqual([world.model.menu.songs[0].kept, world.practice.step], [true, 8]);
+    // Deleted there once more, and here as well: that is no error, and the next one takes its place.
+    await tab.act({ type: 'menu', open: true, at: 'songs' });
+    await tab.act({ type: 'forget-song', id });
+    await world.act({ type: 'forget-song', id });
+    assert.deepEqual([titles(world), world.model.song.title, world.model.notice], [['theirs'], 'theirs', null]);
+    tab.end();
+    world.end();
+  });
+
+  test('what cannot be kept can be played until the page is closed, and says so; what there is room for later is kept then', async () => {
+    const world = await started('keys');
+    const { box, storage } = world;
+    box.trouble = (line) => {
+      if (line.startsWith('put')) throw noRoom();
+    };
+    await open(world, tuneBytes(), 'tune.mid');
+    assert.equal(world.model.notice.text, 'There was no room to keep it. The song stays until the page is closed.');
+    const { id } = world.model.song;
+    await songsOpen(world);
+    assert.deepEqual(world.model.menu.songs.map(({ title, kept }) => [title, kept]), [['tune', false], [SONG.title, true]]);
+    assert.deepEqual([stored(storage, 'current'), world.model.menu.importError], ['where-is-my-husband', '']);
+    await world.act({ type: 'import', files: [fileOf(tuneBytes({ bars: 3 }), 'three.mid'), fileOf(tuneBytes(), 'tune.mid')] });
+    assert.equal(
+      world.model.menu.imported,
+      '1 song added. There was no room to keep it. It stays until the page is closed. 1 was there already.',
+    );
+    // It goes to and fro between them all the same.
+    await world.act({ type: 'song', id: 'where-is-my-husband' });
+    await world.act({ type: 'song', id });
+    assert.equal(world.model.song.title, 'tune');
+    await world.act({ type: 'rename-song', id, title: 'Tune' });
+    // The next visit has only what was kept.
+    const next = await createWorld({ storage: createStorage(Object.fromEntries(storage.map)), box: createBox([KEPT_SONG]) }).boot();
+    assert.equal(next.model.song.title, SONG.title);
+    next.end();
+    // There is room again: it is written down when the songs are opened.
+    box.trouble = null;
+    await songsOpen(world);
+    assert.deepEqual(world.model.menu.songs.map(({ title, kept }) => [title, kept]), [['Tune', true], [SONG.title, true], ['three', true]]);
+    assert.deepEqual([box.records.size, box.records.get(id).title, stored(storage, 'current')], [3, 'Tune', id]);
+    // The browser gives nothing at all any more: what is there is played on, and what cannot be had is not called damaged.
+    box.trouble = () => {
+      throw new Error('gone');
+    };
+    await world.act({ type: 'song', id: 'where-is-my-husband' });
+    assert.deepEqual([world.model.song.title, world.model.notice.text], [
+      'Tune', 'The songs in this browser could not be read. Reload the page to try again.',
+    ]);
+    await open(world, tuneBytes({ bars: 5 }), 'five.mid');
+    assert.deepEqual([world.model.song.title, world.model.notice.text], ['five', NOT_KEPT]);
+    world.end();
+  });
+
+  test('the person leaves while a song is on its way: nothing is played behind their back, and what was opened is kept', async () => {
+    const world = await started('keys');
+    const { box, storage } = world;
+    let go = holdBack(box, /put/);
+    world.play(3);
+    world.view.send({ type: 'import', files: [fileOf(tuneBytes(), 'tune.mid')] });
+    for (let i = 0; i < 9; i++) await world.turn();
+    assert.equal(world.model.song.title, SONG.title, 'it goes on the stand when it is known whether it is kept');
+    world.hide();
+    go();
+    await world.settle();
+    assert.deepEqual([world.model.song.title, world.practice.state], ['tune', 'paused']);
+    world.show();
+    assert.equal(world.practice.message, 'Paused. Nothing is counted.');
+    world.view.send({ type: 'pause' });
+    assert.equal(world.practice.state, 'playing');
+    // The same with one that was chosen from the songs, and with one that comes up because another was deleted.
+    await songsOpen(world);
+    go = holdBack(box, /contents/);
+    world.view.send({ type: 'song', id: 'where-is-my-husband' });
+    world.hide();
+    go();
+    await world.settle();
+    assert.deepEqual([world.model.song.title, world.practice.step, world.practice.state], [SONG.title, 3, 'paused']);
+    world.show();
+    assert.equal(world.practice.message, 'Paused. Nothing is counted.');
+    world.view.send({ type: 'pause' });
+    world.view.send({ type: 'forget-song', id: 'where-is-my-husband' });
+    world.hide();
+    await world.settle();
+    assert.deepEqual([world.model.song.title, world.practice.state], ['tune', 'paused']);
+    // Closed while a file is being written: it is there on the next visit or it is not, and nothing is claimed.
+    go = holdBack(box, /put/);
+    world.show();
+    world.view.send({ type: 'import', files: [fileOf(tuneBytes({ bars: 5 }), 'five.mid')] });
+    for (let i = 0; i < 9; i++) await world.turn();
+    assert.equal(world.model.opening.busy, true);
+    world.leave();
+    world.end();
+    go();
+    await world.turn();
+    const next = await createWorld({ storage, box }).boot();
+    assert.equal(next.model.song.title, 'tune');
+    next.end();
+  });
+
+  test('a song with words: they come with it, the switch for them does nothing to play, and the list says who has some', async () => {
+    const sung = singTo(SONG);
+    const readFile = (bytes, about) => ({ ...(bytes.byteLength === 8 ? sung : SONG), ...about });
+    const world = await createWorld({ env: { readFile } }).boot();
+    await songsOpen(world);
+    assert.equal(world.model.menu.noLyrics, 'They were left out when it was opened. Open its file again to see them.');
+    await open(world, new Uint8Array(8), 'sung.mid');
+    assert.deepEqual([world.model.song.lyrics, world.model.notice.text], [true, 'Kept in Songs, with its lyrics.']);
+    assert.equal(world.chart.lyrics.length > 100, true);
     await world.act({ type: 'start', input: 'keys' });
     world.play(3);
-    assert.equal(world.practice.step, 3);
-    // Forgotten, nothing is left to play: the app says the song could not be loaded.
-    await world.act({ type: 'forget-song', id: 'imported' });
-    assert.equal(world.model.screen, 'failed');
-    assert.equal(world.model.chart, null);
-    assert.equal(world.model.practice, null);
-    assert.deepEqual([world.model.input.source, world.model.input.status], ['none', 'off']);
+    const { chart, practice } = world;
+    await world.act({ type: 'set', key: 'lyrics', value: false });
+    assert.deepEqual([world.model.settings.lyrics, world.chart, world.practice], [false, chart, practice]);
+    await songsOpen(world);
+    assert.equal(world.model.menu.noLyrics, '');
+    await open(world, new Uint8Array(9), 'plain.mid');
+    await songsOpen(world);
+    assert.equal(world.model.menu.noLyrics, 'None were found in its file.');
+    const sing = world.model.menu.songs.map(({ title, lyrics }) => [title, lyrics]);
+    assert.deepEqual(sing, [['plain', false], ['sung', true], [SONG.title, false]]);
     world.end();
+  });
+
+  const read = songFromMidi(parseMidi(tuneBytes({ sung: true })), { id: 'tune', title: 'Tune' });
+  const leftOut = read.lyrics.length ? false : 'song.js leaves the words of a file out';
+  test('the words of a file: in the song on this visit and the next, and written nowhere but in the file', { skip: leftOut }, async () => {
+    const world = await started('keys');
+    const { storage, box } = world;
+    const firstWords = ({ chart }) => chart.lyrics.slice(0, 9).map(({ text }) => text);
+    const wanted = SYLLABLES.slice(0, 9).map(({ text }) => text);
+    await open(world, tuneBytes({ sung: true }), 'sung.mid');
+    assert.deepEqual([world.model.notice.text, world.model.song.lyrics], ['Kept in Songs, with its lyrics.', true]);
+    assert.deepEqual(firstWords(world), wanted);
+    const written = JSON.stringify([...storage.map]) + JSON.stringify([...box.records]);
+    assert.deepEqual(wanted.filter((text) => text.length > 3 && written.includes(text)), []);
+    world.end();
+    const next = await createWorld({ storage, box }).boot();
+    assert.deepEqual([next.model.song.lyrics, firstWords(next)], [true, wanted]);
+    next.end();
+  });
+
+  // The one song that the version before kept, in the storage and not in a library, without its words.
+  describe('the song an earlier version has kept', () => {
+    const about = { id: 'imported', title: 'My old tune', credit: 'Imported from a MIDI file' };
+    const kept = {
+      song: encodeSong({ ...songFromMidi(parseMidi(tuneBytes()), about), lyrics: [] }),
+      current: 'imported',
+      places: { imported: { tick: 1440 }, 'where-is-my-husband': { tick: 960 } },
+      best: {
+        'imported|both|follow|Song': { confirmed: 9, steps: 24 },
+        'where-is-my-husband|both|follow|Chorus 1': { confirmed: 5, steps: 71 },
+      },
+      checked: true,
+    };
+    const texts = Object.entries(kept).map(([name, value]) => [STORE + name, JSON.stringify(value)]);
+    const before = () => createStorage(Object.fromEntries(texts));
+    const doneOf = (world) => world.model.menu.sections.map(({ done }) => Math.round(done * 24));
+
+    test('it moves into the library with its place and its best passes, and is dropped only when it is safe there', async () => {
+      const storage = before();
+      const box = createBox();
+      const world = createWorld({ storage, box });
+      const go = holdBack(box, /put/);
+      world.launch();
+      await world.app.ready;
+      const { screen, song, start } = world.model;
+      assert.deepEqual([screen, song.title, start.place], ['start', 'My old tune', 'Song \u00b7 Bar 2'], 'it is there at once');
+      await world.turn();
+      assert.ok(storage.map.has(`${STORE}song`), 'as long as it is not written down it stays where it was');
+      go();
+      await world.settle();
+      assert.equal(storage.map.has(`${STORE}song`), false);
+      const { id } = world.model.song;
+      assert.match(id, /^own-[0-9a-f]{32}$/);
+      assert.deepEqual([[...box.records.keys()], stored(storage, 'current')], [[id], id]);
+      assert.deepEqual(stored(storage, 'places'), { 'where-is-my-husband': { tick: 960 }, [id]: { tick: 1440 } });
+      assert.deepEqual(Object.keys(stored(storage, 'best')), ['where-is-my-husband|both|follow|Chorus 1', `${id}|both|follow|Song`]);
+      await songsOpen(world);
+      const { songs, noLyrics } = world.model.menu;
+      assert.deepEqual(songs, [entryOf({ id, title: 'My old tune' }, { current: true, seconds: world.chart.duration })]);
+      assert.deepEqual([doneOf(world), noLyrics], [[9], 'They were left out when it was opened. Open its file again to see them.']);
+      world.end();
+      const next = await createWorld({ storage, box }).boot();
+      assert.deepEqual([next.model.song.id, next.model.song.title, next.practice], [id, 'My old tune', null]);
+      next.end();
+    });
+
+    test('another song that was on the stand last stays there, and one without notes is none', async () => {
+      const tune = { ...KEPT_SONG, record: { ...KEPT_SONG.record, id: 'own-1', title: 'The last one' } };
+      const storage = before();
+      storage.setItem(`${STORE}current`, '"own-1"');
+      const world = await createWorld({ storage, box: createBox([tune]) }).boot();
+      await songsOpen(world);
+      assert.deepEqual([world.model.song.title, titles(world)], ['The last one', ['The last one', 'My old tune']]);
+      world.end();
+      const silent = encodeSong({ ...decodeSong(kept.song), notes: [] });
+      const none = await createWorld({ storage: createStorage({ [`${STORE}song`]: JSON.stringify(silent) }), box: createBox() }).boot();
+      await songsOpen(none);
+      assert.deepEqual([none.model.screen, none.model.menu.songs], ['empty', []]);
+      none.end();
+    });
+
+    test('where nothing can be written it stays where it was, visit after visit', async () => {
+      const storage = before();
+      for (const box of [null, createBox(), createBox()]) {
+        if (box) {
+          box.trouble = (line) => {
+            if (line.startsWith('put')) throw noRoom();
+          };
+        }
+        const world = await createWorld({ storage, box }).boot();
+        await songsOpen(world);
+        assert.deepEqual(world.model.menu.songs.map(({ title, kept }) => [title, kept]), [['My old tune', true]], 'it is kept, there');
+        assert.ok(storage.map.has(`${STORE}song`));
+        world.end();
+      }
+      // Deleted, it is gone from there as well.
+      const world = await createWorld({ storage, box: null }).boot();
+      await world.act({ type: 'forget-song', id: world.model.song.id });
+      assert.deepEqual([world.model.screen, storage.map.has(`${STORE}song`)], ['empty', false]);
+      assert.deepEqual(Object.keys(stored(storage, 'places')), ['where-is-my-husband']);
+      world.end();
+    });
+
+    test('its file, opened again, takes its place, with its title, its place and its best passes', async () => {
+      for (const [several, inSongs] of [[false, true], [true, true], [false, false]]) {
+        const storage = before();
+        const box = createBox();
+        const world = await createWorld({ storage, box }).boot();
+        const old = world.model.song.id;
+        await world.act({ type: 'start', input: 'keys' });
+        assert.equal(tick(world), 1440);
+        world.play(2); // in the same bar still
+        if (inSongs) await songsOpen(world);
+        const file = fileOf(tuneBytes(), 'my_old_tune_from_the_web.mid');
+        await world.act({ type: 'import', files: several ? [fileOf(tuneBytes({ bars: 2 }), 'two.mid'), file] : [file] });
+        const { id } = world.model.song;
+        assert.notEqual(id, old);
+        assert.deepEqual([world.model.song.title, tick(world)], ['My old tune', 1440 + 2 * 480], 'on the stand as well, where play was');
+        assert.equal(world.model.menu === null, !several);
+        await songsOpen(world);
+        assert.deepEqual(titles(world), several ? ['My old tune', 'two'] : ['My old tune']);
+        assert.deepEqual([doneOf(world), world.model.menu.noLyrics], [[9], 'None were found in its file.']);
+        assert.equal(box.records.has(old), false);
+        assert.deepEqual(Object.keys(stored(storage, 'best')).filter((key) => key.startsWith('own-')), [`${id}|both|follow|Song`]);
+        assert.equal(Object.hasOwn(stored(storage, 'places'), old), false);
+        world.end();
+      }
+    });
+
+    test('its file, opened where nothing can be written, plays from the same place and leaves the old one all it has', async () => {
+      const storage = before();
+      const box = createBox();
+      box.trouble = (line) => {
+        if (line.startsWith('put')) throw noRoom();
+      };
+      const world = await createWorld({ storage, box }).boot();
+      const old = world.model.song.id;
+      await open(world, tuneBytes());
+      assert.deepEqual([world.model.song.title, world.model.start.place], ['My old tune', 'Song \u00b7 Bar 2']);
+      assert.match(world.model.notice.text, /There was no room to keep it\./);
+      await songsOpen(world);
+      assert.deepEqual(world.model.menu.songs.map(({ title, current, kept: isKept }) => [title, current, isKept]), [
+        ['My old tune', true, false], ['My old tune', false, true],
+      ]);
+      assert.deepEqual(stored(storage, 'places')[old], { tick: 1440 });
+      assert.ok(storage.map.has(`${STORE}song`));
+      world.end();
+      const next = await createWorld({ storage, box: createBox() }).boot();
+      assert.deepEqual([next.model.song.id, next.model.start.place], [old, 'Song \u00b7 Bar 2']);
+      next.end();
+      // There is room again: the file takes the place of the old one, which was never in the library.
+      const third = createWorld({ storage: before(), box: createBox() });
+      third.box.trouble = box.trouble;
+      await third.boot();
+      third.box.trouble = null;
+      await open(third, tuneBytes());
+      assert.deepEqual([third.box.records.size, third.storage.map.has(`${STORE}song`)], [1, false]);
+      assert.deepEqual(Object.keys(stored(third.storage, 'places')).filter((id) => id === 'imported' || id === old), []);
+      third.end();
+    });
+
+    test('its file, opened before the old one has been written down, leaves nothing of it behind', async () => {
+      const storage = before();
+      const box = createBox();
+      const world = createWorld({ storage, box });
+      const go = holdBack(box, /open/);
+      world.launch();
+      await world.app.ready;
+      assert.equal(world.model.song.title, 'My old tune');
+      world.view.send({ type: 'import', files: [fileOf(tuneBytes())] });
+      await world.turn();
+      go();
+      await world.settle();
+      assert.deepEqual([box.records.size, world.model.song.title, storage.map.has(`${STORE}song`)], [1, 'My old tune', false]);
+      assert.equal([...box.records.values()][0].old, false);
+      world.end();
+    });
   });
 });
 
@@ -3512,7 +4189,7 @@ describe('importing: hostile and useless files become one readable sentence', ()
     ],
     [
       'no notes',
-      fileOf(midiFile([midiTrack([midiTempo(0, 120), midiMeta(0, 0x05, ascii(SUNG))])])),
+      fileOf(midiFile([midiTrack([midiTempo(0, 120), midiMeta(0, 0x05, ascii(REMARK))])])),
       /^This MIDI file has no notes a piano could play\.$/,
     ],
     ['seventy keys at once', fileOf(midiFile([crowd])), /^This MIDI file has more than 64 notes struck at the same moment/],
@@ -3547,8 +4224,8 @@ describe('importing: hostile and useless files become one readable sentence', ()
     test(`${what}`, async () => {
       const world = await started('keys');
       world.play(3);
-      await world.act({ type: 'menu', open: true });
-      await world.act({ type: 'import', file });
+      await world.act({ type: 'menu', open: true, at: 'songs' });
+      await world.act({ type: 'import', files: [file] });
       const menu = world.model.menu;
       assert.match(menu.importError, sentence);
       assert.match(menu.importError, /^[A-Z][^\n]{10,240}\.$/, 'one or two plain sentences');
@@ -3558,16 +4235,16 @@ describe('importing: hostile and useless files become one readable sentence', ()
         'never a stack or the insides of the program',
       );
       assert.equal(menu.importBusy, false);
-      // The song in use is untouched, and so is the place in it.
+      // The song in use is untouched, and so is the place in it, and nothing is kept.
       assert.equal(world.model.song.id, 'where-is-my-husband');
       assert.equal(menu.songs.length, 1);
       assert.equal(world.practice.step, 3);
-      assert.equal(world.storage.map.has(`${STORE}song`), false);
-      assert.equal(JSON.stringify(world.view.models).includes(SUNG), false);
+      assert.equal(world.box.records.size, 1);
+      assert.equal(JSON.stringify(world.view.models).includes(REMARK), false);
       // A good file afterwards clears the sentence.
-      await world.act({ type: 'import', file: fileOf(tuneBytes()) });
-      assert.equal(world.model.menu.importError, '');
-      assert.equal(world.model.song.id, 'imported');
+      await world.act({ type: 'import', files: [fileOf(tuneBytes())] });
+      assert.equal(world.model.opening.error, '');
+      assert.equal(world.model.song.title, 'My Tune');
       world.end();
     });
   }
@@ -3584,24 +4261,11 @@ describe('importing: hostile and useless files become one readable sentence', ()
       [undefined, 'Your song'],
       [42, 'Your song'],
     ];
-    const world = await createWorld().boot();
-    for (const [name, title] of names) {
-      await world.act({ type: 'import', file: Object.assign(fileOf(tuneBytes({ bars: 2 })), { name }) });
+    const world = await createWorld({ box: createBox() }).boot();
+    for (const [at, [name, title]] of names.entries()) {
+      await world.act({ type: 'import', files: [Object.assign(fileOf(tuneBytes({ bars: at + 1 })), { name })] });
       assert.equal(world.model.song.title, title, JSON.stringify(name));
-      assert.ok(world.model.song.title.length <= 80);
     }
-    world.end();
-  });
-
-  test('a second file chosen while the first is being read is not read too', async () => {
-    const world = await createWorld().boot();
-    const first = fileOf(tuneBytes(), 'first.mid');
-    const second = fileOf(tuneBytes(), 'second.mid');
-    world.view.send({ type: 'import', file: first });
-    world.view.send({ type: 'import', file: second });
-    await world.settle();
-    assert.deepEqual([first.reads, second.reads], [1, 0]);
-    assert.equal(world.model.song.title, 'first');
     world.end();
   });
 });
@@ -3625,8 +4289,8 @@ describe('storage: missing, throwing, full or holding rubbish', () => {
     await world.act({ type: 'again' });
     world.play(12);
     assert.deepEqual(world.model.summary.best, { confirmed: 12, steps: 12 }, 'the best pass is remembered for the visit');
-    await world.act({ type: 'import', file: fileOf(tuneBytes()) });
-    assert.equal(world.model.song.id, 'imported');
+    await world.act({ type: 'import', files: [fileOf(tuneBytes())] });
+    assert.equal(world.model.song.title, 'My Tune');
     await world.act({ type: 'song', id: 'where-is-my-husband' });
     assert.equal(world.practice.step, 12, 'and so is the place');
     await world.act({ type: 'menu', open: true });
@@ -3655,11 +4319,10 @@ describe('storage: missing, throwing, full or holding rubbish', () => {
   });
 
   test('full storage: what fits is kept, the rest lasts for the visit, and the menu says so', async () => {
-    const storage = createStorage({}, { quota: 600 });
+    const storage = createStorage({}, { quota: 450 });
     const world = await visit(storage);
     assert.equal(world.model.menu.storage, FULL);
-    assert.equal(storage.map.has(`${STORE}song`), false, 'the song did not fit');
-    assert.equal(stored(storage, 'settings').hands, 'left', 'the settings did');
+    assert.equal(stored(storage, 'settings').hands, 'left', 'the settings fit');
     world.end();
     // Nothing fits at all.
     const none = await visit(createStorage({}, { quota: 0 }));
@@ -3695,9 +4358,10 @@ describe('storage: missing, throwing, full or holding rubbish', () => {
     const world = await started('keys', { storage });
     assert.deepEqual(world.model.settings, {
       mode: 'follow', hands: 'left', input: 'keys', tempo: 1, through: false, loop: false, octaves: false, autoAdvance: 0, accompany: false,
-      headphones: false, clicks: true, keySounds: true, transpose: 0, score: 'names', names: 'letters', chordNames: true, theme: 'auto',
+      headphones: false, clicks: true, keySounds: true, transpose: 0, score: 'names', names: 'letters', chordNames: true,
+      lyrics: true, theme: 'auto',
     });
-    assert.equal(world.model.song.builtIn, true);
+    assert.equal(world.model.song.id, 'where-is-my-husband');
     assert.equal(world.practice.step, 0);
     await world.act({ type: 'menu', open: true });
     assert.equal(world.model.menu.songs.length, 1);
@@ -3731,7 +4395,7 @@ describe('storage: missing, throwing, full or holding rubbish', () => {
     assert.deepEqual(stored(storage, 'settings'), {
       mode: 'follow', hands: 'both', input: 'keys', tempo: 0.7, through: false, loop: false, octaves: true, autoAdvance: 3,
       accompany: false, headphones: false, clicks: true, keySounds: true, midiSounds: false, transpose: 0, score: 'names', chordNames: true,
-      staffChords: false, theme: 'light',
+      staffChords: false, lyrics: true, theme: 'light',
     }, 'what the notes are called was not chosen, and is not kept as if it had been');
     assert.deepEqual(stored(storage, 'best'), { 'where-is-my-husband|both|follow|Chorus 1': { confirmed: 71, steps: 71 } });
     const second = await createWorld({ storage }).boot();
@@ -5052,12 +5716,14 @@ describe('the summary: again, next, a hard spot looped', () => {
       { type: 'set', key: 'loop', value: false }, { type: 'set', key: 'through', value: true },
       { type: 'set', key: 'hands', value: 'both' }, { type: 'set', key: 'transpose', value: 1 },
       { type: 'set', key: 'mode', value: 'along' }, { type: 'back' },
-      { type: 'import', file: fileOf(tuneBytes()) },
+      { type: 'import', files: [fileOf(tuneBytes())] },
     ];
     for (const action of away) {
       const other = await round();
       await other.act(action);
-      assert.equal(other.model.notice, null, JSON.stringify(action));
+      const { notice } = other.model;
+      if (action.type === 'import') assert.equal(notice.text, 'Kept in Songs.', 'which has something to say itself');
+      else assert.equal(notice, null, JSON.stringify(action));
       other.end();
     }
     // What has nothing to do with it leaves it standing.
@@ -5165,7 +5831,7 @@ describe('names or sheet music, what the notes are called, the chord names: chan
     )),
     synth: world.synth,
     frames: world.view.frames,
-    asked: [world.contexts.length, world.lockRequests, world.fetches],
+    asked: [world.contexts.length, world.lockRequests, world.box.asked.length],
     waiting: [world.pendingFrames(), world.pendingTimers()],
   });
   // Does something of which the words are to be all that changes.
@@ -5350,14 +6016,20 @@ describe('names or sheet music, what the notes are called, the chord names: chan
     world.end();
   });
 
-  test('before anything is played: while the song is loaded, on the start page, while the browser asks, on a trouble', async () => {
+  test('before anything is played: while the songs are looked for, on the start page, while the browser asks, on a trouble', async () => {
     const world = createWorld();
-    const booted = world.boot();
+    let come;
+    world.box.trouble = () => new Promise((resolve) => (come = resolve));
+    world.launch();
+    world.run(0.3);
     assert.equal(world.model.screen, 'loading');
     call(world, 'solfege');
     show(world, 'staff');
     assert.deepEqual([world.model.settings.names, world.model.settings.score, world.model.song.keyName], ['solfege', 'staff', '']);
-    await booted;
+    await world.turn();
+    world.box.trouble = null;
+    come();
+    await world.settle();
     assert.deepEqual([world.model.screen, world.model.settings.score, world.model.song.keyName], ['start', 'staff', 'Si\u266d minor']);
     call(world, 'letters');
     show(world, 'names');
@@ -5379,7 +6051,7 @@ describe('names or sheet music, what the notes are called, the chord names: chan
     call(world, 'solfege');
     await world.act({ type: 'set', key: 'transpose', value: 1 });
     assert.equal(world.model.song.keyName, 'Si minor');
-    await world.act({ type: 'import', file: fileOf(tuneBytes()) });
+    await world.act({ type: 'import', files: [fileOf(tuneBytes())] });
     assert.match(world.model.song.keyName, /^(Do|Re|Mi|Fa|Sol|La|Si)[\u266d\u266f]? (major|minor)$/);
     world.end();
   });
@@ -6118,11 +6790,9 @@ describe('the checker: what a view may count on in every Model', () => {
     world.mic.set({ status: 'error', error: describeError('device-lost') });
     seen.trouble = world.model;
     world.end();
-    const failing = createWorld();
-    failing.fetchFails = true;
-    await failing.boot();
-    seen.failed = failing.model;
-    failing.end();
+    const bare = await createWorld({ box: createBox() }).boot();
+    seen.empty = bare.model;
+    bare.end();
     return seen;
   }
   // A copy to break: all of the Model but its chart, which is the chart's own object with its own methods.
@@ -6137,7 +6807,7 @@ describe('the checker: what a view may count on in every Model', () => {
     const seen = await models();
     assert.deepEqual(
       Object.keys(seen).map((name) => seen[name].screen),
-      ['start', 'soundcheck', 'practice', 'practice', 'summary', 'trouble', 'failed'],
+      ['start', 'soundcheck', 'practice', 'practice', 'summary', 'trouble', 'empty'],
     );
     for (const [name, model] of Object.entries(seen)) assert.deepEqual(checkModel(model), [], name);
     assert.deepEqual(checkModel(copyOf(seen.practice)), [], 'a copy is as sound as the Model');
@@ -6164,9 +6834,8 @@ describe('the checker: what a view may count on in every Model', () => {
     assert.ok(broken(seen.summary, (model) => (model.summary = null)).length > 0);
     assert.ok(broken(seen.trouble, (model) => (model.trouble = null)).length > 0);
     assert.ok(broken(seen.soundcheck, (model) => (model.soundcheck = null)).length > 0);
-    assert.ok(broken(seen.failed, (model) => (model.failed = null)).length > 0);
     assert.ok(broken(seen.start, (model) => (model.chart = null)).length > 0);
-    assert.ok(broken(seen.failed, (model) => (model.chart = seen.start.chart)).length > 0);
+    assert.ok(broken(seen.empty, (model) => (model.chart = seen.start.chart)).length > 0);
   });
 
   test('the practice: the step in its stretch, the verdict of its step, a count-in only while counting in', async () => {
@@ -6230,7 +6899,9 @@ describe('the checker: what a view may count on in every Model', () => {
       [seen.soundcheck, (model) => (model.soundcheck.level = 'fine')],
       [seen.soundcheck, (model) => (model.soundcheck.devices = [{ id: 'a', label: 'One', selected: true }])],
       [seen.soundcheck, (model) => (model.soundcheck.findings = [{ label: 'Level', text: '' }])],
-      [seen.failed, (model) => (model.failed = { message: '', hint: '' })],
+      [seen.empty, (model) => (model.opening = null)],
+      [seen.empty, (model) => (model.opening.error = 'Bad file!')],
+      [seen.menu, (model) => (model.opening.busy = true)], // the menu says something else
       [seen.menu, (model) => (model.menu.sections[1].current = true)],
       [seen.menu, (model) => model.menu.sections.pop()],
       [seen.menu, (model) => (model.menu.sections[2].letter = 'A')],

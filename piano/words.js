@@ -1,11 +1,11 @@
 // Every word the controller puts on the screen: note names in the key of the song and in the names the person knows them
-// by, the one line of the listening sign, and the sentences of the summary, the sound check, the menu and the trouble
-// screen.
+// by, the one line of the listening sign, and the sentences of the summary, the sound check, the menu, the songs and the
+// trouble screen.
 //
 // Pure: text in, text out, nothing kept. Three rules run through all of it. The doubt is always the app's, never
 // the player's ("not heard", never "you missed"). Nothing is praised and nothing ends in an exclamation mark: the
 // sign is read in a glance from a music desk, with both hands busy. And no word here comes from a song: section
-// names and titles are passed through as the song file gives them, lyrics never reach this app at all.
+// names and titles are passed through as the song file gives them, and its lyrics do not come by here.
 
 import { isBlackKey, nameIn, noteName, pitchClass } from './theory.js';
 
@@ -16,6 +16,10 @@ const NUMBER_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven
 const IN_TUNE_CENTS = 5;
 const MAX_SENTENCE = 240; // characters of a module's own message that are shown before it is cut
 const MAX_TITLE = 80;
+// What stands between words: blanks and line breaks of every kind, and control characters, which show nothing either.
+const GAPS = /[\s\u0000-\u001f\u007f-\u009f]+/g;
+// Characters without a width, and those that turn the direction of all that follows. (Joiners stay: some scripts need them.)
+const UNSEEN = /[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]+/g;
 // The languages whose speakers learn the notes as Do Re Mi, each by the first part of its code. Two are here a second time,
 // under the older code that some browsers still give (iw for Hebrew, mo for Romanian); Breton and Basque for the countries
 // they are spoken in.
@@ -440,12 +444,13 @@ export function storageLine(status) {
 /**
  * One readable sentence (or two short ones) for a MIDI file that could not be used. Never a stack, never a
  * message that was not written for a person: only the plain Errors the song modules throw are passed on.
- * @param {*} error  whatever was thrown, or one of the codes 'too-large' and 'unreadable'
+ * @param {*} error  whatever was thrown, or one of the codes 'too-large', 'unreadable' and 'too-many'
  * @returns {string}
  */
 export function importErrorLine(error) {
   if (error === 'too-large') return 'That file is too big to be a piano piece.';
   if (error === 'unreadable') return 'That file could not be read.';
+  if (error === 'too-many') return 'No more songs can be kept. Delete some first.';
   const plain = error instanceof Error && error.constructor === Error && typeof error.message === 'string' ? error.message : '';
   const message = plain.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
   if (/^Not a MIDI file/.test(message)) return 'That is not a MIDI file. Choose a file that ends in .mid or .midi.';
@@ -456,22 +461,133 @@ export function importErrorLine(error) {
 }
 
 /**
- * A title for an imported song, from the name of its file.
- * @param {*} fileName  as the browser gives it; anything else gives the default
- * @returns {string} the name without its ending, cut to 80 characters; 'Your song' when nothing is left
+ * A title as it is kept and shown: one line, without characters that cannot be seen, cut to 80.
+ * @param {*} text  what a person has typed, or anything that was stored
+ * @returns {string} '' when nothing is left, or when it was no text
  */
-export function titleFromFileName(fileName) {
-  const name = typeof fileName === 'string' ? fileName : '';
-  const bare = name.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\.(mid|midi|kar|smf)$/i, '').replace(/[_\s]+/g, ' ').trim();
-  return bare.slice(0, MAX_TITLE).trim() || 'Your song';
+export function cleanTitle(text) {
+  const line = (typeof text === 'string' ? text : '').replace(UNSEEN, '').replace(GAPS, ' ').trim();
+  return line.slice(0, MAX_TITLE).replace(/[\ud800-\udbff]$/, '').trim(); // (nor is a character of two halves cut in two)
 }
 
 /**
- * The words of the 'failed' screen: the song could not be loaded.
- * @returns {{ message: string, hint: string }}
+ * A title for a song, from the name of its file.
+ * @param {*} fileName  as the browser gives it; anything else gives the default
+ * @returns {string} the name without its ending, as cleanTitle leaves it; 'Your song' when nothing is left
  */
-export function failedWords() {
-  return { message: 'The song could not be loaded.', hint: 'Check the connection, then try again.' };
+export function titleFromFileName(fileName) {
+  const name = typeof fileName === 'string' ? fileName : '';
+  return cleanTitle(name.replace(/\.(mid|midi|kar|smf)$/i, '').replaceAll('_', ' ')) || 'Your song';
+}
+
+const isRefused = ({ as }) => as === 'refused';
+const unusableLine = (count) => `${plural(count, 'file', 'files')} could not be used.`;
+const NOT_KEPT = 'Not kept in this browser.';
+
+/**
+ * What came of several files, as far as they could be used.
+ * @param {import('./library.js').Taken[]} taken
+ * @returns {string} '3 songs added. 1 was there already.'; '' when none could be used
+ */
+export function addedLine(taken) {
+  const added = taken.filter(({ as }) => as === 'added');
+  const known = taken.filter(({ as }) => as === 'known').length;
+  const loose = added.filter(({ kept }) => !kept);
+  const said = [];
+  if (added.length) said.push(`${plural(added.length, 'song', 'songs')} added.`);
+  if (loose.length) {
+    const which = added.length === 1 ? 'it' : `${loose.length} of them`;
+    said.push(loose.some(({ full }) => full) ? `There was no room to keep ${which}.` : 'This browser keeps nothing.');
+    said.push(`${loose.length === 1 ? 'It stays' : 'They stay'} until the page is closed.`);
+  }
+  if (known) said.push(`${added.length ? plural(known, 'was', 'were') : plural(known, 'song was', 'songs were')} there already.`);
+  return said.join(' ');
+}
+
+/**
+ * Which files could not be used, and why the first of them could not.
+ * @param {import('./library.js').Taken[]} taken
+ * @returns {string} the reason alone for a file that was opened alone; '2 files could not be used. notes.txt: That is not a MIDI
+ *   file.' otherwise; '' when all of them could be used
+ */
+export function refusedLine(taken) {
+  const refused = taken.filter(isRefused);
+  if (!refused.length) return '';
+  const why = importErrorLine(refused[0].error);
+  if (taken.length === 1) return why;
+  const name = cleanTitle(refused[0].name);
+  return `${unusableLine(refused.length)} ${name ? `${name}: ` : ''}${why}`;
+}
+
+// Of several: how many. A notice is gone in seconds, so which of them could not be used, and why, is left to refusedLine where
+// others could. The short words are about what nobody expects: that a song is not kept, or else that a file is none.
+function severalNotice(taken) {
+  const said = addedLine(taken);
+  const added = taken.filter(({ as }) => as === 'added');
+  const loose = added.filter(({ kept }) => !kept);
+  const refused = taken.filter(isRefused).length;
+  const text = said && refused ? `${said} ${unusableLine(refused)}` : said || refusedLine(taken);
+  let short = text.slice(0, text.indexOf('.') + 1);
+  if (loose.length) short = loose.some(({ full }) => full) ? 'No room to keep them all.' : NOT_KEPT;
+  else if (refused) short = added.length ? `${added.length} added. ${refused} could not be used.` : unusableLine(refused);
+  return { text, short };
+}
+
+/**
+ * The passing notice after files have been opened.
+ * @param {import('./library.js').Taken[]} taken
+ * @returns {NoticeWords} for a file that was opened alone what has become of it, for several how many
+ */
+export function openedNotice(taken) {
+  if (taken.length > 1) return severalNotice(taken);
+  const [one] = taken;
+  if (isRefused(one)) return { text: refusedLine(taken), short: 'That file could not be used.' };
+  if (one.as === 'known') return { text: 'This one was in Songs already.', short: 'In Songs already.' };
+  if (!one.kept) {
+    const stays = 'The song stays until the page is closed.';
+    if (one.full) return { text: `There was no room to keep it. ${stays}`, short: 'No room to keep it.' };
+    return { text: `This browser keeps nothing. ${stays}`, short: NOT_KEPT };
+  }
+  if (one.lyrics) return { text: 'Kept in Songs, with its lyrics.', short: 'Kept, with its lyrics.' };
+  return { text: 'Kept in Songs.', short: 'Kept in Songs.' };
+}
+
+/**
+ * What the page says of the songs that are kept in the browser when it does not give them.
+ * @returns {string}
+ */
+export function missedLine() {
+  return 'The songs in this browser could not be read. Reload the page to try again.';
+}
+
+/**
+ * The notice when a song of the list was chosen and could not be put on the stand.
+ * @param {'unreadable' | 'gone' | 'missed'} why  what is kept of it is no song; another tab has deleted it; the browser gives nothing
+ * @returns {NoticeWords}
+ */
+export function unopenedNotice(why) {
+  if (why === 'missed') return { text: missedLine(), short: 'Reload the page to try again.' };
+  if (why === 'gone') return { text: 'That song is not here any more.', short: 'That song is gone.' };
+  return { text: 'That song cannot be read any more. Open its file again, or delete it.', short: 'That song cannot be read.' };
+}
+
+/**
+ * The notice when a change to a song could not be written down.
+ * @param {'title' | 'deleted'} what  its new title, or that it is deleted
+ * @returns {NoticeWords}
+ */
+export function unsavedNotice(what) {
+  if (what === 'title') return { text: 'The new title could not be saved.', short: 'The title is not saved.' };
+  return { text: 'The song could not be deleted.', short: 'It could not be deleted.' };
+}
+
+/**
+ * Why a song has no lyrics to show, under the switch for them.
+ * @param {boolean} wereLeftOut  it was opened with a version of the page that did not read them
+ * @returns {string}
+ */
+export function noLyricsLine(wereLeftOut) {
+  return wereLeftOut ? 'They were left out when it was opened. Open its file again to see them.' : 'None were found in its file.';
 }
 
 /**

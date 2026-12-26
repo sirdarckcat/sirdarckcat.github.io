@@ -95,6 +95,11 @@ const BAR_MAX = 255; // beats in a bar: as many as a MIDI file can say
 // The count-in itself begins this long after play is started, so that its first beat gets the
 // same notice, and so does the source of the step the count-in leads to.
 const COUNT_IN_NOTICE = 0.15; // s
+// What is struck so little after a beat is that beat, struck a little late, and the count-in leads
+// up to it and not past it. A 32nd after a quarter is an eighth of it, and is meant, unless it is as
+// short as 40 ms.
+const LATE_ON_BEAT = 0.1; // of a beat, or
+const LATE_ON_QUICK_BEAT = 0.04; // s, at the written tempo, where that is more
 // The furthest from 0 a time passed in is taken to be. No clock comes anywhere near it, whatever
 // it counts in, but a number can: and the difference of two times much further out, or the song
 // time that difference makes at four times the tempo, is past all numbers. It would turn up as
@@ -150,9 +155,9 @@ function beatsInBar(signature) {
 }
 const beatNote = (signature) => (signature && isCount(signature.den) ? signature.den : 4);
 
-// The bar a step belongs to, or null where the chart does not say. In a song that somebody has played
-// that is not always the last one to begin before the step: a first beat may be struck a little
-// before the line of its bar (see chart.js).
+// The bar a step belongs to, or null where the chart does not say. That is not always the last one to
+// begin before the step: a first beat that somebody has played may be struck a little before the line
+// of its bar, and small notes that lead to a first beat are (see chart.js).
 function barOf(chart, step) {
   const bars = chart && Array.isArray(chart.bars) ? chart.bars : [];
   return (Number.isFinite(step.bar) && bars.find((bar) => bar && bar.number === step.bar)) || null;
@@ -160,8 +165,8 @@ function barOf(chart, step) {
 
 // Where a step sits in its bar: { beat, num, into }. `beat` is the length of one beat in seconds
 // at the written tempo, `num` the beats in a bar, and `into` how many beats after its bar line
-// the step comes (from 0 to less than `num`, with fractions; a little less than 0 for a first beat
-// that is struck before its line). A beat is the note value the time signature counts in; a chart
+// the step comes (from 0 to less than `num`, with fractions; a little less than 0 for one that is
+// struck before the line of its bar). A beat is the note value the time signature counts in; a chart
 // that does not say is taken to be in 4/4 at 120, the step on a bar line.
 function placeInBar(chart, step) {
   const song = (chart && chart.song) || {};
@@ -351,8 +356,8 @@ export function countsAsTry(event, since) {
  * step. Steps, notes and bars are placed by their `tick`: a chart that has no `context`, or no ticks, adds
  * nothing to the two lists, and one with no `bars` has no bar lines (the loop is then over at the step that
  * follows its last, and nothing is added before its first). A step that is struck before the line of the bar it
- * belongs to (`bar`), as people play a first beat, counts as struck on that line for this and for all that is said of
- * bars below.
+ * belongs to (`bar`), as people play a first beat, or as small notes lead to one, counts as struck on that line for
+ * this and for all that is said of bars below.
  *
  * A key struck twice in a loop. A key that a step strikes and the other hand strikes around it as well is struck
  * twice: whichever strike comes first counts for the step, and the other may land while the next step is waited
@@ -419,12 +424,13 @@ export function countsAsTry(event, since) {
  * an entry off the beat hangs from included, and whole bars are counted before the step's own until the beats
  * are `countInBeats` or more. In 4/4 the default of four gives the four beats of the bar before a step on a bar
  * line, seven beats (a bar and three) before a step on the fourth beat, and five before a step half a beat after
- * a bar line, the fifth on that bar line. A pickup bar, bar 0 of a chart, counts as the end of a whole bar of
- * the time signature after it. Each beat is announced by a 'countin' event 0.15 s before it falls, by whichever
- * call that returns events comes first, so that its click can be scheduled on the audio clock; the first beat
- * falls 0.15 s after play is started, for the same reason. A beat once announced is not taken back: when `seek`
- * or `setLoop` moves play or `pause` stops it, a click already scheduled for later is the caller's to silence, and
- * when the tempo is changed, a beat announced before the change keeps the time it was given.
+ * a bar line, the fifth on that bar line. A step up to a tenth of a beat, or 40 ms, after a beat is that beat as
+ * somebody has struck it, and is counted in like one on it. A pickup bar, bar 0 of a chart, counts as the end of
+ * a whole bar of the time signature after it. Each beat is announced by a 'countin' event 0.15 s before it falls,
+ * by whichever call that returns events comes first, so that its click can be scheduled on the audio clock; the
+ * first beat falls 0.15 s after play is started, for the same reason. A beat once announced is not taken back:
+ * when `seek` or `setLoop` moves play or `pause` stops it, a click already scheduled for later is the caller's to
+ * silence, and when the tempo is changed, a beat announced before the change keeps the time it was given.
  *
  * Timing in play-along mode. A step is due when the song clock reaches its time. When a strike was made is
  * `now` less the reporting time its event states (`time - onsetTime`) less the delay, and how far that is from
@@ -663,7 +669,7 @@ export function createSession(chart, options) {
   // Where a step is in the song, in ticks: NaN, which no tick is before or after, when the chart does not say.
   const tickOf = (index) => (Number.isFinite(steps[index].tick) ? steps[index].tick : NaN);
 
-  // The same for telling its bar: a first beat that is struck before its line is on it.
+  // The same for telling its bar: what is struck before the line of its bar is on it.
   function barTickOf(index) {
     const bar = barOf(chart, steps[index]);
     return bar && bar.tick > tickOf(index) ? bar.tick : tickOf(index);
@@ -869,7 +875,7 @@ export function createSession(chart, options) {
   // that comes off the beat.
   function countInTo(index) {
     const { beat, num, into } = placeInBar(chart, steps[index]);
-    const ownBar = Math.ceil(into);
+    const ownBar = Math.ceil(into - Math.max(LATE_ON_BEAT, LATE_ON_QUICK_BEAT / beat));
     const of = ownBar + Math.ceil(Math.max(0, countIn - ownBar) / num) * num;
     return { step: index, beat, num, of, start: times[index] - (of - ownBar + into) * beat, next: 0, fallen: [] };
   }

@@ -1,11 +1,12 @@
 /**
- * view-text.js: what the pages (view-pages.js) and the menu (view-menu.js) share: what both do to a text before they show
- * it, the choice of what the notes are called, which stands on the start page, in the sound check and in the menu, and that
- * of how the part is shown, which stands on the start page and in the menu. Pure functions.
+ * view-text.js: what the pages (view-pages.js), the menu (view-menu.js) and the songs (view-songs.js) share: what all do to a
+ * text before they show it, the choice of what the notes are called, which stands on the start page, in the sound check and in
+ * the menu, that of how the part is shown, which stands on the start page and in the menu, the opening of MIDI files, which
+ * stands on the first page and among the songs, and what the two sheets are made of. No function keeps anything.
  */
 
 import { nameIn, NOTE_NAMES, noteName } from './theory.js';
-import { keptHtml, nameSvg, nameWidth, sentenceHtml, textHtml } from './view-glyphs.js';
+import { iconSvg, keptHtml, nameSvg, nameWidth, sentenceHtml, textHtml } from './view-glyphs.js';
 
 export { keptHtml, sentenceHtml };
 
@@ -172,4 +173,77 @@ export function scoreHtml(score, cls, lines = 1) {
     return segment('score', value, value === score, value === 'staff' ? STAFF_MARK + said : said);
   });
   return `<div class="${cls}" role="group" aria-label="${SCORE_TITLE}">${picks.join('')}</div>`;
+}
+
+/**
+ * A label: the condensed bold capitals of style.css `.lbl`.
+ * @param {string} text
+ * @param {string} [cls]  more classes for it
+ * @returns {string} markup
+ */
+export const lab = (text, cls = '') => `<span class="lbl${cls ? ` ${cls}` : ''}">${textHtml(text)}</span>`;
+
+/**
+ * A row of a sheet that is a button: its name, a line under it, and something at its end.
+ * @param {{ id: string, attrs: string, title: string, sub?: string, tail?: string }} one  `id`: what the control is found by
+ *   (`data-id`); `attrs`: its other attributes, with what a click on it means; `title`, `sub`, `tail`: markup
+ * @returns {string} markup
+ */
+export function row({ id, attrs, title, sub = '', tail = '' }) {
+  return (
+    `<button type="button" class="btn mn-row" data-id="${esc(id)}" ${attrs}>` +
+    `<span class="mn-t"><b>${title}</b>${sub ? `<span>${sub}</span>` : ''}</span>${tail}</button>`
+  );
+}
+
+/**
+ * The field MIDI files are chosen in, for a label that shows where it is: it is not seen itself.
+ * @param {string} id  what the control is found by (`data-id`)
+ * @returns {string} markup
+ */
+export const fileHtml = (id) => `<input type="file" class="vh" multiple accept=".mid,.midi,.kar" data-id="${id}">`;
+
+/**
+ * The files that have been chosen in it. It forgets them, so that choosing the same one again is a change again.
+ * @param {HTMLInputElement} field
+ * @returns {File[]}
+ */
+export function filesOf(field) {
+  const files = [...field.files];
+  field.value = '';
+  return files;
+}
+
+/**
+ * What came of the files chosen last: how many came in, and which could not be used and why.
+ * @param {string} said
+ * @param {string} error
+ * @returns {string} markup; '' where there is nothing to say
+ */
+export function cameHtml(said, error) {
+  const [lead, rest] = leadOf(error);
+  return (
+    `${said ? `<p class="mn-came">${iconSvg('tick')}<span>${textHtml(said)}</span></p>` : ''}` +
+    `${error ? `<p class="mn-err">${iconSvg('cross')}<span><b>${textHtml(lead)}</b> ${textHtml(rest)}</span></p>` : ''}`
+  );
+}
+
+/**
+ * A sheet that opens over a screen: a band with its name and the ways out of it, what scrolls under that, and the place of a
+ * passing notice of the app, which the sheet would hide. Close is where someone starts who has opened it from the keyboard.
+ * @param {string} name
+ * @param {string} body  markup of what scrolls
+ * @param {boolean} [toMenu=false]  whether a way back to the menu stands before Close
+ * @returns {string} markup
+ */
+export function sheetHtml(name, body, toMenu = false) {
+  const menu =
+    `<button type="button" class="btn mn-way" data-act="menu" data-id="menu" aria-label="Menu">${iconSvg('menu')}${lab('Menu')}</button>`;
+  const close =
+    '<button type="button" class="btn mn-close" data-act="close" data-id="close" aria-label="Close" data-focus-first>' +
+    `${iconSvg('close')}${lab('Close')}</button>`;
+  return (
+    `<div class="mn"><header class="mn-band"><h2 class="mn-title">${lab(name)}</h2>${toMenu ? menu : ''}${close}</header>` +
+    `<div class="mn-body">${body}</div><p class="mn-notice" data-slot="notice"></p></div>`
+  );
 }

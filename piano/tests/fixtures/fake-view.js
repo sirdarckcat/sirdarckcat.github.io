@@ -3,7 +3,7 @@
 //
 // Plain ES module without imports, so that the same file serves the Node tests and the page of the browser test.
 
-const SCREENS = ['loading', 'failed', 'start', 'soundcheck', 'practice', 'summary', 'trouble'];
+const SCREENS = ['loading', 'empty', 'start', 'soundcheck', 'practice', 'summary', 'trouble'];
 const THEMES = ['auto', 'light', 'dark'];
 const SCORES = ['names', 'staff'];
 const NAMES = ['letters', 'solfege'];
@@ -20,10 +20,10 @@ const LEVELS = ['none', 'quiet', 'good', 'loud'];
 const WAYS = ['mic', 'midi', 'keys', 'listen'];
 const SETTING_KEYS = [
   'mode', 'hands', 'input', 'tempo', 'through', 'loop', 'octaves', 'autoAdvance', 'accompany', 'headphones', 'clicks', 'keySounds',
-  'transpose', 'score', 'names', 'chordNames', 'theme',
+  'transpose', 'score', 'names', 'chordNames', 'lyrics', 'theme',
 ];
 const MODEL_KEYS = [
-  'screen', 'theme', 'song', 'chart', 'settings', 'input', 'start', 'practice', 'soundcheck', 'summary', 'trouble', 'failed', 'menu',
+  'screen', 'theme', 'song', 'chart', 'settings', 'input', 'start', 'practice', 'soundcheck', 'summary', 'trouble', 'opening', 'menu',
   'notice',
 ];
 const PRACTICE_KEYS = ['revision', 'step', 'results', 'range', 'section', 'state', 'countIn', 'verdict', 'lastAdvance', 'message'];
@@ -55,7 +55,10 @@ const isSpot = (spot) => {
   return isText(spot.names) && isText(spot.text) && isCount(spot.from) && isCount(spot.to);
 };
 const isBest = (best) => isObject(best) && isCount(best.confirmed) && isCount(best.steps);
-const isSongEntry = (one) => isObject(one) && isFilled(one.id) && isText(one.title) && isFlag(one.builtIn) && isFlag(one.current);
+const isSongEntry = (one) => {
+  if (!isObject(one) || !isFilled(one.id) || !isFilled(one.title) || !Number.isFinite(one.seconds) || one.seconds < 0) return false;
+  return isFlag(one.current) && isFlag(one.lyrics) && isFlag(one.kept);
+};
 const isMapEntry = (section, i) => {
   if (!isObject(section) || section.index !== i || !isFilled(section.letter) || !isText(section.name)) return false;
   return isCount(section.from) && isCount(section.to) && isFilled(section.bars);
@@ -87,10 +90,11 @@ export function checkModel(model) {
 
   const { song, chart, settings, input, practice } = model;
   if (need(isObject(song), 'song must be an object')) {
-    need(sameKeys(song, ['id', 'title', 'artist', 'keyName', 'bpm', 'builtIn']), 'song must have id, title, artist, keyName, bpm, builtIn');
-    need(['id', 'title', 'artist', 'keyName'].every((key) => isText(song[key])), 'song id, title, artist and keyName must be text');
+    const songKeys = ['id', 'title', 'keyName', 'bpm', 'lyrics'];
+    need(sameKeys(song, songKeys), `song must have ${songKeys.join(', ')}`);
+    need(['id', 'title', 'keyName'].every((key) => isText(song[key])), 'song id, title and keyName must be text');
     need(Number.isFinite(song.bpm) && song.bpm >= 0, 'song.bpm must be a number');
-    need(isFlag(song.builtIn), 'song.builtIn must be a boolean');
+    need(isFlag(song.lyrics), 'song.lyrics must be a boolean');
   }
 
   // The chart is chart.js's own; only what the rest of the Model leans on is looked at.
@@ -104,9 +108,13 @@ export function checkModel(model) {
     need(Array.isArray(chart.steps) && count > 0, 'a chart must have steps');
     need(Array.isArray(chart.sections) && sections.length > 0, 'a chart must have sections');
     need(Array.isArray(chart.bars), 'a chart must have bars');
+    const sung = listOf(chart.lyrics);
+    const isSung = (one) => isObject(one) && isFilled(one.text) && isCount(one.step) && one.step < count;
+    need(Array.isArray(chart.lyrics) && sung.every(isSung), 'a chart must have lyrics, each with its step');
+    need(isObject(song) && song.lyrics === sung.length > 0, 'song.lyrics must say whether the chart has any');
     need(isObject(song) && song.id !== '' && song.title !== '', 'with a chart the song must be named');
   }
-  const chartWanted = !['loading', 'failed'].includes(model.screen);
+  const chartWanted = !['loading', 'empty'].includes(model.screen);
   need(hasChart === chartWanted, `on screen "${screen}" the chart must be ${hasChart ? 'null' : 'there'}`);
 
   if (need(sameKeys(settings, SETTING_KEYS), 'settings must have exactly the keys of Settings')) {
@@ -116,7 +124,7 @@ export function checkModel(model) {
     need(INPUTS.includes(settings.input), 'settings.input');
     need(tempo >= 0.4 && tempo <= 1, 'settings.tempo must be 0.4 to 1');
     need(Math.abs(tempo * 20 - Math.round(tempo * 20)) < 1e-9, 'settings.tempo must be a step of 0.05');
-    for (const key of ['through', 'loop', 'octaves', 'accompany', 'headphones', 'clicks', 'keySounds', 'chordNames']) {
+    for (const key of ['through', 'loop', 'octaves', 'accompany', 'headphones', 'clicks', 'keySounds', 'chordNames', 'lyrics']) {
       need(isFlag(settings[key]), `settings.${key} must be a boolean`);
     }
     need(isCount(settings.autoAdvance), 'settings.autoAdvance must be a count');
@@ -146,7 +154,7 @@ export function checkModel(model) {
   // Each screen's own part is there on that screen and nowhere else.
   const onPractice = model.screen === 'practice' || model.screen === 'summary';
   need((practice !== null) === onPractice, `practice must be ${onPractice ? 'there' : 'null'} on screen "${screen}"`);
-  for (const part of ['soundcheck', 'summary', 'trouble', 'failed']) {
+  for (const part of ['soundcheck', 'summary', 'trouble']) {
     const wanted = model.screen === part;
     need((model[part] !== null) === wanted, `${part} must be ${wanted ? 'there' : 'null'} on screen "${screen}"`);
   }
@@ -285,13 +293,17 @@ export function checkModel(model) {
     need(midiThere || !ways.includes('midi'), 'a MIDI keyboard is no way on where the browser has no MIDI');
   }
 
-  const failed = model.failed;
-  if (failed !== null && need(isObject(failed) && isFilled(failed.message) && isText(failed.hint), 'failed must be { message, hint }')) {
-    worded(`${failed.message}${failed.hint}`, 'failed');
+  const { opening } = model;
+  if (need(sameKeys(opening, ['busy', 'error', 'said']), 'opening must have busy, error and said')) {
+    need(isFlag(opening.busy), 'opening.busy must be a boolean');
+    worded(opening.error, 'opening.error');
+    worded(opening.said, 'opening.said');
   }
 
   const menu = model.menu;
-  const menuKeys = ['sections', 'noHand', 'importError', 'importBusy', 'songs', 'tuning', 'version', 'storage', 'screenNote'];
+  const menuKeys = [
+    'at', 'sections', 'noHand', 'noLyrics', 'importError', 'imported', 'importBusy', 'songs', 'tuning', 'version', 'storage', 'screenNote',
+  ];
   if (menu !== null && need(sameKeys(menu, menuKeys), `menu must have ${menuKeys.join(', ')}`)) {
     if (need(Array.isArray(menu.sections), 'menu.sections must be a list')) {
       need(menu.sections.length === sections.length, 'menu.sections must list the sections of the chart');
@@ -307,12 +319,17 @@ export function checkModel(model) {
       need(entries.filter((section) => section.current).length === (hasChart ? 1 : 0), 'one section of the map is the current one');
       need(new Set(entries.map((section) => section.letter)).size === menu.sections.length, 'every section has a letter of its own');
     }
+    need(['menu', 'songs'].includes(menu.at), 'menu.at must be menu or songs');
     worded(menu.importError, 'menu.importError');
+    worded(menu.imported, 'menu.imported');
+    worded(menu.noLyrics, 'menu.noLyrics');
     need(isFlag(menu.importBusy), 'menu.importBusy must be a boolean');
-    if (need(Array.isArray(menu.songs) && menu.songs.length <= 2, 'menu.songs must be the built-in song and the imported one')) {
-      if (need(menu.songs.every(isSongEntry), 'menu.songs must be { id, title, builtIn, current }')) {
+    const { importBusy: busy, importError: error, imported: said } = menu;
+    need(isObject(opening) && busy === opening.busy && error === opening.error && said === opening.said, 'opening must say what menu says');
+    if (need(Array.isArray(menu.songs), 'menu.songs must be a list')) {
+      if (need(menu.songs.every(isSongEntry), 'menu.songs must be { id, title, current, seconds, lyrics, kept }')) {
+        need(new Set(menu.songs.map((one) => one.id)).size === menu.songs.length, 'every song has an id of its own');
         need(menu.songs.filter((one) => one.current).length === (hasChart ? 1 : 0), 'one song is the current one');
-        need(menu.songs.filter((one) => one.builtIn).length <= 1, 'one song at most is built in');
       }
     }
     worded(menu.tuning, 'menu.tuning');

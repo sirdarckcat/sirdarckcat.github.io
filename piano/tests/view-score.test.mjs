@@ -775,8 +775,8 @@ test('the end of the song: what has been played stays, and the words stand to th
   // Rows that the song does not fill, with all there can be of room behind its last bar.
   const { context, page, problems } = await openSheet({ w: 1000, h: 480, like: 12.5 });
   try {
-    const seen = await page.evaluate(() => {
-      const { show, own, lay, root, boxOf } = window.sheet;
+    const seen = await page.evaluate(async () => {
+      const { show, own, lay, root, boxOf, until } = window.sheet;
       const chart = own.chartOf({
         key: [0, false],
         R: 'C5:24 D5:24 E5:24 F5:24 G5:24 F5:24 E5:24 D5:24 E5:24 G5:24 F5:24 D5:24 C5:96',
@@ -786,7 +786,9 @@ test('the end of the song: what has been played stays, and the words stand to th
       for (let w = 480; w <= 1000; w += 20) {
         const other = lay.scoreFor(w, 480, lay.scoreFacts(chart), { like: 12.5 });
         show({ chart, other, practice: { step: 0 } });
-        const line = [...root.querySelectorAll('.sc-line.on')].find((el) => el.querySelector('.sc-no[data-bar="3"]'));
+        const lastRow = () => [...root.querySelectorAll('.sc-line.on')].find((el) => el.querySelector('.sc-no[data-bar="3"]'));
+        await until(lastRow); // on a machine with much to do it comes later
+        const line = lastRow();
         const words = [...root.querySelectorAll('.sc-end')];
         const right = boxOf([...line.querySelectorAll('.sc-bar')].pop()).r;
         const [text] = words.map((el) => el.firstElementChild);
@@ -1100,9 +1102,10 @@ test('the stroke through a grace note is a thin line from one corner to the othe
   for (const room of [UNDER, BESIDE]) {
     const { context, page, problems } = await openSheet(room);
     try {
-      const strokes = await page.evaluate(() => {
-        const { show, written } = window.sheet;
+      const strokes = await page.evaluate(async () => {
+        const { show, written, idle } = window.sheet;
         show({ piece: 'graces', practice: { step: 1 } });
+        await idle(); // on a machine with much to do the second bar comes later
         return [0, 1].flatMap((bar) => {
           const { items, ink } = written(bar);
           const slanted = items.filter((item) => item.kind === 'line' && item.x1 !== item.x2 && item.y1 !== item.y2);

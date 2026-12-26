@@ -1,14 +1,15 @@
-// What the app keeps between visits: the settings, what the engine learned about the piano, the place in each
-// song, the best pass of each stretch, one imported song, the microphone picked, whether the sound check has been
-// done, and whether the person has been told that the screen may go dark.
+// What the app keeps between visits, but for the songs of the person, which are kept in library.js: the settings, what the
+// engine learned about the piano, the place in each song, the best pass of each stretch, the microphone picked, whether
+// the sound check has been done, and whether the person has been told that the screen may go dark. The one song that an
+// earlier version kept here can be read and dropped: it moves to the library.
 //
 // Everything lives in memory first and is only copied to localStorage. Storage may be missing (a sandboxed frame
 // throws on the very first touch), full, or hold anything at all (an older version, another page of the site, a
 // curious visitor): every read is checked value by value and falls back to the default for just that value, and
-// every write may fail without anything else noticing. Each kind of thing has its own key, so that a large
-// imported song that does not fit cannot take the settings down with it.
+// every write may fail without anything else noticing. Each kind of thing has its own key, so that a large one that
+// does not fit cannot take the settings down with it.
 
-import { decodeSong, encodeSong } from './song.js';
+import { decodeSong } from './song.js';
 import { NOTE_NAMES } from './theory.js';
 
 const PREFIX = 'piano-follow:v1:';
@@ -30,15 +31,15 @@ const PROFILE_MAX_CHARS = 200000;
 const ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ID_MAX = 64;
 const DEVICE_MAX = 256; // characters of a browser's name for a microphone: four times what any gives
-const BEST_MAX = 600; // stretches remembered: ten sections, three hand choices and two modes are sixty
+const BEST_MAX = 6000; // stretches remembered: ten sections, three hand choices and two modes are sixty in a song
 const BEST_KEY_MAX = 200;
-const PLACES_MAX = 8;
+const PLACES_MAX = 500; // as many songs as the library holds
 
 /**
  * The settings of a first visit. Frozen.
  * @type {Readonly<{ mode: string, hands: string, input: string, tempo: number, through: boolean, loop: boolean,
  *   octaves: boolean, autoAdvance: number, accompany: boolean, headphones: boolean, clicks: boolean,
- *   keySounds: boolean, transpose: number, score: string, names: string, chordNames: boolean, theme: string }>}
+ *   keySounds: boolean, transpose: number, score: string, names: string, chordNames: boolean, lyrics: boolean, theme: string }>}
  */
 export const DEFAULT_SETTINGS = Object.freeze({
   mode: 'follow',
@@ -57,14 +58,22 @@ export const DEFAULT_SETTINGS = Object.freeze({
   score: 'names',
   names: 'letters',
   chordNames: true,
+  lyrics: true,
   theme: 'auto',
 });
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
-const isId = (value) => typeof value === 'string' && value.length <= ID_MAX && ID_PATTERN.test(value);
 const isDevice = (value) => typeof value === 'string' && value.length <= DEVICE_MAX;
 // A number as a menu may hand it over: itself, or the text of one (the value of a select).
 const numberOf = (value) => (typeof value === 'string' && value.trim() !== '' ? Number(value) : value);
+
+/**
+ * Whether something can be the id of a song: small letters and digits, in parts with a hyphen between them, 64 characters
+ * at most.
+ * @param {*} value
+ * @returns {boolean}
+ */
+export const isSongId = (value) => typeof value === 'string' && value.length <= ID_MAX && ID_PATTERN.test(value);
 
 /**
  * One setting, made valid.
@@ -120,8 +129,8 @@ const table = () => Object.create(null);
 function cleanPlaces(raw) {
   const out = table();
   if (!isObject(raw)) return out;
-  for (const [id, place] of Object.entries(raw).slice(0, PLACES_MAX)) {
-    if (isId(id) && isObject(place) && Number.isFinite(place.tick) && place.tick >= 0) out[id] = { tick: place.tick };
+  for (const [id, place] of Object.entries(raw).slice(-PLACES_MAX)) {
+    if (isSongId(id) && isObject(place) && Number.isFinite(place.tick) && place.tick >= 0) out[id] = { tick: place.tick };
   }
   return out;
 }
@@ -135,19 +144,27 @@ const isBest = (value) => {
 function cleanBest(raw) {
   const out = table();
   if (!isObject(raw)) return out;
-  for (const [key, best] of Object.entries(raw).slice(0, BEST_MAX)) {
+  for (const [key, best] of Object.entries(raw).slice(-BEST_MAX)) {
     if (key.length <= BEST_KEY_MAX && isBest(best)) out[key] = { confirmed: best.confirmed, steps: best.steps };
   }
   return out;
 }
 
-// The imported song as a Song, or null: decodeSong checks every value of it.
+// The song an earlier version kept as a Song, or null: decodeSong checks every value of it.
 function cleanSong(raw) {
   try {
     return raw === undefined || raw === null ? null : decodeSong(raw);
   } catch {
     return null;
   }
+}
+
+// Sets an entry of a table that remembers `max` of them. The one set longest ago is the one to go: what is in use stays.
+function remember(entries, key, value, max) {
+  delete entries[key];
+  const keys = Object.keys(entries);
+  for (const oldest of keys.slice(0, Math.max(0, keys.length - max + 1))) delete entries[oldest];
+  entries[key] = value;
 }
 
 /**
@@ -165,13 +182,13 @@ function cleanSong(raw) {
  *   place: (songId: string) => { tick: number } | null, setPlace: (songId: string, tick: number) => void,
  *   best: (key: string) => { confirmed: number, steps: number } | null,
  *   setBest: (key: string, best: { confirmed: number, steps: number }) => void,
- *   song: object | null, setSong: (song: object | null) => boolean,
+ *   song: object | null, dropSong: () => void,
  *   current: string, setCurrent: (songId: string) => void,
  *   checked: boolean, setChecked: (done: boolean) => void,
  *   device: string, setDevice: (id: string) => void,
  *   noted: boolean, setNoted: (told: boolean) => void,
  *   returning: boolean,
- *   forget: (songId: string) => void }}
+ *   carry: (from: string, to: string) => void, forget: (songId: string) => void }}
  *
  * - `status` (a getter): 'missing' when there is no storage or it cannot be read at all, 'full' when the latest
  *   write of something failed (it is tried again with every later change), 'ok' otherwise. Nothing else tells:
@@ -188,14 +205,15 @@ function cleanSong(raw) {
  * - `place(songId)` is where play was left in a song, as the tick of the step, or null.
  * - `best(key)` is the best pass of a stretch; the key is the caller's (song, hands, mode and section). `setBest`
  *   keeps the pass only if it confirmed more steps than the one remembered.
- * - `song` is the imported song as a Song (decodeSong has checked it), or null. `setSong(song)` stores it as
- *   encodeSong writes it and answers whether it could be encoded; `setSong(null)` removes it.
+ * - `song` is the song an earlier version has kept here, as a Song (decodeSong has checked it), or null. `dropSong()` removes it.
  * - `current` is the id of the song that was in use last ('' when none was noted).
  * - `checked`: whether a sound check has been finished or skipped once.
  * - `device`: the microphone the person picked, by the browser's id for it; '' leaves the choice to the browser.
  * - `noted`: whether the person has been told once that the screen may go dark here.
  * - `returning`: whether an earlier visit practised here, that is, whether a place, a best pass or a finished
  *   sound check was stored when the store was opened. What this visit does to it changes nothing.
+ * - `carry(from, to)` gives a song the place and the best passes of another with the same notes. What it has of its own stays: its
+ *   place, and of every stretch the better pass.
  * - `forget(songId)` drops the place and the best passes of a song (keys that start with the id and a bar).
  */
 export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
@@ -255,11 +273,12 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
   const places = cleanPlaces(read('places'));
   const best = cleanBest(read('best'));
   let song = cleanSong(read('song'));
-  let current = ((id) => (isId(id) ? id : ''))(read('current'));
+  let current = ((id) => (isSongId(id) ? id : ''))(read('current'));
   let checked = read('checked') === true;
   let device = ((id) => (isDevice(id) ? id : ''))(read('device'));
   let noted = read('noted') === true;
   const returning = checked || Object.keys(places).length > 0 || Object.keys(best).length > 0;
+  const stretchesOf = (songId) => Object.keys(best).filter((key) => key.startsWith(`${songId}|`));
 
   return {
     returning,
@@ -294,12 +313,9 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
       return Object.hasOwn(places, songId) ? { ...places[songId] } : null;
     },
     setPlace(songId, tick) {
-      if (!isId(songId) || !Number.isFinite(tick) || tick < 0) return;
+      if (!isSongId(songId) || !Number.isFinite(tick) || tick < 0) return;
       if (Object.hasOwn(places, songId) && places[songId].tick === tick) return;
-      // Places of songs long gone must not pile up: beyond a handful the oldest is dropped.
-      const ids = Object.keys(places).filter((id) => id !== songId);
-      while (ids.length >= PLACES_MAX) delete places[ids.shift()];
-      places[songId] = { tick };
+      remember(places, songId, { tick }, PLACES_MAX);
       write('places', places);
     },
     best(key) {
@@ -309,35 +325,21 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
       if (typeof key !== 'string' || key.length > BEST_KEY_MAX || !isBest(pass)) return;
       const known = Object.hasOwn(best, key) ? best[key] : null;
       if (known && known.steps === pass.steps && known.confirmed >= pass.confirmed) return;
-      const keys = Object.keys(best).filter((other) => other !== key);
-      while (keys.length >= BEST_MAX) delete best[keys.shift()];
-      best[key] = { confirmed: pass.confirmed, steps: pass.steps };
+      remember(best, key, { confirmed: pass.confirmed, steps: pass.steps }, BEST_MAX);
       write('best', best);
     },
     get song() {
       return song;
     },
-    setSong(next) {
-      if (next === null || next === undefined) {
-        song = null;
-        write('song', null);
-        return true;
-      }
-      let encoded;
-      try {
-        encoded = encodeSong(next);
-        song = decodeSong(encoded); // our own copy: what the page does to its song later does not reach the store
-      } catch {
-        return false;
-      }
-      write('song', encoded);
-      return true;
+    dropSong() {
+      song = null;
+      write('song', null);
     },
     get current() {
       return current;
     },
     setCurrent(songId) {
-      if (!isId(songId) || songId === current) return;
+      if (!isSongId(songId) || songId === current) return;
       current = songId;
       write('current', current);
     },
@@ -363,12 +365,27 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
       noted = told === true;
       write('noted', noted ? true : null);
     },
+    carry(from, to) {
+      if (!isSongId(to)) return;
+      if (Object.hasOwn(places, from) && !Object.hasOwn(places, to)) {
+        remember(places, to, { ...places[from] }, PLACES_MAX);
+        write('places', places);
+      }
+      const better = stretchesOf(from)
+        .map((key) => ({ key: to + key.slice(from.length), pass: best[key] }))
+        .filter(({ key, pass }) => {
+          const own = best[key];
+          return key.length <= BEST_KEY_MAX && (!own || (own.steps === pass.steps && own.confirmed < pass.confirmed));
+        });
+      for (const { key, pass } of better) remember(best, key, { ...pass }, BEST_MAX);
+      if (better.length) write('best', best);
+    },
     forget(songId) {
       if (Object.hasOwn(places, songId)) {
         delete places[songId];
         write('places', places);
       }
-      const keys = Object.keys(best).filter((key) => key.startsWith(`${songId}|`));
+      const keys = stretchesOf(songId);
       for (const key of keys) delete best[key];
       if (keys.length) write('best', best);
     },

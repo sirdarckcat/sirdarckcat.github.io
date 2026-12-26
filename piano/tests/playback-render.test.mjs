@@ -1,4 +1,4 @@
-// Plays the song through the synth in a real browser (Chromium's OfflineAudioContext, through
+// Plays The Entertainer through the synth in a real browser (Chromium's OfflineAudioContext, through
 // Playwright) and examines the samples. playback.test.mjs checks the events as data; this checks
 // that a page which does with them what playback.js says gets the song out of the synth: sound
 // at the right moments and of the right keys, the pedal working, each release finding its strike.
@@ -12,7 +12,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { buildChart } from '../chart.js';
 import { createPlayback } from '../playback.js';
-import { decodeSong } from '../song.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 import { chromium } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
@@ -42,19 +42,11 @@ after(async () => {
 
 // ------------------------------------------------------------- the song, here and in the browser
 
-// The committed song charted and laid out in Node, to know what the browser should have played.
-// Why a broken file does not decode is not passed on, since the reason may quote the file: text
-// of the song must not reach the test output.
+// The song charted and laid out in Node, to know what the browser should have played.
 let known = null;
 function committed() {
   if (!known) {
-    let song = null;
-    try {
-      song = decodeSong(JSON.parse(readFileSync(path.join(pianoDir, 'songs', 'where-is-my-husband.json'), 'utf8')));
-    } catch {
-      // Reported just below, without the reason.
-    }
-    assert.ok(song, 'piano/songs/where-is-my-husband.json is not a valid song file');
+    const song = songFrom(readFileSync(SONG_FILE));
     const chart = buildChart(song);
     known = { song, chart, playback: createPlayback(chart), notes: chart.steps.flatMap((step) => step.notes) };
   }
@@ -81,16 +73,10 @@ function committed() {
 async function play({ from = 0, seconds, order = 'ahead', pedal = true }) {
   const result = await page.evaluate(
     async (how) => {
-      const [{ createSynth }, { decodeSong }, { buildChart }, { createPlayback }] = await Promise.all(
-        ['/synth.js', '/song.js', '/chart.js', '/playback.js'].map((module) => import(module)),
+      const [{ createSynth }, { buildChart }, { createPlayback }, { SONG_FILE, songFrom }] = await Promise.all(
+        ['/synth.js', '/chart.js', '/playback.js', '/tests/fixtures/song.js'].map((module) => import(module)),
       );
-      let playback;
-      try {
-        const song = decodeSong(await (await fetch('/songs/where-is-my-husband.json')).json());
-        playback = createPlayback(buildChart(song));
-      } catch {
-        return null; // why is not passed on: the reason may quote the song file
-      }
+      const playback = createPlayback(buildChart(songFrom(await (await fetch(SONG_FILE)).arrayBuffer())));
       const ctx = new OfflineAudioContext(1, Math.round((how.lead + how.seconds) * how.sampleRate), how.sampleRate);
       const synth = createSynth(ctx);
       const sent = [];
@@ -134,7 +120,6 @@ async function play({ from = 0, seconds, order = 'ahead', pedal = true }) {
     },
     { from, seconds, order, pedal, lead: LEAD, wake: WAKE, ahead: AHEAD, sampleRate: SAMPLE_RATE },
   );
-  assert.ok(result, 'the browser could not load and chart piano/songs/where-is-my-husband.json');
   const bytes = Buffer.from(result.base64, 'base64');
   return { samples: new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4), sent: result.sent };
 }
@@ -251,7 +236,7 @@ test('the first 20 seconds, handed to the synth a little ahead of the clock as a
   assert.equal(samples.length, at(LEAD + OPENING));
   assert.ok(samples.every(Number.isFinite), 'a sample is NaN or infinite');
   const loudest = peak(samples);
-  // measured: 0.32
+  // measured: 0.28
   assert.ok(loudest > 0.02 && loudest < 1, `the loudest sample is ${loudest}: between 0.02 (it can be heard) and 1 (it does not clip)`);
 
   // the song begins at 0 with its pickup chord: nothing before it, and the chord right there
@@ -272,7 +257,7 @@ test('there is sound in every one of those 20 seconds in which notes play', asyn
     levels.push(level.toFixed(4));
     if (heldWithin(second, second + 1) < 0.1) continue; // no note to speak of
     playing++;
-    // measured: 0.014 in the quietest second, 0.054 in the loudest; a release that rings out is under 0.001
+    // measured: 0.043 in the quietest second, 0.057 in the loudest; a release that rings out is under 0.001
     assert.ok(level > 0.003, `second ${second} of the song has notes in it and a level of ${level}`);
   }
   assert.equal(playing, OPENING, `the song has notes in each of its first ${OPENING} seconds (levels: ${levels.join(' ')})`);
@@ -298,7 +283,7 @@ test('the strongest partial in the first second of bar 1 belongs to a key the ch
   const owner = [1, 2]
     .map((number) => ({ number, midi: Math.round(69 + 12 * Math.log2(strongest.hz / number / 440)) }))
     .find(({ number, midi }) => sounding.has(midi) && Math.abs(cents(strongest.hz, number * hz(midi))) < 25);
-  // measured: 174.61 Hz, the fundamental of key 53 (F3), which the left hand holds through the bar
+  // measured: 208.7 Hz, the fundamental of key 56 (A flat 3, 207.65 Hz), which the left hand strikes three times in that second
   assert.ok(
     owner,
     `the strongest partial is at ${strongest.hz} Hz (key ${69 + 12 * Math.log2(strongest.hz / 440)}); `
@@ -310,11 +295,13 @@ test('the strongest partial in the first second of bar 1 belongs to a key the ch
 
 test('the pedal\'s events work the synth\'s pedal: notes let go under it ring on until it comes up', async () => {
   const { song, chart, playback, notes } = committed();
-  // the first time the pedal goes down is past the opening: start in the bar before it
-  const [down, up] = [chart.tickToTime(song.pedal[0].down), chart.tickToTime(song.pedal[0].up)];
+  // The first time the pedal goes down is past the opening: start in the bar before it. It comes up for 65 ms and goes down
+  // again three times, and after the fourth it stays up for four bars.
+  const spans = song.pedal.slice(0, 4).map((span) => [chart.tickToTime(span.down), chart.tickToTime(span.up)]);
+  const [down, up] = [spans[0][0], spans[3][1]];
   const from = Math.floor(down);
-  const seconds = 4;
-  assert.ok(down > OPENING && up + 1.5 < from + seconds, `the pedal goes down at ${down} s and comes up at ${up} s`);
+  const seconds = 11;
+  assert.ok(down > OPENING && up + 1.5 < from + seconds, `the pedal goes down at ${down} s and comes up for good at ${up} s`);
   assert.ok(!playback.between(-Infinity, from).some((event) => event.type === 'pedal'), 'the pedal is up where the stretch begins');
 
   const pedalled = await play({ from, seconds });
@@ -323,21 +310,22 @@ test('the pedal\'s events work the synth\'s pedal: notes let go under it ring on
   sameEvents(pedalled.sent, due, 'what the synth was given');
   sameEvents(unpedalled.sent, due.filter((event) => event.type !== 'pedal'), 'what the synth was given without the pedal');
   assert.deepEqual(
-    pedalled.sent.filter((event) => event.type === 'pedal').map((event) => [event.time, event.down]), [[down, true], [up, false]],
+    pedalled.sent.filter((event) => event.type === 'pedal').map((event) => [event.time, event.down]),
+    spans.flatMap((span) => [[span[0], true], [span[1], false]]),
   );
 
   const [a, b] = [pedalled.samples, unpedalled.samples];
   const before = difference(a, b, 0, clock(down, from));
   assert.ok(before < 1e-5, `until the pedal goes down the two differ by ${before}`);
 
-  // keys that come up while the pedal is down (measured: 17 of them, the first at 25.99 s)
+  // keys that come up while the pedal is down (in the MIDI file: 125 of them, the first at 91.55 s)
   const releases = notes.map((note) => note.time + note.seconds).filter((release) => release >= down && release < up);
-  assert.ok(releases.length >= 3, `${releases.length} keys come up under the pedal`);
+  assert.equal(releases.length, 125, 'keys that come up under the pedal');
   const [start, end] = [clock(Math.min(...releases) + 0.1, from), clock(up, from)];
   const [withPedal, without, apart] = [rms(a, start, end), rms(b, start, end), rms(a, start, end, b)];
-  // measured: levels of 0.056 with the pedal and 0.050 without, the difference between the two sounds 0.023
+  // measured: levels of 0.060 with the pedal and 0.048 without, the difference between the two sounds 0.034
   assert.ok(apart > 0.005, `from the first such release to the pedal coming up the two sounds differ by ${apart} (rms)`);
-  assert.ok(withPedal > 1.05 * without, `and with the pedal more is ringing: a level of ${withPedal} against ${without}`);
+  assert.ok(withPedal > 1.1 * without, `and with the pedal more is ringing: a level of ${withPedal} against ${without}`);
 
   // measured: the same to 5e-7 from 0.6 s after the pedal has come up
   const after = difference(a, b, clock(up + 1, from));
@@ -349,29 +337,25 @@ test('the pedal\'s events work the synth\'s pedal: notes let go under it ring on
 
 test('each release finds its own strike even when the synth knows of the next one already: keys struck again sound in full', async () => {
   const { playback } = committed();
-  // 20 s to 24.5 s: sixteenths repeated on one key, and the F4 that the left hand holds until the right hand strikes it
+  // From 20 s to 24.5 s eleven notes last in the file until the very moment their key is struck again. playback.js lets go of
+  // each a millisecond before that.
   const [from, seconds] = [20, 4.5];
   const due = playback.between(from, from + seconds);
-  let again = 0; // strikes of a key within 2 ms of its release
-  let moved = 0; // those of them where playback.js has moved the release: the song itself leaves a tick, 1.08 ms
+  let again = 0; // strikes of a key about a millisecond after its release
   const released = new Map();
   for (const event of due) {
     if (event.type === 'off') released.set(event.midi, event.time);
-    else if (event.type === 'on' && event.time - released.get(event.midi) < 0.002) {
-      again++;
-      if (event.time - released.get(event.midi) < 0.00105) moved++;
-    }
+    else if (event.type === 'on' && event.time - released.get(event.midi) < 0.00105) again++;
   }
-  // measured: 12 and 1
-  assert.ok(again >= 5 && moved >= 1, `${again} keys are struck within 2 ms of their release here, ${moved} of them after a moved release`);
+  assert.equal(again, 11, 'keys that are struck a millisecond after their release');
 
   const inOrder = await play({ from, seconds });
   const strikesFirst = await play({ from, seconds, order: 'strikes first' });
   sameEvents(inOrder.sent, due, 'what the synth was given');
   assert.equal(strikesFirst.sent.length, due.length);
   assert.ok(strikesFirst.sent.findLastIndex((event) => event.type === 'on') < strikesFirst.sent.findIndex((event) => event.type === 'off'));
-  // Measured: 5e-7. With the moved release left where it is written, on the strike that follows
-  // it, the synth lets go of the new note instead of the old one: the sounds differ by 0.037.
+  // Measured: 5e-7. With the releases left where the file has them, on the strikes that follow
+  // them, the synth lets go of the new note instead of the old one: the sounds differ by 0.085.
   const apart = difference(inOrder.samples, strikesFirst.samples);
   assert.ok(apart < 1e-5, `told of all the strikes first, the synth plays something else: the sounds differ by ${apart}`);
   assert.ok(peak(inOrder.samples) > 0.05, 'and there is something to hear');

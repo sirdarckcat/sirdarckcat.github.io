@@ -1,20 +1,17 @@
-// What the app keeps between visits (store.js), over storage that works, is missing, throws, is full, or holds
-// rubbish from an older version or from somebody curious.
+// What the app keeps between visits but for the songs (store.js), over storage that works, is missing, throws, is full, or
+// holds rubbish from an older version or from somebody curious.
 // Run: node --test piano/tests/store.test.mjs
 
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { describe, test } from 'node:test';
 
 import { decodeSong, encodeSong } from '../song.js';
-import { DEFAULT_SETTINGS, cleanSetting, cleanSettings, createStore } from '../store.js';
+import { DEFAULT_SETTINGS, cleanSetting, cleanSettings, createStore, isSongId } from '../store.js';
 
 const PREFIX = 'piano-follow:v1:';
 const NAMES = ['settings', 'profile', 'places', 'best', 'song', 'current', 'checked', 'device', 'noted'];
-const SONG_JSON = JSON.parse(fs.readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8'));
-const SONG = decodeSong(SONG_JSON);
 
-// A small song of its own, as an import would make it.
+// The song an earlier version kept here: one that was opened from a file.
 const smallSong = (id = 'imported', title = 'A small song') => decodeSong({
   format: 'piano-follow-song', version: 1, id, title, artist: '', credit: 'Imported from a MIDI file', ppq: 480,
   tempo: [[0, 100]], timeSignatures: [[0, 4, 4]], key: { tonic: 'D', mode: 'major', accidentals: 2 },
@@ -62,7 +59,8 @@ describe('settings: always complete, always valid', () => {
   test('the settings of a first visit, which cannot be changed by accident', () => {
     assert.deepEqual(DEFAULT_SETTINGS, {
       mode: 'follow', hands: 'both', input: 'mic', tempo: 1, through: false, loop: false, octaves: false, autoAdvance: 3, accompany: false,
-      headphones: false, clicks: true, keySounds: true, transpose: 0, score: 'names', names: 'letters', chordNames: true, theme: 'auto',
+      headphones: false, clicks: true, keySounds: true, transpose: 0, score: 'names', names: 'letters', chordNames: true,
+      lyrics: true, theme: 'auto',
     });
     assert.ok(Object.isFrozen(DEFAULT_SETTINGS));
     assert.deepEqual(cleanSettings(undefined), DEFAULT_SETTINGS);
@@ -164,17 +162,16 @@ describe('storage that works', () => {
     store.setPlace('where-is-my-husband', 2400);
     store.setPlace('imported', 0);
     store.setBest('where-is-my-husband|left|follow|Chorus 1', { confirmed: 11, steps: 12 });
-    assert.equal(store.setSong(smallSong()), true);
     store.setCurrent('imported');
     store.setChecked(true);
     store.setDevice('b2f0');
     store.setNoted(true);
     assert.equal(store.status, 'ok');
-    assert.deepEqual([...storage.map.keys()].sort(), NAMES.map((name) => PREFIX + name).sort());
+    const written = NAMES.filter((name) => name !== 'song'); // which is the library's business
+    assert.deepEqual([...storage.map.keys()].sort(), written.map((name) => PREFIX + name).sort());
     const { names, ...chosen } = DEFAULT_SETTINGS; // nobody has chosen what the notes are called
     assert.deepEqual(stored(storage, 'settings'), { ...chosen, hands: 'left', tempo: 0.7, midiSounds: false, staffChords: false });
     assert.deepEqual(stored(storage, 'places'), { 'where-is-my-husband': { tick: 2400 }, imported: { tick: 0 } });
-    assert.deepEqual(stored(storage, 'song'), encodeSong(smallSong()), 'the song as encodeSong writes it');
     assert.equal(stored(storage, 'checked'), true);
 
     const next = createStore(storage);
@@ -183,7 +180,6 @@ describe('storage that works', () => {
     assert.deepEqual(next.place('where-is-my-husband'), { tick: 2400 });
     assert.deepEqual(next.place('imported'), { tick: 0 });
     assert.deepEqual(next.best('where-is-my-husband|left|follow|Chorus 1'), { confirmed: 11, steps: 12 });
-    assert.deepEqual(next.song, smallSong());
     assert.deepEqual([next.current, next.checked, next.device, next.noted, next.status], ['imported', true, 'b2f0', true, 'ok']);
   });
 
@@ -324,18 +320,10 @@ describe('storage that works', () => {
     assert.equal(visit((store) => store.setChecked(true)), true);
     assert.equal(visit((store) => {
       store.setSetting('hands', 'left');
-      store.setSong(smallSong());
       store.setCurrent('a-song');
       store.setDevice('b2f0');
       store.setNoted(true);
     }), false);
-  });
-
-  test('the app\'s own song survives the round trip too', () => {
-    const storage = createStorage();
-    assert.equal(createStore(storage).setSong(SONG), true);
-    assert.deepEqual(createStore(storage).song, SONG);
-    assert.deepEqual(stored(storage, 'song'), SONG_JSON);
   });
 
   test('what is handed out is a copy, and what is handed in is copied', () => {
@@ -352,11 +340,10 @@ describe('storage that works', () => {
     pass.confirmed = 4;
     store.best('k').steps = 1;
     assert.deepEqual(store.best('k'), { confirmed: 3, steps: 4 });
-    const song = smallSong();
-    store.setSong(song);
-    assert.notEqual(store.song, song);
-    song.title = 'Changed afterwards';
-    assert.equal(store.song.title, 'A small song');
+    store.setPlace('b-song', 20);
+    store.carry('b-song', 'c-song');
+    store.setPlace('b-song', 21);
+    assert.deepEqual(store.place('c-song'), { tick: 20 });
   });
 
   test('the profile: plain data of a sane size, and never unlearned by an engine with nothing to say', () => {
@@ -375,7 +362,7 @@ describe('storage that works', () => {
     assert.deepEqual(store.profile, { tuningCents: 2, when: '1970-01-01T00:00:00.000Z', nan: null });
   });
 
-  test('places: one per song, a handful of songs, valid ids and ticks only', () => {
+  test('places: one per song, as many as the library has songs, valid ids and ticks only', () => {
     const storage = createStorage();
     const store = createStore(storage);
     store.setPlace('a-song', 480);
@@ -391,16 +378,16 @@ describe('storage that works', () => {
     assert.deepEqual(stored(storage, 'places'), { 'a-song': { tick: 480 } });
     assert.equal(store.place('toString'), null);
     assert.equal(store.place('__proto__'), null);
-    // Beyond eight songs the oldest goes.
-    for (let i = 1; i <= 9; i++) store.setPlace(`song-${i}`, i);
-    assert.deepEqual(
-      Object.keys(stored(storage, 'places')),
-      ['song-2', 'song-3', 'song-4', 'song-5', 'song-6', 'song-7', 'song-8', 'song-9'],
-    );
-    assert.equal(store.place('a-song'), null);
-    store.setPlace('song-2', 22); // a song already there takes nobody's room
-    assert.equal(Object.keys(stored(storage, 'places')).length, 8);
-    assert.deepEqual(store.place('song-2'), { tick: 22 });
+    // Beyond five hundred songs the one goes that has not been played for the longest time.
+    for (let i = 1; i <= 499; i++) store.setPlace(`song-${i}`, i);
+    store.setPlace('a-song', 960);
+    store.setPlace('song-2', 22);
+    assert.equal(Object.keys(stored(storage, 'places')).length, 500);
+    for (const id of ['new-1', 'new-2']) store.setPlace(id, 1);
+    assert.equal(Object.keys(stored(storage, 'places')).length, 500);
+    const gone = ['song-1', 'song-2', 'song-3', 'song-4', 'a-song', 'new-2'].filter((id) => store.place(id) === null);
+    assert.deepEqual(gone, ['song-1', 'song-3']);
+    assert.deepEqual(createStore(storage).place('song-2'), { tick: 22 });
   });
 
   test('best passes: only a better pass replaces one, a stretch that changed starts afresh', () => {
@@ -432,30 +419,26 @@ describe('storage that works', () => {
     }
     assert.deepEqual(createStore(storage).best('__proto__'), { confirmed: 2, steps: 3 });
     assert.equal({}.confirmed, undefined, 'and nothing leaks into every object');
-    // Beyond six hundred stretches the oldest goes.
-    const many = createStore(createStorage());
-    for (let i = 0; i < 605; i++) many.setBest(`stretch-${i}`, { confirmed: 1, steps: 2 });
-    assert.equal(many.best('stretch-0'), null);
-    assert.equal(many.best('stretch-4'), null);
-    assert.deepEqual(many.best('stretch-5'), { confirmed: 1, steps: 2 });
-    assert.deepEqual(many.best('stretch-604'), { confirmed: 1, steps: 2 });
+    // Beyond six thousand stretches the one goes whose best pass was the longest ago.
+    const all = Object.fromEntries(Array.from({ length: 6000 }, (_, i) => [`stretch-${i}`, { confirmed: 1, steps: 2 }]));
+    const many = createStore(holding({ best: all }));
+    many.setBest('stretch-0', { confirmed: 2, steps: 2 });
+    for (const key of ['new-1', 'new-2']) many.setBest(key, { confirmed: 1, steps: 2 });
+    const gone = ['stretch-0', 'stretch-1', 'stretch-2', 'stretch-3', 'new-1', 'new-2'].filter((key) => many.best(key) === null);
+    assert.deepEqual(gone, ['stretch-1', 'stretch-2']);
   });
 
-  test('the imported song: stored when it is one, removed when asked, never half', () => {
-    const storage = createStorage();
+  test('the one song an earlier version has kept: it is there until it is dropped, and no other is ever written', () => {
+    const storage = holding({ song: encodeSong(smallSong()), current: '"imported"' });
     const store = createStore(storage);
-    for (const odd of [{}, { title: 'No notes' }, 'a song', 7, [], { ...smallSong(), ppq: -1 }, { ...smallSong(), id: 'Not An Id' }]) {
-      assert.equal(store.setSong(odd), false);
-      assert.equal(store.song, null);
-    }
-    assert.equal(storage.map.size, 0);
-    assert.equal(store.setSong(smallSong()), true);
-    assert.equal(store.setSong({ nonsense: true }), false);
-    assert.equal(store.song.title, 'A small song', 'a song that cannot be stored does not take the place of one that is');
-    assert.equal(store.setSong(null), true);
-    assert.equal(store.song, null);
-    assert.equal(storage.map.has(`${PREFIX}song`), false);
-    assert.equal(store.setSong(undefined), true);
+    assert.deepEqual([store.song, store.current], [smallSong(), 'imported']);
+    assert.equal(storage.calls.setItem + storage.calls.removeItem, 0, 'reading it changes nothing');
+    assert.deepEqual(createStore(storage).song, smallSong());
+    store.dropSong();
+    assert.deepEqual([store.song, storage.map.has(`${PREFIX}song`)], [null, false]);
+    assert.equal(createStore(storage).song, null);
+    store.dropSong();
+    assert.equal(storage.calls.setItem, 0);
   });
 
   test('the song in use, the sound check, and what has been said once', () => {
@@ -501,13 +484,47 @@ describe('storage that works', () => {
     assert.equal(storage.calls.setItem, writes, 'nothing to forget, nothing written');
   });
 
+  test('what is carried from one song to another with the same notes: the place where it has none, and the better pass of each', () => {
+    const storage = createStorage();
+    const store = createStore(storage);
+    store.setPlace('imported', 100);
+    store.setBest('imported|both|follow|A', { confirmed: 5, steps: 9 });
+    store.setBest('imported|both|follow|B', { confirmed: 5, steps: 9 });
+    store.setBest('imported|both|follow|C', { confirmed: 5, steps: 9 });
+    store.setBest('imported-2|both|follow|A', { confirmed: 9, steps: 9 });
+    store.setBest('own-1|both|follow|B', { confirmed: 7, steps: 9 });
+    store.setBest('own-1|both|follow|C', { confirmed: 3, steps: 9 });
+    store.carry('imported', 'own-1');
+    assert.deepEqual(store.place('own-1'), { tick: 100 });
+    const passes = ['A', 'B', 'C'].map((name) => store.best(`own-1|both|follow|${name}`).confirmed);
+    assert.deepEqual(passes, [5, 7, 5]);
+    assert.deepEqual([store.place('imported'), store.best('imported|both|follow|A')], [{ tick: 100 }, { confirmed: 5, steps: 9 }]);
+    assert.deepEqual(createStore(storage).best('own-1|both|follow|C'), { confirmed: 5, steps: 9 });
+    // What it has of its own is not touched, and what is no song gets nothing.
+    store.setPlace('imported', 300);
+    const writes = storage.calls.setItem;
+    store.carry('imported', 'own-1');
+    store.carry('imported', 'Not An Id');
+    store.carry('never-seen', 'own-1');
+    assert.deepEqual([store.place('own-1'), storage.calls.setItem], [{ tick: 100 }, writes]);
+    // Another number of steps is another stretch: the pass of its own stays.
+    store.setBest('own-2|both|follow|A', { confirmed: 2, steps: 4 });
+    store.carry('imported', 'own-2');
+    assert.deepEqual(store.best('own-2|both|follow|A'), { confirmed: 2, steps: 4 });
+  });
+
+  test('what can be the id of a song', () => {
+    const ids = ['imported', 'where-is-my-husband', `own-${'0a'.repeat(16)}`, 'a', '7', 'a'.repeat(64)];
+    const odd = ['', 'Own-1', 'own_1', '-a', 'a-', 'a--b', 'a b', 'a'.repeat(65), null, undefined, 7, ['a'], {}];
+    assert.deepEqual([ids.filter((id) => !isSongId(id)), odd.filter(isSongId)], [[], []]);
+  });
+
   test('only this app\'s own keys are touched', () => {
     const storage = createStorage({ 'piano-follow:v0:settings': '{"mode":"along"}', settings: '{"mode":"listen"}', 'parking:spot': 'B2' });
     const store = createStore(storage);
     assert.equal(store.settings.mode, 'follow', 'an older version\'s settings are not this one\'s');
     store.setSetting('mode', 'along');
-    store.setSong(smallSong());
-    store.setSong(null);
+    store.dropSong();
     store.setChecked(false);
     assert.equal(storage.map.get('piano-follow:v0:settings'), '{"mode":"along"}');
     assert.equal(storage.map.get('settings'), '{"mode":"listen"}');
@@ -529,7 +546,7 @@ describe('storage that is missing or throws', () => {
     store.setProfile({ tuningCents: 3 });
     store.setPlace('a-song', 960);
     store.setBest('a-song|both|follow|A', { confirmed: 2, steps: 4 });
-    assert.equal(store.setSong(smallSong()), true);
+    store.carry('a-song', 'b-song');
     store.setCurrent('imported');
     store.setChecked(true);
     store.setDevice('b2f0');
@@ -538,19 +555,19 @@ describe('storage that is missing or throws', () => {
       [
         store.settings.mode,
         store.profile,
-        store.place('a-song'),
-        store.best('a-song|both|follow|A'),
-        store.song.title,
+        store.place('b-song'),
+        store.best('b-song|both|follow|A'),
+        store.song,
         store.current,
         store.checked,
         store.device,
         store.noted,
       ],
-      ['along', { tuningCents: 3 }, { tick: 960 }, { confirmed: 2, steps: 4 }, 'A small song', 'imported', true, 'b2f0', true],
+      ['along', { tuningCents: 3 }, { tick: 960 }, { confirmed: 2, steps: 4 }, null, 'imported', true, 'b2f0', true],
     );
     store.forget('a-song');
     assert.equal(store.place('a-song'), null);
-    assert.equal(store.setSong(null), true);
+    store.dropSong();
     store.setChecked(false);
   }
 
@@ -632,8 +649,9 @@ describe('storage that is missing or throws', () => {
         store.setProfile({ tuningCents: round });
         store.setPlace('a-song', round);
         store.setBest('k', { confirmed: round, steps: 9 });
-        store.setSong(round % 2 ? smallSong() : null);
-        store.setCurrent(round % 2 ? 'imported' : 'a-song');
+        store.carry('a-song', 'b-song');
+        store.dropSong();
+        store.setCurrent(round % 2 ? 'b-song' : 'a-song');
         store.setChecked(round % 2 === 0);
         store.forget('a-song');
       }
@@ -648,36 +666,36 @@ describe('storage that is missing or throws', () => {
 });
 
 describe('storage that is full', () => {
-  test('each kind has its own key: a song that does not fit does not take the settings down', () => {
+  test('each kind has its own key: a profile that does not fit does not take the settings down', () => {
     const storage = createStorage({}, { quota: 700 });
     const store = createStore(storage);
     store.setSetting('hands', 'left');
     assert.equal(store.status, 'ok');
-    assert.equal(store.setSong(SONG), true, 'it is the song in use all the same');
-    assert.equal(store.status, 'full');
-    assert.equal(store.song.title, SONG.title);
-    assert.equal(storage.map.has(`${PREFIX}song`), false);
+    store.setProfile({ tuningCents: 3, table: 'x'.repeat(5000) });
+    assert.deepEqual([store.status, store.profile.tuningCents], ['full', 3], 'it is in use all the same');
+    assert.equal(storage.map.has(`${PREFIX}profile`), false);
     store.setSetting('hands', 'right');
     assert.equal(stored(storage, 'settings').hands, 'right', 'the settings still go in');
-    assert.equal(store.status, 'full', 'and the song is still not stored');
-    // The next visit has the settings, and no song.
+    assert.equal(store.status, 'full', 'and the profile is still not stored');
+    // The next visit has the settings, and no profile.
     const next = createStore(storage);
-    assert.deepEqual([next.settings.hands, next.song, next.status], ['right', null, 'ok']);
+    assert.deepEqual([next.settings.hands, next.profile, next.status], ['right', null, 'ok']);
   });
 
   test('"full" passes when the thing that did not fit is written again or given up', () => {
     const storage = createStorage({}, { quota: 150 });
     const store = createStore(storage);
-    store.setSong(smallSong());
+    const device = 'x'.repeat(200);
+    store.setDevice(device);
     assert.equal(store.status, 'full');
-    store.setSong(null);
+    store.setDevice('');
     assert.equal(store.status, 'ok');
-    store.setSong(smallSong());
+    store.setDevice(device);
     assert.equal(store.status, 'full');
     storage.quota = Infinity; // room was made
-    store.setSong(smallSong());
+    store.setDevice(`${device}y`);
     assert.equal(store.status, 'ok');
-    assert.deepEqual(createStore(storage).song, smallSong());
+    assert.equal(createStore(storage).device, `${device}y`);
   });
 
   test('a write that fails leaves what was stored before as it was', () => {
@@ -784,11 +802,13 @@ describe('storage that holds rubbish', () => {
   });
 
   test('more places or passes than the store keeps are cut on the way in', () => {
-    const places = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`song-${i}`, { tick: i }]));
-    const best = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`k-${i}`, { confirmed: 1, steps: 2 }]));
+    const places = Object.fromEntries(Array.from({ length: 520 }, (_, i) => [`song-${i}`, { tick: i }]));
+    const best = Object.fromEntries(Array.from({ length: 6100 }, (_, i) => [`k-${i}`, { confirmed: 1, steps: 2 }]));
     const store = createStore(holding({ places, best }));
-    assert.equal(Array.from({ length: 50 }, (_, i) => store.place(`song-${i}`)).filter(Boolean).length, 8);
-    assert.equal(Array.from({ length: 2000 }, (_, i) => store.best(`k-${i}`)).filter(Boolean).length, 600);
+    const left = (count, read) => Array.from({ length: count }, (_, i) => i).filter((i) => read(i) !== null);
+    const songs = left(520, (i) => store.place(`song-${i}`));
+    const passes = left(6100, (i) => store.best(`k-${i}`));
+    assert.deepEqual([songs.length, songs[0], passes.length, passes[0]], [500, 20, 6000, 100], 'the latest are those that stay');
   });
 
   test('a stored song from another version, cut short or tampered with is no song', () => {

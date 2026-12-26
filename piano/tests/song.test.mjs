@@ -2,9 +2,14 @@
 // Run with: node --test piano/tests/song.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { buildChart } from '../chart.js';
 import { parseMidi } from '../midifile.js';
 import { countUpTo, countWhile, decodeSong, encodeSong, labelChords, songBars, songFromMidi, soundEnds, struckTogether } from '../song.js';
 import { parseChord, transposeKey } from '../theory.js';
@@ -75,6 +80,7 @@ function makeSong(notes, extra = {}) {
     notes: list,
     pedal: [],
     chords: [],
+    lyrics: [],
     endTick: Math.max(0, ...list.map((note) => note.tick + note.dur)),
     ...extra,
   };
@@ -134,6 +140,13 @@ function sampleSong() {
       sections: [{ label: 'Intro', tick: 0 }, { label: 'Verse 1', tick: 2400 }],
       pedal: [{ down: 482, up: 2401 }, { down: 2402, up: 4320 }],
       chords: [{ tick: 0, symbol: 'F' }, { tick: 480, symbol: 'Bbm' }, { tick: 2400, symbol: 'Db' }],
+      lyrics: [
+        { tick: 480, text: 'Hum', joins: true, line: true },
+        { tick: 720, text: 'ble', joins: false, line: false },
+        { tick: 960, text: 'bees,', joins: false, line: true },
+        { tick: 2400, text: 'ris', joins: true, line: false },
+        { tick: 2880, text: 'ing', joins: false, line: false },
+      ],
       endTick: 4320,
     },
   );
@@ -282,6 +295,7 @@ test('with two tracks the higher one is the right hand, whichever comes first', 
     ],
     pedal: [],
     chords: [],
+    lyrics: [],
     endTick: 2000,
   });
 });
@@ -427,14 +441,48 @@ test('a song without markers is cut into parts of eight bars, named by their bar
   assert.deepEqual(barsOf(27), ['0 Bars 1\u20138', '32 Bars 9\u201316', '64 Bars 17\u201327']);
   assert.deepEqual(barsOf(12), ['0 Bars 1\u20138', '32 Bars 9\u201312']);
   for (const count of [1, 8, 11]) assert.deepEqual(barsOf(count), ['0 Song'], `${count} bars`);
-  // Bars in which nothing is played any more make no part: they belong to the last one, as they do on the page.
-  assert.deepEqual(barsOf(17, { endTick: 21 * BAR }), ['0 Bars 1\u20138', '32 Bars 9\u201321']);
+  // Bars in which nothing is played any more make no part, and no name speaks of them: the page has none of them.
+  assert.deepEqual(barsOf(17, { endTick: 21 * BAR }), ['0 Bars 1\u20138', '32 Bars 9\u201317']);
   // A pickup goes with the first part. Parts begin on bar lines, however long the bars are.
   const pickup = [{ tick: 0, num: 1, den: 4 }, { tick: BEAT, num: 3, den: 4 }];
   const waltz = Array.from({ length: 17 }, (_, bar) => Math.max(0, 3 * bar - 2) * BEAT);
   assert.deepEqual(parts(waltz, { timeSignatures: pickup }), ['0 Bars 1\u20138', '25 Bars 9\u201316']);
   // Markers that name nothing are no markers.
   assert.deepEqual(barsOf(16, { markers: [{ tick: 0, text: '  ' }] }), barsOf(16));
+});
+
+test('the name of the last part ends with the last bar of the chart', () => {
+  const lastBarOf = (song) => buildChart(song).bars.pop().number;
+  // The last key goes down with bar 17 and is held for so long over its end, and the file may go on after it.
+  const rung = (over, rest) => {
+    const ticks = Array.from({ length: 16 }, (_, bar) => bar * BAR);
+    const notes = [...ticks.map((tick) => [tick, BEAT, 60]), [16 * BAR, BAR + over, 62]];
+    return songFromMidi(parsedFile({ tracks: [{ notes }], endTick: 17 * BAR + Math.max(0, over) + rest }));
+  };
+  for (const [over, last] of [[-BEAT, 17], [0, 17], [40, 17], [BEAT / 4, 17], [BEAT / 4 + 1, 18], [BAR + 40, 18], [2 * BAR, 19]]) {
+    for (const rest of [0, 1, 3 * BAR]) {
+      const song = rung(over, rest);
+      assert.deepEqual([song.sections[1].label, lastBarOf(song)], [`Bars 9\u2013${last}`, last], `${over} ticks over, ${rest} more`);
+    }
+  }
+  // The last strike is short, and a tick before a line, which is as good as on it.
+  const beats = Array.from({ length: 17 * 4 }, (_, i) => [i * BEAT, BEAT, 60]);
+  const short = songFromMidi(parsedFile({ tracks: [{ notes: [...beats, [17 * BAR - 1, 20, 62]] }], endTick: 18 * BAR }));
+  assert.deepEqual([short.sections[1].label, lastBarOf(short)], ['Bars 9\u201318', 18]);
+  const random = rng(77);
+  let named = 0;
+  for (let round = 0; round < 200; round++) {
+    let song;
+    try {
+      song = songFromMidi({ ...randomFile(random), markers: [] });
+    } catch {
+      continue; // some of these files are refused
+    }
+    if (song.sections.length === 1) continue;
+    named += 1;
+    assert.equal(song.sections.pop().label.replace(/.*\u2013/, ''), String(lastBarOf(song)), `round ${round}`);
+  }
+  assert.ok(named > 50, `${named} songs have parts`);
 });
 
 test('music before the first marker is an intro unless it is a pickup', () => {
@@ -463,6 +511,15 @@ test('the key comes from the key signature, and its mode from the notes', () => 
   assert.deepEqual(song(triad(66, 3), [{ tick: 0, accidentals: 3, minor: false }]).key, { tonic: 'F#', mode: 'minor', accidentals: 3 });
   // A later key signature does not change the key of the song.
   assert.equal(song(triad(60, 4), [...none, { tick: BAR, accidentals: 2, minor: false }]).key.tonic, 'C');
+  // These notes go with G major and with E minor nearly alike: it is home where the piece ends.
+  const between = [[76, 4], [79, 5], [83, 3], [74, 2], [72, 2], [81, 2], [78, 1], [76, 1]];
+  const ending = (bass) => {
+    let tick = 0;
+    const notes = between.map(([midi, beats]) => { tick += beats * BEAT; return [tick - beats * BEAT, beats * BEAT, midi]; });
+    return songFromMidi(parsedFile({ tracks: [{ notes }, { notes: [[tick - BEAT, BEAT, bass]] }], keySignatures: [{ tick: 0, accidentals: 1, minor: false }] })).key;
+  };
+  assert.deepEqual(ending(43), { tonic: 'G', mode: 'major', accidentals: 1 });
+  assert.deepEqual(ending(40), { tonic: 'E', mode: 'minor', accidentals: 1 });
 });
 
 test('without a key signature the key is the one the notes fit best, and so it is where C major is far from them', () => {
@@ -496,8 +553,8 @@ test('without a key signature the key is the one the notes fit best, and so it i
   const chromatic = Array.from({ length: 12 }, (_, i) => [i * BEAT, BEAT, 60 + i]);
   assert.equal(keyOf(chromatic), null);
   assert.equal(keyOf(chromatic, says(0)).accidentals, 0);
-  // Nor is a doubt: these notes fit F major a little better than C major.
-  const doubtful = [60, 62, 64, 65, 67, 69, 67, 65, 64, 62, 60, 65, 65].map((midi, i) => [i * BEAT, BEAT, midi]);
+  // Nor is a doubt: these notes fit F major a little better than C major, and end in neither.
+  const doubtful = [60, 62, 65, 67, 69, 67, 65, 64, 62, 60, 65, 65, 64].map((midi, i) => [i * BEAT, BEAT, midi]);
   assert.deepEqual([keyOf(doubtful, says(0)).tonic, keyOf(doubtful).tonic], ['C', 'F']);
 });
 
@@ -577,22 +634,47 @@ test('what is wrong with the file is said of the file, in words for whoever chos
   );
 });
 
-test('songFromMidi works from real bytes, end to end', () => {
+// The bytes of a small MIDI file, 96 ticks to a beat: a C for each of these texts, a beat long with a lyric event on it, over the
+// chord of C, and a marker at the beginning.
+function sungBytes(texts) {
   const u16 = (value) => [(value >> 8) & 0xff, value & 0xff];
   const u32 = (value) => [0, 0, (value >> 8) & 0xff, value & 0xff];
   const chunk = (tag, body) => [...[...tag].map((char) => char.charCodeAt(0)), ...u32(body.length), ...body];
-  const marker = (text) => [0xff, 0x06, text.length, ...[...text].map((char) => char.charCodeAt(0))];
-  const lyric = (text) => [0xff, 0x05, text.length, ...[...text].map((char) => char.charCodeAt(0))];
-  const bytes = Uint8Array.from([
+  const event = (type, text) => [0xff, type, text.length, ...[...text].map((char) => char.charCodeAt(0))];
+  const melody = texts.flatMap((text) => [0, ...event(0x05, text), 0, 0x90, 72, 100, 96, 0x80, 72, 0]);
+  return Uint8Array.from([
     ...chunk('MThd', [...u16(1), ...u16(2), ...u16(96)]),
-    ...chunk('MTrk', [0, ...marker('VERSE'), 0, ...lyric('hidden words'), 0, 0x90, 72, 100, 96, 0x80, 72, 0, 0, 0xff, 0x2f, 0]),
+    ...chunk('MTrk', [0, ...event(0x06, 'VERSE'), ...melody, 0, 0xff, 0x2f, 0]),
     ...chunk('MTrk', [0, 0x90, 48, 90, 0, 52, 90, 0, 55, 90, 96, 48, 0, 0, 52, 0, 0, 55, 0, 0, 0xff, 0x2f, 0]),
   ]);
-  const song = songFromMidi(parseMidi(bytes), { title: 'Tiny' });
+}
+
+test('songFromMidi works from real bytes, end to end', () => {
+  const song = songFromMidi(parseMidi(sungBytes(['hidden words'])), { title: 'Tiny' });
   assert.equal(hands(song), 'L48 L52 L55 R72');
   assert.deepEqual(song.sections, [{ label: 'Verse', tick: 0 }]);
   assert.deepEqual(song.chords, [{ tick: 0, symbol: 'C' }]);
-  assert.ok(!JSON.stringify(song).includes('hidden'), 'lyrics do not reach the song');
+  assert.ok(!JSON.stringify(song).includes('hidden'), 'one text in the whole file is a remark and does not reach the song');
+});
+
+test('the words of a MIDI file are in the song, and never a reason to refuse it', () => {
+  const song = songFromMidi(parseMidi(sungBytes(['Hum', 'ble ', 'bees ', '\rrise '])), { title: 'Tiny' });
+  assert.deepEqual(song.lyrics, [
+    { tick: 0, text: 'Hum', joins: true, line: false },
+    { tick: 96, text: 'ble', joins: false, line: false },
+    { tick: 192, text: 'bees', joins: false, line: false },
+    { tick: 288, text: 'rise', joins: false, line: true },
+  ]);
+  assert.deepEqual(decodeSong(JSON.parse(JSON.stringify(encodeSong(song)))), song);
+  // The part of the singer may be left out: its words stay, and go on where the piano has ended.
+  const bass = songFromMidi(parseMidi(sungBytes(['Hum', 'ble ', 'bees ', '\rrise '])), { title: 'Tiny', hands: { 0: null, 1: 'L' } });
+  assert.equal(hands(bass), 'L48 L52 L55');
+  assert.deepEqual(bass.lyrics, song.lyrics);
+  // Nothing else of the song hangs on them.
+  const without = songFromMidi(parseMidi(sungBytes(['', '', '', ''])), { title: 'Tiny' });
+  assert.deepEqual({ ...song, lyrics: [] }, without);
+  const noise = songFromMidi(parseMidi(sungBytes(Array(20).fill('\x81\x8d\0\x90'))), { title: 'Tiny' });
+  assert.deepEqual([noise.notes.length, noise.lyrics], [23, []], 'bytes that are no text');
 });
 
 // -------------------------------------------------------- labelChords
@@ -1045,7 +1127,7 @@ test('what a file is made into has not changed: notes, hands, sections, key and 
   }
   assert.ok(chords > 4000 && split > 100, `${chords} chords, ${split} files split between the hands`);
   assert.equal(
-    hash.digest('hex'), 'fbdf7565c89fefad8bbefaa6472cbbd4ffe61111544cf7c71750e434d7f0896e', 'the songs made of 400 random files',
+    hash.digest('hex'), 'f2425789fce708368a5411c97984639484f0295393e5d41583ee3b64f9dfde66', 'the songs made of 400 random files',
   );
 });
 
@@ -1119,6 +1201,19 @@ test('encodeSong gives the documented compact form, fields in a fixed order', ()
   assert.deepEqual(Object.keys(encoded.notes), ['R', 'L']);
 });
 
+test('encodeSong writes the words of a song after its chords, and nothing about them for a song without', () => {
+  const song = sampleSong();
+  const encoded = encodeSong(song);
+  assert.deepEqual(encoded.lyrics, [[480, 'Hum', 3], [720, 'ble', 0], [960, 'bees,', 2], [2400, 'ris', 1], [2880, 'ing', 0]]);
+  assert.deepEqual(Object.keys(encoded).slice(-4), ['chords', 'lyrics', 'notes', 'endTick']);
+  const { lyrics, ...rest } = encoded;
+  assert.deepEqual(encodeSong({ ...song, lyrics: [] }), rest);
+  assert.deepEqual(encodeSong({ ...song, lyrics: undefined }), rest, 'a song put together by hand need not say that it has none');
+  throwsInvalid(() => encodeSong({ ...song, lyrics: null }), /"lyrics" must be a list/, 'but it says nothing else in their place');
+  assert.deepEqual(decodeSong(rest), { ...song, lyrics: [] }, 'a file without them is one of a song without words');
+  assert.deepEqual(decodeSong({ ...rest, lyrics: [] }), { ...song, lyrics: [] });
+});
+
 test('a song survives encoding and decoding, also by way of JSON text', () => {
   const song = sampleSong();
   assert.deepEqual(decodeSong(encodeSong(song)), song);
@@ -1139,6 +1234,7 @@ test('encoding and decoding share nothing with what they are given', () => {
   encoded.key.tonic = 'C';
   encoded.sections[0][1] = 'Changed';
   encoded.pedal[0][0] = 0;
+  encoded.lyrics[0][1] = 'Changed';
   assert.deepEqual(song, sampleSong());
   assert.deepEqual(decoded, sampleSong());
 });
@@ -1163,12 +1259,12 @@ test('decodeSong refuses what is not a song file', () => {
 test('decodeSong refuses a missing field and an unknown one', () => {
   const base = encodeSong(sampleSong());
   for (const field of Object.keys(base)) {
-    if (field === 'format' || field === 'version') continue;
+    if (field === 'format' || field === 'version' || field === 'lyrics') continue;
     const without = { ...base };
     delete without[field];
     throwsInvalid(() => decodeSong(without), new RegExp(`has no "${field}"`), `without ${field}`);
   }
-  throwsInvalid(() => decodeSong({ ...base, lyrics: [[0, 'la']] }), /the song has an unknown field "lyrics"/, 'extra field');
+  throwsInvalid(() => decodeSong({ ...base, words: [[0, 'la', 0]] }), /the song has an unknown field "words"/, 'extra field');
   throwsInvalid(() => decodeSong({ ...base, key: { ...base.key, extra: 1 } }), /the key has an unknown field "extra"/, 'extra key field');
   throwsInvalid(() => decodeSong({ ...base, key: { tonic: 'Bb', mode: 'minor' } }), /the key has no "accidentals"/, 'short key');
   throwsInvalid(() => decodeSong({ ...base, notes: { ...base.notes, X: [] } }), /"notes" has an unknown field "X"/, 'a third hand');
@@ -1276,6 +1372,34 @@ test('decodeSong refuses values of the wrong type or out of range', () => {
     'chords out of order': (o) => { o.chords = [[480, 'C'], [0, 'F']]; },
     'two chords at one tick': (o) => { o.chords = [[0, 'C'], [0, 'F']]; },
     'chord past the end': (o) => { o.chords = [[5000, 'C']]; },
+    'lyrics not a list': (o) => { o.lyrics = 'la la la'; },
+    'lyrics null': (o) => { o.lyrics = null; },
+    'syllable without its last number': (o) => { o.lyrics = [[0, 'la']]; },
+    'syllable with one number too many': (o) => { o.lyrics = [[0, 'la', 0, 0]]; },
+    'syllable as an object': (o) => { o.lyrics = [{ tick: 0, text: 'la', joins: false, line: false }]; },
+    'syllable that is a number': (o) => { o.lyrics = [[0, 7, 0]]; },
+    'syllable that is null': (o) => { o.lyrics = [[0, null, 0]]; },
+    'syllable of nothing': (o) => { o.lyrics = [[0, '', 0]]; },
+    'syllable that is a blank': (o) => { o.lyrics = [[0, ' ', 0]]; },
+    'syllable with a blank at its end': (o) => { o.lyrics = [[0, 'la ', 0]]; },
+    'syllable with two blanks in it': (o) => { o.lyrics = [[0, 'la  la', 0]]; },
+    'syllable with a line break': (o) => { o.lyrics = [[0, 'la\nla', 0]]; },
+    'syllable with a control character': (o) => { o.lyrics = [[0, 'la\u0007', 0]]; },
+    'syllable that turns the writing round': (o) => { o.lyrics = [[0, '\u202ela', 0]]; },
+    'syllable too long': (o) => { o.lyrics = [[0, 'l'.repeat(61), 0]]; },
+    'syllable with an unknown ending': (o) => { o.lyrics = [[0, 'la', 4]]; },
+    'syllable with half an ending': (o) => { o.lyrics = [[0, 'la', 0.5]]; },
+    'syllable with a negative ending': (o) => { o.lyrics = [[0, 'la', -1]]; },
+    'syllable with a true for an ending': (o) => { o.lyrics = [[0, 'la', true]]; },
+    'syllable at a negative tick': (o) => { o.lyrics = [[-1, 'la', 0]]; },
+    'syllable at a fractional tick': (o) => { o.lyrics = [[0.5, 'la', 0]]; },
+    'syllable after the end': (o) => { o.lyrics = [[4321, 'la', 0]]; },
+    'syllables out of order': (o) => { o.lyrics = [[480, 'la', 0], [0, 'la', 0]]; },
+    'two syllables at one tick': (o) => { o.lyrics = [[0, 'la', 0], [0, 'li', 0]]; },
+    'more syllables than there may be': (o) => {
+      o.endTick = 480 * 50;
+      o.lyrics = Array.from({ length: 20001 }, (_, i) => [i, 'la', 0]);
+    },
   };
   for (const [name, damage] of Object.entries(cases)) {
     const damaged = base();
@@ -1311,6 +1435,16 @@ test('decodeSong says what is wrong', () => {
   assert.equal(message((o) => { o.notes.R[1] = [720, 239]; }), 'Invalid song: entry 2 of "notes.R" must be a list of 4 numbers.');
   assert.equal(message((o) => { o.tempo = [[0, '116']]; }), 'Invalid song: entry 1 of "tempo" must be a list of 2 numbers.');
   assert.equal(message((o) => { o.sections = [[0, 7]]; }), 'Invalid song: entry 1 of "sections" must be a tick and a text.');
+  assert.equal(message((o) => { o.lyrics = [[0, 'la']]; }), 'Invalid song: entry 1 of "lyrics" must be a tick, a text and a number.');
+  assert.equal(message((o) => { o.lyrics[1][2] = 5; }), 'Invalid song: entry 2 of "lyrics" must end in 0, 1, 2 or 3, not 5.');
+  assert.equal(message((o) => { o.lyrics[1][0] = 480; }), 'Invalid song: "lyrics" must be sorted by tick, one entry per tick.');
+  // What a syllable says is nobody's business but the singer's: it is not in the message.
+  assert.equal(
+    message((o) => { o.lyrics[1][1] = 'ble '; }),
+    'Invalid song: syllable 2 must be text of 1 to 60 characters, without blanks at its ends or two together, line breaks or characters '
+      + 'nobody sees.',
+  );
+  assert.equal(message((o) => { o.lyrics[4][0] = 4321; }), 'Invalid song: syllable 5 comes after the end of the song.');
   assert.equal(
     message((o) => { o.timeSignatures = [[0, 4, 3]]; }),
     'Invalid song: the lower number of a time signature must be 1, 2, 4, 8, 16, 32 or 64, not 3.',
@@ -1387,6 +1521,16 @@ test('an error message shows only the start of a text it objects to, and never f
   const holed = [{ down: 0, up: 10 }];
   holed[2] = { down: 20, up: 30 };
   assert.equal(refusal(() => encodeSong({ ...sampleSong(), pedal: holed })), 'Invalid song: pedal span 2 must go down before it comes up.');
+  const { lyrics } = sampleSong();
+  delete lyrics[2];
+  assert.equal(
+    refusal(() => encodeSong({ ...sampleSong(), lyrics })), 'Invalid song: entry 3 of "lyrics" needs a whole, non-negative tick.',
+  );
+  const unsaid = sampleSong().lyrics.map(({ joins, ...rest }) => rest);
+  assert.equal(
+    refusal(() => encodeSong({ ...sampleSong(), lyrics: unsaid })),
+    'Invalid song: syllable 1 needs "joins" and "line", each true or false.',
+  );
   const rows = [[0, 120]];
   rows[2] = [480, 100];
   assert.equal(
@@ -1625,10 +1769,10 @@ test('the committed song file is laid out the way the tool writes it', () => {
   assert.ok(Math.max(...lines.map((line) => line.length)) < 1000, 'no giant line');
 });
 
-test('formatSongFile writes any song as JSON that decodes to the same song, a bar to a line', () => {
+test('formatSongFile writes any song as JSON that decodes to the same song but for its words, a bar to a line', () => {
   const song = sampleSong();
   const text = formatSongFile(song);
-  assert.deepEqual(decodeSong(JSON.parse(text)), song);
+  assert.deepEqual(decodeSong(JSON.parse(text)), { ...song, lyrics: [] });
   assert.equal(formatSongFile(song), text, 'the same song gives the same text');
   assert.equal(text, `{
   "format": "piano-follow-song",
@@ -1681,6 +1825,24 @@ test('formatSongFile writes any song as JSON that decodes to the same song, a ba
   assert.ok(formatSongFile(empty).includes(emptyLists), 'empty lists are written as []');
 });
 
+test('the tool leaves the words of a MIDI file out of the song file, and says so', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'piano-song-'));
+  const [from, to] = ['tiny.mid', 'tiny.json'].map((name) => join(folder, name));
+  const build = (texts) => {
+    writeFileSync(from, sungBytes(texts));
+    return execFileSync(process.execPath, [fileURLToPath(TOOL_PATH), from, '--out', to], { encoding: 'utf8' });
+  };
+  try {
+    assert.match(build(['Hum', 'ble ', 'bees ', 'rise ']), /The words in the MIDI file \(4 syllables\) are left out\./);
+    const written = readFileSync(to, 'utf8');
+    assert.ok(!/bees|lyrics/.test(written), 'no word of them, and no list for them');
+    assert.doesNotMatch(build(['', '', '', '']), /words/);
+    assert.equal(readFileSync(to, 'utf8'), written, 'the file is the one the notes alone make');
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test('the original MIDI file reads as measured', { skip: withoutMidi }, () => {
   const parsed = parseMidi(midiBytes);
   assert.equal(parsed.format, 1);
@@ -1697,12 +1859,16 @@ test('the original MIDI file reads as measured', { skip: withoutMidi }, () => {
     'markers',
   );
   assert.deepEqual(parsed.markers.map((marker) => marker.tick), [0, 17760, 33120, 48480, 65760, 81120, 96480, 113760, 138720, 142560]);
-  // Nothing but numbers, the track names and the markers comes out of the parser.
-  const strings = JSON.stringify(parsed).match(/"(?:[^"\\]|\\.)*"/g);
+  // The words are where they belong and nowhere else: apart from them nothing but numbers, the track names and the markers comes out of
+  // the parser.
+  assert.deepEqual(parsed.tracks.map((track) => [track.lyrics.length, track.texts.length]), [[771, 0], [771, 0]]);
+  const bare = { ...parsed, tracks: parsed.tracks.map((track) => ({ ...track, lyrics: [], texts: [] })) };
+  const strings = JSON.stringify(bare).match(/"(?:[^"\\]|\\.)*"/g);
   const expected = new Set(['"Piano"', '"CHORUS"', '"VERSE 1"', '"VERSE 2"', '"PRE-CHORUS"', '"BRIDGE"']);
   const fieldNames = [
     'format', 'ppq', 'tracks', 'index', 'name', 'channels', 'isPercussion', 'notes', 'tick', 'dur', 'midi', 'vel', 'channel', 'pedal',
-    'down', 'up', 'tempo', 'bpm', 'timeSignatures', 'num', 'den', 'keySignatures', 'accidentals', 'minor', 'markers', 'text', 'endTick',
+    'down', 'up', 'lyrics', 'texts', 'tempo', 'bpm', 'timeSignatures', 'num', 'den', 'keySignatures', 'accidentals', 'minor', 'markers',
+    'text', 'endTick',
   ];
   for (const field of fieldNames) expected.add(JSON.stringify(field));
   assert.equal(strings.filter((string) => !expected.has(string)).length, 0, 'strings other than names and markers');

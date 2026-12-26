@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildChart } from '../chart.js';
-import { decodeSong } from '../song.js';
 import {
   CHORD_QUALITIES,
   NOTE_NAMES,
@@ -21,8 +20,20 @@ import {
   transposeKey,
   transposeSymbol,
 } from '../theory.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 
-const SONG = decodeSong(JSON.parse(fs.readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8')));
+const SONG = songFrom(fs.readFileSync(SONG_FILE)); // in D flat major
+// Ten beats made up by hand, each with a chord and one key of it, in B flat minor: The Entertainer has no part in minor.
+const MINOR_BEATS = [
+  ['Bbm', 58], ['F/A', 57], ['Db', 61], ['Eb', 63], ['Cdim', 60], ['Ebm', 63], ['Gb', 54], ['Fm', 60], ['Bbm/F', 53], ['F', 53],
+];
+const IN_MINOR = {
+  title: 'In minor',
+  ppq: 480,
+  key: { tonic: 'Bb', mode: 'minor', accidentals: -5 },
+  chords: MINOR_BEATS.map(([symbol], beat) => ({ tick: 480 * beat, symbol })),
+  notes: MINOR_BEATS.map(([, midi], beat) => ({ tick: 480 * beat, dur: 400, midi, hand: 'L', vel: 80 })),
+};
 
 const close = (actual, expected, tolerance, label) => {
   assert.ok(Math.abs(actual - expected) <= tolerance, `${label}: ${actual} is not within ${tolerance} of ${expected}`);
@@ -171,25 +182,29 @@ test('the number of the octave goes with the letter', () => {
   }
 });
 
-test('the app\'s own song keeps the names it has, and is spelled soundly in every transposition', () => {
-  const today = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
-  for (const midi of PIANO) {
-    const name = noteName(midi, { key: SONG.key });
-    assert.equal(name, `${today[midi % 12]}${Math.floor(midi / 12) - 1}`);
-  }
-  for (let transpose = -12; transpose <= 12; transpose++) {
-    const { song: { key }, steps } = buildChart(SONG, { transpose });
-    const names = new Map();
-    for (const midi of PIANO) {
-      const name = noteName(midi, { key, octave: false });
-      assert.match(name, /^[A-G][#b]?$/, `transposed by ${transpose}: no double sign`);
-      if (!names.has(midi % 12)) names.set(midi % 12, name);
-      assert.equal(names.get(midi % 12), name, `transposed by ${transpose}: one name for a key`);
+test('a song with five flats has the names everybody knows, and is spelled soundly in every transposition', () => {
+  const names = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+  // The notes of the scale, in semitones above its first one.
+  const scales = { major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10] };
+  assert.deepEqual([SONG.key.mode, IN_MINOR.key.mode], ['major', 'minor']);
+  for (const song of [SONG, IN_MINOR]) {
+    assert.equal(song.key.accidentals, -5);
+    for (const midi of PIANO) assert.equal(noteName(midi, { key: song.key }), `${names[midi % 12]}${Math.floor(midi / 12) - 1}`);
+    for (let transpose = -12; transpose <= 12; transpose++) {
+      const what = `${song.title} transposed by ${transpose}`;
+      const { song: { key }, steps } = buildChart(song, { transpose });
+      const called = new Map();
+      for (const midi of PIANO) {
+        const name = noteName(midi, { key, octave: false });
+        assert.match(name, /^[A-G][#b]?$/, `${what}: no double sign`);
+        if (!called.has(midi % 12)) called.set(midi % 12, name);
+        assert.equal(called.get(midi % 12), name, `${what}: one name for a key`);
+      }
+      // The scale of the song is seven different letters: no two keys beside each other share one.
+      const scale = scales[key.mode].map((above) => called.get((pitchOf(key.tonic) + above) % 12)[0]);
+      assert.equal(new Set(scale).size, 7, what);
+      assert.ok(steps.every((step) => step.notes.every((note) => called.has(pitchClass(note.midi)))));
     }
-    // The scale of the song is seven different letters: no two keys beside each other share one.
-    const minor = [0, 2, 3, 5, 7, 8, 10].map((above) => names.get((pitchOf(key.tonic) + above) % 12)[0]);
-    assert.equal(new Set(minor).size, 7, `transposed by ${transpose}`);
-    assert.ok(steps.every((step) => step.notes.every((note) => names.has(pitchClass(note.midi)))));
   }
 });
 
@@ -262,21 +277,32 @@ test('symbolIn with a key calls the root and the bass what noteName calls these 
   }
 });
 
-test('no chord of the built-in song calls a key by another name than the flags do, however it is transposed', () => {
-  const respelled = [];
-  for (let by = -12; by <= 12; by++) {
-    const chart = buildChart(SONG, { transpose: by });
-    const { key } = chart.song;
-    const symbols = new Set(chart.steps.map((step) => step.chord).filter((symbol) => symbol && symbol !== 'N.C.'));
-    for (const names of NOTE_NAMES) for (const symbol of symbols) {
-      const { root, bass, quality } = parseChord(symbol);
-      const name = (note) => noteName(note, { key, names, octave: false });
-      assert.equal(symbolIn(symbol, names, key), `${name(root)}${quality}${bass === null ? '' : `/${name(bass)}`}`);
+test('no chord of a song calls a key by another name than the flags do, however it is transposed', () => {
+  // In the key a song is written in, and in nearly every other, the chord names are what the song has. The others:
+  const others = new Map([
+    // A chord has flats in a key that has flats or no sign, but the keys just above the first and the fourth note of a major
+    // scale are sharps. The Entertainer has chords on both (D and Gdim7), and they fall on black keys in F major and C major.
+    [SONG, ['-8: Gb', '-1: Gbdim7', '-1: Db', '4: Gb', '11: Gbdim7', '11: Db']],
+    // The chord on the fifth note of a minor scale over its third: by the chord a B sharp and an E sharp, everywhere else a C
+    // and an F, in C sharp minor and F sharp minor.
+    [IN_MINOR, ['-9: G#/B#', '-4: C#/E#', '3: G#/B#', '8: C#/E#']],
+  ]);
+  for (const [song, expected] of others) {
+    const respelled = [];
+    for (let by = -12; by <= 12; by++) {
+      const chart = buildChart(song, { transpose: by });
+      const { key } = chart.song;
+      const symbols = new Set(chart.steps.map((step) => step.chord));
+      assert.ok(symbols.size >= 10 && !symbols.has(null), `${song.title}: every step has a chord`);
+      for (const names of NOTE_NAMES) for (const symbol of symbols) {
+        const { root, bass, quality } = parseChord(symbol);
+        const name = (note) => noteName(note, { key, names, octave: false });
+        assert.equal(symbolIn(symbol, names, key), `${name(root)}${quality}${bass === null ? '' : `/${name(bass)}`}`);
+      }
+      for (const symbol of symbols) if (symbolIn(symbol, 'letters', key) !== symbol) respelled.push(`${by}: ${symbol}`);
     }
-    for (const symbol of symbols) if (symbolIn(symbol, 'letters', key) !== symbol) respelled.push(`${by}: ${symbol}`);
+    assert.deepEqual(respelled, expected, song.title);
   }
-  // In the key it is written in, and in nearly every other, the chord names are what the song has.
-  assert.deepEqual(respelled, ['-9: G#/B#', '-4: C#/E#', '3: G#/B#', '8: C#/E#']);
 });
 
 // --------------------------------------------------------------- keys

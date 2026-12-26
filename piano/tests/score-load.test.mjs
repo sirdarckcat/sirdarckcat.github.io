@@ -7,9 +7,10 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
+import { buildChart } from '../chart.js';
 import * as real from '../score-load.js';
 import { scoreLoader } from '../score-load.js';
-import { fixtureTools } from './fixtures/models.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 
 // A loader whose files come, or fail, when they are told to. `made`: the parts that were made, with what was asked of them;
 // `songs`: the charts that were to be written down, each done when it is told to be.
@@ -243,8 +244,7 @@ describe('scoreLoader', () => {
 });
 
 test('the real one: everything the page needs of sheet music is behind it', async () => {
-  const song = JSON.parse(readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8'));
-  const chart = fixtureTools(song).chart('both', 0);
+  const chart = buildChart(songFrom(readFileSync(SONG_FILE)));
   assert.deepEqual([real.scoreState(), real.scoreFacts(chart), real.scoreFor(1024, 300, null)], ['coming', null, null]);
   assert.equal(await real.loadScore(), true);
   assert.equal(real.scoreShown('staff'), 'staff');

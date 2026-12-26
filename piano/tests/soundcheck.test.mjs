@@ -7,10 +7,10 @@ import fs from 'node:fs';
 import { describe, test } from 'node:test';
 
 import { buildChart } from '../chart.js';
-import { decodeSong } from '../song.js';
 import { SOUND_CHECK_FIRST_ID, createSoundCheck, soundCheckKeys, soundCheckView } from '../soundcheck.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 
-const SONG = decodeSong(JSON.parse(fs.readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8')));
+const SONG = songFrom(fs.readFileSync(SONG_FILE));
 
 // A chart as far as the sound check reads one: steps with notes, and the other hand's notes as context.
 const chartOf = (steps, context = []) => ({
@@ -22,7 +22,9 @@ const states = (check) => check.state.keys.map((key) => key.state);
 
 describe('the keys a sound check asks for', () => {
   test('four single keys of the song, from its bass to its top', () => {
-    assert.deepEqual(soundCheckKeys(buildChart(SONG, { hands: 'both' })), [34, 58, 73, 80]);
+    // Counted in the MIDI file, which goes from key 30 to key 91: struck most often up to 45 is 44 (73 times), from 46 to 60 it
+    // is 56 (181 times), from 61 to 76 it is 61 (198 times), and above that 77 (152 times).
+    assert.deepEqual(soundCheckKeys(buildChart(SONG, { hands: 'both' })), [44, 56, 61, 77]);
     for (const hands of ['both', 'right', 'left']) {
       for (const transpose of [0, 1, -3, 7]) {
         const chart = buildChart(SONG, { hands, transpose });
@@ -40,7 +42,7 @@ describe('the keys a sound check asks for', () => {
       }
     }
     // Transposing the song transposes the keys asked for.
-    assert.deepEqual(soundCheckKeys(buildChart(SONG, { hands: 'both', transpose: 2 })), [36, 60, 75, 82]);
+    assert.deepEqual(soundCheckKeys(buildChart(SONG, { hands: 'both', transpose: 2 })), [46, 58, 63, 79]);
   });
 
   test('each quarter of the range gives the key struck most often in it, the lower one of two', () => {

@@ -11,11 +11,11 @@ import { buildChart } from '../chart.js';
 import { barNeeds, barReach, engraveBar, engraveHead, engraveLooseHead } from '../engraving.js';
 import { GLYPHS, UNITS, WEIGHTS } from '../music-glyphs.js';
 import { notate } from '../notation.js';
-import { decodeSong } from '../song.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 
 const HANDS = ['R', 'L'];
 const CHOICES = { both: ['R', 'L'], right: ['R'], left: ['L'] };
-const SONG = decodeSong(JSON.parse(fs.readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8')));
+const SONG = songFrom(fs.readFileSync(SONG_FILE));
 
 const near = (actual, wanted, tolerance, label) => {
   assert.ok(Math.abs(actual - wanted) <= tolerance, `${label}: ${actual} is not within ${tolerance} of ${wanted}`);
@@ -951,28 +951,32 @@ test('from heads, signs, clef and key alone a reader gets the keys back', () => 
       }
     }
   }
-  assert.ok(count > 50000, `${count} heads were read`);
+  // Every note of the song 25 times over, with both hands and with its own alone; two or three leave the piano at the farthest.
+  assert.ok(count > 2 * 25 * SONG.notes.length - 500, `${count} heads were read`);
 });
 
 test('bars are as wide as was asked for: about 30 spaces for sixteen notes, about 19 for eight eighths', () => {
+  near(barNeeds(CASES.even[1]).least, 30, 0.5, 'sixteen sixteenths');
+  near(barNeeds(CASES.even[0]).least, 19, 0.5, 'eight eighths');
   const { measures } = song('both', 0);
   const needs = measures.map((measure) => ({ ...barNeeds(measure), count: engraveBar(measure, { width: 30 }).columns.length, measure }));
   const dense = needs.filter(({ count }) => count === 16);
   assert.ok(dense.length > 0 && needs.every(({ count }) => count <= 16));
-  for (const { least, measure } of dense) near(least, 30, 1.5, `bar ${measure.number}`);
+  // Four to seven signs stand between the notes of these bars of the song, and one before a sixteenth takes up to a space.
+  for (const { least, measure } of dense) near(least, 31.5, 1.5, `bar ${measure.number}`);
   assert.ok(Math.max(...needs.map(({ least }) => least)) < 34);
-  near(barNeeds(CASES.even[0]).least, 19, 0.5, 'eight eighths');
   for (const { least, liked, measure } of needs) near(liked / least, 1.25, 0.15, `what bar ${measure.number} likes by what it needs`);
   // One hand alone never needs more than both.
   for (const measure of measures) for (const hand of HANDS) assert.ok(barNeeds(measure, [hand]).least <= barNeeds(measure).least + 0.01);
 });
 
-test('all 93 bars are engraved in less than 60 ms', () => {
+test('all 75 bars are engraved in less than 60 ms', () => {
   const chart = buildChart(SONG, { hands: 'both', transpose: 0 });
   const times = [];
   // The machine may be busy with other things: that it can be done once is enough.
   while (times.length < 40 && !times.some((ms) => ms < 60)) {
     const { measures } = notate(chart); // new ones every time: what was worked out for a measure is kept
+    assert.equal(measures.length, 75);
     const start = performance.now();
     for (const measure of measures) barReach(measure);
     const widths = measures.map((measure) => barNeeds(measure).liked);
@@ -1198,9 +1202,9 @@ test('a rest that stands for both voices, since the other one shows nothing mean
 test('rests that follow one another in a voice stand level: the one that has to go farthest takes the others along', () => {
   const rests = (staves, hand = 'R') => engrave(bar('4/4', staves)).staves[hand].items
     .filter(({ role, kind }) => role === 'rest' && kind === 'glyph').map(({ at: place, y }) => [place, y]);
-  // Bar 11 of the song, a third higher: only the first of the two has the A4 of the lower voice in its way.
-  assert.deepEqual(rests({ R: ['up: 2D5 8r 16r 16A5 4A5', 'down: 2x 4.A4 8x'] }), [[48, 0], [60, 0]]);
-  assert.deepEqual(rests({ R: ['up: 2D5 8r 16r 16A5 4A5', 'down: 2x 4.F4 8x'] }), [[48, 1], [60, 1]]);
+  // Only the first of the two has the A4 of the lower voice in its way.
+  assert.deepEqual(rests({ R: ['up: 2C5 8r 16r 16E5 4G5', 'down: 2x 4.A4 8x'] }), [[48, 0], [60, 0]]);
+  assert.deepEqual(rests({ R: ['up: 2C5 8r 16r 16E5 4G5', 'down: 2x 4.F4 8x'] }), [[48, 1], [60, 1]]);
   // A note between them parts them.
   assert.deepEqual(rests({ R: ['up: 2D5 8r 16D5 16r 4A5', 'down: 2x 4.A4 8x'] }), [[48, 0], [66, 1]]);
   // That of a whole note hangs from the line above the others, and goes as far from there.
@@ -1250,7 +1254,7 @@ test('ties bend away from the stem, and the halves of one over the bar line meet
   assert.equal(crossed('A4'), true);
   assert.equal(crossed('D5'), false);
   // Where a flag hangs in its way, it passes between that and the head, and a stem that goes up makes room for it.
-  const flagged = bar('4/4', { R: ['up: 8C5~ 4~C5 8C5 2C5', 'down: 8F4~ 4~F4 8F4 2F4'], L: ['4.E1+E2 8E1~+E2~ 4~E1+~E2 4F1+F2'] });
+  const flagged = bar('4/4', { R: ['up: 8C5~ 4~C5 8C5 2C5', 'down: 8F4~ 4~F4 8F4 2F4'], L: ['4A1+A2 8G1~+G2~ 4.~G1+~G2 4A1+A2'] });
   const drawn = engrave(flagged);
   assert.deepEqual(problems(flagged, drawn), []);
   assert.deepEqual(at(drawn, 'tie', 0).map((tie) => bow(tie).up), [true, false]);
@@ -1316,11 +1320,11 @@ test('a tie passes over the dot of its note, wherever that stands and however wi
     });
   });
   const list = [
-    // Bar 7 of the song: a tie that begins right of a stem. Then one over a stem that goes down, and one under the lower voice.
-    [bar('4/4', { R: ['8E4+A4 4.E4~+=G4~ 2~E4+~G4'], L: ['1C3'] })],
+    // A tie that begins right of a stem. Then one over a stem that goes down, and one under the lower voice.
+    [bar('4/4', { R: ['2C5 4.G4~+=B4~ 8~G4+~B4'], L: ['1C3'] })],
     [bar('9/8', { R: ['2.D5~ 4.~D5'], L: ['up: 2.F3~ 4.~F3', 'down: 2.B2~ 4.~B2'] })],
-    // Bar 62 at -4: a whole chord over the bar line. A second under it has its dot below the line, where the lowest tie begins.
-    [bar('4/4', { R: ['4C5 2.D5~'], L: ['4C3 2.C3~+F3~+A3~'] }), bar('4/4', { R: ['1~D5'], L: ['1~C3+~F3+~A3'] })],
+    // A whole chord over the bar line. A second under it has its dot below the line, where the lowest tie begins.
+    [bar('4/4', { R: ['4E5 2.B4~'], L: ['4G2 2.A2~+D3~+F3~'] }), bar('4/4', { R: ['1~B4'], L: ['1~A2+~D3+~F3'] })],
     [bar('4/4', { R: ['2.E4~+F4 4~E4'], L: ['1C3'] })],
   ];
   for (const [measure, next = null] of list) {

@@ -1,11 +1,11 @@
 // The song model used everywhere in the app, how to build it from a parsed MIDI file, how to
-// label its harmony, and the compact JSON form it is stored in (piano/songs/*.json).
+// label its harmony, and the compact JSON form in which an earlier version kept one.
 
 /**
  * A song as the app holds it. Ticks count from the start of the song, `ppq` of them to a quarter
  * note.
  * @typedef {object} Song
- * @property {string} id  lower-case letters, digits and single hyphens, like 'where-is-my-husband'
+ * @property {string} id  lower-case letters, digits and single hyphens, like 'the-entertainer'
  * @property {string} title
  * @property {string} artist
  * @property {string} credit  where the arrangement comes from
@@ -21,9 +21,14 @@
  * @property {Array<{ down: number, up: number }>} pedal  sustain pedal spans in ticks, sorted,
  *   not overlapping
  * @property {Array<{ tick: number, symbol: string }>} chords  harmony labels, sorted; may be empty
+ * @property {Array<{ tick: number, text: string, joins: boolean, line: boolean }>} lyrics  the words that are sung to it, a
+ *   syllable at each tick, sorted; empty for a song without words. `text` is what is shown: 1 to 60 characters, no blanks at its
+ *   ends, no line breaks and nothing that is not seen; `joins`: the word goes on with the next one; `line`: a line of the words
+ *   begins with it
  * @property {number} endTick
  */
 
+import { cleaned, lyricsOf, MAX_SYLLABLE_LENGTH, MAX_SYLLABLES } from './lyrics.js';
 import { CHORD_QUALITIES, chordFitter, chordSymbol, keyFromSignature, parseChord, pitchClass } from './theory.js';
 
 const FORMAT = 'piano-follow-song';
@@ -32,6 +37,7 @@ const FIELDS = [
   'format', 'version', 'id', 'title', 'artist', 'credit', 'ppq', 'tempo', 'timeSignatures', 'key', 'sections', 'pedal', 'chords',
   'notes', 'endTick',
 ];
+const FIELDS_IF_ANY = ['lyrics']; // left out of the file of a song that has none
 
 const PIANO_LOW = 21; // A0
 const PIANO_HIGH = 108; // C8
@@ -51,7 +57,8 @@ const PART_BARS = 8; // of a song without sections of its own: as long as a phra
  * The most a song may hold. A file a visitor loads is not to be trusted, and everything that is
  * built from a song (its bars and beats, its chord labels, the steps of a chart) is built
  * eagerly: these ceilings are what keeps the time and the memory that takes within bounds,
- * whatever the file holds. songFromMidi, encodeSong and decodeSong refuse what is beyond them.
+ * whatever the file holds. songFromMidi, encodeSong and decodeSong refuse what is beyond them
+ * (but for the words: a MIDI file with more makes a song without any).
  * - `notes` (50000): the notes of both hands. An hour of busy piano playing has about 40000. The
  *   worst file that could be made up with this many takes most of a second to turn into a song
  *   and its chart, and about 200 MB (see songFromMidi), which is why the ceiling is not higher.
@@ -64,8 +71,9 @@ const PART_BARS = 8; // of a song without sections of its own: as long as a phra
  * - `tempoChanges` (50000): entries of `tempo`. A tempo that is written out beat by beat for an
  *   hour of music comes to some 10000.
  * - `pedalSpans` (50000): entries of `pedal`, each one press of the sustain pedal.
+ * - `lyrics` (20000): entries of `lyrics`, each a syllable. More than an hour of rap.
  * @type {Readonly<{ notes: number, beats: number, struckTogether: number, sections: number,
- *   tempoChanges: number, pedalSpans: number }>}
+ *   tempoChanges: number, pedalSpans: number, lyrics: number }>}
  */
 export const SONG_LIMITS = Object.freeze({
   notes: 50000,
@@ -74,6 +82,7 @@ export const SONG_LIMITS = Object.freeze({
   sections: 1000,
   tempoChanges: 50000,
   pedalSpans: 50000,
+  lyrics: MAX_SYLLABLES,
 });
 const MAX_NOTES = SONG_LIMITS.notes;
 const MAX_BEATS = SONG_LIMITS.beats;
@@ -115,6 +124,19 @@ export function songBars(song) {
 
 function beatTicks(ppq, den) {
   return (4 * ppq) / den;
+}
+
+/**
+ * Up to where the bars of a song are counted: up to its last strike, and as far as a key is held on from there. A key that is let go less
+ * than a quarter of a beat after a bar line does not make a bar of its own, and the rest at the end of a file makes none. What is struck
+ * a tick before a line, or a millisecond, is on it (nearGrid in chart.js), and has its bar.
+ * @param {Array<{ tick: number, dur: number }>} notes  sorted by tick, at least one
+ * @param {number} ppq
+ * @returns {number} the `endTick` for songBars, not always a whole number
+ */
+export function endOfPlaying(notes, ppq) {
+  const lastEnd = notes.reduce((end, { tick, dur }) => Math.max(end, tick + dur), 0);
+  return Math.max(notes[notes.length - 1].tick + Math.floor(ppq / 400) + 1, lastEnd - ppq / 4);
 }
 
 /**
@@ -325,6 +347,21 @@ function checkContents(song) {
     if (typeof symbol !== 'string' || !parseChord(symbol)) throw invalid(`${shown(symbol)} is not a chord symbol`);
     if (tick > song.endTick) throw invalid(`the chord ${symbol} comes after the end of the song`);
   }
+
+  const { lyrics = [] } = song; // a song put together by hand need not say that it has none, as for buildChart
+  checkTimeline(lyrics, 'lyrics', false);
+  if (lyrics.length > MAX_SYLLABLES) {
+    throw invalid(`it has ${lyrics.length} syllables, and the most this app handles is ${MAX_SYLLABLES}`);
+  }
+  lyrics.forEach(({ tick, text, joins, line }, i) => {
+    const where = `syllable ${i + 1}`;
+    if (typeof text !== 'string' || !text || text !== cleaned(text)) {
+      const without = 'blanks at its ends or two together, line breaks or characters nobody sees';
+      throw invalid(`${where} must be text of 1 to ${MAX_SYLLABLE_LENGTH} characters, without ${without}`);
+    }
+    if (typeof joins !== 'boolean' || typeof line !== 'boolean') throw invalid(`${where} needs "joins" and "line", each true or false`);
+    if (tick > song.endTick) throw invalid(`${where} comes after the end of the song`);
+  });
 }
 
 // A list of things that each start at a tick: whole ticks, strictly rising, and for the lists
@@ -412,6 +449,10 @@ const tempoOutOfRange = (bpm) =>
  * many programs write C major where nobody told them the key, that one gives way too where the
  * notes fit another key far better. Chords come from labelChords().
  *
+ * Words come from lyricsOf() (lyrics.js), out of the tracks used and of all others: a singer often
+ * has a track of their own. Whatever is wrong with them, too many, too few or in no script that can
+ * be made out, makes a song without words and is no reason to refuse the file.
+ *
  * Ceilings (SONG_LIMITS). The file may come from anywhere, so what it can cost is bounded. It is
  * refused, before anything is built for it, when the tracks used hold more than 50000 notes
  * (percussion is not counted, nor are the notes of a track that is left out, as the other
@@ -454,7 +495,9 @@ const tempoOutOfRange = (bpm) =>
  * lower ones would refuse real pieces. The cost goes by the notes and by the keys that ring at
  * each of them (a chart lists them step by step). The same notes over 20000 beats took up to a
  * quarter less time and a tenth less memory, but beats are those of the time signature, and an
- * hour of music in 12/16 time has close to 30000.
+ * hour of music in 12/16 time has close to 30000. 20000 syllables on top of all that take another
+ * tenth of a second or two and 10 MB, and the most that two megabytes can hold (350000 of a letter
+ * each, which make a song without words) 0.3 to 0.8 s and as much memory as those files.
  * Whoever calls this with a file from outside does well to build the chart of the song once.
  *
  * @param {ReturnType<typeof import('./midifile.js').parseMidi>} parsed
@@ -516,6 +559,7 @@ export function songFromMidi(parsed, { id, title = 'Untitled', artist = '', cred
     notes: distinct,
     pedal: [],
     chords: [],
+    lyrics: [],
     endTick,
   };
   // A file that is too long is refused here, before its markers and its pedal are gone through,
@@ -527,6 +571,7 @@ export function songFromMidi(parsed, { id, title = 'Untitled', artist = '', cred
   song.sections = markedSections(parsed.markers, distinct[0].tick, parsed.ppq, endTick) ?? partsOf(song);
   song.pedal = mergeSpans([...new Set(parts.flatMap((part) => part.tracks))].flatMap((track) => track.pedal));
   if (song.pedal.length > MAX_PEDAL_SPANS) throw tooManyPedalSpans(song.pedal.length);
+  song.lyrics = lyricsOf(parsed);
   checkContents(song);
   song.chords = labelChords(song);
   return song;
@@ -671,9 +716,9 @@ function markedSections(markers, firstNoteTick, ppq, endTick) {
 }
 
 // The parts of a song that names no sections: eight bars each, as a pianist would count them, so
-// that a pickup goes with the first. The last takes a rest of less than half a part along.
+// that a pickup goes with the first. The last takes what is less than half a part along.
 function partsOf(song) {
-  const bars = songBars(song).filter((bar) => bar.number > 0);
+  const bars = songBars({ ...song, endTick: endOfPlaying(song.notes, song.ppq) }).filter((bar) => bar.number > 0);
   const lastStrike = song.notes[song.notes.length - 1].tick;
   const played = countWhile(bars, (bar) => bar.tick <= lastStrike);
   let size = PART_BARS;
@@ -717,19 +762,24 @@ const MINOR_SCALE = [0, 2, 3, 5, 7, 8, 10, 11]; // the raised seventh is at home
 // How well notes have to fit a key to be in it at all: tunes come to 0.57 and more in their own key, a chromatic scale to
 // less than 0.
 const KEY_FIT = 0.55;
-// By how much they have to fit another key better for a C major not to be believed. Of made-up pieces in C major or A minor
-// that spend a third of their time in a neighbouring key, 1 in 100 loses its key this way; with half as much it is 3.
-const FAR_BETTER = 0.1;
+// How much better a key fits when its tonic is the last bass: pieces end at home. Of 726 recordings of piano pieces with their
+// key in the title 95.3 % are told major from minor with it (93.3 % without), and 76.4 % find their key with no signature (70.4 %).
+const ENDS_AT_HOME = 0.15;
+// By how much they have to fit another key better for a C major not to be believed. Of the same pieces, all given a C major,
+// 6 % of those in C major or A minor lose their key this way, and 73 % of the others get theirs.
+const FAR_BETTER = 0.2;
 const SIGNATURES = Array.from({ length: 12 }, (_, i) => i - 6); // six flats to five sharps: every key once
 
 // The key of a song from its key signature, if it has one, and its notes. A signature fits a major
 // key and the minor key three semitones below it. Of several keys it is the one whose profile goes
 // best with how long each pitch class sounds, and whose scale leaves the least of that out: keys a
-// fifth apart have much the same profile, and it is one note that tells them apart.
+// fifth apart have much the same profile, and it is one note that tells them apart. A major key and
+// its relative minor share even the scale, and there the last bass has a word in it.
 function keyOf(signature, notes) {
   const sounding = new Array(12).fill(0);
   for (const note of notes) sounding[pitchClass(note.midi)] += note.dur;
   const all = sounding.reduce((sum, ticks) => sum + ticks);
+  const home = lastBass(notes);
   const bestOf = (signatures) => {
     let best = { fit: -Infinity };
     for (const accidentals of signatures) {
@@ -737,8 +787,9 @@ function keyOf(signature, notes) {
         const tonic = 7 * accidentals + (minor ? 9 : 0);
         const degrees = sounding.map((_, degree) => sounding[pitchClass(tonic + degree)]);
         const inScale = (minor ? MINOR_SCALE : MAJOR_SCALE).reduce((sum, degree) => sum + degrees[degree], 0);
-        const fit = correlation(minor ? MINOR_PROFILE : MAJOR_PROFILE, degrees) - (1 - inScale / all) / 2;
-        if (fit > best.fit) best = { fit, key: keyFromSignature(accidentals, minor) };
+        const notesFit = correlation(minor ? MINOR_PROFILE : MAJOR_PROFILE, degrees) - (1 - inScale / all) / 2;
+        const fit = notesFit + (pitchClass(tonic) === home ? ENDS_AT_HOME : 0);
+        if (fit > best.fit) best = { fit, notesFit, key: keyFromSignature(accidentals, minor) };
       }
     }
     return best;
@@ -747,7 +798,15 @@ function keyOf(signature, notes) {
   if (said && (signature.accidentals !== 0 || signature.minor)) return said.key;
   const heard = bestOf(SIGNATURES);
   if (said) return heard.fit > said.fit + FAR_BETTER ? heard.key : said.key;
-  return heard.fit >= KEY_FIT ? heard.key : null;
+  return heard.notesFit >= KEY_FIT ? heard.key : null;
+}
+
+// The pitch class of the lowest key that sounds when the last one of the piece is struck.
+function lastBass(notes) {
+  const end = notes.reduce((tick, note) => Math.max(tick, note.tick), 0);
+  let low = Infinity;
+  for (const note of notes) if (note.tick === end || note.tick + note.dur > end) low = Math.min(low, note.midi);
+  return pitchClass(low);
 }
 
 function correlation(a, b) {
@@ -1281,9 +1340,12 @@ function rootArrives(bass, beat, i, root, slash) {
  *     "tempo": [[tick, bpm]], "timeSignatures": [[tick, num, den]],
  *     "key": { "tonic", "mode", "accidentals" } | null,
  *     "sections": [[tick, label]], "pedal": [[down, up]], "chords": [[tick, symbol]],
+ *     "lyrics": [[tick, text, how]],
  *     "notes": { "R": [[tick, dur, midi, vel]], "L": [[tick, dur, midi, vel]] }, "endTick" }
  *
- * The keys always come in this order, so the same song always serialises to the same text.
+ * The keys always come in this order, so the same song always serialises to the same text. "lyrics"
+ * is there only for a song with words; `how` is 1 where the word goes on with the next syllable, 2
+ * where a line begins, 3 for both and 0 for neither.
  * @param {Song} song
  * @returns {object} shares nothing with `song`
  * @throws {Error} when `song` is not a valid Song (the same checks as decodeSong, the ceilings of
@@ -1292,6 +1354,7 @@ function rootArrives(bass, beat, i, root, slash) {
 export function encodeSong(song) {
   checkSong(song);
   const notesOf = (hand) => song.notes.filter((note) => note.hand === hand).map(({ tick, dur, midi, vel }) => [tick, dur, midi, vel]);
+  const lyrics = (song.lyrics ?? []).map(({ tick, text, joins, line }) => [tick, text, (joins ? 1 : 0) + (line ? 2 : 0)]);
   return {
     format: FORMAT,
     version: VERSION,
@@ -1306,6 +1369,7 @@ export function encodeSong(song) {
     sections: song.sections.map(({ label, tick }) => [tick, label]),
     pedal: song.pedal.map(({ down, up }) => [down, up]),
     chords: song.chords.map(({ tick, symbol }) => [tick, symbol]),
+    ...(lyrics.length > 0 && { lyrics }),
     notes: { R: notesOf('R'), L: notesOf('L') },
     endTick: song.endTick,
   };
@@ -1316,8 +1380,9 @@ export function encodeSong(song) {
  * the format name and version, that no unknown field is present, the type and range of every
  * value, the ordering of every list, that nothing lies beyond the end of the song, and that the
  * song is within SONG_LIMITS: at most 50000 notes, 50000 beats, 64 notes struck together (within
- * a 64th note of one another), 1000 sections, 50000 changes of tempo and 50000 pedal spans.
- * @param {unknown} obj  typically the parsed JSON of a file in piano/songs/
+ * a 64th note of one another), 1000 sections, 50000 changes of tempo, 50000 pedal spans and 20000
+ * syllables.
+ * @param {unknown} obj  what was kept, as JSON.parse returns it
  * @returns {Song} shares nothing with `obj`
  * @throws {Error} with a message that says what is wrong, on any malformed input
  */
@@ -1325,7 +1390,7 @@ export function decodeSong(obj) {
   if (!isPlainObject(obj)) throw invalid('it must be an object');
   if (obj.format !== FORMAT) throw invalid(`its "format" must be "${FORMAT}"`);
   if (obj.version !== VERSION) throw invalid(`this app reads version ${VERSION} of the format, not ${shown(obj.version)}`);
-  checkFields(obj, FIELDS, 'the song');
+  checkFields(obj, FIELDS, 'the song', FIELDS_IF_ANY);
   if (obj.key !== null) checkFields(obj.key, ['tonic', 'mode', 'accidentals'], 'the key');
   checkFields(obj.notes, ['R', 'L'], '"notes"');
   // Before a note is read: a list that is far too long is not gone through to say so.
@@ -1341,38 +1406,47 @@ export function decodeSong(obj) {
     tempo: rows(obj.tempo, 'tempo', 2).map(([tick, bpm]) => ({ tick, bpm })),
     timeSignatures: rows(obj.timeSignatures, 'timeSignatures', 3).map(([tick, num, den]) => ({ tick, num, den })),
     key: obj.key && { tonic: obj.key.tonic, mode: obj.key.mode, accidentals: obj.key.accidentals },
-    sections: rows(obj.sections, 'sections', 2, true).map(([tick, label]) => ({ label, tick })),
+    sections: rows(obj.sections, 'sections', 2, 1).map(([tick, label]) => ({ label, tick })),
     notes: interleave(handNotes('L'), handNotes('R')),
     pedal: rows(obj.pedal, 'pedal', 2).map(([down, up]) => ({ down, up })),
-    chords: rows(obj.chords, 'chords', 2, true).map(([tick, symbol]) => ({ tick, symbol })),
+    chords: rows(obj.chords, 'chords', 2, 1).map(([tick, symbol]) => ({ tick, symbol })),
+    lyrics: 'lyrics' in obj ? rows(obj.lyrics, 'lyrics', 3, 1).map(syllableOf) : [],
     endTick: obj.endTick,
   };
   checkSong(song);
   return song;
 }
 
-// An object with exactly the given fields: nothing missing and, so that nothing unexpected can
-// ride along in a song file, nothing extra.
-function checkFields(value, fields, name) {
+// An object with exactly the given fields: nothing missing but what is `optional` and, so that nothing
+// unexpected can ride along in a song file, nothing extra.
+function checkFields(value, fields, name, optional = []) {
   if (!isPlainObject(value)) throw invalid(`${name} must be an object`);
   for (const field of fields) {
     if (!(field in value)) throw invalid(`${name} has no "${field}"`);
   }
   for (const field of Object.keys(value)) {
-    if (!fields.includes(field)) throw invalid(`${name} has an unknown field ${shown(field)}`);
+    if (!fields.includes(field) && !optional.includes(field)) throw invalid(`${name} has an unknown field ${shown(field)}`);
   }
 }
 
+// An entry of `lyrics` from its row in a song file.
+function syllableOf([tick, text, how], i) {
+  if (![0, 1, 2, 3].includes(how)) throw invalid(`entry ${i + 1} of "lyrics" must end in 0, 1, 2 or 3, not ${shown(how)}`);
+  return { tick, text, joins: how % 2 === 1, line: how >= 2 };
+}
+
 // A list of fixed-width rows, as the compact form writes every list of events: numbers, and in
-// the lists that name things (sections, chords) a text at the end. With the types checked here,
-// nothing further on meets a value of some other kind, and a hole in a list is a missing row.
-function rows(value, name, width, lastIsText = false) {
+// the lists that hold texts (sections, chords, lyrics) one in the column `textAt`. With the types
+// checked here, nothing further on meets a value of some other kind, and a hole in a list is a
+// missing row.
+function rows(value, name, width, textAt = -1) {
   if (!Array.isArray(value)) throw invalid(`"${name}" must be a list`);
-  const types = Array.from({ length: width }, (_, i) => (lastIsText && i === width - 1 ? 'string' : 'number'));
+  const types = Array.from({ length: width }, (_, i) => (i === textAt ? 'string' : 'number'));
   for (let i = 0; i < value.length; i++) {
     const row = value[i];
     if (!Array.isArray(row) || row.length !== width || !types.every((type, cell) => typeof row[cell] === type)) {
-      throw invalid(`entry ${i + 1} of "${name}" must be ${lastIsText ? 'a tick and a text' : `a list of ${width} numbers`}`);
+      const wanted = textAt < 0 ? `a list of ${width} numbers` : `a tick${width > 2 ? ', a text and a number' : ' and a text'}`;
+      throw invalid(`entry ${i + 1} of "${name}" must be ${wanted}`);
     }
   }
   return value;

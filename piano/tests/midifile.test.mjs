@@ -88,6 +88,12 @@ function checkParsed(parsed, label) {
       assert.ok(span.down >= lastUp, `${label}: pedal spans sorted and apart`);
       lastUp = span.up;
     }
+    for (const [name, list] of [['lyrics', trackResult.lyrics], ['texts', trackResult.texts]]) {
+      list.forEach(({ tick, bytes }, i) => {
+        assert.ok(Number.isInteger(tick) && tick >= 0 && (i === 0 || tick >= list[i - 1].tick), `${label}: ${name} in order`);
+        assert.ok(typeof bytes === 'string' && /^[\0-\xff]+$/.test(bytes), `${label}: ${name} are bytes, and at least one`);
+      });
+    }
   });
   for (const [name, list] of [['tempo', parsed.tempo], ['timeSignatures', parsed.timeSignatures]]) {
     assert.ok(list.length >= 1 && list[0].tick === 0, `${label}: ${name} starts at tick 0`);
@@ -123,7 +129,7 @@ test('reads a small two-track file in full', () => {
     format: 1,
     ppq: 480,
     tracks: [
-      { index: 0, name: 'Conductor', channels: [], isPercussion: false, notes: [], pedal: [] },
+      { index: 0, name: 'Conductor', channels: [], isPercussion: false, notes: [], pedal: [], lyrics: [], texts: [] },
       {
         index: 1,
         name: 'Piano',
@@ -134,6 +140,8 @@ test('reads a small two-track file in full', () => {
           { tick: 0, dur: 480, midi: 64, vel: 80, channel: 0 },
         ],
         pedal: [],
+        lyrics: [],
+        texts: [],
       },
     ],
     tempo: [{ tick: 0, bpm: 116 }],
@@ -415,7 +423,7 @@ test('meta events with impossible values are skipped, not fatal', () => {
 
 // ------------------------------------------------------ text events
 
-test('markers are kept and lyrics are dropped', () => {
+test('markers are kept, lyric and text events handed on, and all other text is dropped', () => {
   const secret = 'never-print-these-words';
   const parsed = parseMidi(file(
     1,
@@ -423,14 +431,14 @@ test('markers are kept and lyrics are dropped', () => {
     track(
       [0, ...text(0x03, 'Piano')],
       [0, ...text(0x06, 'CHORUS')],
-      [0, ...text(0x05, `${secret} one`)], // lyric
-      [240, ...text(0x05, `${secret} two`)],
-      [0, ...text(0x01, `${secret} text`)],
+      [0, ...text(0x05, 'Lit')], // lyric
+      [0, ...text(0x01, 'solo')], // text
       [0, ...text(0x02, `${secret} copyright`)],
       [0, ...text(0x04, `${secret} instrument`)],
       [0, ...text(0x07, `${secret} cue point`)],
       [0, ...text(0x08, `${secret} program name`)],
       [0, ...text(0x09, `${secret} device name`)],
+      [240, ...text(0x05, 'tle ')],
       [240, ...text(0x06, 'VERSE 1')],
       [0, ...on(0, 60)],
       [480, ...off(0, 60)],
@@ -439,12 +447,33 @@ test('markers are kept and lyrics are dropped', () => {
   ));
   assert.deepEqual(parsed.markers, [{ tick: 0, text: 'CHORUS' }, { tick: 480, text: 'VERSE 1' }]);
   assert.equal(parsed.tracks[0].name, 'Piano');
+  assert.deepEqual(parsed.tracks[0].lyrics, [{ tick: 0, bytes: 'Lit' }, { tick: 240, bytes: 'tle ' }]);
+  assert.deepEqual(parsed.tracks[0].texts, [{ tick: 0, bytes: 'solo' }]);
   assert.ok(!JSON.stringify(parsed).includes('never-print'), 'no other text of the file is anywhere in the result');
 });
 
-test('a lyric is skipped even where it would break a text decoder', () => {
-  const piano = oneTrack([0, ...meta(0x05, [0xff, 0xfe, 0x00, 0xc3])], [0, ...on(0, 60)], [480, ...off(0, 60)], [0, ...END]);
-  assert.deepEqual(brief(piano.notes), [[0, 480, 60]]);
+test('lyric and text events are handed on byte by byte, each in its track, in the order of the file', () => {
+  const { tracks } = parseMidi(file(
+    1,
+    480,
+    track(
+      [0, ...meta(0x05, [0xff, 0xfe, 0x00, 0xc3])], // what would break a decoder of text
+      [0, ...on(0, 60)],
+      [120, ...text(0x05, ' é\r\n')], // two bytes for the one character
+      [0, ...text(0x05, '')], // nothing in it: it is not there
+      [0, ...text(0x05, '\\two ')],
+      [360, ...off(0, 60)],
+      [0, ...END],
+    ),
+    track([240, ...text(0x05, 'x'.repeat(5000))], [0, ...text(0x01, '@KMIDI KARAOKE FILE')], [0, ...text(0x01, '/la')], [0, ...END]),
+  ));
+  assert.deepEqual(brief(tracks[0].notes), [[0, 480, 60]]);
+  assert.deepEqual(tracks[0].lyrics, [
+    { tick: 0, bytes: '\xff\xfe\0\xc3' }, { tick: 120, bytes: ' \xc3\xa9\r\n' }, { tick: 120, bytes: '\\two ' },
+  ]);
+  assert.deepEqual(tracks[0].texts, []);
+  assert.deepEqual(tracks[1].lyrics, [{ tick: 240, bytes: 'x'.repeat(5000) }]);
+  assert.deepEqual(tracks[1].texts, [{ tick: 240, bytes: '@KMIDI KARAOKE FILE' }, { tick: 240, bytes: '/la' }]);
 });
 
 test('markers repeated in every track are listed once, different markers at one tick are both kept', () => {
@@ -802,6 +831,7 @@ function sampleFile() {
     ),
     track(
       [0, ...text(0x03, 'Piano')],
+      [0, ...text(0x01, 'Played by hand')],
       [0, ...control(1, 64, 127)],
       ...chords,
       [0, ...control(1, 64, 0)],
@@ -854,6 +884,7 @@ test('the sample file used for fuzzing parses as intended', () => {
   const parsed = parseMidi(sampleFile());
   checkParsed(parsed, 'sample');
   assert.deepEqual(parsed.tracks.map((t) => t.notes.length), [3, 25, 1]);
+  assert.deepEqual(parsed.tracks.map((t) => [t.lyrics.length, t.texts.length]), [[2, 0], [0, 1], [0, 0]]);
   assert.deepEqual(parsed.markers.map((marker) => marker.text), ['CHORUS', 'VERSE 1']);
   assert.deepEqual(parsed.tempo, [{ tick: 0, bpm: 116 }, { tick: 1920, bpm: 100 }]);
   assert.deepEqual(parsed.tracks[1].pedal, [{ down: 0, up: 2760 }]);
@@ -947,5 +978,6 @@ test('a megabyte of well-formed events is read in linear time', { timeout: 60000
   assert.ok(survives(fill([1, ...tempo(500000 + 1)]), 'tempo events', 2000));
   assert.ok(survives(fill([1, ...text(0x06, 'A')]), 'markers', 2000));
   assert.ok(survives(fill([0, ...text(0x05, 'la')]), 'lyrics', 2000));
+  assert.ok(survives(fill([0, ...text(0x01, '')]), 'text events of no length', 2000));
   assert.ok(survives(fill([1, ...control(0, 64, 127), 1, ...control(0, 64, 0)]), 'pedal', 2000));
 });

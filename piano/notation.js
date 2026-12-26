@@ -17,7 +17,7 @@
 // 5. Bar by bar each voice is cut into values and rests (writeVoice) and beamed (putBeams).
 // 6. What can only be told by reading on comes last: the signs (putSigns) and the clefs (putClefs).
 
-import { AS_ONE, whereStruck } from './chart.js';
+import { AS_ONE, LATE, ORNAMENT, SMALL, whereStruck } from './chart.js';
 import { countUpTo, countWhile } from './song.js';
 import { keyFromSignature, noteName } from './theory.js';
 
@@ -567,7 +567,6 @@ function turnsApart(strikes) {
 
 // The keys that a hand strikes in one step: as one chord, or one after the other where each is let go as the next comes, or as `late`
 // after that as a share of the time between the two.
-const LATE = { written: 1, played: 0.6 };
 function inTurn(notes, late) {
   if (notes.length < 2) return notes.length ? [notes] : [];
   const first = notes[0].tick;
@@ -868,14 +867,14 @@ function besideTuplets(steps) {
 
 // The hands of somebody who plays are never quite together, and now and then one comes so late that a 32nd is the nearest place for it.
 // Nobody would write that, or could hear it as a rhythm: both get the stronger of the two places. That is for two strikes that are
-// alone at their places.
+// alone at their places, and not for one that the chart counts to the bar before the other's.
 const TOGETHER = 0.05; // seconds
-function bringTogether({ tickToTime }, strikes, frames, { sides, graces }, places) {
+function bringTogether({ tickToTime }, strikes, frames, { sides, graces, until }, places) {
   let f = 0;
   for (let i = 1; i < places.length; i++) {
     const [one, other] = [places[i - 1], places[i]];
     if (other - one !== THIRTYSECOND || sides[i] + sides[i - 1] !== 3 || graces[i] || graces[i - 1]) continue;
-    if (places[i - 2] === one || places[i + 1] === other) continue;
+    if (places[i - 2] === one || places[i + 1] === other || until[i - 1] <= other) continue;
     if (tickToTime(strikes[i].tick) - tickToTime(strikes[i - 1].tick) > TOGETHER) continue;
     while (f + 1 < frames.length && frames[f + 1].from <= one) f++;
     places[i - 1] = places[i] = (one - frames[f].origin) % SIXTEENTH === 0 ? one : other;
@@ -887,11 +886,12 @@ function bringTogether({ tickToTime }, strikes, frames, { sides, graces }, place
 //
 // It goes through the piece eighth by eighth: from each eighth on, every grid that may start there is tried on what is
 // struck in it. What is struck just before the end of a stretch may be meant for the start of the next one, so there is a
-// way for either. But no bar line goes through a step, whose hands may each have a grid of its own: it is played as one.
+// way for either. But no bar line goes through a step, whose hands may each have a grid of its own: it is played as one. And none is left
+// to the bar after the one that the chart counts it to.
 // `beside` tells what a tuplet costs less at a place for what is around it.
 const DIVIDED = 1000;
 function findWay(frames, timing, count, beside = () => 0) {
-  const { raw, steps: stepOf, ways: grids } = timing;
+  const { raw, steps: stepOf, ways: grids, until } = timing;
   // ahead[n]: the ways to the start of the cell that is n cells on, each with the first strike that has no place yet, what it
   // has cost, and the way before it.
   const ahead = Array.from({ length: 9 }, () => []);
@@ -909,7 +909,7 @@ function findWay(frames, timing, count, beside = () => 0) {
     while (ends > 0 && raw[ends - 1] >= to) ends--;
     while (ends < count && raw[ends] < to) ends++;
     const inside = (last ? count : Math.max(ends, state.next)) - state.next;
-    const tornAt = (i) => (toBarLine && isInside(i) ? DIVIDED : 0);
+    const tornAt = (i) => (toBarLine && (isInside(i) || until[i] <= to) ? DIVIDED : 0);
     if (inside === 0) {
       if (ways.cost === 0) reach(cells, tornAt(state.next) ? { ...state, cost: state.cost + DIVIDED } : state);
       return;
@@ -1136,9 +1136,9 @@ function lookAtGrid(strikes, frames, placeOf, ppq) {
 // - raw: where it is, not rounded; strength: how much that is to be believed (1 over what it may be off by)
 // - plain: whether it is on the 32nds to the tick; nearest, plainCost: the nearest of them, and what it costs to put it there
 // - sides: 1 for the right hand, 2 for the left, 3 for both; graces: those of them for which it is a grace note
-// - steps: the index of its step, or -1
+// - steps: the index of its step, or -1; until: where the bar ends that it is written in at the latest
 // and the side of the hand that is not practised, or 0. `exact` says that the file was written.
-function timingOf({ hands }, strikes, { exact, ways, fine, raw, plain, strength, graces }) {
+function timingOf({ hands }, strikes, { exact, ways, fine, raw, plain, strength, graces, until }) {
   const count = strikes.length;
   const sides = new Uint8Array(count);
   const steps = new Int32Array(count);
@@ -1151,15 +1151,27 @@ function timingOf({ hands }, strikes, { exact, ways, fine, raw, plain, strength,
     plainCost[i] = misfit(Math.abs(raw[i] - nearest[i]) * strength[i]) + binaryPrice(nearest[i] / PARTS, fine);
   });
   const unpractised = { both: 0, right: 2, left: 1 }[hands];
-  return { exact, ways, raw, plain, strength, sides, graces, steps, unpractised, nearest, plainCost };
+  return { exact, ways, raw, plain, strength, sides, graces, steps, unpractised, nearest, plainCost, until };
+}
+
+// Where the bar begins and ends that the chart counts a strike to (see barsOf there), on the line of all places. Header, sections and loops
+// go by that bar, and so every step is written in it. What the hand strikes that is not practised only keeps its turn among the steps.
+function barsTold({ steps }, strikes, frames) {
+  const bars = strikes.map(({ step }) => (step < 0 ? undefined : frames[steps[step].bar - frames[0].number]));
+  const [from, until] = [new Float64Array(bars.length), new Float64Array(bars.length)];
+  for (let i = 0; i < bars.length; i++) from[i] = bars[i]?.from ?? from[i - 1] ?? 0;
+  for (let i = bars.length - 1; i >= 0; i--) until[i] = bars[i]?.to ?? until[i + 1] ?? Infinity;
+  return { from, until };
 }
 
 // A file that was written is taken at its word; what is off the grid in it is taken as played by hand.
 function timingWritten(chart, strikes, frames, found) {
   const { raw, plain, onGrid } = found;
-  const graces = putOrnaments(chart, strikes, frames, found);
+  const { from, until } = barsTold(chart, strikes, frames);
+  const graces = putOrnaments(chart, strikes, frames, { ...found, until });
+  raw.forEach((at, i) => { raw[i] = Math.min(Math.max(at, from[i]), until[i] - 1); });
   const strength = Float64Array.from(onGrid, (on) => 1 / ((on ? 0.1 : 1.25) * PARTS));
-  return timingOf(chart, strikes, { exact: true, ways: WRITTEN_WAYS, fine: FINE, raw, plain, strength, graces });
+  return timingOf(chart, strikes, { exact: true, ways: WRITTEN_WAYS, fine: FINE, raw, plain, strength, graces, until });
 }
 
 // For one that was played, the habits of the player are found first. They are those of a hand, and grace notes tell nothing of them; but
@@ -1173,14 +1185,13 @@ function timingPlayed(chart, strikes, frames, placeOf, swing) {
   const stretchOf = (notes) => swing?.stretch(notes.reduce((sum, { tick }) => sum + tick, 0) / notes.length) ?? 1;
   const perSecond = even.map((parts, i) => parts * stretchOf([...strikes[i].R, ...strikes[i].L]));
   const mean = (notes) => Math.min(end - 1, notes.reduce((sum, note) => sum + placeOf(note.tick), 0) / notes.length);
-  // The chart knows a first beat that is struck before its line: no step is written before the bar that it belongs to there.
-  const from = strikes.map(({ step }) => (step < 0 ? 0 : frames[chart.steps[step].bar - frames[0].number].from));
+  const { from, until } = barsTold(chart, strikes, frames);
   const raw = new Float64Array(strikes.length);
   const rolled = new Uint8Array(strikes.length); // the sides that roll
   strikes.forEach(({ R, L }, i) => {
     const struck = whereStruck([...R, ...L], placeOf, tickToTime);
     rolled[i] = struck.rolled;
-    raw[i] = Math.max(i ? raw[i - 1] : 0, from[i], Math.min(end - 1, struck.place));
+    raw[i] = Math.max(i ? raw[i - 1] : 0, from[i], Math.min(end - 1, until[i] - 1, struck.place));
   });
   const habits = (graces, starts) => {
     const heard = [];
@@ -1192,11 +1203,12 @@ function timingPlayed(chart, strikes, frames, placeOf, swing) {
     return habitsOf(heard, frames, starts);
   };
   let { spread, fine, extra, sixteenths } = habits(null);
-  const graces = playOrnaments(chart, strikes, raw, { mean, from, perSecond: even, spread, sixteenths, swing });
+  const graces = playOrnaments(chart, strikes, raw, { mean, from, until, perSecond: even, spread, sixteenths, swing });
   if (graces.some(Boolean)) ({ spread, fine, extra } = habits(graces, [spread]));
   const strength = perSecond.map((parts) => 1 / Math.min(Math.max(spread * parts, 0.2 * PARTS), 2.2 * PARTS));
   const plain = new Uint8Array(strikes.length);
-  return timingOf(chart, strikes, { exact: false, ways: waysOf({ fine, extra, isPlayed: true }), fine, raw, plain, strength, graces });
+  const ways = waysOf({ fine, extra, isPlayed: true });
+  return timingOf(chart, strikes, { exact: false, ways, fine, raw, plain, strength, graces, until });
 }
 
 // Grace notes are a few strikes of a hand (`most` of them) that follow each other so shortly that no value can be meant (`isShort` says
@@ -1224,9 +1236,8 @@ function gracesOf(strikes, hand, most, isShort) {
 // Programs take the time for grace notes from what is before the beat, or they strike the first of them on it, with the other hand, and
 // the note itself is late. Either way they and their note are meant for one place: the one of the two that the other hand has, or
 // that is the stronger one of the bar. `graces` is marked with the sides that have them.
-const ORNAMENT = 0.09; // seconds from one to the next
-const SMALL = 0.065; // seconds: as long as that MuseScore plays each of them, from the beat on
-function putOrnaments({ tickToTime }, strikes, frames, { raw, onGrid, near }) {
+function putOrnaments(chart, strikes, frames, { raw, onGrid, near, until }) {
+  const { tickToTime } = chart;
   const graces = new Uint8Array(strikes.length);
   const places = raw.slice(); // as they are played, while `raw` gets the places they are meant for
   let f = 0;
@@ -1278,6 +1289,7 @@ function putOrnaments({ tickToTime }, strikes, frames, { raw, onGrid, near }) {
       if (long >= 2.5 * PARTS && Math.min(gapFrom(first, -1), gapFrom(main)) < 1.5 * long) continue;
       const [withFirst, withMain] = [first, main].map(isJoined);
       if (first === main || main - first > 4 || (withFirst && withMain)) continue;
+      if (isOverLine(strikes, first, main, until)) continue;
       const isLate = withFirst || (!withMain && priceOf(first) < priceOf(main));
       const place = isLate ? first : main;
       for (let i = first; i <= main; i++) {
@@ -1289,6 +1301,10 @@ function putOrnaments({ tickToTime }, strikes, frames, { raw, onGrid, near }) {
   return graces;
 }
 
+// Which small notes are struck before a bar line and lead over it is for the chart to say, which counts them to the bar after it then: no
+// others do.
+const isOverLine = (strikes, first, main, until) => strikes[main].step >= 0 && until[first] < until[main];
+
 // In a file that was played, there is no grid to tell them by. They are known by standing alone: what comes before them is clearly
 // farther away than the notes of a trill are from each other, and what comes after their note is as well. What does so at every turn is
 // a rhythm, and so is what the other hand joins twice, or at the first of several. They and their note are where that is struck, and
@@ -1297,7 +1313,7 @@ function putOrnaments({ tickToTime }, strikes, frames, { raw, onGrid, near }) {
 // share of all strikes). One that swings has none, as good as, but its late eighths are short as well.
 const OFTEN = 0.15;
 const SURE = 5; // so many times the spread away is something else for sure
-function playOrnaments(chart, strikes, raw, { mean, from, perSecond, spread, sixteenths, swing }) {
+function playOrnaments(chart, strikes, raw, { mean, from, until, perSecond, spread, sixteenths, swing }) {
   const { tickToTime } = chart;
   const doubt = Math.min(SURE, 2 * Math.sqrt(1.3 + Math.log(1 + (swing ? 0 : 100 * sixteenths))));
   const graces = new Uint8Array(strikes.length);
@@ -1334,6 +1350,7 @@ function playOrnaments(chart, strikes, raw, { mean, from, perSecond, spread, six
     });
     if (found.length > OFTEN * times.length) return;
     for (const { first, main } of found) {
+      if (isOverLine(strikes, first, main, until)) continue;
       const chord = strikes.slice(first, main + 1).flatMap((strike) => strike[other]);
       const place = Math.max(mean([...chord, ...strikes[main][hand]]), from[main], first ? raw[first - 1] : 0);
       for (let i = first; i <= main; i++) {

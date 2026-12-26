@@ -8,9 +8,11 @@
 <link rel="stylesheet" href="../style.css">
 <link rel="stylesheet" href="../view-strip.css">
 <link rel="stylesheet" href="../view-score.css">
+<link rel="stylesheet" href="../view-lyrics.css">
 <link rel="stylesheet" href="../view-keys.css">
 <link rel="stylesheet" href="../view-sign.css">
 <link rel="stylesheet" href="../view-pages.css">
+<link rel="stylesheet" href="../view-songs.css">
 <style>
 /* Only this page's own: the list of fixtures and a word when something fails. The view is styled by the app. */
 .fixture-index { position: absolute; inset: 0; overflow: auto; padding: 16px 20px; font: 17px/1.5 var(--font-plain); user-select: text; }
@@ -47,7 +49,8 @@
   heard, layout, destroy), tools (fixtureTools) and show(model) to draw another Model. The page answers
   a few actions itself, so that the sheet, the themes and the names can be tried by hand: 'menu' opens and closes the
   menu, 'set' of 'theme', 'score', 'names' and 'chordNames' changes the setting, 'pause' holds play, and what goes on lets it.
-  A fixture may name Models that are shown before its own (`before`), where what is seen depends on the way there.
+  A fixture may name Models that are shown before its own (`before`), where what is seen depends on the way there, and controls
+  that are pressed when it is drawn (`press`, by their data-id), where that is known to a part alone.
   `document.documentElement.dataset.ready` is '1' when the fixture is drawn and 'error' when it could not be.
 -->
 <div id="view"></div>
@@ -95,7 +98,7 @@ function index() {
     <ul>${FIXTURE_NAMES.map((fixture) => `<li>${fixture} ${link(fixture, 'light')} ${link(fixture, 'dark')}</li>`).join('')}</ul></div>`;
 }
 
-// The menu as the controller opens it: without a song (the failed page) it has no sections.
+// The menu as the controller opens it: without a song (the first page) it has no sections.
 function menuOver({ chart, practice }) {
   return chart ? state.tools.menu(chart, practice) : { ...state.tools.menu(state.tools.chart(), null, { songs: [] }), sections: [] };
 }
@@ -122,9 +125,9 @@ async function show() {
       state.actions.push(action);
       const model = state.model;
       if (action.type === 'menu') {
-        const menu = action.open ? fixture.model.menu || menuOver(model) : null;
+        const menu = action.open ? { ...(fixture.model.menu || menuOver(model)), at: action.at || 'menu' } : null;
         state.show({ ...model, menu });
-      } else if (action.type === 'set' && ['theme', 'score', 'names', 'chordNames'].includes(action.key)) {
+      } else if (action.type === 'set' && ['theme', 'score', 'names', 'chordNames', 'lyrics'].includes(action.key)) {
         state.show(withSettings(model, { [action.key]: action.value }));
       } else if (model.practice && (action.type === 'pause' || (action.type === 'main' && model.practice.state === 'paused'))) {
         const held = model.practice.state !== 'paused';
@@ -138,7 +141,8 @@ async function show() {
   state.show = (model) => {
     state.model = model;
     const { mode, names, chordNames, score } = model.settings;
-    const facts = { ...chartFacts(model.chart), screenKeys: model.input.source === 'keys', names, pause: mode === 'follow' };
+    const lyrics = Boolean(model.settings.lyrics && model.chart && model.chart.lyrics.length);
+    const facts = { ...chartFacts(model.chart), screenKeys: model.input.source === 'keys', names, pause: mode === 'follow', lyrics };
     const sheet = score === 'staff' && model.screen === 'practice'; // the pages are the same either way
     const staff = sheet ? { score, staff: scoreFacts(model.chart), scoreFor, chordNames } : {};
     state.layout = layoutFor(root.clientWidth, root.clientHeight, { ...facts, ...staff });
@@ -155,6 +159,7 @@ async function show() {
   }
   if (fixture.songTime !== undefined) view.frame({ songTime: fixture.songTime });
   if (fixture.heard) view.heard(fixture.heard);
+  for (const id of fixture.press || []) root.querySelector(`[data-id="${CSS.escape(id)}"]`).click();
   return undefined;
 }
 

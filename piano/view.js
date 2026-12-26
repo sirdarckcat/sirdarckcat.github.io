@@ -17,8 +17,10 @@
 //   handed nothing, and when it is wanted again it comes up where play is. What the sheet needs comes when the page already
 //   stands, and then the song has to be written down (score-load.js): until both are done the strip stands in for it, and
 //   where there can be no sheet the start page and the menu are told why;
-// - the menu over it: the scrim, the focus going in and coming back, Tab kept inside, Escape and the system's Back, the
-//   rest of the page made inert;
+// - whether the words of the song stand under it: where it has some, they are wanted, and the Layout has a band for them;
+// - the sheet over it, which is the menu or the songs it leads to: the scrim, the focus going in and coming back, Tab kept
+//   inside, Escape and the system's Back, the rest of the page made inert. Going from one to the other the sheet stays open;
+// - files dropped on the page, which are opened like those that were chosen among the songs;
 // - the keyboard: Space, the arrows and page keys (a page-turner pedal sends those), Escape, and the letter rows
 //   that play the piano while the screen keys are the input;
 // - focus given back to the page after a tap, so that Space never presses the button that was tapped last;
@@ -27,17 +29,20 @@
 //   finger's tap on a button, of which browsers make no click, is given its click;
 // - the passing notice.
 //
-// The parts (view-strip.js, view-score.js, view-keys.js, view-sign.js, view-pages.js, view-menu.js) draw everything else,
-// each inside its own root and knowing nothing of the others. Their contracts are the headers of those files.
+// The parts (view-strip.js, view-score.js, view-lyrics.js, view-keys.js, view-sign.js, view-pages.js, view-menu.js,
+// view-songs.js) draw everything else, each inside its own root and knowing nothing of the others. Their contracts are the
+// headers of those files.
 
 import { createScore, onScore, scoreFacts, scoreFor, scoreReady, scoreShown, scoreState } from './score-load.js';
 import { buildDisplay, chartFacts, displayKey, letterKeys, letterStarts, LETTER_SHIFT_MAX } from './view-data.js';
 import { measureLettering, textHtml } from './view-glyphs.js';
 import { createKeys } from './view-keys.js';
 import { layoutFor, layoutProperties, MIN_SIDE } from './view-layout.js';
+import { createLyrics } from './view-lyrics.js';
 import { createMenu } from './view-menu.js';
-import { captionEm, createPages, linesOf, menuRoom } from './view-pages.js';
+import { captionEm, createPages, linesOf } from './view-pages.js';
 import { createSign, mainButton } from './view-sign.js';
+import { createDrop, createSongs } from './view-songs.js';
 import { createStrip, wasMoved } from './view-strip.js';
 import { SCORE_FULL, SCORE_LOST, SCORE_NEVER, SCORE_TURN } from './view-text.js';
 
@@ -68,7 +73,7 @@ const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabi
  *   chart, what the notes are called, the mode or the way the part is shown change (compare by identity)
  * @property {object | null} display  view-data.js buildDisplay(model.chart, layout, { names, chordNames }), both as in
  *   `model.settings`: the same object until the chart, the key windows or one of the two change; null while there is no
- *   chart ('loading', 'failed')
+ *   chart ('loading', 'empty')
  * @property {{ shift: number, low: number, high: number, byCode: Map<string, number>, byMidi: Map<number, string> } | null} letters
  *   view-data.js letterKeys while the screen keys are the input (`model.input.source === 'keys'`) and once a key of
  *   the letter rows has been pressed, so that the keys can carry the letters that play them; null before that and with
@@ -86,15 +91,16 @@ const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabi
  * Nothing is asked of the browser that a sandboxed frame may refuse: no storage, no MIDI, no wake lock, no
  * network. What it may use where it can: ResizeObserver (the window's resize event otherwise), the browser's list of
  * what is printed on the keys (the keys say it themselves otherwise), and, where the page is the whole window, an entry
- * in the history while the menu is open, so that the system's Back closes the menu.
+ * in the history while the menu or the songs are open, so that the system's Back closes them.
  *
  * @param {HTMLElement} root  an element in a document
  * @param {{ onAction: (action: import('./model.js').Action) => void }} hooks  the actions come from the parts and from
  *   the keyboard. On the practice screen Space sends `{ type: 'pause' }`; ArrowRight, ArrowDown and PageDown
  *   `{ type: 'forward' }`; ArrowLeft, ArrowUp and PageUp `{ type: 'back' }`. On the summary Space and the forward keys
  *   send `{ type: 'main' }` and the back keys `{ type: 'again' }`, once it has shown for a second. Escape and a tap
- *   beside the menu send `{ type: 'menu', open: false }`. While `model.input.source` is 'keys' the letter rows send
- *   `{ type: 'key', midi, down, velocity }` on the practice screen; they lie where the hands of the section play
+ *   beside the menu or the songs send `{ type: 'menu', open: false }`. Files let go over the page open the songs, where what
+ *   comes of them is not said already, and are sent as `{ type: 'import', files }`. While `model.input.source` is 'keys' the
+ *   letter rows send `{ type: 'key', midi, down, velocity }` on the practice screen; they lie where the hands of the section play
  *   (view-data.js letterStarts), and the two keys right of the 0 move them by an octave. No shortcut is taken while the
  *   menu is open (but Escape), while a text field or a select has focus, with Ctrl, Alt or Meta held, or from a key
  *   that repeats. Space and Enter are left to a button only when it was reached with Tab.
@@ -107,7 +113,7 @@ const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabi
  *   whether it is there). Where a sheet is there already, and other hands or another key are chosen in the menu over it, the
  *   whole practice screen behind the menu follows that moment later.
  *   `frame({ songTime })`: on every animation frame while the song moves by the clock; goes to the strip only, or to
- *   the sheet where that shows.
+ *   the sheet where that shows, and to the words under it.
  *   `heard({ level, notes })`: on every `hear` event; goes to the keyboards and the sign on the practice screen
  *   and to the pages on the others.
  *   `layout()`: measures the root again and, if its size changed, lays out and draws again (the view also does
@@ -144,6 +150,8 @@ export function createView(root, { onAction }) {
   const stripEl = make(practiceEl, 'div', 'part part-strip');
   const scoreEl = make(practiceEl, 'div', 'part part-score');
   scoreEl.hidden = true;
+  const lyricsEl = make(practiceEl, 'div', 'part part-lyrics');
+  lyricsEl.hidden = true;
   // The count-in belongs to the sign and has a block of its own (the Layout's `count`) in the sign's place, which
   // reaches farther up where the sign is one low line. It is shown only while a count lasts.
   const countEl = make(practiceEl, 'div', 'part part-sign part-sign-count');
@@ -155,11 +163,18 @@ export function createView(root, { onAction }) {
   const noticeText = make(noticeEl, 'span', 'txt');
   const menuEl = make(stage, 'div', 'view-menu');
   const scrimEl = make(menuEl, 'div', 'view-menu-scrim');
-  const sheetEl = make(menuEl, 'div', 'part part-menu view-menu-sheet');
-  sheetEl.setAttribute('role', 'dialog');
-  sheetEl.setAttribute('aria-modal', 'true');
-  sheetEl.setAttribute('aria-label', 'Menu');
-  sheetEl.tabIndex = -1;
+  // Two sheets in one place, of which one shows: the menu, and the songs, which are made like it.
+  const makeSheet = (cls, name) => {
+    const el = make(menuEl, 'div', `part part-menu ${cls}view-menu-sheet`);
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-modal', 'true');
+    el.setAttribute('aria-label', name);
+    el.tabIndex = -1;
+    return el;
+  };
+  const sheets = { menu: makeSheet('', 'Menu'), songs: makeSheet('part-songs ', 'Songs') };
+  const dropEl = make(stage, 'div', 'view-drop');
+  dropEl.hidden = true;
   practiceEl.hidden = true;
   pagesEl.hidden = true;
   menuEl.hidden = true;
@@ -172,10 +187,17 @@ export function createView(root, { onAction }) {
   const parts = {
     strip: createStrip(stripEl, { onAction: send }),
     score: createScore(scoreEl, { onAction: send }),
+    lyrics: createLyrics(lyricsEl),
     keys: createKeys(keysEl, { onAction: send }),
     sign: createSign({ place: placeEl, sign: signEl, controls: controlsEl, count: countEl }, { onAction: send }),
     pages: createPages(pagesEl, { onAction: send }),
-    menu: createMenu(sheetEl, { onAction: send }),
+    menu: createMenu(sheets.menu, { onAction: send }),
+    songs: createSongs(sheets.songs, {
+      onAction: send,
+      onTurn() {
+        change = changed();
+      },
+    }),
   };
   const pauseButton = controlsEl.querySelector('.sg-pause');
   const mainButtonEl = controlsEl.querySelector('.sg-main');
@@ -216,7 +238,8 @@ export function createView(root, { onAction }) {
   let clock = null; // the last frame's time, until play is put elsewhere
   let screen = '';
   let menuOpen = false;
-  let opener = null; // what had focus when the menu opened
+  let sheetEl = sheets.menu; // the sheet that is open, or was last
+  let opener = null; // what had focus when it opened
   let byKeyboard = false; // focus is being moved with Tab: a focused button was reached, not tapped
   const titled = doc.title;
   let shownAt = 0; // when the screen that shows came up, on the clock of events (ms), as every time here
@@ -260,20 +283,21 @@ export function createView(root, { onAction }) {
     el.style.setProperty('--h', `${rect.h}px`);
   };
 
-  // Over the place line on the practice screen; on a page over the heading, and the Menu button beside it stays free. It grows
-  // down from there, over the rail of the strip or over a page nobody is reading. What stands under the place line of a sheet is
-  // read: there it says no more than has room in the place line, all of it or its short words on one line.
-  function placeNotice() {
+  // Over the place line on the practice screen; on a page over the heading, up to the first button beside it. Over the strip it
+  // grows down from there, over the rail. What stands under the place line of a sheet is read, and so is the page that has
+  // come up with a new song: there it says no more than has room over that, all of it or its short words.
+  function placeNotice(notice) {
     const onPage = practiceEl.hidden;
-    put(noticeEl, onPage ? { x: 0, y: 0, w: layout.width - menuRoom(layout), h: layout.page.band } : layout.notice);
-    const { notice } = model;
-    if (!notice) return;
+    const beside = onPage ? pagesEl.querySelector('.pg-songs, .pg-menu, .pg-names') : null;
+    const { band } = layout.page;
+    const place = onPage ? { x: 0, y: 0, w: beside ? beside.offsetLeft : layout.width, h: band } : layout.notice;
+    put(noticeEl, place);
     let words = notice.text;
     let size = 0;
-    if (!onPage && layout.score) {
+    if (onPage || layout.score) {
       const { text } = layout.type;
-      const room = layout.notice.w - NOTICE_SIDES;
-      const lines = Math.floor((layout.score.y - layout.notice.y - NOTICE_EDGES) / (text * NOTICE_LINE));
+      const room = place.w - NOTICE_SIDES;
+      const lines = Math.floor(((onPage ? band : layout.score.y) - place.y - NOTICE_EDGES) / (text * NOTICE_LINE));
       // (A face may be a little wider than linesOf takes it to be.)
       if (lines > 1 && linesOf(words, room * 0.92, text) > lines) words = notice.short;
       if (lines < 2) {
@@ -293,19 +317,19 @@ export function createView(root, { onAction }) {
     put(placeEl, layout.place);
     if (layout.score) put(scoreEl, layout.score);
     else put(stripEl, layout.strip);
+    if (layout.lyrics) put(lyricsEl, layout.lyrics);
     put(countEl, layout.count);
     put(keysEl, layout.hands);
     keysEl.hidden = !layout.panels.length;
     put(signEl, layout.sign);
     put(controlsEl, layout.controls);
-    put(sheetEl, layout.menu);
-    placeNotice();
+    for (const el of Object.values(sheets)) put(el, layout.menu);
     root.dataset.arrangement = layout.arrangement;
     root.dataset.controls = layout.controlsAt;
     root.dataset.sign = layout.signAt;
   }
 
-  // ---------------------------------------------------------------- the menu
+  // ---------------------------------------------------------------- the menu and the songs
 
   const setInert = (el, on) => {
     el.inert = on;
@@ -313,7 +337,7 @@ export function createView(root, { onAction }) {
     else el.removeAttribute('aria-hidden');
   };
 
-  // The system's Back closes the menu instead of leaving the page: while it is open the page has an entry more in the
+  // The system's Back closes the sheet instead of leaving the page: while one is open the page has an entry more in the
   // history. Not in a frame, whose history is that of the page around it.
   const past = win && win.top === win ? win.history : null;
   const inMenu = (state) => Boolean(state && state.menu);
@@ -345,21 +369,29 @@ export function createView(root, { onAction }) {
     if (target) target.focus({ preventScroll: true });
   }
 
-  // Called after the menu part has drawn, so that what is to get the focus exists.
-  function showMenu(open) {
-    if (open === menuOpen) return;
+  // Called after the part in the sheet has drawn, so that what is to get the focus exists. `at`: the sheet to be open, or
+  // nothing.
+  function showMenu(at) {
+    const open = Boolean(at);
+    if (open === menuOpen && (!open || sheets[at] === sheetEl)) return;
+    const from = menuOpen ? sheetEl : null;
     menuOpen = open;
     change = changed();
     holdBack(open);
     if (open) {
-      const active = doc.activeElement;
-      opener = active && active !== doc.body && root.contains(active) ? active : null;
+      if (!from) {
+        const active = doc.activeElement;
+        opener = active && active !== doc.body && root.contains(active) ? active : null;
+      }
+      sheetEl = sheets[at];
+      for (const el of Object.values(sheets)) el.hidden = el !== sheetEl;
       menuEl.hidden = false;
       setInert(practiceEl, true);
       setInert(pagesEl, true);
-      // From the keyboard the focus goes to the menu's first control; after a tap to the sheet itself, so
-      // that a key pressed next presses nothing.
-      const first = byKeyboard ? sheetEl.querySelector('[data-focus-first]') : null;
+      // From the keyboard the focus goes to the sheet's first control, or to the row that led to the other sheet, from where
+      // one has come back; after a tap to the sheet itself, so that a key pressed next presses nothing.
+      const start = from === sheets.songs ? '[data-id="songs"]' : '[data-focus-first]';
+      const first = byKeyboard ? sheetEl.querySelector(start) : null;
       (first || sheetEl).focus({ preventScroll: true });
     } else {
       menuEl.hidden = true;
@@ -430,6 +462,7 @@ export function createView(root, { onAction }) {
     const score = music ? 'staff' : 'names';
     const asked = {
       ...facts, screenKeys: model.input.source === 'keys', names, pause: mode === 'follow', score, chordNames: Boolean(music) && chordNames,
+      lyrics: Boolean(model.settings.lyrics && model.chart && model.chart.lyrics.length),
     };
     const key = `${size.w}x${size.h}@${size.k}|${Object.values(asked).join('|')}`;
     const last = made[score];
@@ -484,7 +517,8 @@ export function createView(root, { onAction }) {
         if (!scoreReady(chart) && inPlace && menuOpen && model.menu) {
           // The song in other hands or another key, chosen in the menu over the sheet: the menu says so at once, and the
           // screen behind it follows when that is written down.
-          call('menu', 'update', { model, layout, display, letters: screenKeys ? letterRows() : null, lack: '' });
+          call(model.menu.at, 'update', { model, layout, display, letters: screenKeys ? letterRows() : null, lack: '' });
+          showMenu(model.menu.at);
           drawNotice();
           return;
         }
@@ -492,7 +526,8 @@ export function createView(root, { onAction }) {
       }
     }
     const next = layoutWith(music);
-    if (next !== layout) {
+    const relaid = next !== layout;
+    if (relaid) {
       layout = next;
       // The one that goes out of use is forgotten: with a new one a part that comes up again begins where play is.
       made[music ? 'names' : 'staff'] = null;
@@ -518,7 +553,6 @@ export function createView(root, { onAction }) {
       root.dataset.screen = screen;
       practiceEl.hidden = !onPractice;
       pagesEl.hidden = onPractice;
-      placeNotice();
       if (!onPractice) releaseLetters();
       meaning = '';
     }
@@ -539,11 +573,15 @@ export function createView(root, { onAction }) {
         stripEl.hidden = shown !== 'strip';
         scoreEl.hidden = shown !== 'score';
       }
+      const hadWords = !lyricsEl.hidden;
+      lyricsEl.hidden = !layout.lyrics;
       call(shown, 'update', state);
+      call('lyrics', 'update', state);
       // What comes up in the middle of play stands where the clock has put what was there.
       if (wasMoved(placed, model.practice)) clock = null;
       placed = model.practice;
       if (shown !== before && clock) call(shown, 'frame', clock);
+      if (!hadWords && clock) call('lyrics', 'frame', clock);
       call('keys', 'update', state);
       // A key let go on the summary must not come back lit: keys and a MIDI keyboard report a change only once.
       if (unseen) hear(unseen);
@@ -551,26 +589,27 @@ export function createView(root, { onAction }) {
     } else {
       call('pages', 'update', state);
     }
-    if (model.menu) call('menu', 'update', { ...state, letters: screenKeys ? letterRows() : null });
-    showMenu(Boolean(model.menu));
+    if (model.menu) call(model.menu.at, 'update', { ...state, letters: screenKeys ? letterRows() : null });
+    showMenu(model.menu && model.menu.at);
     if (arrived) {
       const h1 = pagesEl.querySelector('h1');
       const heading = onPractice ? 'Practice' : h1 ? h1.textContent : '';
       doc.title = titled.includes(heading) ? titled : `${heading} \u00b7 ${titled}`;
       if (byKeyboard && !menuOpen) focusScreen();
     }
-    drawNotice();
+    drawNotice(arrived || relaid);
   }
 
-  // A notice shows while the Model holds one; a new id shows it afresh.
-  function drawNotice() {
+  // A notice shows while the Model holds one; a new id shows it afresh. `moved`: what it lies over is another screen now, or of
+  // another size. (Called when that is drawn: the notice keeps clear of the buttons that are there.)
+  function drawNotice(moved = false) {
     const { notice } = model;
     if (!notice) {
       if (noticeId !== null) noticeEl.classList.remove('on');
       noticeId = null;
-    } else if (notice.id !== noticeId) {
+    } else if (moved || notice.id !== noticeId) {
       noticeId = notice.id;
-      placeNotice();
+      placeNotice(notice);
       noticeEl.classList.add('on');
     }
   }
@@ -749,7 +788,8 @@ export function createView(root, { onAction }) {
   function releaseFocus() {
     byKeyboard = false;
     const active = doc.activeElement;
-    if (!active || active === doc.body || !root.contains(active) || isField(active)) return;
+    const typing = isField(active) && active.type !== 'file'; // a file field is pressed like a button
+    if (!active || active === doc.body || !root.contains(active) || typing) return;
     if (menuOpen) {
       if (active !== sheetEl) sheetEl.focus({ preventScroll: true });
     } else {
@@ -759,6 +799,14 @@ export function createView(root, { onAction }) {
 
   function onScrim() {
     send({ type: 'menu', open: false });
+  }
+
+  // What comes of them is said on the page of somebody who has no song yet, and else among the songs: those open first.
+  function onFiles(files) {
+    if (!model) return;
+    const told = model.menu ? model.menu.at === 'songs' : model.screen === 'empty';
+    if (!told) send({ type: 'menu', open: true, at: 'songs' });
+    send({ type: 'import', files });
   }
 
   function onResize() {
@@ -782,6 +830,7 @@ export function createView(root, { onAction }) {
   root.addEventListener('click', onPress, true);
   root.addEventListener('click', onClick);
   scrimEl.addEventListener('click', onScrim);
+  const drop = createDrop(dropEl, { onFiles });
   let observer = null;
   if (win) {
     win.addEventListener('resize', onResize);
@@ -804,6 +853,7 @@ export function createView(root, { onAction }) {
       if (destroyed || !model || practiceEl.hidden) return;
       clock = time;
       call(shown, 'frame', time);
+      if (layout.lyrics) call('lyrics', 'frame', time);
     },
     heard(event) {
       if (destroyed || !model) return;
@@ -829,6 +879,7 @@ export function createView(root, { onAction }) {
       root.removeEventListener('click', onPress, true);
       root.removeEventListener('click', onClick);
       scrimEl.removeEventListener('click', onScrim);
+      drop.destroy();
       if (win) {
         win.removeEventListener('resize', onResize);
         win.removeEventListener('orientationchange', onResize);

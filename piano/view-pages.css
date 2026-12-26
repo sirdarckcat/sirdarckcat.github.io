@@ -1,8 +1,8 @@
-/* The rules of view-pages.js and view-menu.js. Every selector starts under .part-pages or .part-menu; tokens and
-   whatever two parts share are in style.css. Nothing here is decided by a media query: sizes come from the custom
-   properties the view sets from the Layout, and what depends on the shape of the window from the classes view-pages.js
-   puts on its root from the same Layout (pg-low, pg-cols2, pg-beside, pg-line, pg-narrow), or from what a page holds
-   (pg-tight, pg-fold, pg-done). */
+/* The rules of view-pages.js and view-menu.js. Every selector starts under .part-pages or .part-menu (the sheet with the
+   songs is that as well, and has what only it needs in view-songs.css); tokens and whatever two parts share are in
+   style.css. No media query asks how large the window is: sizes come from the custom properties the view sets from the
+   Layout, and what depends on the shape of the window from the classes view-pages.js puts on its root from the same Layout
+   (pg-low, pg-cols2, pg-beside, pg-line, pg-narrow), or from what a page holds (pg-tight, pg-fold, pg-done). */
 
 /* ---------------------------------------------------------------- what the notes are called */
 
@@ -106,7 +106,8 @@
   color: var(--band-2);
 }
 
-/* Menu: a cell at the end of the band, as tall as the band. */
+/* Songs and Menu: two cells at the end of the band, as tall as the band. */
+.part-pages .pg-songs,
 .part-pages .pg-menu {
   flex: none;
   align-self: stretch;
@@ -119,6 +120,10 @@
   background: var(--band);
   color: var(--band-ink);
   --fs: calc(var(--page-head) * 0.7);
+}
+
+.part-pages .pg-songs {
+  margin-right: -12px; /* no gap between the two */
 }
 
 /* The choice of the names in the band: two cells at its end, the one in force in the colours of the page. */
@@ -198,13 +203,14 @@
   padding-top: 28px;
 }
 
-/* The footer: one line of buttons, pinned. */
+/* The footer: one line of buttons, pinned. Over them it grows up to the top of a line of text that it would cut in two
+   (view-pages.js fold). */
 .part-pages .pg-foot {
   flex: none;
-  height: var(--page-footer);
+  height: calc(var(--page-footer) + var(--rise, 0px));
   display: flex;
   align-items: center;
-  padding: 0 var(--page-pad);
+  padding: var(--rise, 0px) var(--page-pad) 0;
   border-top: 3px solid var(--ink);
   background: var(--ground);
 }
@@ -355,6 +361,80 @@
   contain: size layout style;
 }
 
+/* ---------------------------------------------------------------- no song yet */
+
+.part-pages[data-page="empty"] .st-song {
+  margin-bottom: calc(var(--fs) * 0.1);
+}
+
+.part-pages .em-how {
+  margin-top: 12px;
+  max-width: 54ch;
+  font-size: calc(var(--page-text) * 1.15);
+  text-wrap: balance;
+}
+
+/* The one thing to do here. The file field itself is not seen: its label shows where the keyboard is, with the rings of a button. */
+.part-pages .em-open {
+  position: relative;
+  display: flex;
+  width: 100%;
+  max-width: 460px;
+  height: var(--page-button);
+  margin-top: 20px;
+}
+
+.part-pages .em-open:focus-within {
+  outline: 4px solid var(--focus);
+  outline-offset: -11px;
+  box-shadow: inset 0 0 0 4px var(--focus-gap);
+}
+
+.part-pages .em-word {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.part-pages .em-file {
+  max-width: 54ch;
+  font-size: calc(var(--page-text) * 0.92);
+  text-wrap: balance;
+}
+
+.part-pages .em-file > * + * {
+  margin-top: 8px;
+}
+
+/* Nobody without a mouse drags a file: whether there is one is nothing the Layout could know. */
+.part-pages .em-drop {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .part-pages .em-drop {
+    display: block;
+  }
+}
+
+.part-pages.pg-tight .em-how {
+  margin-top: 6px;
+  font-size: var(--page-text);
+}
+
+.part-pages.pg-tight .em-open {
+  margin-top: 10px;
+}
+
+.part-pages.pg-tight:not(.pg-beside) .em-file {
+  margin-top: 4px;
+}
+
+/* The keyboard stands at the foot of a low window too, whose band scrolls with the page. */
+.part-pages.pg-low[data-page="empty"] .pg-body {
+  min-height: calc(100% - var(--page-band));
+}
+
 /* ---------------------------------------------------------------- start */
 
 .part-pages .st-go:empty,
@@ -391,16 +471,12 @@
   gap: calc(var(--fs) * 0.16);
 }
 
-/* Who it is by on one line, its key and tempo on the next. */
+/* Its key and its tempo. */
 .part-pages .st-facts {
   margin-top: 9px;
   font-weight: 700;
   line-height: 1.25;
   color: var(--ink-2);
-}
-
-.part-pages .st-facts > span {
-  display: block;
 }
 
 /* What can be chosen before the first note is played: what it is about in the voice of the facts over it, and its values side
@@ -741,11 +817,13 @@
   margin-top: 10px;
 }
 
-/* What the check found: a heading and a word on one line, until there are facts. */
+/* What the check found: a heading and a word on one line, until there are facts. These stand right under it, however high the
+   microphones beside them are: so much is reckoned for them (view-pages.js foundHeight). */
 .part-pages .sc-report {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
+  align-content: flex-start;
   gap: 8px 12px;
 }
 
@@ -1005,6 +1083,21 @@
   margin-top: 8px;
 }
 
+/* What would show too little of itself over the footer begins under it, and what comes after it keeps its distance: a spot, a
+   row of the marked part, a line of its legend, the list of microphones (view-pages.js fold). */
+.part-pages .spots,
+.part-pages .mp,
+.part-pages .legend,
+.part-pages .sc-mic {
+  padding-bottom: var(--under, 0px);
+}
+
+.part-pages .pg-under,
+.part-pages .pg-under ~ * {
+  position: relative;
+  top: var(--under);
+}
+
 /* A wide page of one column: the spots side by side. */
 .part-pages:not(.pg-narrow):not(.pg-beside) .spots {
   grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
@@ -1043,6 +1136,13 @@
   line-height: 1;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+}
+
+/* Of a spot that the footer cuts, the bars are in sight at its top. */
+.part-pages .pg-cut .bn {
+  justify-content: flex-start;
+  gap: 3px;
+  padding-top: 2px;
 }
 
 .part-pages .spot .tx {
@@ -1218,7 +1318,7 @@
   color: var(--ink-2);
 }
 
-/* ---------------------------------------------------------------- loading, failed */
+/* ---------------------------------------------------------------- loading */
 
 /* The strip of the part while there is no music on it: the words stand in its place. */
 .part-pages .pg-strip {
@@ -1229,11 +1329,6 @@
   background: var(--sheet);
 }
 
-.part-pages .fd-hint {
-  margin-top: 8px;
-  max-width: 54ch;
-}
-
 /* ---------------------------------------------------------------- the menu */
 
 .part-menu {
@@ -1241,7 +1336,7 @@
   line-height: 1.3;
   /* The sheet is narrower than the window its margins were made for. */
   --mn-pad: min(var(--page-pad, 16px), 24px);
-  --mn-air: var(--menu-air, 8px); /* between two things; half of that in a low window */
+  --mn-air: var(--menu-air, 8px); /* between two things; less where something would be out of sight (view-layout.js MENU_AIR) */
 }
 
 .part-menu h2,
@@ -1286,6 +1381,7 @@
   min-width: 0;
 }
 
+.part-menu .mn-way,
 .part-menu .mn-close {
   flex: none;
   align-self: stretch;
@@ -1326,6 +1422,18 @@
   pointer-events: none;
 }
 
+/* The way to the songs: one row right under the band, from edge to edge, with its words where the headings have theirs. */
+.part-menu .mn-songs .btn.mn-row {
+  border-width: 0 0 3px;
+  padding-inline: var(--mn-pad);
+}
+
+.part-menu .mn-songs .mn-t > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .part-menu .mn-sec {
   padding: calc(4px + var(--mn-air)) var(--mn-pad) calc(2 * var(--mn-air));
   border-bottom: 3px solid var(--ink);
@@ -1337,8 +1445,19 @@
 }
 
 .part-menu .mn-h {
-  margin-bottom: calc(2 * var(--mn-air) - 8px); /* its line has some px under the label as well */
+  margin-bottom: max(-4px, 2 * var(--mn-air) - 8px); /* its line has some px under the label as well */
   --fs: calc(var(--label) * 0.8);
+}
+
+/* Follow, Play along and Listen can do without their heading: where there is the least air, in the lowest windows, it is not
+   seen. */
+.part-menu [data-slot="mode"] {
+  padding-top: max(10px, 4px + var(--mn-air));
+}
+
+.part-menu [data-slot="mode"] .mn-h {
+  max-height: calc((var(--mn-air) - 2px) * 99);
+  overflow: hidden;
 }
 
 .part-menu .mn-h .lbl {
@@ -1364,9 +1483,7 @@
 }
 
 /* A grid of one column is as wide as its place and no wider, whatever it holds. */
-.part-menu .mn-list,
-.part-menu .mn-songs,
-.part-menu .mn-songs li {
+.part-menu .mn-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: calc(4px + var(--mn-air) / 2);
@@ -1578,48 +1695,12 @@
   text-align: right;
 }
 
-/* The songs. One that was opened from a file can be forgotten. */
-.part-menu .mn-songs li.two {
-  grid-template-columns: minmax(0, 1fr) auto;
-}
-
-.part-menu .mn-forget {
-  padding: 0 10px;
-  --fs: calc(var(--label) * 0.66);
-}
-
-.part-menu .mn-forget .ic {
-  width: 20px;
-  height: 20px;
-}
-
-.part-menu .mn-file {
-  position: relative;
-  margin-top: 8px;
-}
-
-/* The file field itself is not seen: its label shows where the keyboard is, with the rings of a button. */
-.part-menu .mn-file:focus-within {
-  outline: 4px solid var(--focus);
-  outline-offset: -11px;
-  box-shadow: inset 0 0 0 4px var(--focus-gap);
-}
-
-.part-menu .mn-file.busy {
-  border-style: dashed;
-  border-color: var(--ink-2);
-  background: transparent;
-  color: var(--ink-2);
-  cursor: default;
-}
-
-.part-menu .mn-file.busy .mn-t > span {
-  color: inherit;
-}
-
-/* What the menu has to say about an import, or about the input: a mark and a sentence. */
+/* What the two sheets have to say, about the input or about the files opened last: a mark and a sentence. */
+.part-pages .mn-err,
+.part-pages .mn-came,
 .part-menu .mn-err,
 .part-menu .mn-busy,
+.part-menu .mn-came,
 .part-menu .mn-warn {
   display: grid;
   grid-template-columns: 24px minmax(0, 1fr);
@@ -1628,14 +1709,18 @@
   margin-top: 10px;
 }
 
+.part-pages .mn-err .ic,
+.part-pages .mn-came .ic,
 .part-menu .mn-err .ic,
 .part-menu .mn-busy .ic,
+.part-menu .mn-came .ic,
 .part-menu .mn-warn .ic {
   width: 22px;
   height: 22px;
   margin-top: 1px;
 }
 
+.part-pages .mn-err,
 .part-menu .mn-err {
   padding: 10px 12px;
   border: 3px solid var(--ink);
@@ -1643,6 +1728,7 @@
   background: var(--sheet);
 }
 
+.part-pages .mn-err .ic,
 .part-menu .mn-err .ic {
   color: var(--bad);
 }

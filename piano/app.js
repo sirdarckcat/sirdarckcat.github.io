@@ -16,11 +16,10 @@
 // - Nothing happens at import, and nothing is asked of the browser before a tap asks for it.
 
 import { buildChart } from './chart.js';
+import { createLibrary, indexedBox } from './library.js';
 import { describeError } from './mic.js';
-import { parseMidi } from './midifile.js';
 import { createPlayback } from './playback.js';
 import { createSession } from './session.js';
-import { decodeSong, songFromMidi } from './song.js';
 import { createKeysSource, createMicSource, createMidiSource } from './sources.js';
 import { SOUND_CHECK_FIRST_ID, createSoundCheck, soundCheckKeys, soundCheckView } from './soundcheck.js';
 import { cleanSetting, createStore } from './store.js';
@@ -28,16 +27,16 @@ import { createSynth as realSynth } from './synth.js';
 import { createTransport } from './transport.js';
 import { rehearsalLetter } from './view-data.js';
 import {
-  askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, darkLine, darkNotice, deafLine, emptyBarsNotice,
-  emptyHandNotice, failedWords, importErrorLine, keyLabel, keyTitle, movedOnLine, namesFor, placeTitle, roundNotice, silentNotice,
-  spotText, stateLine, storageLine, titleFromFileName, tuningLine, unsureLine, waitingLine, wrongLine,
+  addedLine, askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, cleanTitle, darkLine, darkNotice,
+  deafLine, emptyBarsNotice, emptyHandNotice, keyLabel, keyTitle, missedLine, movedOnLine, namesFor, noLyricsLine, openedNotice,
+  placeTitle, refusedLine, roundNotice, silentNotice, spotText, stateLine, storageLine, tuningLine, unopenedNotice, unsavedNotice,
+  unsureLine, waitingLine, wrongLine,
 } from './words.js';
 
 /** The version the menu shows. */
-export const APP_VERSION = '1.0';
+export const APP_VERSION = '1.1';
 
-const BUILT_IN_SONG = './songs/where-is-my-husband.json';
-const IMPORTED_ID = 'imported'; // the one imported song always goes by this id
+const OLD_ID = 'imported'; // what an earlier version, which kept one song and not in a library, has called that
 const VERDICT_SECONDS = 4; // how long a wrong or unsure verdict, or a passing line of the sign, stays
 const GLANCE_SECONDS = 2; // the same for what is only mentioned: a sound too faint to count as a try, a jump ahead
 // The keys of one chord never land at one instant. Until this long after the first of them the chord is being struck;
@@ -50,11 +49,7 @@ const CLOCK_SECONDS = 2; // how long the audio clock may take to begin to run: o
 const ASKING_SECONDS = 2; // an input allowed already has started by then, on a slow phone too: one that has not waits for an answer
 const WITH_THE_TAP = 0.1; // s: what was struck so shortly before play went on was struck with the tap or the pedal that did it
 const PAUSED_AWAKE_SECONDS = 600; // how long a pause keeps the screen on, for whoever tries the passage or reads on meanwhile
-const LOAD_SECONDS = 15; // the song is a few kilobytes: a request that takes longer than this is not answered at all
-// A MIDI file of a piano piece is tens of kilobytes. Reading is refused beyond this before a byte is parsed, so
-// that a file chosen by mistake (a recording, a video) cannot stall the page. Two megabytes is also the size up
-// to which song.js has been measured to refuse or convert whatever a file holds in bounded time and memory.
-const IMPORT_MAX_BYTES = 2 * 1024 * 1024;
+const BLANK_SECONDS = 0.25; // how long nothing is drawn after the start, so that no page comes up only to give way to the next
 // Troubles that asking again cannot cure: the page itself has to be opened another way.
 const NOT_RETRYABLE = ['insecure-context', 'unsupported', 'blocked-by-embedder', 'midi-unsupported'];
 // Troubles of the one microphone that was picked: another may well do. The rest are the same for all of them.
@@ -70,7 +65,7 @@ const EPSILON = 1e-6;
 const SILENCE = -120; // dBFS
 
 const NULL_SYNTH = Object.freeze({ noteOn() {}, noteOff() {}, pedal() {}, click() {}, allOff() {}, setVolume() {} });
-const NO_SONG = Object.freeze({ id: '', title: '', artist: '', keyName: '', bpm: 0, builtIn: true });
+const NO_SONG = Object.freeze({ id: '', title: '', keyName: '', bpm: 0, lyrics: false });
 
 const clampInt = (value, lo, hi) => Math.min(hi, Math.max(lo, Math.round(value)));
 const untouched = () => ({ status: 'pending', offset: null, wrong: 0, unclear: 0 }); // a step nobody has played yet
@@ -154,7 +149,7 @@ export function summarizePass(facts) {
 }
 
 /**
- * Starts the app: makes the view, loads the song and from then on answers the view's actions.
+ * Starts the app: makes the view, puts the song on the stand that was there last, and from then on answers the view's actions.
  *
  * @param {object} options
  * @param {*} options.root  handed to `createView` untouched (the element the view draws in)
@@ -162,10 +157,11 @@ export function summarizePass(facts) {
  *   options.createView  makes the view. Every Model handed to its `render` is as model.js describes it
  * @param {object} [options.env]  for tests: stand-ins for what is taken from the browser. Each is looked up here
  *   before globalThis, and none is touched before it is needed:
- *   - `fetch(url, { signal })`: loads the built-in song; must resolve with `{ ok, json() }`, and give up when the
- *     signal is aborted
- *   - `songUrl`: where that song is (default: songs/where-is-my-husband.json next to this file)
  *   - `storage`: a localStorage-like object, or null for none (default: localStorage, if reading it does not throw)
+ *   - `indexedDB`: where the person's songs are kept, or null for nowhere (default: indexedDB, if reading it does not throw)
+ *   - `box`: something else to keep them in (library.js Box)
+ *   - `readFile(bytes, about)`: makes a song of the bytes of a file, as library.js does by itself
+ *   - `date()`: the time in milliseconds since 1970 (default: Date.now)
  *   - `AudioContext`: the constructor of the one audio context (default: AudioContext or webkitAudioContext)
  *   - `createSynth(audioContext)`: default synth.js
  *   - `createMicInput(config)`: default mic.js; `mic: { env, urls }` are passed on to it as its own `env` (through
@@ -183,10 +179,10 @@ export function summarizePass(facts) {
  *   - `console`: `{ error }`, where an exception caught inside the app or thrown by the view is reported
  * @returns {{ model: import('./model.js').Model, dispatch: (action: import('./model.js').Action) => void,
  *   ready: Promise<void>, settled: () => Promise<void>, destroy: () => void }}
- *   `model` is the Model rendered last. `dispatch` is the `onAction` the view was given. `ready` resolves when the
- *   song has been loaded or has failed to. `settled()` resolves once nothing asynchronous is pending (a source
- *   starting, a file being read, a profile being fetched). `destroy()` lets go of everything: the source, the audio
- *   context, the wake lock, every listener, and the view.
+ *   `model` is the Model rendered last, null until there is one. `dispatch` is the `onAction` the view was given. `ready`
+ *   resolves when the page has a song on the stand, or has found out that there is none. `settled()` resolves once nothing
+ *   asynchronous is pending (a source starting, a file being read, a profile being fetched). `destroy()` lets go of
+ *   everything: the source, the audio context, the wake lock, the library, every listener, and the view.
  */
 export function startApp({ root, createView, env = {} }) {
   const pick = (name, fallback) => (env && name in env ? env[name] : fallback());
@@ -201,7 +197,6 @@ export function startApp({ root, createView, env = {} }) {
   const doc = pick('document', () => safely(() => globalThis.document));
   const win = pick('window', () => safely(() => globalThis.window));
   const wakeLock = pick('wakeLock', () => safely(() => nav && nav.wakeLock));
-  const fetchSong = pick('fetch', () => (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null));
   const later = pick('setTimeout', () => globalThis.setTimeout.bind(globalThis));
   const cancelLater = pick('clearTimeout', () => globalThis.clearTimeout.bind(globalThis));
   const raf = pick('requestAnimationFrame', () => {
@@ -215,6 +210,13 @@ export function startApp({ root, createView, env = {} }) {
   const makeSynth = pick('createSynth', () => realSynth);
   const language = safely(() => (nav.languages && nav.languages[0]) || nav.language);
   const store = createStore(pick('storage', () => safely(() => globalThis.localStorage) || null), { names: namesFor(language) });
+  const library = createLibrary({
+    box: pick('box', () => indexedBox(pick('indexedDB', () => safely(() => globalThis.indexedDB)))),
+    later,
+    cancelLater,
+    date: pick('date', () => Date.now),
+    read: pick('readFile', () => undefined),
+  });
   // Whether this document may use a feature. A page in a frame may not have been given it, and to ask for it all the
   // same only puts an error on the console. Where the browser does not tell, it is found out by asking.
   const permitted = (feature) => safely(() => (doc.permissionsPolicy || doc.featurePolicy).allowsFeature(feature)) !== false;
@@ -226,19 +228,23 @@ export function startApp({ root, createView, env = {} }) {
   let destroyed = false;
   let settings = store.settings;
   let screen = 'loading';
-  let builtIn = null; // the app's own song, once loaded
-  let imported = store.song && store.song.notes.length ? store.song : null; // the person's own song, if one is stored
-  let song = null; // the one in use
-  let noHand = ''; // the hand it has no notes for
+  let isEarly = true; // nothing has been drawn yet, and for a moment nothing is but the page the library leads to
+  let earlyId = null; // the timer that ends that moment
+  let song = null; // the one on the stand
+  let oldSong = ''; // the id in the library of the song an earlier version has kept, as long as the storage has to keep it as well
+  let wishes = 0; // how many songs have been asked for: of two that are on their way the last one goes on the stand
+  let noHand = ''; // the hand the song has no notes for
   let chart = null;
   let songInfo = NO_SONG;
   const naming = () => ({ key: chart.song.key, names: settings.names }); // how keys are called, in every sentence that names one
   let playbacks = {}; // sound -> the chart's playback, laid out when first wanted
   let blank = []; // an untouched result for every step of the chart: what there is to show before and beside a pass
-  let failed = null;
   let menuOpen = false;
+  let menuAt = 'menu'; // which sheet that is: the menu, or 'songs'
+  let reading = 0; // how many times files have been opened that are not read yet
+  let taken = []; // what has become of the files since nothing was being read (library.js Taken)
   let importError = '';
-  let importBusy = false;
+  let imported = '';
   let notice = null;
   let noticeCount = 0;
   let noticeUntil = Infinity;
@@ -424,7 +430,7 @@ export function startApp({ root, createView, env = {} }) {
     return waitingLine({ keys, first: step.index === range.from && lastAdvance === null });
   }
 
-  // The beats a minute from a step on, at the tempo set. A first beat struck before the line of its bar has those of its bar.
+  // The beats a minute from a step on, at the tempo set. What is struck before the line of its bar has those of its bar.
   function bpmAt(step) {
     const from = Math.max(chart.steps[step].tick, barTick(step));
     const before = (chart.song.tempo || []).filter((one) => one.tick <= from);
@@ -483,12 +489,33 @@ export function startApp({ root, createView, env = {} }) {
         current: index === current,
       };
     });
-    const songs = [builtIn, imported]
-      .filter(Boolean)
-      .map((one) => ({ id: one.id, title: one.title, builtIn: one === builtIn, current: one === song }));
-    const storage = storageLine(store.status);
-    const screenNote = dark ? darkLine() : '';
-    return { sections, noHand, importError, importBusy, songs, tuning: tuningLine(tuning), version: APP_VERSION, storage, screenNote };
+    const opening = openingModel();
+    return {
+      at: menuAt, sections, noHand, noLyrics: noLyricsNow(), importError: opening.error, imported: opening.said,
+      importBusy: opening.busy, songs: songsModel(), tuning: tuningLine(tuning), version: APP_VERSION,
+      storage: storageLine(store.status), screenNote: dark ? darkLine() : '',
+    };
+  }
+
+  // Why the song on the stand has no words to show; '' where it has some.
+  function noLyricsNow() {
+    if (!song || songInfo.lyrics) return '';
+    const entry = listed(song.id);
+    return noLyricsLine(Boolean(entry && entry.old));
+  }
+
+  // What comes of files, and of what is kept of earlier ones, for wherever that is said.
+  function openingModel() {
+    return { busy: reading > 0, error: importError || (library.missed ? missedLine() : ''), said: imported };
+  }
+
+  // The song on the stand is always the one used last, also while others are being added.
+  function songsModel() {
+    const songs = library.songs.map(({ old, ...entry }) => ({ ...entry, current: isOnStand(entry.id) }));
+    if (!song) return songs;
+    // Another tab may have deleted it. Here it can be played for as long as it stays on the stand.
+    const gone = { id: song.id, title: song.title, current: true, seconds: chart.duration, lyrics: songInfo.lyrics, kept: false };
+    return [songs.find((one) => one.current) || gone, ...songs.filter((one) => !one.current)];
   }
 
   function buildModel() {
@@ -507,14 +534,14 @@ export function startApp({ root, createView, env = {} }) {
       soundcheck: screen === 'soundcheck' ? checkView : null,
       summary: screen === 'summary' ? summary : null,
       trouble: screen === 'trouble' ? trouble : null,
-      failed: screen === 'failed' ? failed : null,
+      opening: openingModel(),
       menu: menuOpen ? menuModel() : null,
       notice,
     };
   }
 
   function flush() {
-    if (destroyed) return;
+    if (destroyed || (isEarly && screen === 'loading')) return;
     updateWakeLock();
     scheduleFrame();
     scheduleLapse();
@@ -836,14 +863,12 @@ export function startApp({ root, createView, env = {} }) {
     playbacks = {};
     blank = chart.steps.map(untouched);
     const first = chart.song.tempo && chart.song.tempo[0] ? chart.song.tempo[0].bpm : 120;
-    const own = song === builtIn;
     songInfo = {
       id: song.id,
       title: song.title,
-      artist: own ? (song.artist ? `${song.artist}, arranged for piano` : 'Arranged for piano') : 'From your MIDI file',
       keyName: keyTitle(chart.song.key, settings.names),
       bpm: Math.round(first),
-      builtIn: own,
+      lyrics: chart.lyrics.length > 0,
     };
     const inLoop = looped ? chart.steps.filter(({ bar }) => bar >= looped[0] && bar <= looped[1]) : [];
     spot = inLoop.length ? { bars: looped, from: inLoop[0].index, to: inLoop[inLoop.length - 1].index } : null;
@@ -859,63 +884,209 @@ export function startApp({ root, createView, env = {} }) {
     touch();
   }
 
+  // ---------------------------------------------------------------- the songs: the stand and the library
+
+  const listed = (id) => library.songs.find((one) => one.id === id);
+  const isOnStand = (id) => song !== null && song.id === id;
+
+  // Goes on when the library has done what it was asked for.
+  function afterwards(asked, goOn) {
+    const done = asked.then((answer) => enter(() => {
+      touch();
+      goOn(answer);
+      followList();
+      if (!visible()) putAway(); // the person has left meanwhile: nothing is played behind their back
+    }));
+    track(done);
+    return done;
+  }
+
+  // The song on the stand has the title of the list, whichever tab has given it that, and the next visit begins with it, if it
+  // is there then.
+  function followList() {
+    const entry = song && listed(song.id);
+    if (!entry) return;
+    if (entry.kept) store.setCurrent(song.id);
+    const { title } = entry;
+    if (title === song.title) return;
+    if (summary && passed.title === song.title) {
+      passed = { ...passed, title };
+      summary = summed();
+    }
+    song = { ...song, title };
+    songInfo = { ...songInfo, title };
+  }
+
   function useSong(next) {
     const stay = heldByPlayer();
-    if (song && song.id !== next.id) savePlace(true); // each song keeps its own place
+    if (song && song.id !== next.id) {
+      savePlace(true); // each song keeps its own place
+      track(library.use(song.id)); // until now: others may have been added since it was put here
+    }
     endPractice();
     dropNotice();
     song = next;
-    store.setCurrent(song.id);
+    track(library.use(song.id));
     const hands = new Set(song.notes.map((note) => note.hand));
     noHand = !hands.has('L') ? 'left' : !hands.has('R') ? 'right' : '';
-    const kept = store.place(song.id);
-    rebuildChart(kept ? kept.tick : 0);
+    const left = store.place(song.id);
+    rebuildChart(left ? left.tick : 0);
     if (onPractice()) {
       screen = 'practice';
       setup(place, { stay });
     } else if (screen === 'soundcheck') {
       startCheck();
-    } else if (screen === 'loading' || screen === 'failed') {
+    } else if (screen === 'loading' || screen === 'empty') {
       screen = 'start';
     }
   }
 
-  function loadSong() {
-    screen = 'loading';
-    failed = null;
+  // Puts a song on the stand that was asked for. That closes the songs, and play goes on with it as it did with the one before.
+  function putOnStand(next) {
+    dropNotice();
+    if (isOnStand(next.id)) {
+      onMenu(false);
+      return;
+    }
+    shutSheet();
+    useSong(next);
+  }
+
+  // The last song is gone: the page is what it was on the first visit. (What was played of it, and the sound check for it, go
+  // when the next one comes up.)
+  function clearStand() {
+    endPractice();
+    closeSource();
+    dropNotice();
+    song = null;
+    chart = null;
+    songInfo = NO_SONG;
+    noHand = '';
+    shutSheet();
+    screen = 'empty';
+  }
+
+  // What the page begins with: the song that was on the stand last, or else the one used last before it.
+  function openFirst() {
+    if (store.song && store.song.notes.length) {
+      oldSong = library.adopt(store.song);
+      store.carry(OLD_ID, oldSong);
+      if (store.current === OLD_ID) store.setCurrent(oldSong);
+    }
+    earlyId = later(() => enter(() => {
+      isEarly = false;
+    }), BLANK_SECONDS * 1000);
+    return afterwards(library.begin(store.current), (first) => {
+      cancelLater(earlyId);
+      if (oldSong) lookAgain(); // which writes it into the library
+      if (song) return; // a file has been opened meanwhile
+      if (first) useSong(first);
+      else screen = 'empty';
+    });
+  }
+
+  // Reads the library again: another tab may have changed it, and what could not be read or written before may be by now.
+  function lookAgain() {
+    const looking = library.refresh().then(() => (song ? null : library.openLast()));
+    afterwards(looking, (first) => {
+      if (oldSong && library.holds(oldSong)) dropOldSong();
+      if (first && !song) useSong(first);
+    });
+  }
+
+  // The library has it safely, or the person does not want it any more.
+  function dropOldSong() {
+    store.dropSong();
+    store.forget(OLD_ID);
+    oldSong = '';
+  }
+
+  function chooseSong(id) {
+    if (!listed(id) && !isOnStand(id)) return;
+    const wish = ++wishes;
+    if (isOnStand(id)) {
+      onMenu(false);
+      return;
+    }
+    afterwards(library.open(id), (next) => {
+      if (wish !== wishes) return;
+      if (next) putOnStand(next);
+      else showNotice(unopenedNotice(library.missed ? 'missed' : listed(id) ? 'unreadable' : 'gone'));
+    });
+  }
+
+  function renameSong(id, text) {
+    const title = cleanTitle(text);
+    if (!title || !(listed(id) || isOnStand(id))) return;
+    afterwards(library.rename(id, title), (done) => {
+      if (!done) showNotice(unsavedNotice('title'));
+    });
+  }
+
+  // Deletes a song, with its place and its best passes. On the stand it gives way to the one used last before it.
+  function forgetSong(id) {
+    if (!listed(id) && !isOnStand(id)) return;
+    const deleting = library.forget(id).then(async (done) => ({ done, next: done && isOnStand(id) ? await library.openLast() : null }));
+    afterwards(deleting, ({ done, next }) => {
+      if (!done) {
+        showNotice(unsavedNotice('deleted'));
+        return;
+      }
+      if (id === oldSong) dropOldSong();
+      if (isOnStand(id) && next) useSong(next);
+      else if (isOnStand(id)) clearStand();
+      store.forget(id); // after the change of song, which keeps the place of the one it leaves
+    });
+  }
+
+  // ---------------------------------------------------------------- the songs: files
+
+  // Reads files and keeps them. One that was opened alone goes on the stand, and of several the first where there is nothing
+  // yet. Files that are opened while others are being read come after those.
+  function openFiles(files) {
+    if (!files.length) return;
+    const wish = files.length === 1 ? ++wishes : null;
+    dropNotice();
+    if (!reading) taken = [];
+    reading += 1;
+    importError = '';
+    imported = '';
     touch();
-    const url = pick('songUrl', () => new URL(BUILT_IN_SONG, import.meta.url).href);
-    const cut = new AbortController();
-    const limit = later(() => cut.abort(), LOAD_SECONDS * 1000);
-    const loading = Promise.resolve()
-      .then(() => fetchSong(url, { signal: cut.signal }))
-      .then((response) => {
-        if (!response || !response.ok) throw new Error('the song file did not arrive');
-        return response.json();
-      })
-      .then((data) => decodeSong(data))
-      .then(
-        (decoded) => decoded,
-        () => null,
-      )
-      .then((decoded) => {
-        cancelLater(limit);
-        enter(() => {
-          builtIn = decoded && decoded.notes.length ? decoded : null;
-          touch();
-          if (song) return; // the person has opened one of their own meanwhile
-          // A song the person brought still plays when the app's own cannot be fetched.
-          const wanted = imported && (store.current === imported.id || !builtIn) ? imported : builtIn;
-          if (wanted) {
-            useSong(wanted);
-            return;
-          }
-          screen = 'failed';
-          failed = failedWords();
-        });
-      });
-    track(loading);
-    return loading;
+    const opening = library.take(files).then(async ({ taken: now, song: first }) => {
+      // One of them may be the file of the old song. It takes the place of that, on the stand as well.
+      const heir = now.find(({ instead }) => instead && isOnStand(instead));
+      return { now, heir, first: heir ? await library.open(heir.id) : first };
+    });
+    afterwards(opening, ({ now, heir, first }) => {
+      reading -= 1;
+      taken.push(...now);
+      if (heir) savePlace(true); // which is then handed on
+      for (const { instead, id } of now) if (instead) store.carry(instead, id);
+      const goesUp = first !== null && (Boolean(heir) || !song || wish === wishes);
+      if (goesUp && song && files.length > 1) useSong(first); // the songs stay open
+      else if (goesUp) putOnStand(first);
+      for (const { instead } of now) if (instead && !listed(instead)) dropReplaced(instead);
+      tellOfFiles(now, goesUp);
+    });
+  }
+
+  function dropReplaced(id) {
+    if (id === oldSong) dropOldSong();
+    store.forget(id);
+  }
+
+  // Says what has become of files: beside the button where that is to be seen, and elsewhere in passing. Which of several could
+  // not be used stands beside the button then, too, for when the songs are opened: in passing they are only counted.
+  function tellOfFiles(now, goesUp) {
+    const beside = !song || (menuOpen && menuAt === 'songs');
+    if (beside || taken.length > 1) importError = refusedLine(taken);
+    if (beside) {
+      imported = addedLine(taken);
+      return;
+    }
+    const words = openedNotice(now);
+    // What the song itself gave cause to say when it went on the stand (that a hand has nothing to play) is not lost over it.
+    showNotice(goesUp && notice ? { text: `${notice.text} ${words.text}`, short: notice.short } : words);
   }
 
   // ---------------------------------------------------------------- the stretch and the pass
@@ -1449,7 +1620,7 @@ export function startApp({ root, createView, env = {} }) {
     endPractice();
     closeSource();
     dropCheck();
-    menuOpen = false;
+    shutSheet();
     failedKind = kind;
     const ways = ['keys', 'listen'];
     if (kind !== 'midi' && midiAvailable) ways.unshift('midi');
@@ -1532,7 +1703,7 @@ export function startApp({ root, createView, env = {} }) {
     endPractice();
     dropCheck();
     checkNext = false;
-    menuOpen = false;
+    shutSheet();
     check = createSoundCheck({ keys: soundCheckKeys(chart), firstId: checkIds });
     screen = 'soundcheck';
     pushTarget();
@@ -1651,79 +1822,6 @@ export function startApp({ root, createView, env = {} }) {
     );
   }
 
-  // ---------------------------------------------------------------- importing a song
-
-  function importFile(file) {
-    if (importBusy) return;
-    const refuse = (error) => {
-      importBusy = false;
-      importError = importErrorLine(error);
-      touch();
-    };
-    importError = '';
-    touch();
-    if (!file || typeof file.arrayBuffer !== 'function') {
-      refuse('unreadable');
-      return;
-    }
-    if (file.size > IMPORT_MAX_BYTES) {
-      refuse('too-large');
-      return;
-    }
-    importBusy = true;
-    const take = (buffer) => {
-      if (!buffer || buffer.byteLength > IMPORT_MAX_BYTES) {
-        refuse(buffer ? 'too-large' : 'unreadable');
-        return;
-      }
-      let next;
-      try {
-        const about = { id: IMPORTED_ID, title: titleFromFileName(file.name), credit: 'Imported from a MIDI file' };
-        next = songFromMidi(parseMidi(buffer), about);
-        if (!next.notes.length) throw new Error('This MIDI file has no notes a piano could play.');
-      } catch (error) {
-        refuse(error);
-        return;
-      }
-      importBusy = false;
-      store.forget(IMPORTED_ID); // the place and the best passes of the song this one replaces
-      store.setSong(next);
-      imported = next;
-      useSong(next);
-      touch();
-    };
-    let reading;
-    try {
-      reading = Promise.resolve(file.arrayBuffer());
-    } catch (error) {
-      reading = Promise.reject(error);
-    }
-    track(
-      reading.then(
-        (buffer) => enter(() => take(buffer)),
-        () => enter(() => refuse('unreadable')),
-      ),
-    );
-  }
-
-  function forgetSong(id) {
-    if (!imported || imported.id !== id) return;
-    const inUse = song === imported;
-    imported = null;
-    store.setSong(null);
-    touch();
-    if (inUse && builtIn) useSong(builtIn);
-    store.forget(id); // after the change of song, which keeps the place of the song it leaves
-    if (!inUse || builtIn) return;
-    // Nothing is left to play: back to where a song is loaded.
-    endPractice();
-    closeSource();
-    chart = null;
-    song = null;
-    songInfo = NO_SONG;
-    loadSong();
-  }
-
   // ---------------------------------------------------------------- settings
 
   function onSet(key, raw) {
@@ -1788,7 +1886,7 @@ export function startApp({ root, createView, env = {} }) {
       enterPractice({ stay });
     } else if (key === 'input') {
       // In listen mode nothing is played: the input chosen is started on leaving it, and the other one is let go.
-      if (settings.mode !== 'listen' && !['start', 'loading', 'failed'].includes(screen)) {
+      if (settings.mode !== 'listen' && screen !== 'start') {
         // The player's pause outlasts any number of changes, also one made while the input chosen before is still starting.
         begin(value, { stay: heldByPlayer() || Boolean(starting && onceListening.stay) });
       } else if (listening()) {
@@ -1852,11 +1950,26 @@ export function startApp({ root, createView, env = {} }) {
     onMenu(false);
   }
 
-  function onMenu(open) {
+  // Once the songs have been looked at, what has become of files is no news.
+  function shutSheet() {
+    if (menuOpen && menuAt === 'songs') {
+      importError = '';
+      imported = '';
+    }
+    menuOpen = false;
+  }
+
+  function onMenu(open, at) {
     const next = Boolean(open);
+    if (next) {
+      menuAt = at === 'songs' ? 'songs' : 'menu';
+      if (menuAt === 'songs') dropNotice(); // it would lie over them
+      touch();
+      lookAgain();
+    }
     if (next === menuOpen) return;
-    menuOpen = next;
-    if (menuOpen) importError = ''; // what went wrong with a file the last time is no news
+    if (next) menuOpen = true;
+    else shutSheet();
     touch();
     if (screen !== 'practice') return;
     if (menuOpen) {
@@ -1894,8 +2007,7 @@ export function startApp({ root, createView, env = {} }) {
           setup(place, { run: true });
           break;
         case 'retry':
-          if (screen === 'failed') loadSong();
-          else if (screen === 'trouble') choose(failedKind);
+          if (screen === 'trouble') choose(failedKind);
           break;
         case 'soundcheck-skip':
         case 'soundcheck-done':
@@ -1929,7 +2041,7 @@ export function startApp({ root, createView, env = {} }) {
           if (!menuOpen) onPause();
           break;
         case 'menu':
-          onMenu(action.open);
+          onMenu(action.open, action.at);
           break;
         case 'set':
           onSet(action.key, action.value);
@@ -1954,13 +2066,14 @@ export function startApp({ root, createView, env = {} }) {
           onLoopSpot(action.from, action.to);
           break;
         case 'import':
-          importFile(action.file);
+          openFiles(Array.from(action.files || []));
           break;
-        case 'song': {
-          const next = [builtIn, imported].find((one) => one && one.id === action.id);
-          if (next && next !== song) useSong(next);
+        case 'song':
+          chooseSong(action.id);
           break;
-        }
+        case 'rename-song':
+          renameSong(action.id, action.title);
+          break;
         case 'forget-song':
           forgetSong(action.id);
           break;
@@ -1979,8 +2092,7 @@ export function startApp({ root, createView, env = {} }) {
 
   if (doc && typeof doc.addEventListener === 'function') doc.addEventListener('visibilitychange', onVisibility);
   if (win) win.addEventListener('pagehide', onPageHide);
-  const ready = loadSong();
-  enter(() => touch());
+  const ready = openFirst();
 
   return {
     get model() {
@@ -2000,8 +2112,10 @@ export function startApp({ root, createView, env = {} }) {
       } catch (error) {
         complain(error);
       }
+      cancelLater(earlyId);
       if (frameId !== null) caf(frameId);
       if (lapseId !== null) cancelLater(lapseId);
+      library.destroy();
       dropLock();
       if (doc && typeof doc.removeEventListener === 'function') doc.removeEventListener('visibilitychange', onVisibility);
       if (win) win.removeEventListener('pagehide', onPageHide);

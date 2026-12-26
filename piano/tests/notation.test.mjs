@@ -9,8 +9,9 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { buildChart } from '../chart.js';
 import { parseMidi } from '../midifile.js';
 import { QUARTER, notate, placeOnStaff, strayNote } from '../notation.js';
-import { decodeSong, songFromMidi } from '../song.js';
+import { songBars, songFromMidi } from '../song.js';
 import { keyFromSignature, noteName, transposeKey } from '../theory.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 
 const PPQ = 480;
 const UNIT = PPQ / 24; // ticks
@@ -53,19 +54,8 @@ function rng(seed) {
   };
 }
 
-// The committed song, decoded. Why a broken file does not decode is not passed on, since the
-// reason may quote the file: text of the song must not reach the test output (see the lyrics
-// guard in song.test.mjs).
-function committedSong() {
-  let song = null;
-  try {
-    song = decodeSong(JSON.parse(readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8')));
-  } catch {
-    // Reported just below, without the reason.
-  }
-  assert.ok(song, 'piano/songs/where-is-my-husband.json is not a valid song file');
-  return song;
-}
+// A whole song: The Entertainer, in D flat major, with one beat before its first bar.
+const SONG = songFrom(readFileSync(SONG_FILE));
 
 // ------------------------------------------------------------- the reader
 
@@ -536,16 +526,15 @@ test('a pickup and a bar, field by field', () => {
   });
 });
 
-// ------------------------------------------------------------- the built-in song
+// ------------------------------------------------------------- a whole song
 
-test('the built-in song reads back as it is, for every choice of hands and in every key', () => {
-  const song = committedSong();
+test('a whole song reads back as it is, for every choice of hands and in every key', () => {
   for (const hands of ['both', 'right', 'left']) {
     for (let transpose = -12; transpose <= 12; transpose++) {
-      const chart = buildChart(song, { hands, transpose });
+      const chart = buildChart(SONG, { hands, transpose });
       const notation = notate(chart);
       assert.equal(notation.measures.length, chart.bars.length);
-      assert.equal(notation.signature, transposeKey(song.key, transpose).accidentals);
+      assert.equal(notation.signature, transposeKey(SONG.key, transpose).accidentals);
       assert.equal(checkAgainst(chart, read(notation)), 0, `${hands}, ${transpose}: a key is let go too soon`);
       assert.ok(checkStyle(notation) > 500);
     }
@@ -958,6 +947,20 @@ const CASES = {
     ['two that the chart takes as one step', { R: 'C5:21 D5:1.5 Eb5:1.5 E5:24 F5:48' }, 'C5:4 D5:g Eb5:g E=5:4 F5:2'],
     ['three, over the bar line', { R: 'C5:91.4 C5:1.55 D5:1.5 Eb5:1.55 E5:96' }, 'C5:1 | C5:g D5:g Eb5:g E=5:1'],
     [
+      'two that are farther apart, over the bar line', { R: 'C5:24 G5:24 F5:42.8 D5:2.6 Eb5:2.6 E5:48 C5:48' },
+      'C5:4 G5:4 F5:2 | D5:g Eb5:g E=5:2 C5:2',
+    ],
+    [
+      'over the bar line, in both hands at once', { R: 'C5:24 G5:24 F5:42.8 D5:2.6 Eb5:2.6 E5:48 C5:48', L: 'C3:48 G3:45.4 B2:2.6 C3:96' },
+      'C5:4 G5:4 F5:2 | D5:g Eb5:g E=5:2 C5:2', 'C3:2 G3:2 | B2:g C3:1',
+    ],
+    [
+      'two before a bar line that begin with something of the other hand, and lead over it for neither of the two',
+      { R: 'C5:24 G5:24 F5:42.8 D5:2.6 Eb5:2.6 E5:48 C5:48', L: 'C3:48 G3:42.8 B2:53.2 C3:48' },
+      'C5:4 G5:4 F5~:4 [~F5:8. D5:32 Eb5:32] | E(=)5:2 C5:2', 'C3:2 G3~:4 [~G3:8. B2~:16] | ~B2:2 C3:2',
+    ],
+    ['a 32nd before a bar line, which is none', { R: 'C5:48 D5:42 E5:3 F5:3 G5:96' }, 'C5:2 D5~:4 [~D5:8. E5:32 F5:32] | G5:1'],
+    [
       'a turn of four', { R: 'C5:17.6 F5:1.6 E5:1.6 D#5:1.6 E5:1.6 F5:24 G5:48 C5:24 D5:24 E5:24 F5:24' },
       'C5:4 F5:g E5:g Eb5:g E=5:g F5:4 G5:2 | C5:4 D5:4 E5:4 F5:4',
     ],
@@ -1001,12 +1004,14 @@ const CASES = {
 for (const [topic, cases] of Object.entries(CASES)) {
   test(`${topic}, as anybody would write them`, () => {
     for (const [name, played, right, left] of cases) {
-      const chart = buildChart(songOf(played));
+      const song = songOf(played);
+      const chart = buildChart(song);
       const notation = notate(chart);
       assert.equal(textOf(notation, 'R'), right, name);
       if (left) assert.equal(textOf(notation, 'L'), left, name);
       checkAgainst(chart, read(notation), { off: topic.startsWith('grace') ? 5 : 0 });
       checkStyle(notation);
+      for (const hands of ['both', 'right', 'left']) assert.deepEqual(stepsApart(buildChart(song, { hands })), [], `${name}, ${hands}`);
     }
   });
 }
@@ -1271,19 +1276,29 @@ test('what is plain in one octave after it was altered in another gets a sign to
   assert.equal(written('A4:48 A5:48'), 'A=4:2 A=5:2');
 });
 
-test('a key is spelled alike in every key of the music: the song takes as many signs in F sharp minor as in B flat minor', () => {
-  const song = committedSong();
-  const signsAt = (transpose) => {
+test('a key is spelled alike in every key of the music: a tune takes as many signs in F sharp minor as in B flat minor', () => {
+  const signsAt = (song, transpose) => {
     const { signature, measures } = notate(buildChart(song, { transpose }));
     const all = measures.flatMap(({ staves }) => HANDS.flatMap((hand) => staves[hand].voices.flatMap(({ events }) => events)));
     return { signature, signs: all.flatMap(({ notes }) => notes).filter(({ sign }) => sign).length };
   };
-  const { signs } = signsAt(0);
-  for (const [transpose, signature] of [[-4, 3], [1, 2], [-3, -2], [5, -6]]) {
-    assert.deepEqual(signsAt(transpose), { signature, signs }, `moved by ${transpose}`);
+  // The raised notes take a sign: A, E, G and A, D. In the bar after that G and A, the A flat and the G flat take one to remind.
+  const tune = songOf({
+    key: [-5, true],
+    R: `Bb4:24 A4:24 Bb4:24 C5:24 Db5:24 E5:24 F5:24 Gb5:24 F5:24 G5:24 A5:24 Bb5:24
+      Bb5:24 Ab5:24 Gb5:24 F5:24 D5:24 Eb5:24 D5:48`.replace(/\s+/g, ' '),
+  });
+  for (const [transpose, signature] of [[0, -5], [-4, 3], [1, 2], [-3, -2], [5, -6]]) {
+    assert.deepEqual(signsAt(tune, transpose), { signature, signs: 7 }, `moved by ${transpose}`);
   }
-  // In C sharp minor one of them would be an F double sharp. It is a G, and the next G sharp takes a sign to remind.
-  assert.deepEqual(signsAt(3), { signature: 4, signs: signs + 1 });
+  // In C sharp minor the E would be an F double sharp. It is a G, and the G sharp after it takes a sign as well.
+  assert.deepEqual(signsAt(tune, 3), { signature: 4, signs: 8 });
+  // The song is in major. With E sharps in E major, and B sharps and E sharps in B major, it is the same there as in C, D, A and B flat.
+  // (In its own key, D flat, a lowered third is called E and not F flat, and stands on the line of the second.)
+  const { signs } = signsAt(SONG, -1);
+  for (const [transpose, signature] of [[1, 2], [-4, 3], [3, 4], [-2, 5], [-3, -2]]) {
+    assert.deepEqual(signsAt(SONG, transpose), { signature, signs }, `the song moved by ${transpose}`);
+  }
 });
 
 // Print writes the raised degrees of keys with sharps as such, where noteName of theory.js has the plain name of a white key: which of F
@@ -1320,8 +1335,9 @@ test('every key of the piano is named on the staff as everywhere else, in every 
 test('a key that is not in the music gets the line and the sign that it needs in its bar', () => {
   const ALTERS = { doubleFlat: -2, flat: -1, natural: 0, sharp: 1, doubleSharp: 2 };
   let naturals = 0;
-  for (const transpose of [0, -4, 3, 4]) { // five flats, three sharps, four, and one flat
-    const chart = buildChart(committedSong(), { transpose });
+  // Five flats, three sharps, four, and one flat: in major, as the song is, and as if it were in the minor key with that signature.
+  for (const [transpose, minor] of [0, -4, 3, 4].flatMap((by) => [[by, false], [by, true]])) {
+    const chart = buildChart({ ...SONG, key: keyFromSignature(-5, minor) }, { transpose });
     const { signature, measures } = notate(chart);
     const { key } = chart.song;
     for (const measure of measures.slice(0, 40)) {
@@ -1424,48 +1440,131 @@ test('random pieces played by hand: every step once, in order, near where it was
   assert.ok(shares / count > 0.9, `${((100 * shares) / count).toFixed(1)} % are written where they were meant to be`);
 });
 
-// The steps that are written in another bar than the one the chart counts them to, which is what the header, the sections and the loops go
-// by. That is never the bar before. `small`: those of which all is written small, `others`: the rest.
-function stepsApart(chart) {
-  const places = chart.steps.map(() => ({ bars: new Set(), isSmall: true }));
-  for (const { number, staves } of notate(chart).measures) {
-    for (const { step, grace } of HANDS.flatMap((hand) => staves[hand].voices.flatMap(({ events }) => events))) {
-      if (step < 0) continue;
-      places[step].bars.add(number);
-      if (!grace) places[step].isSmall = false;
-    }
-  }
-  const apart = chart.steps.filter(({ index, bar }) => !places[index].bars.has(bar));
-  for (const { index, bar } of apart) assert.ok(Math.min(...places[index].bars) > bar, `step ${index} is written before bar ${bar}`);
-  const small = apart.filter(({ index }) => places[index].isSmall);
-  return { small: small.length, others: apart.filter((step) => !small.includes(step)).map(({ index }) => index) };
+const eventsOf = ({ measures }) => measures.flatMap(({ number, staves }) => (
+  HANDS.flatMap((hand) => staves[hand].voices.flatMap(({ events }) => events.map((event) => ({ ...event, bar: number }))))
+));
+
+// The steps that are struck in another bar on the sheet than the one the chart counts them to, which is what the header, the sections and
+// the loops go by.
+function stepsApart(chart, notation = notate(chart)) {
+  const bars = chart.steps.map(() => new Set());
+  for (const { step, bar, notes } of eventsOf(notation)) if (step >= 0 && notes.some((note) => !note.tieFrom)) bars[step].add(bar);
+  return chart.steps.filter(({ index, bar }) => bars[index].size !== 1 || !bars[index].has(bar)).map(({ index }) => index);
 }
 
 test('random pieces played by hand: every step is written in the bar it is counted to', () => {
-  // A small note that is struck before a bar line is written behind it, beside the note that it leads to: that is all they differ by.
-  let [steps, small, others] = [0, 0, 0];
+  let steps = 0;
   for (let seed = 1; seed <= 300; seed++) {
     const [spread, bpm] = [[0.01, 100], [0.015, 90], [0.015, 120], [0.02, 60], [0.02, 120], [0.03, 100]][seed % 6];
     const song = playedByHand(randomSong(seed), seed, spread, bpm);
     for (const hands of ['both', 'right', 'left']) {
       const chart = buildChart(song, { hands });
-      const apart = stepsApart(chart);
-      if (spread < 0.03) assert.deepEqual(apart.others, [], `seed ${seed}, ${hands}`);
+      assert.deepEqual(stepsApart(chart), [], `seed ${seed}, ${hands}`);
       steps += chart.steps.length;
-      small += apart.small;
-      others += apart.others.length; // where somebody plays so freely that it is no more than a guess
     }
   }
-  assert.ok(steps > 30000 && small < steps / 1000 && others < steps / 1000, `${small} small ones and ${others} others of ${steps}`);
+  assert.ok(steps > 30000, `${steps} steps`);
+});
+
+test('and so is every step of a song of which somebody has played no more than a part', () => {
+  // One hand, or some of the chords of both; the rest is on the grid.
+  let steps = 0;
+  for (let seed = 1; seed <= 240; seed++) {
+    const random = rng(seed);
+    const [spread, bpm] = [[0.012, 90], [0.012, 120], [0.02, 100], [0.02, 144]][seed % 4];
+    const share = [0.1, 0.3, 0.45, 0.6, 0.75][seed % 5];
+    const played = new Map();
+    const isPlayed = seed % 3 ? ({ hand, meant }) => {
+      const chord = `${hand} ${meant}`;
+      if (!played.has(chord)) played.set(chord, random() < share);
+      return played.get(chord);
+    } : ({ hand }) => hand === HANDS[seed % 2];
+    const { notes, ...rest } = playedByHand(randomSong(seed), seed, spread, bpm);
+    const mixed = notes.map((note) => (isPlayed(note) ? note : { ...note, tick: note.meant }));
+    mixed.sort((a, b) => a.tick - b.tick || a.midi - b.midi);
+    for (const hands of ['both', 'right', 'left']) {
+      const chart = buildChart({ ...rest, notes: mixed }, { hands });
+      assert.deepEqual(stepsApart(chart), [], `seed ${seed}, ${hands}`);
+      steps += chart.steps.length;
+    }
+  }
+  assert.ok(steps > 24000, `${steps} steps`);
+  // A tune that is played to chords as a program writes them. One of its notes is on a 32nd before a bar line, to the tick, and stays
+  // there, however soon the chord on the line comes after it.
+  const chords = Array.from({ length: 16 }, (_, i) => [48, 52, 55].map((midi) => [i * PPQ, PPQ, midi, 'L'])).flat();
+  const off = [9, -14, 17, -11, 13, -19, 10, -16];
+  const tune = Array.from({ length: 31 }, (_, i) => [(i * PPQ) / 2 + (i === 16 ? -PPQ / 8 : off[i % 8]), 200, 72 + (i % 5), 'R']);
+  for (const bpm of [100, 160, 200, 240]) {
+    const chart = buildChart(makeSong([...chords, ...tune], { tempo: [{ tick: 0, bpm }] }));
+    assert.deepEqual(stepsApart(chart), [], `${bpm} BPM`);
+    assert.equal(chart.steps.find(({ tick }) => tick === 8 * PPQ - PPQ / 8).bar, 2);
+  }
+});
+
+test('and so is the last note, however little before the end of a bar it is struck, and the first note keeps its place', () => {
+  for (const ppq of [96, 120, 400, 480, 800, 960]) {
+    for (const ticks of [0, 1, 2, 3, 5, ppq / 24]) {
+      const beats = [0, 1, 2].map((beat) => [beat * ppq, ppq, 60 + beat, 'R']);
+      const chart = buildChart(makeSong([...beats, [4 * ppq - ticks, ppq / 8, 72, 'R']], { ppq }));
+      assert.deepEqual(stepsApart(chart), [], `${ticks} ticks of ${ppq} before the line`);
+    }
+  }
+});
+
+test('and so is every small note that leads to a first beat, as programs write them and as somebody plays them', () => {
+  let [all, behind] = [0, 0];
+  for (let seed = 1; seed <= 160; seed++) {
+    const random = rng(seed);
+    const bpm = [66, 84, 100, 126][seed % 4];
+    const each = [0.04, 0.05, 0.065][seed % 3];
+    const written = randomSong(seed);
+    const song = seed % 2 ? playedByHand(written, seed, 0.012, bpm) : { ...written, tempo: [{ tick: 0, bpm }] };
+    const lines = new Set(songBars(written).map(({ tick }) => tick));
+    const notes = song.notes.map((note) => ({ ...note }));
+    const lineOf = new Map(); // the small notes, each with the bar line that it leads over
+    const nameOf = ({ hand, tick, midi }) => `${hand} ${tick} ${midi}`;
+    for (const hand of HANDS) {
+      const own = notes.filter((note) => note.hand === hand);
+      for (const main of own.filter(({ tick, meant = tick }) => lines.has(meant))) {
+        // One to three of them, where there is room, and what the hand holds until then it lets go in time.
+        const count = 1 + Math.floor(random() * 3);
+        const at = Array.from({ length: count + 1 }, (_, i) => Math.round(main.tick - ((count - i) * each * bpm * song.ppq) / 60));
+        const before = own.filter((note) => note.tick < main.tick);
+        if (!before.length || before[before.length - 1].tick > main.tick - 3 * (main.tick - at[0]) || random() < 0.4) continue;
+        for (const note of before) note.dur = Math.min(note.dur, at[0] - note.tick);
+        for (let i = 0; i < count; i++) {
+          const small = { tick: at[i], dur: at[i + 1] - at[i], midi: main.midi + 13 + i, hand, vel: 80 };
+          lineOf.set(nameOf(small), main.meant ?? main.tick);
+          notes.push(small);
+        }
+      }
+    }
+    notes.sort((a, b) => a.tick - b.tick || a.midi - b.midi);
+    for (const hands of ['both', 'right', 'left']) {
+      const chart = buildChart({ ...song, notes }, { hands });
+      const notation = notate(chart);
+      assert.deepEqual(stepsApart(chart, notation), [], `seed ${seed}, ${hands}`);
+      checkStyle(notation);
+      if (seed % 2) checkAgainst(chart, read(notation), { off: 5.5, loose: 9, early: 0.5 });
+      const values = new Set(eventsOf(notation).filter(({ grace }) => !grace).map(({ step }) => step));
+      for (const { index, bar, notes: struck } of chart.steps) {
+        const { tick } = chart.bars.find(({ number }) => number === bar);
+        const mine = struck.map((note) => lineOf.get(nameOf(note))).filter((line) => line !== undefined);
+        const ofBar = mine.filter((line) => line === tick).length;
+        assert.ok(ofBar < struck.length || !values.has(index), `seed ${seed}, ${hands}, step ${index}: a small note is written as a value`);
+        all += mine.length;
+        behind += ofBar;
+      }
+    }
+  }
+  assert.ok(all > 1500 && behind > 0.85 * all, `${behind} of ${all} small notes are behind the line`);
 });
 
 const PROOF = process.env.PIANO_PROOF;
 test('the same holds for every MIDI file there is to try', { skip: !PROOF && 'needs MIDI files: set PIANO_PROOF to their folder' }, () => {
   for (const name of readdirSync(PROOF).filter((file) => file.endsWith('.mid'))) {
     const song = songFromMidi(parseMidi(readFileSync(`${PROOF}/${name}`)), { id: 'imported', title: name });
-    for (const hands of ['both', 'right', 'left']) {
-      assert.deepEqual(stepsApart(buildChart(song, { hands })).others, [], `${name}, ${hands}`);
-    }
+    for (const hands of ['both', 'right', 'left']) assert.deepEqual(stepsApart(buildChart(song, { hands })), [], `${name}, ${hands}`);
   }
 });
 
@@ -1516,7 +1615,9 @@ const NOT_ROLLED = {
 // Whichever hand is practised: each chord stands where it is meant, whole, and those that are rolled have a wavy line.
 function checkRolls([song, waves], label) {
   for (const hands of ['both', 'right', 'left']) {
-    const notation = notate(buildChart(song, { hands }));
+    const chart = buildChart(song, { hands });
+    const notation = notate(chart);
+    assert.deepEqual(stepsApart(chart, notation), [], `${label}, practising ${hands}: steps in another bar than the chart says`);
     for (const hand of HANDS) {
       const text = textOf(notation, hand);
       assert.equal(text.replace(/\*/g, ''), NOT_ROLLED[hand], `${label}, practising ${hands}: ${hand}`);
@@ -1556,11 +1657,10 @@ test('a chord that somebody rolls is one chord with a wavy line, where it is mea
   }
 });
 
-test('the built-in song played by hand comes back', () => {
-  const song = committedSong();
-  for (const [spread, bpm, least] of [[0.01, 116, 0.98], [0.02, 116, 0.97], [0.03, 116, 0.9], [0.03, 80, 0.97]]) {
+test('a whole song played by hand comes back', () => {
+  for (const [spread, bpm, least] of [[0.01, 116, 0.99], [0.02, 116, 0.97], [0.03, 116, 0.9], [0.03, 80, 0.97]]) {
     for (const seed of [1, 2]) {
-      const played = playedByHand(song, seed, spread, bpm);
+      const played = playedByHand(SONG, seed, spread, bpm);
       const share = shareMeant(played, read(notate(buildChart(played))));
       assert.ok(share > least, `${1000 * spread} ms at ${bpm} BPM: ${(100 * share).toFixed(1)} % are written where they were meant to be`);
     }
@@ -1996,20 +2096,30 @@ test('clefs: a left hand that is above its staff altogether is in the treble cle
   assert.equal(clefs('R', 'high', 'high', 'high', 'high'), 'G G G G');
 });
 
-test('clefs: no tie over a bar line is torn by another clef or an 8va, in any key of the built-in song', () => {
-  const song = committedSong();
-  for (let transpose = -12; transpose <= 12; transpose++) {
-    const { measures } = notate(buildChart(song, { transpose }));
-    for (const hand of HANDS) {
+test('clefs: no tie over a bar line is torn by another clef or an 8va, in any key', () => {
+  // The song in 2/4, as it was printed: there fourteen notes and chords of the right hand last over a bar line. Its left hand never
+  // holds one so long: for that there is a broken chord that climbs out of the bass and comes back, with a note held into every other bar.
+  const climb = `C2:24 E2:24 G2:24 C3:48 E3:24 G3:24 C4:24 E4:24 C4:24 E4:24 G4:48 E4:24 C4:24 G3:24
+    E3:24 G3:24 E3:24 C3:48 G2:24 E2:24 G2:24`.replace(/\s+/g, ' ');
+  const pieces = [
+    ['R', 14, { ...SONG, timeSignatures: [{ tick: 0, num: 1, den: 4 }, { tick: PPQ, num: 2, den: 4 }] }],
+    ['L', 6, songOf({ L: `${climb} ${climb}` })],
+  ];
+  for (const [hand, held, song] of pieces) {
+    let changes = 0;
+    for (let transpose = -12; transpose <= 12; transpose++) {
+      const { measures } = notate(buildChart(song, { transpose }));
       let ties = 0;
       measures.slice(1).forEach(({ number, staves }, i) => {
+        const [before, after] = [measures[i].staves[hand], staves[hand]].map(({ clef, octave }) => `${clef}${octave}`);
+        if (after !== before) changes++;
         if (!staves[hand].voices.some(({ events }) => events[0].notes.some(({ tieFrom }) => tieFrom))) return;
         ties++;
-        const [before, after] = [measures[i].staves[hand], staves[hand]].map(({ clef, octave }) => `${clef}${octave}`);
         assert.equal(after, before, `moved by ${transpose}, ${hand}, into bar ${number}`);
       });
-      assert.ok(ties >= 5, `${ties} ties over a bar line, ${hand}`);
+      assert.equal(ties, held, `ties over a bar line, ${hand}`);
     }
+    assert.ok(changes > 20, `${hand} has another clef ${changes} times`);
   }
 });
 
@@ -2104,8 +2214,8 @@ test('noise is written down as well, whatever it looks like', () => {
   }
 });
 
-test('it is quick: the built-in song on a phone, and the largest files', () => {
-  const chart = buildChart(committedSong());
+test('it is quick: a song on a phone, and the largest files', () => {
+  const chart = buildChart(SONG);
   const timeOf = (work) => {
     const from = performance.now();
     work();
@@ -2113,7 +2223,7 @@ test('it is quick: the built-in song on a phone, and the largest files', () => {
   };
   // A slow phone takes about four times as long as this machine, which has other things to do as well: the best of a few counts.
   const best = Math.min(...Array.from({ length: 40 }, () => timeOf(() => notate(chart))));
-  assert.ok(4 * best < 50, `the built-in song takes ${best.toFixed(1)} ms`);
+  assert.ok(4 * best < 50, `the song takes ${best.toFixed(1)} ms`);
 
   // Twenty thousand notes, on the grid, by hand, and without any sense at all.
   const random = rng(1);

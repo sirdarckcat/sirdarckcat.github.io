@@ -1,17 +1,17 @@
 /**
- * view-menu.js: THE MENU. The sheet that opens over any screen: what to do and with which hands, how the part is shown and
- * what the notes are called, tempo and loop, the song map, the input, the sound of the app, the songs and the opening of a
- * MIDI file.
+ * view-menu.js: THE MENU. The sheet that opens over any screen: the way to the songs (view-songs.js), what to do and with
+ * which hands, how the part is shown and what the notes are called, tempo and loop, the song map, the input and the sound of
+ * the app.
  *
  * WHAT IT IS GIVEN
  * - `root`: the sheet, an element of the view (view.js) which places it, makes it a dialog, shows and hides it, moves the
  *   focus in and out and keeps it inside, and closes the menu on Escape and on a tap beside the sheet. The part owns the
- *   children of root and nothing else.
+ *   children of root and nothing else. The control `songs` gets the focus of someone who comes back from the songs.
  * - `update(state)` on every render while the menu is open, for the first time before the sheet is seen. `state` holds
  *   the Model (model.js), the Display (view-data.js; null without a song), the letter rows (view-data.js letterKeys;
  *   null unless the screen keys are the input) and `lack`, a sentence where sheet music has been chosen and there is none.
- *   Sizes come from the custom properties the view sets from the Layout: the part itself does not look at the Layout, and a
- *   new one changes nothing here but sizes.
+ *   Sizes come from the custom properties the view sets from the Layout. All the part itself looks for in the Layout is
+ *   whether it has room for the words of the song.
  * - `onAction(action)` is the only way anything leaves the part. The Close button is marked `data-focus-first`: it gets
  *   the focus when the menu was opened from the keyboard.
  *
@@ -19,17 +19,15 @@
  * - The sheet is built once for every opening and starts at its top. After that a block is written again only when its
  *   own content has changed. The control used last stays where it is on the screen, whatever changes above it, and a
  *   control that has the focus keeps it.
- * - What one comes back for in the middle of practice (what to do, hands, tempo, loop) stands first, before the song
- *   map, and among it how the part is shown and what the notes are called: whoever cannot read them looks for that here.
- *   Where the sheet opens both are in sight in every window from 620 px on, and in a lower one upright the second begins in
- *   sight: so there is less air between the rows of a low window, and each thing to do has one line under it. Without a song
- *   the opening of a file stands first.
+ * - At the top, right under the band, one row leads to the songs and names the one on the stand. Then what one comes back for in
+ *   the middle of practice (what to do, hands, tempo, loop), before the song map, and among it how the part is shown and what
+ *   the notes are called: whoever cannot read them looks for that here. Where the sheet opens both are in sight in every window
+ *   from 620 px on, from 900 px on the tempo as well, and in a low window upright the second begins in sight: so there is less air
+ *   between the rows of such windows, the first heading gives way in the lowest, and each thing to do has one line under it.
  * - A choice is a button with `aria-pressed`, and its filled block says which one is chosen; a switch is a button with
  *   `role="switch"` and the word On or Off; a number is two buttons round its value in words. What cannot be used now
  *   is `aria-disabled`, still readable, and says why. Every control is 64 px high.
- * - Nothing is announced (the sign's message line is the page's only live region). A passing notice of the app, which
- *   the sheet would hide, is shown in the sheet as well.
- * - It reads no file and stores nothing: the File goes to the controller.
+ * - Nothing is announced. A passing notice of the app, which the sheet would hide, is shown in the sheet as well.
  *
  * Its style sheet is view-pages.css, every selector under `.part-menu`.
  */
@@ -37,7 +35,7 @@
 import { loadScore } from './score-load.js';
 import { noteName, parseChord, symbolIn } from './theory.js';
 import { chordText, iconSvg, textHtml } from './view-glyphs.js';
-import { esc, keptHtml, leadOf, namesHtml, scoreHtml, segment, sentenceHtml, whereIsKey } from './view-text.js';
+import { esc, keptHtml, lab, namesHtml, row, scoreHtml, segment, sentenceHtml, sheetHtml, whereIsKey } from './view-text.js';
 import { barsTitle, INPUT_ABOUT } from './words.js';
 
 // ---------------------------------------------------------------- pure: numbers and words
@@ -192,9 +190,8 @@ export function loopPlan(model) {
 
 // ---------------------------------------------------------------- markup
 
-const BOOLEANS = new Set(['through', 'loop', 'chordNames', 'octaves', 'accompany', 'headphones', 'clicks', 'keySounds']);
+const BOOLEANS = new Set(['through', 'loop', 'chordNames', 'lyrics', 'octaves', 'accompany', 'headphones', 'clicks', 'keySounds']);
 
-const lab = (text, cls = '') => `<span class="lbl${cls ? ` ${cls}` : ''}">${textHtml(text)}</span>`;
 const head = (text) => `<h3 class="mn-h">${lab(text)}</h3>`;
 // `html`: what makes markup of the text; sentenceHtml for one that names notes.
 const note = (text, cls = '', html = textHtml) => (text ? `<p class="mn-note${cls ? ` ${cls}` : ''}">${html(text)}</p>` : '');
@@ -202,14 +199,6 @@ const note = (text, cls = '', html = textHtml) => (text ? `<p class="mn-note${cl
 const mark = (d) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${d}"/></svg>`;
 const MINUS = mark('M4 9.5h16v5H4z');
 const PLUS = mark('M9.5 4h5v5.5H20v5h-5.5V20h-5v-5.5H4v-5h5.5z');
-
-// A row that is a button: its name, a line under it, and something at its end.
-function row({ id, attrs, title, sub = '', tail = '', cls = '' }) {
-  return (
-    `<button type="button" class="btn mn-row${cls ? ` ${cls}` : ''}" data-id="${esc(id)}" ${attrs}>` +
-    `<span class="mn-t"><b>${title}</b>${sub ? `<span>${sub}</span>` : ''}</span>${tail}</button>`
-  );
-}
 
 // One of several: the chosen one is pressed.
 function choice(key, value, on, title, sub) {
@@ -222,10 +211,10 @@ function choice(key, value, on, title, sub) {
 }
 
 // A switch. `sub` is markup.
-function toggle(key, on, title, sub) {
+function toggle(key, on, title, sub, cannot = false) {
   return row({
     id: `sw-${key}`,
-    attrs: `role="switch" aria-checked="${on}" data-set="${key}" data-value="${!on}"`,
+    attrs: `role="switch" aria-checked="${on}" data-set="${key}" data-value="${!on}"${cannot ? ' aria-disabled="true"' : ''}`,
     title: esc(title),
     sub,
     tail: `<span class="mn-state">${lab(on ? 'On' : 'Off')}</span>`,
@@ -248,6 +237,17 @@ function stepper(key, value, { name, text, sub = '', less, more }) {
 }
 
 // ---- the blocks, each from the state alone
+
+function songsBlock({ model }) {
+  const { title } = model.song;
+  return row({
+    id: 'songs',
+    attrs: 'data-act="songs"',
+    title: 'Songs',
+    sub: title ? `<bdi>${textHtml(title)}</bdi>` : 'Open a MIDI file.',
+    tail: iconSvg('songs'),
+  });
+}
 
 const MODES = [
   ['follow', 'Follow', 'The song waits for the right keys.'],
@@ -275,13 +275,21 @@ function handsBlock({ model }) {
   );
 }
 
-function notesBlock({ model, lack = '' }) {
-  const { score, names, chordNames } = model.settings;
+function notesBlock({ model, layout, lack = '' }) {
+  const { score, names, chordNames, lyrics } = model.settings;
   const such = `Over the bars, such as ${keptHtml(`${chordExample(model.chart, names)}.`)}`;
   return (
     `${head('Notes')}${scoreHtml(score, 'mn-seg', 2)}${note(lack)}${namesHtml(names, 'mn-seg')}` +
-    `<div class="mn-list">${toggle('chordNames', Boolean(chordNames), 'Chord names', such)}</div>`
+    `<div class="mn-list">${toggle('chordNames', Boolean(chordNames), 'Chord names', such)}` +
+    `${lyricsSwitch(Boolean(lyrics), model, layout)}</div>`
   );
+}
+
+// A song without words has none to show, whatever is wanted. In a very small window there may be no room for them.
+function lyricsSwitch(on, { song, menu }, layout) {
+  if (menu.noLyrics) return toggle('lyrics', false, 'Lyrics', textHtml(menu.noLyrics), true);
+  const isFull = on && song.lyrics && !layout.lyrics;
+  return toggle('lyrics', on, 'Lyrics', isFull ? 'There is no room for them here.' : 'The words, under the music.');
 }
 
 function tempoBlock({ model }) {
@@ -406,39 +414,6 @@ function themeBlock({ model }) {
   );
 }
 
-function songsBlock({ model }) {
-  const menu = model.menu;
-  const songs = menu.songs
-    .map((song, at) => {
-      const pick = row({
-        id: `song-${at}`,
-        attrs: `data-act="song" data-song="${esc(song.id)}"${song.current ? ' aria-current="true"' : ''}`,
-        title: textHtml(song.title),
-        sub: `${song.builtIn ? 'Comes with the app' : 'Opened from a file'}${song.current ? ' \u00b7 on the stand now' : ''}`,
-      });
-      const forget = song.builtIn
-        ? ''
-        : `<button type="button" class="btn mn-forget" data-id="forget-${at}" data-act="forget-song" data-song="${esc(song.id)}" ` +
-          `aria-label="Forget ${esc(song.title)}">${iconSvg('cross')}${lab('Forget')}</button>`;
-      return `<li${forget ? ' class="two"' : ''}>${pick}${forget}</li>`;
-    })
-    .join('');
-  const busy = Boolean(menu.importBusy);
-  const [lead, rest] = leadOf(menu.importError);
-  const said = busy
-    ? `<p class="mn-busy" id="mn-import-said">${iconSvg('ring')}<span>Reading the file.</span></p>`
-    : menu.importError
-      ? `<p class="mn-err" id="mn-import-said">${iconSvg('cross')}<span><b>${textHtml(lead)}</b> ${textHtml(rest)}</span></p>`
-      : '';
-  return (
-    `${head('Songs')}<ul class="mn-songs">${songs}</ul>` +
-    `<label class="btn mn-row mn-file${busy ? ' busy' : ''}"><span class="mn-t"><b>Open a MIDI file</b>` +
-    `<span>A .mid or .midi file from this device. It is read here and sent nowhere.</span></span>${iconSvg('next')}` +
-    `<input type="file" class="vh" accept=".mid,.midi" data-id="file"${busy ? ' disabled' : ''}` +
-    `${said ? ' aria-describedby="mn-import-said"' : ''}></label>${said}`
-  );
-}
-
 function pianoBlock({ model }) {
   const can = canCheck(model);
   const why = model.chart ? 'It needs the microphone: turn it on first.' : 'It needs a song first.';
@@ -463,6 +438,7 @@ function aboutBlock({ model }) {
 }
 
 const BLOCKS = {
+  songs: songsBlock,
   mode: modeBlock,
   hands: handsBlock,
   notes: notesBlock,
@@ -474,7 +450,6 @@ const BLOCKS = {
   sound: soundBlock,
   transpose: transposeBlock,
   theme: themeBlock,
-  songs: songsBlock,
   piano: pianoBlock,
   about: aboutBlock,
   notice: ({ model }) => (model.notice ? textHtml(model.notice.text) : ''),
@@ -505,23 +480,18 @@ export function createMenu(root, { onAction }) {
     return y;
   }
 
-  function build(hasSong) {
+  function build() {
     const names = Object.keys(BLOCKS).filter((name) => name !== 'notice');
-    const order = hasSong ? names : ['songs', ...names.filter((name) => name !== 'songs')];
-    root.innerHTML =
-      `<div class="mn"><header class="mn-band"><h2 class="mn-title">${lab('Menu')}</h2>` +
-      '<button type="button" class="btn mn-close" data-act="close" data-id="close" data-focus-first>' +
-      `${iconSvg('close')}${lab('Close')}</button></header>` +
-      `<div class="mn-body">${order.map((name) => `<section class="mn-sec" data-slot="${name}"></section>`).join('')}</div>` +
-      '<p class="mn-notice" data-slot="notice"></p></div>';
+    const section = (name) => `<section class="${name === 'songs' ? 'mn-songs' : 'mn-sec'}" data-slot="${name}"></section>`;
+    root.innerHTML = sheetHtml('Menu', names.map(section).join(''));
     slots = {};
     for (const el of root.querySelectorAll('[data-slot]')) slots[el.dataset.slot] = el;
     body = root.querySelector('.mn-body');
     used = '';
   }
 
-  // Writes a block. A control inside it that had the focus gets it back; where that control is gone (a song was
-  // forgotten) the first one of the block gets it, so that the focus never leaves the sheet.
+  // Writes a block. A control inside it that had the focus gets it back; where that control is gone (the bar that could be
+  // looped) the first one of the block gets it, so that the focus never leaves the sheet.
   function put(el, html) {
     const active = doc.activeElement;
     const held = active && el.contains(active) ? active.dataset.id : '';
@@ -544,31 +514,19 @@ export function createMenu(root, { onAction }) {
       const value = BOOLEANS.has(data.set) ? raw === 'true' : Object.hasOwn(STEPPERS, data.set) ? Number(raw) : raw;
       onAction({ type: 'set', key: data.set, value });
     } else if (data.act === 'close') onAction({ type: 'menu', open: false });
+    else if (data.act === 'songs') onAction({ type: 'menu', open: true, at: 'songs' });
     else if (data.act === 'section') onAction({ type: 'section', index: Number(data.index) });
     else if (data.act === 'loop-spot') onAction({ type: 'loop-spot', from: Number(data.from), to: Number(data.to) });
-    else if (data.act === 'song') onAction({ type: 'song', id: data.song });
-    else if (data.act === 'forget-song') onAction({ type: 'forget-song', id: data.song });
     else if (data.act === 'soundcheck-again') onAction({ type: 'soundcheck-again' });
   }
 
-  function onChange(event) {
-    const input = event.target;
-    if (input.type !== 'file') return;
-    used = input.dataset.id;
-    const file = input.files && input.files[0];
-    if (file) onAction({ type: 'import', file });
-    // So that choosing the same file again is a change again.
-    input.value = '';
-  }
-
   root.addEventListener('click', onClick);
-  root.addEventListener('change', onChange);
 
   return {
     update(state) {
       if (!state.model.menu) return;
       // A sheet that is not on the screen yet is being opened.
-      if (!body || !root.getClientRects().length) build(Boolean(state.model.chart));
+      if (!body || !root.getClientRects().length) build();
       const changed = Object.keys(BLOCKS)
         .map((name) => [slots[name], BLOCKS[name](state)])
         .filter(([el, html]) => written.get(el) !== html);
@@ -581,7 +539,6 @@ export function createMenu(root, { onAction }) {
     },
     destroy() {
       root.removeEventListener('click', onClick);
-      root.removeEventListener('change', onChange);
       root.replaceChildren();
       slots = {};
       body = null;

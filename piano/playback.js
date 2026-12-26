@@ -16,9 +16,9 @@ const DEFAULT_VELOCITY = 0.7;
 
 // No key comes up sooner than this after its strike, however short the note is written: a 64th
 // note is 32 ms at 116 BPM, and less the faster the song. Held for 60 ms, a note carries within
-// 2 dB of the energy of one held for 128 ms, a sixteenth of the app's own song (measured on the
-// sound synth.js renders, from the bass to the top), and that song's own shortest notes, 32nds
-// of 64 ms, keep their written length.
+// 2 dB of the energy of one held for 128 ms, about a sixteenth at that tempo (measured on the
+// sound synth.js renders, from the bass to the top), and 32nds there, of 64 ms, keep their
+// written length.
 const MIN_LENGTH = 0.06; // s
 // A key that is struck again comes up at least this long before the new strike. The synth lets
 // go of the latest strike it has been told of at or before a release, so a release after the
@@ -27,8 +27,8 @@ const MIN_LENGTH = 0.06; // s
 // down). Any time between the two, however short, keeps them apart, whether or not the synth
 // knows of the new strike yet. A millisecond is far more than arithmetic on an audio clock can
 // blur and far less than can be heard (the synth's damper takes 30 to 70 ms), and it is no more
-// than the app's own song already leaves between its repeated notes (a tick, 1.08 ms), which
-// therefore keep their written lengths.
+// than many files already leave between notes that are repeated (a tick, 1.08 ms at 116 BPM and
+// 480 ticks a beat), which therefore keep their written lengths.
 const RESTRIKE_GAP = 0.001; // s
 
 // What comes first among the events of one moment: the pedal, then the keys that come up, then

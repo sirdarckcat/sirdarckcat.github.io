@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { buildChart } from '../chart.js';
 import { createPlayback } from '../playback.js';
 import { decodeSong, encodeSong } from '../song.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 
 const HANDS = ['both', 'right', 'left'];
 const SOUNDS = ['all', 'practised', 'context'];
@@ -54,25 +55,15 @@ const off = (time, midi) => ({ time, type: 'off', midi });
 const pedal = (time, down) => ({ time, type: 'pedal', down });
 const ofType = (events, type) => events.filter((event) => event.type === type);
 
-// The committed song, decoded. Why a broken file does not decode is not passed on, since the
-// reason may quote the file: text of the song must not reach the test output.
-function committedSong() {
-  let song = null;
-  try {
-    song = decodeSong(JSON.parse(readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8')));
-  } catch {
-    // Reported just below, without the reason.
-  }
-  assert.ok(song, 'piano/songs/where-is-my-husband.json is not a valid song file');
-  return song;
-}
-
-// The committed song charted for each choice of hands and laid out for each choice of sound:
-// nine playbacks, made once.
+// The Entertainer charted for each choice of hands and laid out for each choice of sound: nine
+// playbacks, made once. The numbers the tests below have about it were counted in its MIDI file.
+// The file has one velocity for all its notes; here each is as loud as its key is high, so that no
+// note can be given the velocity of another without a test noticing.
 let made = null;
 function committed() {
   if (!made) {
-    const song = committedSong();
+    const inFile = songFrom(readFileSync(SONG_FILE));
+    const song = { ...inFile, notes: inFile.notes.map((note) => ({ ...note, vel: note.midi })) };
     const charts = Object.fromEntries(HANDS.map((hands) => [hands, buildChart(song, { hands })]));
     const cases = HANDS.flatMap((hands) => SOUNDS.map((sound) => {
       const chart = charts[hands];
@@ -570,6 +561,21 @@ test('a release and a strike written at the same tick have exactly the same time
   assert.equal(events[3].time, chart.tickToTime(666));
 });
 
+test('the last release comes exactly at chart.duration; only the pedal, or a last note shorter than 60 ms, ends after that', () => {
+  const ending = (dur, extra) => {
+    const chart = buildChart(makeSong([[0, 700, 48, 'L'], [333, 367, 60, 'R'], [700, dur, 62, 'R']], extra));
+    const { events, between } = createPlayback(chart);
+    return { events, duration: chart.duration, left: tidy(between(chart.duration, Infinity)) };
+  };
+  for (const extra of [{}, { pedal: [{ down: 100, up: 900 }] }]) {
+    const { events, duration, left } = ending(333, extra);
+    assert.equal(events[events.length - 1].time, duration);
+    assert.deepEqual(left, [off(1.033, 62)]);
+  }
+  assert.deepEqual(ending(333, { pedal: [{ down: 100, up: 1200 }] }).left, [off(1.033, 62), pedal(1.2, false)]);
+  assert.deepEqual(ending(10).left, [off(0.76, 62)]);
+});
+
 // ------------------------------------------------------------- nothing to play
 
 test('an empty chart gives no events', () => {
@@ -662,9 +668,9 @@ test('between hands out a new list of the same events each time', () => {
 test('the song: every note of the kind asked for is struck exactly once, at its time and with its velocity', () => {
   const { song, cases } = committed();
   const counts = {
-    both: { all: 1719, practised: 1719, context: 0 },
-    right: { all: 1719, practised: 1087, context: 632 },
-    left: { all: 1719, practised: 632, context: 1087 },
+    both: { all: 2581, practised: 2581, context: 0 },
+    right: { all: 2581, practised: 1373, context: 1208 },
+    left: { all: 2581, practised: 1208, context: 1373 },
   };
   for (const { hands, sound, chart, playback, name } of cases) {
     const sounded = handsSounded(hands, sound);
@@ -682,11 +688,11 @@ test('the song: every note of the kind asked for is struck exactly once, at its 
   }
 });
 
-test('the song: its two velocities, 96 and 115, come out as 96/127 and 115/127', () => {
-  const { of } = committed();
+test('the song: the velocity its file has for every note, 90, comes out as 90/127', () => {
+  const { events } = createPlayback(buildChart(songFrom(readFileSync(SONG_FILE))));
   const tally = new Map();
-  for (const event of ofType(of('both', 'all').playback.events, 'on')) tally.set(event.velocity, (tally.get(event.velocity) ?? 0) + 1);
-  assert.deepEqual([...tally].sort((a, b) => a[0] - b[0]), [[96 / 127, 1686], [115 / 127, 33]]);
+  for (const event of ofType(events, 'on')) tally.set(event.velocity, (tally.get(event.velocity) ?? 0) + 1);
+  assert.deepEqual([...tally], [[90 / 127, 2581]]);
 });
 
 test('the song: every strike has its release, after it and before the key is struck again; the list is in order', () => {
@@ -715,8 +721,10 @@ test('the song: a key is let go where its note ends, 60 ms after its strike at t
   }
 });
 
-test('the song is played as written: of its 1719 releases two are moved, where the right hand strikes a key the left is holding', () => {
+test('the song is played as written: of its 2581 releases 370 are moved, where a key is struck again at the very end of its note', () => {
   const { song, of, cases } = committed();
+  // for the hands that sound; of the 370, six are an F of the right hand that the left hand strikes next
+  const struckAtTheEnd = { LR: 370, R: 184, L: 180, '': 0 };
   for (const { hands, sound, chart, playback, name } of cases) {
     const sounded = handsSounded(hands, sound);
     const written = new Map(); // [strike, key] -> where the note ends as written
@@ -725,26 +733,26 @@ test('the song is played as written: of its 1719 releases two are moved, where t
     }
     const strikes = strikesOf(playback.events);
     const moved = strikes.filter((strike) => strike.off !== written.get(`${strike.on} ${strike.midi}`));
-    assert.equal(moved.length, sounded.length === 2 ? 2 : 0, `${name}: releases that are not exactly at the written end`);
+    assert.equal(moved.length, struckAtTheEnd[sounded.join('')], `${name}: releases that are not exactly at the written end`);
     for (const strike of moved) {
       const end = written.get(`${strike.on} ${strike.midi}`);
       const again = strikes.find((other) => other.midi === strike.midi && other.on > strike.on).on;
-      assert.equal(strike.midi, 65, `${name}: the key`);
       assert.equal(end, again, `${name}: the note is written to last exactly until the key is struck again`);
       assert.equal(strike.off, again - GAP, `${name}: it is let go a millisecond before`);
     }
     assert.ok(strikes.every((strike) => strike.off - strike.on >= MIN_LENGTH), `${name}: no note of the song is shorter than 60 ms`);
   }
-  // the shortest notes of the song, its two 32nd notes, are 59 ticks: 63.6 ms
-  const lengths = strikesOf(of('both', 'all').playback.events).map((strike) => strike.off - strike.on).sort((a, b) => a - b);
-  assert.ok(
-    Math.abs(lengths[0] - (59 * 60) / (116 * 480)) < 1e-9 && lengths[1] - lengths[0] < 1e-9 && lengths[2] > 0.1, 'the shortest notes',
-  );
+  // the shortest notes of the song, its 882 sixteenths, are 120 ticks: 129.3 ms, and 128.3 where the key is struck again at once
+  const sixteenth = (120 * 60) / (116 * 480);
+  const lengths = strikesOf(of('both', 'all').playback.events).map((strike) => strike.off - strike.on);
+  const shortest = [sixteenth - GAP, sixteenth].map((length) => lengths.filter((one) => Math.abs(one - length) < 1e-9).length);
+  assert.deepEqual(shortest, [79, 803], 'the sixteenths let go early, and the others');
+  assert.equal(lengths.filter((length) => length < sixteenth + 0.01).length, 882, 'nothing is shorter');
 });
 
 test('the song: the pedal moves where song.pedal has it, through chart.tickToTime, whatever sounds', () => {
   const { song, cases } = committed();
-  assert.equal(song.pedal.length, 36, 'the pedal spans of the song');
+  assert.equal(song.pedal.length, 18, 'the pedal spans of the song');
   for (const { chart, playback, name } of cases) {
     const expected = song.pedal.flatMap((span) => [[chart.tickToTime(span.down), true], [chart.tickToTime(span.up), false]]);
     sameList(ofType(playback.events, 'pedal').map((event) => [event.time, event.down]), expected, `${name}: the pedal [time, down]`);
@@ -765,20 +773,22 @@ test('the song: the whole arrangement sounds the same whichever hands are practi
   sameList(events('left', 'context'), events('right', 'practised'), 'the right hand');
   sameList(events('right', 'context'), events('left', 'practised'), 'the left hand');
   assert.ok(events('both', 'context').every((event) => event.type === 'pedal'), 'both hands practised: no other hand, only the pedal');
-  assert.equal(events('both', 'context').length, 72);
-  assert.equal(events('both', 'all').length, 2 * 1719 + 72);
+  assert.equal(events('both', 'context').length, 36);
+  assert.equal(events('both', 'all').length, 2 * 2581 + 36);
 });
 
-test('the song: it starts at 0 and ends with the releases of the last chord, exactly at chart.duration', () => {
-  for (const { hands, sound, chart, playback, name } of committed().cases.filter((one) => one.playback.events.length > 72)) {
+test('the song: it starts at 0, its last chord is let go exactly at chart.duration, and the pedal lifts after that', () => {
+  for (const { hands, sound, chart, playback, name } of committed().cases.filter((one) => one.playback.events.length > 36)) {
     const { events, between } = playback;
     assert.equal(events[0].time, 0, `${name}: the pickup starts at 0`);
-    assert.equal(events[events.length - 1].time, chart.duration, `${name}: the last event`);
-    // so a loop over windows that stops at chart.duration still has the last releases to send
+    // so a loop over windows that stops at chart.duration still has the last releases to send, and the pedal
     const left = between(chart.duration, Infinity);
-    const lastChord = { L: 2, R: 3 }; // keys in each hand
-    assert.equal(left.length, handsSounded(hands, sound).reduce((sum, hand) => sum + lastChord[hand], 0), `${name}: how many are left`);
-    assert.ok(left.every((event) => event.type === 'off' && event.time === chart.duration), `${name}: what is left are releases`);
+    const lastChord = { L: 2, R: 4 }; // keys in each hand
+    const keys = handsSounded(hands, sound).reduce((sum, hand) => sum + lastChord[hand], 0);
+    assert.equal(left.length, keys + 1, `${name}: how many are left`);
+    const releases = left.slice(0, keys);
+    assert.ok(releases.every((event) => event.type === 'off' && event.time === chart.duration), `${name}: the releases of the chord`);
+    assert.deepEqual(left[keys], { time: chart.tickToTime(142500), type: 'pedal', down: false }, `${name}: the last event`);
     sameObjects([...between(-Infinity, chart.duration), ...left], events, `${name}: the window up to chart.duration, and the rest`);
   }
 });
@@ -799,10 +809,10 @@ test('the song: the pedal\'s place at a starting point is that of the last pedal
 test('the song: a transposed chart plays transposed', () => {
   const { song, of } = committed();
   const moved = (events, semitones) => events.map((event) => (event.type === 'pedal' ? event : { ...event, midi: event.midi + semitones }));
-  // the song runs from key 27 to key 89: up to 19 semitones up and 6 down everything stays on the piano
+  // the song runs from key 30 to key 91: up to 17 semitones up and 9 down everything stays on the piano
   for (const semitones of [3, -5, 12]) {
     const chart = buildChart(song, { transpose: semitones });
-    assert.equal(chart.song.notes.length, 1719, 'no note leaves the piano');
+    assert.equal(chart.song.notes.length, 2581, 'no note leaves the piano');
     sameList(createPlayback(chart).events, moved(of('both', 'all').playback.events, semitones), `${semitones} semitones`);
     for (const hands of ['right', 'left']) {
       const hand = createPlayback(buildChart(song, { hands, transpose: semitones }), { sound: 'practised' }).events;
@@ -810,7 +820,7 @@ test('the song: a transposed chart plays transposed', () => {
     }
   }
   // further than that, the notes that leave the piano (A0 to C8) are left out, as the chart leaves them out
-  for (const [semitones, left] of [[-12, 1715], [24, 1695], [30, 1440]]) {
+  for (const [semitones, left] of [[-12, 2579], [24, 2411], [30, 2203]]) {
     const chart = buildChart(song, { transpose: semitones });
     const { events } = createPlayback(chart);
     const expected = song.notes
@@ -834,7 +844,7 @@ test('the song: between gives exactly the half-open window, for bounds on events
   for (const { chart, playback, name } of [of('both', 'all'), of('right', 'context'), of('both', 'context')]) {
     const { events, between } = playback;
     const bounds = [-Infinity, -1, 0, Number.MIN_VALUE, 20, chart.duration / 2, chart.duration, chart.duration + 1, Infinity, NaN];
-    for (const i of [0, 2, 71, 1234, events.length - 1].filter((index) => index < events.length)) {
+    for (const i of [0, 2, 35, 1234, events.length - 1].filter((index) => index < events.length)) {
       const { time } = events[i];
       // the time of an event, a hair below it and above it, and a little later
       bounds.push(time, time - time * Number.EPSILON, time + time * Number.EPSILON, time + 1e-9, time + 1 / 60);
@@ -1050,15 +1060,15 @@ function quickest(run, enough) {
 }
 
 test('the song: asking for every animation frame of it takes a few milliseconds in all', () => {
-  const { chart, playback } = committed().of('both', 'all');
+  const { playback } = committed().of('both', 'all');
   let events = 0;
-  const frames = Math.ceil(chart.duration * 60);
+  const frames = Math.ceil(playback.events[playback.events.length - 1].time * 60);
   const took = quickest(() => {
     events = 0;
     for (let frame = 0; frame <= frames; frame++) events += playback.between(frame / 60, (frame + 1) / 60).length;
   }, 200);
   assert.equal(events, playback.events.length);
-  // measured: 2 to 8 ms for the 11406 frames together; each frame has 16 ms to itself
+  // measured: 2 to 9 ms for the 9215 frames together; each frame has 16 ms to itself
   assert.ok(took < 200, `${frames} frames took ${took} ms`);
 });
 

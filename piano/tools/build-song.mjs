@@ -3,8 +3,10 @@
 //   node piano/tools/build-song.mjs <file.mid> [--out <file.json>] [--id <id>] [--title <title>]
 //                                              [--artist <artist>] [--credit <credit>]
 //
-// Only notes, timing, pedal, key, tempo and section markers are taken from the MIDI file. Lyrics
-// and other text in it never reach the song file: the parser drops them.
+// Only notes, timing, pedal, key, tempo and section markers are taken from the MIDI file. If words
+// are sung to them they stay out of the song file, and the tool says so: a song file is there for
+// everybody, and the words of a song belong to somebody. (The app shows them to whoever opens a MIDI
+// file that has them.)
 //
 // The song in the repository, piano/songs/where-is-my-husband.json, is what this writes for
 //
@@ -50,13 +52,15 @@ export function buildSongFile(bytes, options = {}) {
 /**
  * Writes a Song as the text of a song file: the JSON of encodeSong(song), laid out so that the
  * same song always gives the same text and a change to the song changes few lines. Fields come
- * in a fixed order, and every list of events is written one bar to a line.
+ * in a fixed order, and every list of events is written one bar to a line. The words of the song
+ * are not in it.
  * @param {import('../song.js').Song} song
- * @returns {string} JSON text ending in a newline; decodeSong(JSON.parse(text)) gives the song back
+ * @returns {string} JSON text ending in a newline; decodeSong(JSON.parse(text)) gives the song
+ *   back, without its words
  * @throws {Error} when `song` is not a valid Song
  */
 export function formatSongFile(song) {
-  const encoded = encodeSong(song);
+  const encoded = encodeSong({ ...song, lyrics: [] });
   const bars = songBars(song);
   const row = (values) => `[${values.map((value) => JSON.stringify(value)).join(', ')}]`;
   // A list of rows, each line holding the rows that start in one bar.
@@ -127,6 +131,7 @@ function main(args) {
     console.log(`  ${song.title}: ${count('R')} right-hand and ${count('L')} left-hand notes, ${songBars(song).length} bars,`);
     const key = song.key ? `${song.key.tonic} ${song.key.mode}` : 'unknown';
     console.log(`  ${song.sections.length} sections, ${song.chords.length} chord labels, key ${key}`);
+    if (song.lyrics.length > 0) console.log(`  The words in the MIDI file (${song.lyrics.length} syllables) are left out.`);
   } catch (error) {
     console.error(`Could not convert ${file}: ${error.message}`);
     process.exitCode = 1;
