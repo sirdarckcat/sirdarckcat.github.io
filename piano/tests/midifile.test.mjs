@@ -164,6 +164,22 @@ test('takes the bytes as an ArrayBuffer, a Uint8Array, a Buffer or a view into a
   assert.deepEqual(parseMidi(new DataView(padded.buffer, 7, bytes.length)), expected);
 });
 
+test('a MIDI file in a RIFF file (.rmi) is read like the file itself', () => {
+  const inside = [...file(1, 96, track([0, ...on(0, 60)], [96, ...off(0, 60)], [0, ...END]))];
+  const plain = parseMidi(Uint8Array.from(inside));
+  // Such a file writes its lengths with the lowest byte first, and a chunk of an odd length has a byte more behind it.
+  const part = (tag, body) => [...ascii(tag), ...u32(body.length).reverse(), ...body, ...(body.length % 2 ? [0] : [])];
+  const wrapped = (...parts) => Uint8Array.from(part('RIFF', [...ascii('RMID'), ...parts.flat()]));
+  const about = part('LIST', [...ascii('INFO'), ...part('INAM', ascii('A name'))]);
+  assert.deepEqual(parseMidi(wrapped(part('data', inside))), plain);
+  assert.deepEqual(parseMidi(wrapped(about, part('odd ', [1, 2, 3]), part('data', inside), about)), plain, 'with others round it');
+  const cut = wrapped(part('data', inside)).subarray(0, 12 + 8 + inside.length - 3);
+  throwsError(cut, /^Truncated MIDI file: track 1 is cut short/, 'cut in its track');
+  throwsError(wrapped(about), /^Not a MIDI file/, 'without a MIDI file in it');
+  throwsError(wrapped(part('data', ascii('something else'))), /^Not a MIDI file/, 'with something else in it');
+  throwsError(Uint8Array.from([...ascii('RIFF'), 0, 0, 0, 0, ...ascii('WAVE'), ...part('data', inside)]), /^Not a MIDI file/, 'a sound');
+});
+
 test('running status carries the status byte from event to event', () => {
   const piano = oneTrack(
     [0, 0x90, 60, 100],

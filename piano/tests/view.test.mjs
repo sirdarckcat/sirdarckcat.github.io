@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { darkNotice, emptyBarsNotice, emptyHandNotice, roundNotice, silentNotice } from '../words.js';
+import { darkNotice, emptyBarsNotice, emptyHandNotice, openedNotice, roundNotice, silentNotice } from '../words.js';
 import { chromium } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
@@ -76,7 +76,7 @@ function takeInHand() {
     }),
     summary(more = {}) {
       const practice = tools.practice(chart, { step: chart.sections[0].lastStep, finished: true });
-      const summary = tools.summary(chart, practice, { title: 'Chorus 1', next: { section: 1, name: 'Verse 1' } });
+      const summary = tools.summary(chart, practice, { title: 'Part A 1', next: { section: 1, name: 'Part A 2' } });
       return tools.model({ ...more, screen: 'summary', practice, summary });
     },
     start: () => tools.model({ screen: 'start' }),
@@ -279,7 +279,8 @@ test('a tap that was meant for what stood there before does nothing', async () =
 });
 
 test('nor does it strike a key of the piano, which sounds at the press and does not wait for the tap', async () => {
-  await on('start', {}, async (page) => {
+  // (In this window a key of the left hand comes up right where the card was.)
+  await on('start', { size: [393, 852] }, async (page) => {
     const result = await page.evaluate(() => {
       const { hand, go } = window;
       const card = hand.middle('.part-pages [data-id="way-keys"]');
@@ -574,7 +575,8 @@ test('a second finger taps a button while the first holds a key', async () => {
     const until = (what) => page.waitForFunction(
       ([type, down]) => window.fixture.actions.some((action) => action.type === type && action.down === down), what,
     );
-    const key = await point('.part-keys .k.w[data-midi="60"]', 0);
+    // (Not beside one that is asked for, which would take the finger.)
+    const key = await point('.part-keys .k.w[data-midi="72"]', 0);
     const main = await point('.sg-main', 1);
     await touch('touchStart', [key]);
     await until(['key', true]);
@@ -587,7 +589,7 @@ test('a second finger taps a button while the first holds a key', async () => {
     await touch('touchEnd', [{ ...main, y: main.y - 200 }]);
     await touch('touchEnd', []);
     await until(['key', false]);
-    assert.deepEqual(await sent(page), ['key 60 down', 'main', 'key 60 up']);
+    assert.deepEqual(await sent(page), ['key 72 down', 'main', 'key 72 up']);
     // Pause among them: while one hand holds its key a finger of the other stops the song, and lets it go on.
     await page.evaluate(() => { delete performance.now; }); // these fingers have the browser's own clock
     const pause = await point('.sg-pause', 1);
@@ -603,7 +605,7 @@ test('a second finger taps a button while the first holds a key', async () => {
     }
     await touch('touchEnd', []);
     await until(['key', false]);
-    assert.deepEqual(await sent(page), ['key 60 down', 'pause', 'main', 'key 60 up']);
+    assert.deepEqual(await sent(page), ['key 72 down', 'pause', 'main', 'key 72 up']);
   });
 });
 
@@ -678,6 +680,44 @@ test('a passing notice covers the place line, or the heading of a page, and noth
   }
 });
 
+test('a passing notice is in one place, the sheet that is open or the screen, and announced there, but not in practice', async () => {
+  await on('start', {}, async (page) => {
+    const seen = await page.evaluate(async () => {
+      const { fixture } = window;
+      const { fixtures } = await import(new URL('fixtures/models.js', document.baseURI).href);
+      const all = fixtures(fixture.tools);
+      const { menu } = all.menu.model;
+      const notice = { id: 'kept', text: 'Kept in Songs.', short: 'Kept.' };
+      const [start, practice] = [all.start.model, all.menu.model];
+      const models = {
+        start, 'the songs over it': { ...start, menu: { ...menu, at: 'songs' } }, 'the menu over it': { ...start, menu },
+        'start again': start, practice: { ...practice, menu: null }, 'the menu over the piano': practice, summary: all.summary.model,
+      };
+      const read = (el) => {
+        const { opacity, visibility } = getComputedStyle(el);
+        return el.getClientRects().length && el.textContent && opacity === '1' && visibility === 'visible';
+      };
+      const places = () => [...document.querySelectorAll('.view-notice, .mn-notice')].filter(read).map((el) => {
+        const told = el.closest('[aria-live="polite"], [role="status"]');
+        return `${el.matches('.mn-notice') ? 'sheet' : 'screen'}${told ? ', announced' : ''}`;
+      });
+      const out = {};
+      for (const [name, model] of Object.entries(models)) {
+        fixture.show({ ...model, notice });
+        out[name] = places();
+      }
+      fixture.show({ ...models.summary, notice: null });
+      const words = document.querySelector('.view-notice .txt');
+      return { ...out, over: [...places(), getComputedStyle(words).visibility] };
+    });
+    const [screen, sheet] = [['screen, announced'], ['sheet, announced']];
+    assert.deepEqual(seen, {
+      start: screen, 'the songs over it': sheet, 'the menu over it': sheet, 'start again': screen, practice: ['screen'],
+      'the menu over the piano': sheet, summary: screen, over: ['hidden'],
+    });
+  });
+});
+
 test('on a page a passing notice lies over the whole heading, up to the buttons that are there, also over the next page', async () => {
   // Each is another screen than the one before it, as in the app.
   const names = ['start', 'soundcheck', 'empty', 'trouble-no-microphone', 'summary', 'start', 'summary-end-of-song'];
@@ -707,10 +747,11 @@ test('on a page a passing notice lies over the whole heading, up to the buttons 
 });
 
 test('on a page a passing notice is whole where the band has room for it, and its short words where it has not', async () => {
-  const notices = [
-    { text: 'Kept in Songs, with its lyrics.', short: 'Kept, with its lyrics.' },
-    { text: 'This browser keeps nothing. The song stays until the page is closed.', short: 'Not kept in this browser.' },
-  ];
+  // What the page says of a file that was opened alone: that it is kept, and the longer sentence, that it is not.
+  const taken = { as: 'added', name: 'a.mid', id: 'own-1', lyrics: true, kept: true, full: false, instead: '' };
+  const opened = (more) => openedNotice([{ ...taken, ...more }]);
+  const notices = [opened({}), opened({ kept: false })];
+  assert.deepEqual(notices.map((notice) => notice.short), ['Kept, with its lyrics.', 'Not kept in this browser.']);
   const whole = { '320x568': [], '360x640': [0], '390x844': [0], '740x360': [0], '768x1024': [0], '1024x768': [0, 1], '1280x720': [0, 1] };
   await on('start', {}, async (page) => {
     for (const [size, all] of Object.entries(whole)) {
@@ -973,9 +1014,12 @@ test('a browser that translates the page leaves the names of the notes alone on 
     const seen = await page.evaluate(() => {
       const open = [];
       let marked = 0;
+      // The names a song gives its parts ('Part A 2') are words too.
+      const parts = window.fixture.model.chart.sections.map((section) => section.name);
       const walker = document.createTreeWalker(document.querySelector('.view-practice') ?? document.body, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (!/\b(Do|Re|Mi|Fa|Sol|La|Si|[B-HJ])\b|\bA\b(?! [a-z.])|\bI\b(?! played)/.test(node.nodeValue)) continue;
+        const text = parts.reduce((rest, part) => rest.split(part).join(''), node.nodeValue);
+        if (!/\b(Do|Re|Mi|Fa|Sol|La|Si|[B-HJ])\b|\bA\b(?! [a-z.])|\bI\b(?! played)/.test(text)) continue;
         if (node.parentElement.closest('[translate="no"]')) marked += 1;
         else if (!node.parentElement.closest('script, style')) open.push(node.nodeValue.trim().slice(0, 50));
       }
@@ -1116,6 +1160,24 @@ const rowsOf = (page, section, shift = 0) => page.evaluate(async ([index, by]) =
   return Object.fromEntries(rows.byCode);
 }, [section, shift]);
 
+test('on a phone with a notch, held on its side, the page stands beside the notch and over the bar at the foot', async () => {
+  const context = await browser.newContext({ viewport: { width: 844, height: 340 }, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    const tools = await context.newCDPSession(page);
+    await tools.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, left: 47, right: 47, bottom: 21 } });
+    await page.goto(`${server.url}/index.html`);
+    await page.waitForFunction(() => document.getElementById('app').dataset.screen === 'empty', null, { timeout: 30000 });
+    const edges = await page.evaluate(() => ['#app', '.view-stage'].map((selector) => {
+      const { left, top, right, bottom } = document.querySelector(selector).getBoundingClientRect();
+      return [left, top, right, bottom].map(Math.round);
+    }));
+    assert.deepEqual(edges, [[47, 0, 797, 319], [47, 0, 797, 319]]);
+  } finally {
+    await context.close();
+  }
+});
+
 test('the letters appear with the first letter key, lie where the hands of the section play, and move by an octave', async () => {
   await on('screen-keys', { touch: false, size: [1280, 800] }, async (page) => {
     assert.deepEqual(await caps(page), {}, 'nobody has touched the letter rows yet');
@@ -1173,7 +1235,9 @@ test('the letters are those printed on this keyboard: the browser is asked, and 
 
   const silent = () => Object.defineProperty(navigator, 'keyboard', { value: undefined });
   await on('screen-keys', { touch: false, size: [1280, 800], prepare: silent }, async (page) => {
-    const rows = await rowsOf(page, 0);
+    // In Part B 1 the hands play so near each other that the top row begins where the bottom one ends.
+    await page.evaluate(() => window.go('keys', { step: window.fixture.tools.chart('both').sections[2].firstStep }));
+    const rows = await rowsOf(page, 2);
     const strike = (code, key, more = {}) => page.evaluate(([one, text, rest]) => {
       for (const type of ['keydown', 'keyup']) {
         document.body.dispatchEvent(new KeyboardEvent(type, { code: one, key: text, bubbles: true, cancelable: true, ...rest }));

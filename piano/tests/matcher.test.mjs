@@ -262,15 +262,15 @@ test('a key struck again without a release in between is a new strike once it ca
 
 test('keys of a chord that land after it is complete are the rest of that strike', () => {
   // four of the five keys at a first try; a moment later all five, the one that was missing landing first
-  const chord = [53, 65, 69, 72, 77];
-  const matcher = waitingFor(target(0, chord, { then: [target(1, [65, 70]), target(2, [72])] }));
+  const chord = [48, 60, 64, 67, 72];
+  const matcher = waitingFor(target(0, chord, { then: [target(1, [60, 65]), target(2, [67])] }));
   const firstTry = chord.slice(1).flatMap((key) => tap(matcher, key, 1, 0.03));
   assert.deepEqual(types(firstTry), ['progress', 'progress', 'progress', 'progress']);
-  assert.deepEqual(matcher.noteOn(53, 1.2), [match(0, 1.2)], 'what was heard at the first try still counts');
-  assert.deepEqual(strike(matcher, [77, 65, 72, 69], 1.203, 0.004), [], 'not wrong, and the F is not counted for the next target');
+  assert.deepEqual(matcher.noteOn(48, 1.2), [match(0, 1.2)], 'what was heard at the first try still counts');
+  assert.deepEqual(strike(matcher, [72, 60, 67, 64], 1.203, 0.004), [], 'not wrong, and the C is not counted for the next target');
   release(matcher, chord, 1.4);
-  assert.deepEqual(strike(matcher, [65, 70], 1.6), [progress(1, [65], [70]), match(1, 1.61)]);
-  assert.deepEqual(matcher.noteOn(72, 1.9), [match(2, 1.9)]);
+  assert.deepEqual(strike(matcher, [60, 65], 1.6), [progress(1, [60], [65]), match(1, 1.61)]);
+  assert.deepEqual(matcher.noteOn(67, 1.9), [match(2, 1.9)]);
 });
 
 test('the rest of a strike is only what lands within 50 ms of the match, with a key of the match still down', () => {
@@ -296,16 +296,16 @@ test('the rest of a strike is only what lands within 50 ms of the match, with a 
 });
 
 test('the rest of a strike may follow key by key, as long as one key of the chord is down', () => {
-  const chord = [53, 65, 69, 72, 77];
-  const matcher = waitingFor(target(0, chord, { then: [target(1, [70, 72])] }));
+  const chord = [48, 60, 64, 67, 72];
+  const matcher = waitingFor(target(0, chord, { then: [target(1, [65, 67])] }));
   for (const key of chord.slice(1)) tap(matcher, key, 1, 0.03);
-  assert.deepEqual(matcher.noteOn(53, 1.2), [match(0, 1.2)]);
-  assert.deepEqual(matcher.noteOn(77, 1.203), []);
-  assert.deepEqual(matcher.noteOff(53, 1.206), [], 'the key that completed the chord is up again');
-  assert.deepEqual(matcher.noteOn(65, 1.21), [], 'but the top key, which followed it, is down');
-  assert.deepEqual(matcher.noteOff(77, 1.215), []);
-  assert.deepEqual(matcher.noteOff(65, 1.22), []);
-  assert.deepEqual(matcher.noteOn(72, 1.225), [progress(1, [72], [70])], 'with every key of the chord up, a strike stands for itself');
+  assert.deepEqual(matcher.noteOn(48, 1.2), [match(0, 1.2)]);
+  assert.deepEqual(matcher.noteOn(72, 1.203), []);
+  assert.deepEqual(matcher.noteOff(48, 1.206), [], 'the key that completed the chord is up again');
+  assert.deepEqual(matcher.noteOn(60, 1.21), [], 'but the top key, which followed it, is down');
+  assert.deepEqual(matcher.noteOff(72, 1.215), []);
+  assert.deepEqual(matcher.noteOff(60, 1.22), []);
+  assert.deepEqual(matcher.noteOn(67, 1.225), [progress(1, [67], [65])], 'with every key of the chord up, a strike stands for itself');
 });
 
 test('a key that was down when the match fell is a strike of its own once it is struck again, however soon', () => {

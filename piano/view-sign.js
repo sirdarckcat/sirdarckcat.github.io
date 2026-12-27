@@ -18,9 +18,10 @@
  *   by classes, transforms and opacity; the names change at most four times a second.
  *
  * What the player can rely on:
- * - The message line is the only live region of the whole page (aria-live="polite"): nothing else in any part announces
- *   itself. So the controller's sentences say the state too ('Paused. Nothing is counted.'), and a first sentence that
- *   is the state word is for the ear alone. The words of a message are the controller's and are shown as they are.
+ * - The message line is the only live region of the practice screen (aria-live="polite"): nothing else in any of its parts
+ *   announces itself. (A page and a sheet over it tell what passes, the first page and the songs what came of files.) So the
+ *   controller's sentences say the state too ('Paused. Nothing is counted.'), and a first sentence that is the state word is
+ *   for the ear alone. The words of a message are the controller's and are shown as they are.
  * - Every verdict has a word and a shape of its own; colour only says it again. Nothing is set under 25 px.
  * - Play-along says early, late and missed for about a second, where the state word stands, and nothing of a step in
  *   time. What the microphone gave no sign of was not heard, which is not to say that it was not played.

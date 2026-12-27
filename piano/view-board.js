@@ -69,11 +69,13 @@ const rowOf = (size) => Math.ceil(size * (NAME_HEIGHT + 2 * FLAG.padY) + 2 * FLA
  *   from low to high; `must`: those that have to be in the picture where it cannot hold them all (all of them, when left
  *   out); the others are then left out where it does not reach them
  * @param {string[]} what.names  how every key is called (Display.names)
+ * @param {Array<Record<number, string>>} [what.ways]  how those keys are called in every way the page has to choose from: it is as
+ *   high in each of them, so that what stands under it, the choice itself, does not move
  * @param {import('./view-layout.js').Layout} what.view  the Layout of the view: it stands between its margins
  * @returns {{ height: number, layout: object, display: object }} `height`: px it takes; `layout` and `display`: what
  *   view-keys.js reads of a Layout and a Display
  */
-export function boardFor({ height, hands, asks, names, view }) {
+export function boardFor({ height, hands, asks, names, ways = [], view }) {
   const width = view.width - 2 * view.margin;
   const all = asks.map((ask) => [...ask.L, ...ask.R]);
   const [first, last] = spanOf([...all.flat(), MIDDLE_C]);
@@ -99,14 +101,20 @@ export function boardFor({ height, hands, asks, names, view }) {
   const lamps = clamp(Math.round(height * 0.05), 7, 14);
   const locator = white < PIANO.white && height >= 200 ? clamp(Math.round(height * 0.08), 15, 24) : 0;
   const room = height - lamps - locator;
-  const keys = Math.round(Math.min(room * 0.4, Math.max(90, keyW * KEY_SHAPE)));
+  const least = Math.round(Math.min(room * 0.4, Math.max(90, keyW * KEY_SHAPE)));
   // The names of a step stand side by side, all of one size.
-  const widthAt = (step, size) => ['L', 'R']
-    .flatMap((hand) => (step[hand] ? step[hand].names : []))
-    .reduce((sum, name) => sum + (nameWidth(name) + 2 * FLAG.padX) * size + 2 * FLAG.border + FLAG.gap, 0);
-  let size = Math.floor(Math.min(NAME_MOST, width * NAME_SHARE));
-  while (size > MIN_TEXT && (rowOf(size) > room - keys || steps.some((step) => widthAt(step, size) > width))) size -= 1;
+  const widthAt = (step, size, called) => ['L', 'R']
+    .flatMap((hand) => (step[hand] ? step[hand].keys : []))
+    .reduce((sum, key) => sum + (nameWidth(called[key]) + 2 * FLAG.padX) * size + 2 * FLAG.border + FLAG.gap, 0);
+  const sizeFor = (called) => {
+    let size = Math.floor(Math.min(NAME_MOST, width * NAME_SHARE));
+    while (size > MIN_TEXT && (rowOf(size) > room - least || steps.some((step) => widthAt(step, size, called) > width))) size -= 1;
+    return size;
+  };
+  const size = sizeFor(names);
   const flags = rowOf(size);
+  // What the flags are lower by than they are with shorter names, the keys have.
+  const keys = least + Math.max(flags, ...ways.map((called) => rowOf(sizeFor(called)))) - flags;
 
   const total = flags + keys + lamps + locator;
   const rect = (y, h) => ({ x: view.margin, y, w: width, h });

@@ -34,7 +34,7 @@ import {
 } from './words.js';
 
 /** The version the menu shows. */
-export const APP_VERSION = '1.1';
+export const APP_VERSION = '1.2';
 
 const OLD_ID = 'imported'; // what an earlier version, which kept one song and not in a library, has called that
 const VERDICT_SECONDS = 4; // how long a wrong or unsure verdict, or a passing line of the sign, stays
@@ -929,6 +929,7 @@ export function startApp({ root, createView, env = {} }) {
     track(library.use(song.id));
     const hands = new Set(song.notes.map((note) => note.hand));
     noHand = !hands.has('L') ? 'left' : !hands.has('R') ? 'right' : '';
+    settings = store.use(song.id); // each song has its own transposition
     const left = store.place(song.id);
     rebuildChart(left ? left.tick : 0);
     if (onPractice()) {
@@ -958,6 +959,7 @@ export function startApp({ root, createView, env = {} }) {
     endPractice();
     closeSource();
     dropNotice();
+    settings = store.use('');
     song = null;
     chart = null;
     songInfo = NO_SONG;
@@ -1023,7 +1025,7 @@ export function startApp({ root, createView, env = {} }) {
     });
   }
 
-  // Deletes a song, with its place and its best passes. On the stand it gives way to the one used last before it.
+  // Deletes a song, with all that is kept of it. On the stand it gives way to the one used last before it.
   function forgetSong(id) {
     if (!listed(id) && !isOnStand(id)) return;
     const deleting = library.forget(id).then(async (done) => ({ done, next: done && isOnStand(id) ? await library.openLast() : null }));
@@ -1772,6 +1774,8 @@ export function startApp({ root, createView, env = {} }) {
     const seen = visible();
     if (screen === 'summary') place = range.from; // the stretch it is the summary of, with the new input
     endPractice();
+    // The practice screen shows its stretch while the browser asks, and during the sound check another place may have been picked.
+    range = stretchOf(place);
     closeSource();
     if (!checking) dropCheck();
     trouble = null;
@@ -1951,17 +1955,21 @@ export function startApp({ root, createView, env = {} }) {
   }
 
   // Once the songs have been looked at, what has become of files is no news.
+  function leaveSongs() {
+    if (!menuOpen || menuAt !== 'songs') return;
+    importError = '';
+    imported = '';
+  }
+
   function shutSheet() {
-    if (menuOpen && menuAt === 'songs') {
-      importError = '';
-      imported = '';
-    }
+    leaveSongs();
     menuOpen = false;
   }
 
   function onMenu(open, at) {
     const next = Boolean(open);
     if (next) {
+      if (at !== 'songs') leaveSongs(); // they give way to the menu
       menuAt = at === 'songs' ? 'songs' : 'menu';
       if (menuAt === 'songs') dropNotice(); // it would lie over them
       touch();

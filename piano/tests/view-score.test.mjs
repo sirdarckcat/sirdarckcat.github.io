@@ -14,7 +14,8 @@ import { fileURLToPath } from 'node:url';
 
 import { checkModel } from './fixtures/fake-view.js';
 import { fixtureTools } from './fixtures/models.js';
-import { fixtures, PIECES, SCORE_FIXTURE_NAMES } from './fixtures/models-score.js';
+import { chartOf, fixtures, PIECES, SCORE_FIXTURE_NAMES } from './fixtures/models-score.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 import { chromium } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
@@ -30,18 +31,7 @@ const UNDER = { w: 390, h: 595, like: 10 };
 const LAPTOP = { w: 1440, h: 738, like: 12.5 };
 const LEFT = { w: 522, h: 172, like: 10 }; // for one hand, on a phone that lies on its side
 
-// The song. Why a broken file does not decode is not passed on: the reason may quote the file, and text of the song must not
-// reach the test output.
-function song() {
-  let tools = null;
-  try {
-    tools = fixtureTools(JSON.parse(readFileSync(path.join(pianoDir, 'songs', 'where-is-my-husband.json'), 'utf8')));
-  } catch {
-    // Reported just below, without the reason.
-  }
-  assert.ok(tools, 'piano/songs/where-is-my-husband.json is not a valid song file');
-  return tools;
-}
+const song = () => fixtureTools(songFrom(readFileSync(SONG_FILE)));
 
 // ------------------------------------------------------------------------------------------- without a browser
 
@@ -116,11 +106,12 @@ async function openPage(url, { size = [800, 700], theme = 'light', touch = false
 
 // RUNS IN THE PAGE. A part of a given size and nothing else, and what it takes to lead it: window.sheet.
 async function installSheet({ w, h, like }) {
-  const [lay, data, room, part, { fixtureTools: toolsOf }, own, { engraveBar }, { GLYPHS, UNITS }] = await Promise.all([
+  const [lay, data, room, part, own, { engraveBar }, { GLYPHS, UNITS }, { fixtureTools: toolsOf }, whole] = await Promise.all([
     import('/score-layout.js'), import('/view-data.js'), import('/view-layout.js'), import('/view-score.js'),
-    import('/tests/fixtures/models.js'), import('/tests/fixtures/models-score.js'), import('/engraving.js'), import('/music-glyphs.js'),
+    import('/tests/fixtures/models-score.js'), import('/engraving.js'), import('/music-glyphs.js'),
+    import('/tests/fixtures/models.js'), import('/tests/fixtures/song.js'),
   ]);
-  const tools = toolsOf(await (await fetch('/songs/where-is-my-husband.json')).json());
+  const tools = toolsOf(whole.songFrom(await (await fetch(whole.SONG_FILE)).arrayBuffer()));
   document.getElementById('view').remove();
   const root = document.createElement('div');
   root.className = 'part part-score';
@@ -144,7 +135,7 @@ async function installSheet({ w, h, like }) {
   const brush = document.createElement('canvas').getContext('2d');
 
   window.sheet = {
-    lay, tools, own, root, actions, score, frame, page: null, rules: null, facts: null,
+    lay, tools, own, root, actions, score, frame, chartOf, page: null, rules: null, facts: null,
     // Shows a Model, or a step with what is said of it; `piece` one of PIECES in place of the song; `songTime` as the clock would tell it
     // right after; `other`: a Layout made anew, with what is different in it.
     show({ model, hands = 'both', piece, chart = chartOf(piece, hands), settings = {}, practice = {}, input, songTime, other = null }) {
@@ -587,18 +578,19 @@ const stepsOf = (tools, hands, from, to) => {
 
 test('the turn: a line comes up in the place of one that has been played, and nothing else on the sheet moves or changes', async (t) => {
   const tools = song();
-  for (const [name, room, hands, from, to] of [
-    ['one row of two bars', BESIDE, 'both', 8, 14], ['two rows of one bar', UNDER, 'both', 8, 14],
-    ['two rows of three', LAPTOP, 'both', 6, 16], ['the left hand alone, bars with one chord', LEFT, 'left', 5, 18],
-    ['on a sheet of one bar', { w: 340, h: 260, like: 10 }, 'both', 8, 12],
+  // The song from one bar to another, or a piece from one step to another.
+  for (const [name, room, { hands = 'both', piece }, from, to] of [
+    ['one row of two bars', BESIDE, {}, 8, 14], ['two rows of one bar', UNDER, {}, 8, 14], ['two rows of three', LAPTOP, {}, 6, 16],
+    // Its bars ask for so little that a narrower sheet has two of them side by side.
+    ['the left hand alone, bars with one chord or none', { ...LEFT, w: 400 }, { hands: 'left', piece: 'holding' }, 0, 30],
+    ['on a sheet of one bar', { w: 340, h: 260, like: 10 }, {}, 8, 12],
     // From the third bar on: a metre, which the first one has, is not over with its bar.
-    ['notes that are held', UNDER, 'held', 8, 47], ['the line of an 8va over the staff', BESIDE, 'high', 8, 60],
+    ['notes that are held', UNDER, { piece: 'held' }, 8, 47], ['the line of an 8va over the staff', BESIDE, { piece: 'high' }, 8, 60],
   ]) {
     const { context, page, problems } = await openSheet(room);
     try {
-      const piece = PIECES[hands] ? hands : undefined; // then it goes from one step to another, and not from bar to bar
       const steps = piece ? Array.from({ length: to - from + 1 }, (_, i) => from + i) : stepsOf(tools, hands, from, to);
-      const seen = await page.evaluate(walk, { hands: piece ? 'both' : hands, piece, steps });
+      const seen = await page.evaluate(walk, { hands, piece, steps });
       assert.deepEqual(seen.problems, [], name);
       assert.deepEqual(problems, [], name);
       assert.ok(seen.turned > 2, `${name}: ${seen.turned} turns`);
@@ -689,9 +681,9 @@ test('Back within what is in sight moves the mark and nothing else; a seek and a
       const old = inSight();
       show({ practice: { step: to } });
       return [old, inSight()];
-    }, [bar(91), bar(90)]);
-    assert.deepEqual([before.slice(0, 3), after[0]], [['91', '92', ''], '90'], `${before} | ${after}`);
-    after.forEach((numbers, i) => assert.ok(['', String(90 + i)].includes(numbers), `${before} | ${after}`));
+    }, [bar(73), bar(72)]);
+    assert.deepEqual([before.slice(0, 3), after[0]], [['73', '74', ''], '72'], `${before} | ${after}`);
+    after.forEach((numbers, i) => assert.ok(['', String(72 + i)].includes(numbers), `${before} | ${after}`));
     assert.deepEqual(wide.problems, []);
   } finally {
     await wide.context.close();
@@ -733,10 +725,10 @@ test('a pickup with a line to itself: the metre stands beside the key, the notes
 test('the end of the song: what has been played stays, and the words stand to the right of the last bar where they have room', async () => {
   const tools = song();
   const bar = (number) => stepsOf(tools, 'both', number, number);
-  for (const [room, first] of [[{ w: 1300, h: 240, like: 12.5 }, 87], [BESIDE, 90], [UNDER, 90]]) {
+  for (const [room, first] of [[{ w: 1300, h: 240, like: 12.5 }, 69], [BESIDE, 72], [UNDER, 72]]) {
     const { context, page, problems } = await openSheet(room);
     try {
-      const steps = [...bar(first - 1), ...bar(first), ...stepsOf(tools, 'both', first + 1, 92)];
+      const steps = [...bar(first - 1), ...bar(first), ...stepsOf(tools, 'both', first + 1, 74)];
       const seen = await page.evaluate(walk, { hands: 'both', steps });
       assert.deepEqual([seen.problems, problems], [[], []], `${room.w}x${room.h}`);
       const sight = () => page.evaluate(() => {
@@ -749,19 +741,19 @@ test('the end of the song: what has been played stays, and the words stand to th
       const played = await sight();
       const at = `${room.w}x${room.h}: ${JSON.stringify(played)}`;
       const { length } = played.numbers;
-      assert.deepEqual([...played.numbers].sort(), Array.from({ length }, (_, i) => String(93 - length + i)), at);
+      assert.deepEqual([...played.numbers].sort(), Array.from({ length }, (_, i) => String(75 - length + i)), at);
       assert.deepEqual([played.words, played.grey.filter(Boolean).length], [[], length - 1], at);
       // Laid out so near the end the page has room behind the last bar, if bars stand side by side.
       await page.evaluate((step) => {
         window.sheet.show({ practice: { step } });
         return window.sheet.idle();
-      }, bar(92)[0] - bar(91).length - bar(90).length - bar(89).length - 20);
+      }, bar(74)[0] - bar(73).length - bar(72).length - bar(71).length - 20);
       await page.evaluate((step) => {
         window.sheet.show({ practice: { step } });
         return window.sheet.idle();
-      }, bar(92)[0]);
+      }, bar(74)[0]);
       const begun = await sight();
-      assert.deepEqual(begun.numbers, ['92', ...Array(length - 1).fill('')]);
+      assert.deepEqual(begun.numbers, ['74', ...Array(length - 1).fill('')]);
       if (room === UNDER) assert.deepEqual(begun.words, [], 'never under the last bar');
       else {
         const [{ l, r }] = begun.words;
@@ -878,9 +870,9 @@ test('a loop that has no room goes on page after page, and begins again behind i
 
 // RUNS IN THE PAGE. Plays a stretch by the clock, sixty frames to the second: a step is struck a little after its time, and then
 // the next one is due. Every frame may change one thing: where the line stands.
-async function runByClock({ hands, mode, from, to, range, loop = false, rounds = 1, late = 0.02 }) {
-  const { show, score, root, tools, boxOf, lay } = window.sheet;
-  const chart = tools.chart(hands);
+async function runByClock({ hands, piece, mode, from, to, range, loop = false, rounds = 1, late = 0.02 }) {
+  const { show, score, root, chartOf, boxOf, lay } = window.sheet;
+  const chart = chartOf(piece, hands);
   const { steps } = chart;
   const settings = { mode, loop };
   const stretch = range || { from: 0, to: steps.length - 1 };
@@ -905,7 +897,7 @@ async function runByClock({ hands, mode, from, to, range, loop = false, rounds =
   let last = null;
   // What is turned next is drawn meanwhile.
   const model = () => {
-    show({ hands, settings, practice: { step, range: stretch }, songTime: time });
+    show({ hands, piece, settings, practice: { step, range: stretch }, songTime: time });
     return window.sheet.idle();
   };
   await model();
@@ -952,18 +944,21 @@ async function runByClock({ hands, mode, from, to, range, loop = false, rounds =
 
 test('by the clock the line runs evenly through every bar and over the bar line into the next, and nothing else changes', async (t) => {
   const tools = song();
-  for (const [name, room, hands, mode, first, end] of [
-    ['play along, one row of two bars', BESIDE, 'both', 'along', 7, 13], ['play along, two rows of one', UNDER, 'both', 'along', 7, 12],
-    ['listen, one row of two bars', BESIDE, 'both', 'listen', 7, 13],
-    ['play along, the left hand over held bars', LEFT, 'left', 'along', 5, 14],
+  const inBars = (first, end) => {
+    const steps = stepsOf(tools, 'both', first, end);
+    return { hands: 'both', from: steps[0], to: steps.at(-1) };
+  };
+  for (const [name, room, mode, stretch] of [
+    ['play along, one row of two bars', BESIDE, 'along', inBars(7, 13)], ['play along, two rows of one', UNDER, 'along', inBars(7, 12)],
+    ['listen, one row of two bars', BESIDE, 'listen', inBars(7, 13)],
+    ['play along, the left hand over held bars', LEFT, 'along', { hands: 'left', piece: 'holding', from: 0, to: 9 }], // bars 0 to 6
   ]) {
     const { context, page, problems } = await openSheet(room);
     try {
-      const steps = stepsOf(tools, hands, first, end);
-      const seen = await page.evaluate(runByClock, { hands, mode, from: steps[0], to: steps[steps.length - 1] });
+      const seen = await page.evaluate(runByClock, { mode, ...stretch });
       assert.deepEqual([seen.others.slice(0, 3), seen.back, problems], [[], [], []], name);
-      // Where nothing is struck between two bars the first of them makes way before the clock has left it.
-      const silent = hands === 'left' ? 1 : 0;
+      // Where nothing is struck between two bars, as in bar 4 of the piece, the first of them makes way before the clock has left it.
+      const silent = stretch.piece ? 1 : 0;
       assert.ok(seen.jumps.length <= silent, `${name}: ${seen.jumps}`);
       const sides = JSON.stringify(seen.sides);
       assert.ok(seen.frames > 500 && seen.sides.length >= 5, `${name}: ${seen.frames} frames, ${sides}`);
@@ -1202,7 +1197,7 @@ test('a note goes grey when its value is over, and not before: what is still to 
   for (const [name, room, options] of [
     ['a chord under four notes', UNDER, { piece: 'held', steps: Array.from({ length: 22 }, (_, i) => i) }],
     ['the same with bars side by side', BESIDE, { piece: 'held', steps: Array.from({ length: 22 }, (_, i) => i) }],
-    ['the song', UNDER, { steps: [...stepsOf(tools, 'both', 6, 6), ...stepsOf(tools, 'both', 11, 12), ...stepsOf(tools, 'both', 39, 40)] }],
+    ['the song', UNDER, { steps: [...stepsOf(tools, 'both', 6, 6), ...stepsOf(tools, 'both', 11, 12), ...stepsOf(tools, 'both', 41, 42)] }],
     // By the clock the next step is due as soon as one is struck, and that one sounds.
     ['play along', UNDER, { piece: 'held', steps: Array.from({ length: 14 }, (_, i) => i + 1), settings: { mode: 'along' }, sounds: 1 }],
     ['listen', UNDER, { piece: 'held', steps: Array.from({ length: 14 }, (_, i) => i), settings: { mode: 'listen' } }],
@@ -1220,15 +1215,16 @@ test('a note goes grey when its value is over, and not before: what is still to 
 });
 
 test('the edge of what has been turned: the bar before it is closed, and its ties end there; else they run through', async () => {
-  const tools = song();
+  // The chord at the end of bar 5 of this piece is tied over to bar 6, by the only ties that leave a bar in it.
+  const chart = chartOf(PIECES.tied);
+  const stepIn = (bar, nth) => chart.steps.findIndex((step) => step.bar === bar) + nth;
   for (const scale of [1, 2]) {
     const { context, page, problems } = await openSheet(BESIDE, { scale });
     try {
-      // The chord at the end of bar 39 is tied over to bar 40, by the only ties that leave a bar here.
       const look = async (...bars) => page.evaluate(async (steps) => {
         const { show, idle, cells, front, boxOf, root } = window.sheet;
         for (const step of steps) {
-          show({ practice: { step } });
+          show({ piece: 'tied', practice: { step } });
           await idle();
         }
         const [left, right] = cells().map((cell) => {
@@ -1244,17 +1240,17 @@ test('the edge of what has been turned: the bar before it is closed, and its tie
         });
         const cuts = [...root.querySelectorAll('.sc-cut:not([hidden])')].map(boxOf);
         return { bars: window.sheet.page.lines.map((line) => line.from), left, right, cuts, space: window.sheet.rules.grid.space };
-      }, bars.map(([bar, nth]) => stepsOf(tools, 'both', bar, bar)[nth]));
+      }, bars.map(([bar, nth]) => stepIn(bar, nth)));
 
-      const beside = await look([39, 0]);
-      assert.deepEqual([beside.bars, beside.cuts.length], [[39, 40], 0]);
+      const beside = await look([5, 0]);
+      assert.deepEqual([beside.bars, beside.cuts.length], [[5, 6], 0]);
       const count = ({ left, right }) => [left.through, left.closed, right.joined, right.begun, right.closed].map((ties) => ties.length);
       assert.deepEqual(count(beside), [1, 0, 1, 0, 0]);
       const halves = [beside.left.through[0].r, beside.right.joined[0].l];
       assert.ok(Math.abs(halves[0] - halves[1]) < 0.8, `no gap between the halves of the ties: ${halves}`);
 
-      const turned = await look([38, 0], [38, 1], [39, 0], [39, 1]);
-      assert.deepEqual([turned.bars, turned.cuts.length], [[40, 39], 1]);
+      const turned = await look([4, 0], [4, 1], [5, 0], [5, 1]);
+      assert.deepEqual([turned.bars, turned.cuts.length], [[6, 5], 1]);
       const [cut] = turned.cuts;
       const { line } = turned.left;
       assert.ok(line.r <= cut.l + 0.1 && line.r > cut.l - 1, `the bar line stands before the edge: ${line.r} and ${cut.l}`);
@@ -1266,14 +1262,14 @@ test('the edge of what has been turned: the bar before it is closed, and its tie
       ends(turned.right);
 
       // A bar earlier the one that ties over stands before the edge itself.
-      const edge = await look([37, 0], [37, 1], [38, 0], [38, 1]);
-      assert.deepEqual([edge.bars, edge.cuts.length], [[39, 38], 1]);
+      const edge = await look([3, 0], [3, 1], [4, 0], [4, 1]);
+      assert.deepEqual([edge.bars, edge.cuts.length], [[5, 4], 1]);
       assert.deepEqual([edge.left.closed.length, edge.left.through.length], [1, 0]);
       ends(edge.left);
 
       // And behind the edge a tie that comes from a bar that is not in sight any more begins in its own.
-      const after = await look([39, 0], [39, 1], [40, 0], [40, 1]);
-      assert.deepEqual([after.bars, after.cuts.length], [[41, 40], 1]);
+      const after = await look([5, 0], [5, 1], [6, 0], [6, 1]);
+      assert.deepEqual([after.bars, after.cuts.length], [[7, 6], 1]);
       assert.deepEqual([after.right.begun.length, after.right.joined.length], [1, 0]);
       assert.ok(after.right.begun[0].l > after.cuts[0].r - 0.1, 'it does not reach over the edge');
       assert.deepEqual(problems, []);
@@ -1322,7 +1318,7 @@ test('the block ends before the ink of the next step, and stays in the sheet wit
   const tools = song();
   const low = { w: 465, h: 200, like: 10 }; // as low as the music that is played on it allows
   for (const [room, hands, bars, piece] of [
-    [UNDER, 'both', [6, 12, 16, 37, 63, 91]], [BESIDE, 'both', [12, 16, 41, 63]], [LEFT, 'left', [30, 91]], [low, 'both', null, 'graces'],
+    [UNDER, 'both', [7, 17, 19, 42, 48, 65]], [BESIDE, 'both', [7, 19, 42, 65]], [LEFT, 'left', [23, 47]], [low, 'both', null, 'graces'],
   ]) {
     const { context, page } = await openSheet(room);
     try {
@@ -1417,13 +1413,14 @@ test('what comes next can be read where it reaches into the block that is due: i
   const tools = song();
   const barOf = (hands, bar) => stepsOf(tools, hands, bar, bar);
   const loop = (bar) => ({ settings: { loop: true }, practice: { range: { from: barOf('both', bar)[0], to: barOf('both', bar).at(-1) } } });
-  const six = barOf('both', 8);
+  // In bar 65 a flat stands over the head before it, in bar 42 a natural and the first head of a second voice reach back to a chord.
+  const signs = [...barOf('both', 65), ...barOf('both', 42)];
   const counted = {};
   for (const [name, room, options] of [
-    ['a natural over the head before it', LAPTOP, { steps: [...six, ...barOf('both', 82)] }],
-    ['the same in one row', BESIDE, { steps: [...six, ...barOf('both', 82)] }],
-    ['the right hand alone', UNDER, { hands: 'right', steps: barOf('right', 8) }],
-    ['a bar that goes round', BESIDE, { steps: barOf('both', 41), ...loop(41) }],
+    ['a flat over the head before it', LAPTOP, { steps: signs }],
+    ['the same in one row', BESIDE, { steps: signs }],
+    ['the right hand alone', UNDER, { hands: 'right', steps: barOf('right', 65) }],
+    ['a bar that goes round', BESIDE, { steps: barOf('both', 42), ...loop(42) }],
     ['heads beside a dot', BESIDE, { piece: 'dotted', steps: Array.from({ length: 24 }, (_, i) => i) }],
     ['held', BESIDE, { piece: 'dotted', steps: [0, 1], practice: { state: 'paused' } }],
     ['in doubt', BESIDE, { piece: 'dotted', steps: [0, 1], practice: { verdict: { kind: 'unsure', have: [], missing: [75], tries: 1 } } }],
@@ -1451,7 +1448,7 @@ async function walkHead({ steps, parts, ...shown }) {
   const { show, idle, root, boxOf } = window.sheet;
   const seen = { usual: 0, raised: 0, bare: 0 };
   const wrong = [];
-  const chart = shown.chart ?? window.sheet.tools.chart(shown.hands ?? 'both');
+  const chart = window.sheet.chartOf(shown.piece, shown.hands ?? 'both');
   const meets = (x, top) => ({ l, t, r, b }) => {
     const under = Math.max(0, t - top);
     const half = 7 * (1 - under / 9) - 0.3;
@@ -1488,14 +1485,19 @@ async function walkHead({ steps, parts, ...shown }) {
 
 test('the line that says where play is keeps its whole head over a block that reaches up to it, or none for want of room', async (t) => {
   const tools = song();
-  const bars = (hands, ...list) => list.flatMap((bar) => stepsOf(tools, hands, bar, bar));
+  // A block reaches up to that head where the highest thing of the sheet is the head of a note. Over those of the song there is a flag, but
+  // for the grid of one bar in a row; the piece `tops` has its highest notes at the beginning of a bar and in the middle of the next.
+  const bars = (hands, ...list) => ({
+    piece: 'tops', hands, steps: chartOf(PIECES.tops, hands).steps.flatMap(({ bar }, i) => (list.includes(bar) ? [i] : [])),
+  });
   const all = {};
   for (const [name, room, options, kinds] of [
-    ['bars side by side', BESIDE, { steps: bars('both', 86, 87, 88) }, ['usual', 'raised']],
-    ['two rows, a number over the block', BESIDE, { hands: 'right', steps: bars('right', 53, 54) }, ['usual', 'bare']],
-    ['one bar in a row, and no band for the marks', UNDER, { steps: bars('both', 18, 86) }, ['usual', 'raised']],
-    ['under the names of the chords', LAPTOP, { settings: { chordNames: true }, steps: bars('both', 29, 86, 88) }, ['usual', 'raised']],
-    ['by the clock', LAPTOP, { parts: [0, 0.2, 0.5, 0.9], steps: bars('both', 29) }, ['usual', 'raised']],
+    ['bars side by side', BESIDE, bars('both', 2, 3, 4), ['usual', 'raised']],
+    ['two rows, a number over the block', { ...BESIDE, h: 310 }, bars('right', 12, 13), ['usual', 'raised', 'bare']],
+    ['one bar in a row, and no band for the marks', UNDER, bars('both', 2, 3), ['usual', 'raised']],
+    ['the song, one bar in a row', UNDER, { steps: stepsOf(tools, 'both', 24, 24) }, ['usual', 'raised']],
+    ['under the names of the chords', LAPTOP, { settings: { chordNames: true }, ...bars('both', 2, 3) }, ['usual', 'raised']],
+    ['by the clock', LAPTOP, { parts: [0, 0.2, 0.5, 0.9], ...bars('both', 3) }, ['usual', 'raised']],
   ]) {
     const { context, page, problems } = await openSheet(room);
     try {
@@ -1733,7 +1735,8 @@ test('a piece that swings says so once at its head, small, and in the way of not
 // ------------------------------------------------------------------------------------------- the rest of what is seen
 
 test('a wrong key stands at its place on the nearest staff, with a cross before it', async () => {
-  const { context, page, problems } = await openSheet(UNDER);
+  // So low that over the first staff there is room for the F three octaves over it, and none for the highest key of the piano.
+  const { context, page, problems } = await openSheet({ ...UNDER, h: 560 });
   try {
     const look = (hands, wrong) => page.evaluate(({ hands: played, wrong: keys }) => {
       const { show, tools, root, boxOf } = window.sheet;
@@ -1796,19 +1799,19 @@ test('a wrong key stands at its place on the nearest staff, with a cross before 
 });
 
 test('a wrong key far over or under the staff is written octaves nearer, and a figure says how many', async () => {
-  const tools = song();
-  for (const [room, hands] of [[LEFT, 'left'], [BESIDE, 'both']]) {
+  // The song goes so high that beside two of its bars every key of the piano has its place over the staff; the piece does not.
+  for (const [room, hands, piece] of [[LEFT, 'left'], [{ w: 701, h: 220, like: 10 }, 'both', 'tied']]) {
     const { context, page } = await openSheet(room);
     try {
-      const [step] = stepsOf(tools, hands, 6, 6);
       // The top line of the bass staff is A3. A0 belongs twenty-one steps under it, half a space each, and C8 thirty over it, which
       // is nearer to the other staff where that is there: its top line is F5.
       for (const [midi, line, belongs, side] of [
         [36, 'last', 6, 1], [21, 'last', 10.5, 1], [108, 'first', hands === 'both' ? -9 : -15, -1],
       ]) {
-        const { y, digits, out } = await page.evaluate(({ hands: played, step: at, midi: key, line: staff, side: way }) => {
-          const { show, root, boxOf } = window.sheet;
-          show({ hands: played, practice: { step: at, verdict: { kind: 'wrong', wrong: [key] } } });
+        const { y, digits, out } = await page.evaluate(({ hands: played, piece: name, midi: key, line: staff, side: way }) => {
+          const { show, root, boxOf, chartOf } = window.sheet;
+          const step = chartOf(name, played).steps.findIndex(({ bar }) => bar === 6);
+          show({ hands: played, piece: name, practice: { step, verdict: { kind: 'wrong', wrong: [key] } } });
           const { space } = window.sheet.rules.grid;
           const own = boxOf(root);
           const front = [...root.querySelectorAll('.sc-line.on')].find((el) => el.contains(root.querySelector('.sc-no.on')));
@@ -1827,7 +1830,7 @@ test('a wrong key far over or under the staff is written octaves nearer, and a f
           const wide = found.length ? Math.max(...found) - Math.min(...found) : 0;
           const ink = boxOf(root.querySelector('.sc-stray'));
           return { y: (cross.y - top) / space, digits: wide ? 1 + (wide > 1) : 0, out: ink.t < own.t || ink.b > own.b || ink.l < own.l };
-        }, { hands, step, midi, line, side });
+        }, { hands, piece, midi, line, side });
         const octaves = (side * (belongs - y)) / 3.5;
         const where = `${midi} in ${room.w}x${room.h}: ${y.toFixed(1)} spaces under the top line in place of ${belongs}`;
         assert.equal(out, false, where);
@@ -1842,20 +1845,28 @@ test('a wrong key far over or under the staff is written octaves nearer, and a f
 
 test('the names of the chords: over the note they come with, on one line, none cut off, none in the way of another', async () => {
   const small = { w: 360, h: 415, like: 10 };
-  for (const [room, names] of [[UNDER, 'letters'], [UNDER, 'solfege'], [BESIDE, 'solfege'], [small, 'solfege'], [LAPTOP, 'letters']]) {
+  // No name of the song is too long for the end of its row. This piece has a harmony with a long name on the last eighth of every other
+  // bar: where a bar has the row to itself there is no room for it, and it stands over the next one.
+  const late = {
+    key: [-5, false], R: 'Db5:24 F5:24 Ab5:24 F5:12 Gb5:12 '.repeat(8), L: 'Db3:48 Ab3:48 '.repeat(8),
+    chords: [0, 2, 4, 6].flatMap((bar) => [[bar * 1920, 'Db'], [bar * 1920 + 1680, 'Gbmaj7']]),
+  };
+  for (const [room, names, piece] of [
+    [UNDER, 'letters'], [UNDER, 'solfege'], [BESIDE, 'solfege'], [small, 'solfege'], [LAPTOP, 'letters'], [small, 'solfege', late],
+  ]) {
     const { context, page, problems } = await openSheet(room);
     try {
-      const { bad, seen, sizes } = await page.evaluate((naming) => {
-        const { show, tools, cells, front, boxOf, root } = window.sheet;
-        const chart = tools.chart('both');
+      const { bad, seen, sizes } = await page.evaluate(({ names: naming, piece: written }) => {
+        const { show, tools, own, cells, front, boxOf, root } = window.sheet;
+        const chart = written ? own.chartOf(written) : tools.chart('both');
         const wrongs = [];
         let count = 0;
         const all = new Set();
         const edge = boxOf(root).r;
-        for (let bar = 0; bar < 93; bar++) {
+        for (const { number: bar } of chart.bars) {
           const step = chart.steps.findIndex((one) => one.bar === bar);
           if (step < 0) continue;
-          show({ settings: { chordNames: true, names: naming }, practice: { step } });
+          show({ chart, settings: { chordNames: true, names: naming }, practice: { step } });
           const { chord } = window.sheet.rules.grid;
           all.add(chord);
           const labels = [...front(cells()[0]).querySelectorAll('.sc-lab')].map((el) => ({ el, text: el.textContent, b: boxOf(el) }));
@@ -1871,9 +1882,9 @@ test('the names of the chords: over the note they come with, on one line, none c
           });
         }
         return { bad: wrongs, seen: count, sizes: [...all] };
-      }, names);
+      }, { names, piece });
       assert.deepEqual([bad, problems], [[], []], `${room.w}x${room.h}, ${names}`);
-      assert.ok(seen > 80, `${room.w}x${room.h}: ${seen} names`);
+      assert.ok(piece ? seen === 8 : seen > 80, `${room.w}x${room.h}: ${seen} names`);
       assert.ok(sizes.length === 1 && [20, 25].includes(sizes[0]), `${sizes} px`);
     } finally {
       await context.close();

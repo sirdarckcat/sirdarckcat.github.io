@@ -1,7 +1,7 @@
 /* The tokens of the design, both themes, and every style that two parts share. A part's own rules live in
-   its own file (view-strip.css, view-keys.css, view-sign.css, view-pages.css), each selector under the part's
-   root class. Nothing here or there decides the layout by a media query: sizes and places come from the
-   custom properties view.js sets from the Layout (view-layout.js). */
+   its own file (view-strip.css, view-score.css, view-lyrics.css, view-keys.css, view-sign.css; the pages and the menu in
+   view-pages.css, the songs in view-songs.css), each selector under the part's root class. Nothing here or there decides the
+   layout by a media query: sizes and places come from the custom properties view.js sets from the Layout (view-layout.js). */
 
 /* ---------------------------------------------------------------- tokens */
 
@@ -410,16 +410,6 @@ button {
 
 /* ---------------------------------------------------------------- the view */
 
-/* Where index.html puts the view: over the whole window, inside the parts of a phone's screen that can be used
-   (the page asks for viewport-fit=cover, so the notch and the home bar are kept clear here). */
-.app-root {
-  position: fixed;
-  top: env(safe-area-inset-top, 0px);
-  right: env(safe-area-inset-right, 0px);
-  bottom: env(safe-area-inset-bottom, 0px);
-  left: env(safe-area-inset-left, 0px);
-}
-
 /* The root element createView() is given. It fills whatever it is put in, and its size is what is laid out. */
 .view {
   position: relative;
@@ -430,6 +420,19 @@ button {
   color: var(--ink);
   user-select: none;
   -webkit-user-select: none;
+}
+
+/* The one of index.html: it lies over the whole window, inside the parts of a phone's screen that can be used (the page asks for
+   viewport-fit=cover, so the notch and the home bar are kept clear here). Its four sides say how large it is, and the rule stands
+   after the one above, which has it as large as what it is put in. */
+.app-root {
+  position: fixed;
+  top: env(safe-area-inset-top, 0px);
+  right: env(safe-area-inset-right, 0px);
+  bottom: env(safe-area-inset-bottom, 0px);
+  left: env(safe-area-inset-left, 0px);
+  width: auto;
+  height: auto;
 }
 
 /* Everything stands on the stage, which has the size the Layout was made for. In a window smaller than the
@@ -527,6 +530,12 @@ button {
 
 .view-notice .txt {
   text-align: center;
+}
+
+/* What was said is no longer there for a screen reader either. The block itself stays, for a change in it to be heard. */
+.view-notice:not(.on) .txt {
+  visibility: hidden;
+  transition: visibility 0s 0.18s;
 }
 
 /* ---------------------------------------------------------------- motion */

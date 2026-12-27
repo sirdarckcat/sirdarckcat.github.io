@@ -54,11 +54,14 @@
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
-/* Two lines of a title at most: the field under Edit has all of it. */
+/* Two lines of a title at most: the field under Edit has all of it. What it is cut at has room for the accents of capitals over the
+   first line, and none under the last, where a third would show. */
 .part-songs .sn-title {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+  padding-top: 0.4em;
+  margin-top: -0.4em;
   overflow: hidden;
   overflow-wrap: anywhere;
 }

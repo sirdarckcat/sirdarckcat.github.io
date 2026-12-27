@@ -29,6 +29,23 @@
   fill: currentColor;
 }
 
+/* ---------------------------------------------------------------- what may be longer than its place */
+
+/* It ends there in an ellipsis. The line of a label is no higher than its capitals: what it is cut at is a box with room for what
+   stands over and under them (É, Ấ, Ç), and it takes none for that. */
+.part-pages .pg-title .lbl,
+.part-pages h2 .lbl,
+.part-pages .pg-row .btn .lbl,
+.part-menu .mn-h .lbl,
+.part-menu .mn-val .lbl,
+.part-menu .mn-songs .mn-t > span {
+  max-width: 100%;
+  padding-block: 0.4em;
+  margin-block: -0.4em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ---------------------------------------------------------------- the pages: frame */
 
 .part-pages {
@@ -88,12 +105,6 @@
   min-width: 0;
   display: flex;
   align-items: center;
-}
-
-.part-pages .pg-title .lbl {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .part-pages .pg-mark {
@@ -219,6 +230,28 @@
   display: none;
 }
 
+/* There is more of the page under this line (view-pages.js markMore): on the start page of a low window it is that over the two
+   choices, else that of the footer. The mark hangs from it at the margin, where the lines begin that are read. */
+.part-pages .pg-more {
+  position: relative;
+}
+
+.part-pages .pg-more::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: var(--page-pad);
+  width: 30px;
+  height: 9px;
+  background: var(--ink);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+/* The buttons reach from margin to margin here, and close to the line. */
+.part-pages.pg-low.pg-narrow .pg-more::before {
+  height: 4px;
+}
+
 .part-pages .pg-row {
   flex: 1 1 0;
   min-width: 0;
@@ -249,12 +282,6 @@
   min-width: 0;
 }
 
-.part-pages .pg-row .btn .lbl {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 /* ---------------------------------------------------------------- the pages: what several share */
 
 /* A grid of one column is as wide as its place and no wider, whatever it holds (a label does not wrap). */
@@ -270,12 +297,6 @@
 
 .part-pages h2 {
   --fs: calc(var(--label) * 0.9);
-}
-
-.part-pages h2 .lbl {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* The two blocks of the start page and of the trouble page. The widths are view-pages.js waysPlan's. */
@@ -1429,8 +1450,6 @@
 }
 
 .part-menu .mn-songs .mn-t > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -1458,12 +1477,6 @@
 .part-menu [data-slot="mode"] .mn-h {
   max-height: calc((var(--mn-air) - 2px) * 99);
   overflow: hidden;
-}
-
-.part-menu .mn-h .lbl {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .part-menu .mn-note {
@@ -1610,12 +1623,6 @@
   --fs: calc(var(--label) * 0.72);
 }
 
-.part-menu .mn-val .lbl {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .part-menu .mn-sub {
   font-size: calc(var(--page-text) * 0.86);
   font-weight: 700;
@@ -1751,6 +1758,11 @@
 
   .part-pages .mp-loop .mp-bar:focus-visible {
     outline-color: Highlight;
+  }
+
+  .part-pages .pg-more::before {
+    background: CanvasText;
+    forced-color-adjust: none;
   }
 
   /* The browser puts a plate behind every text, and the plate of a numeral would lie over the caption under it. */

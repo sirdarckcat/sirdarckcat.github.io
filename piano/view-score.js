@@ -28,7 +28,7 @@ import {
   endsOf, isShort, loopSheet, nextTurn, planLine, scoreFacts, sheetFor, smallClef, turnPage, usualTops,
 } from './score-layout.js';
 import { chordHtml, chordText, iconSvg, STATUS_ICON } from './view-glyphs.js';
-import { labelEm, railLabels, wasMoved } from './view-strip.js';
+import { railLabels, wasMoved, writtenEm } from './view-strip.js';
 
 const SEEK_STATES = ['paused', 'ready', 'finished'];
 const OUTLINED = ['paused', 'ready', 'countin']; // nothing is due yet: the block is a line and no fill
@@ -537,7 +537,7 @@ export function createScore(root, { onAction }) {
       if (!label.chord || !chordSize) return;
       const own = placeAt(label);
       const at = Math.max(own, from);
-      const end = at + (labelEm(chordText(label.chord)) + 0.3) * chordSize;
+      const end = at + (writtenEm(chordText(label.chord)) + 0.3) * chordSize;
       // One that changes inside a bar stands over the note it comes with, or it would be taken for the harmony of another. The
       // one at the beginning makes room for it.
       const lean = 1.6 * plan.space;
@@ -564,7 +564,7 @@ export function createScore(root, { onAction }) {
   function swingMarkup(x) {
     const { rail, marks, number, pad, head: clefs, space } = sheet;
     const size = Math.max(15, 0.85 * number);
-    const long = labelEm('SWING') * size;
+    const long = writtenEm('SWING') * size;
     // With few signs behind the clef it begins further out, as near to the edge as need be, to be clear of the first column.
     const left = marks ? Math.max(1 - pad, Math.min(0, clefs + FIRST_COLUMN * space - PLACE_HALF - long)) : x;
     const place = `--fs:${px(size)}px;left:${px(left)}px;${marks ? `top:${rail}px;height:${marks}px` : ''}`;
@@ -582,7 +582,7 @@ export function createScore(root, { onAction }) {
   // clear of its line and are no smaller than the numbers of the bars; where that cannot be the line says it alone.
   function endMarkup(left, wide, middle) {
     const { number, space } = sheet;
-    const size = Math.min(1.5 * number, (wide - 2 * space) / labelEm('THE END'));
+    const size = Math.min(1.5 * number, (wide - 2 * space) / writtenEm('THE END'));
     if (size < number) return '';
     const place = `--fs:${px(size)}px;left:${px(left)}px;width:${px(wide)}px;top:${px(middle)}px`;
     return `<div class="sc-end" style="${place}"><span class="lbl">The end</span></div>`;

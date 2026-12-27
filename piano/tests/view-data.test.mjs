@@ -1,15 +1,12 @@
-// Tests for the display data the parts draw from (view-data.js), on the real chart of the built-in song
-// for all three choices of hands, in letters and in Do Re Mi. The numbers they measure are printed as diagnostics.
+// Tests for the display data the parts draw from (view-data.js), on the chart of a whole song for all three choices of hands, in
+// letters and in Do Re Mi. The numbers they measure are printed as diagnostics; those they expect were counted in its MIDI file.
 // Run with: node --test piano/tests/view-data.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { buildChart } from '../chart.js';
 import { scoreFacts, scoreFor } from '../score-layout.js';
-import { decodeSong } from '../song.js';
 import { isBlackKey } from '../theory.js';
 import {
   buildDisplay, chartFacts, countLead, displayKey, keyBox, LETTER_SHIFT_MAX, letterKeys, letterStarts, NAME_CLEAR, NAME_GAP, nameRows,
@@ -18,13 +15,19 @@ import {
 import { nameWidth } from '../view-glyphs.js';
 import { layoutFor } from '../view-layout.js';
 import { FIXTURE_NAMES, fixtures, fixtureTools, MIC_ERROR_CODES } from './fixtures/models.js';
+import { chartOf } from './fixtures/models-score.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 
-const pianoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const song = decodeSong(JSON.parse(readFileSync(path.join(pianoDir, 'songs', 'where-is-my-husband.json'), 'utf8')));
+const song = songFrom(readFileSync(SONG_FILE));
 const HANDS = ['both', 'right', 'left'];
 const charts = Object.fromEntries(HANDS.map((hands) => [hands, buildChart(song, { hands })]));
 const PPQ = song.ppq;
 const SIXTEENTH = PPQ / 4;
+// The song never stops for longer than a beat. Here it rests for half of bar 20, and for bars 30 and 31, which are without a step then.
+const tickOf = (number) => charts.both.bars.find((bar) => bar.number === number).tick;
+const RESTS = [[tickOf(20) + 2 * PPQ, tickOf(21)], [tickOf(30), tickOf(32)]];
+const resting = buildChart({ ...song, notes: song.notes.filter(({ tick }) => !RESTS.some(([from, to]) => tick >= from && tick < to)) });
+const everyChart = { ...charts, 'both, with rests': resting };
 
 // The sizes every part is checked at, and the two smallest phones.
 const SIZES = [
@@ -45,7 +48,8 @@ const displayOf = (chart, size, names = 'letters') => {
   const layout = layoutOf(chart, size, names);
   return { layout, display: buildDisplay(chart, layout, { names }) };
 };
-// The song in other keys: down a sixth, where most flats are, down a tone, up a tone and up a third, with all their sharps.
+// The song in other keys: down and up into E major, where it has four sharps, a tone down into B major with five, and a tone up into
+// E flat major.
 const moved = [-9, -2, 2, 3].map((transpose) => buildChart(song, { transpose }));
 const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const changesOf = (at) => Array.from(at).flatMap((window, i) => (i > 0 && window !== at[i - 1] ? [i] : []));
@@ -75,6 +79,27 @@ function plainGaps(chart, { gapCap }) {
     const sixteenths = (step.tick - steps[i - 1].tick) / SIXTEENTH;
     const own = sixteenths <= 4 ? sixteenths : 4 + (sixteenths - 4) / 4;
     return Math.max(step.bar !== steps[i - 1].bar ? 1.5 : 1, Math.min(gapCap, own));
+  });
+}
+
+// The gap before each step in letters, in slots: the plain one, or before a bar line as much as the names want that either hand struck
+// last and that stand side by side, 12 px more than they take. Those of a hand that strikes behind the line at once want it only where
+// they have room before that strike as it is: else one of them goes.
+function letterGaps(chart, { steps }, strip) {
+  const struck = {};
+  const gaps = plainGaps(chart, strip);
+  return gaps.map((gap, i) => {
+    let own = gap;
+    if (i === 0) return own;
+    for (const [hand, { rows }] of [['R', strip.laneR], ['L', strip.laneL]]) {
+      if (steps[i - 1][hand] && rows > 0) struck[hand] = i - 1;
+      if (struck[hand] === undefined || chart.steps[i].bar === chart.steps[i - 1].bar) continue;
+      const before = (steps[i - 1].x - steps[struck[hand]].x) * strip.slot;
+      const wide = Math.ceil(rowsWidth(nameRows(steps[struck[hand]][hand].names, rows), strip.name));
+      const clear = !steps[i][hand] || wide + NAME_CLEAR <= before + gap * strip.slot;
+      if (clear) own = Math.max(own, (wide + 2 * NAME_CLEAR - before) / strip.slot);
+    }
+    return own;
   });
 }
 
@@ -114,12 +139,14 @@ test('rehearsal letters run A to Z and on', () => {
 });
 
 test('the facts of the chart are those of the song, whichever hands are practised', (t) => {
+  // Counted in the MIDI file: the white keys from the lowest to the highest one between two of its markers, and the notes of a hand
+  // that begin on one tick.
   for (const hands of HANDS) {
     const facts = chartFacts(charts[hands]);
-    assert.deepEqual(facts, { hands, whiteRight: 18, whiteLeft: 23, whiteBoth: 38, chordRight: 4, chordLeft: 3, alone: false });
+    assert.deepEqual(facts, { hands, whiteRight: 17, whiteLeft: 23, whiteBoth: 37, chordRight: 4, chordLeft: 4, alone: false });
   }
   t.diagnostic(
-    'white keys a section needs at most: right hand 18, left hand 23, both on one keyboard 38; largest chord: right 4 keys, left 3',
+    'white keys a section needs at most: right hand 17, left hand 23, both on one keyboard 37; largest chord: 4 keys in either hand',
   );
   const unknown = { hands: 'both', whiteRight: 18, whiteLeft: 20, whiteBoth: 36, chordRight: 4, chordLeft: 3, alone: false };
   assert.deepEqual(chartFacts(null), unknown);
@@ -175,11 +202,11 @@ test('the names the reader chose: every name and every chord in Do Re Mi, and no
     });
     assert.deepEqual(solfege.windows, letters.windows, 'the keyboards show the same keys');
   }
-  // In plain words, in the bar the song opens with.
+  // In plain words, and as the harmony of its first bar has them: D flat with a seventh.
   const { display } = displayOf(charts.both, [390, 844], 'solfege');
   assert.deepEqual([60, 61, 63, 64, 65, 66, 67, 68, 69, 70, 71].map((midi) => display.names[midi]),
     ['Do', 'Reb', 'Mib', 'Mi', 'Fa', 'Solb', 'Sol', 'Lab', 'La', 'Sib', 'Si']);
-  assert.ok(display.steps.some((step) => step.chord === 'Sibm'), 'a chord symbol in syllables');
+  assert.equal(display.steps.find((step) => step.bar === 1).chord, 'Reb7', 'a chord symbol in syllables');
 });
 
 test('without the names of the chords the harmony is said nowhere; with them it is, unless asked otherwise', () => {
@@ -243,14 +270,14 @@ test('sections carry letters A to J and the bars they span, with nothing left ou
 });
 
 test('the axis: steps keep their distance up to a beat, longer gaps are shortened, none is closer than a slot', (t) => {
-  for (const hands of HANDS) {
-    const chart = charts[hands];
+  for (const [hands, chart] of Object.entries(everyChart)) {
     const told = [];
     let longest = 0;
     for (const size of SIZES) {
       const { layout, display } = displayOf(chart, size);
       const cap = layout.strip.gapCap;
       let shortened = 0;
+      let bent = 0; // gaps that are not what they should be for the sake of the names of a chord: the next test says which
       assert.equal(display.x.length, chart.steps.length);
       assert.equal(display.x[0], 0);
       for (let i = 1; i < chart.steps.length; i++) {
@@ -259,30 +286,59 @@ test('the axis: steps keep their distance up to a beat, longer gaps are shortene
         const least = chart.steps[i].bar !== chart.steps[i - 1].bar ? 1.5 : 1;
         assert.ok(slots >= least - 1e-9, `${hands} ${size}: step ${i} is ${slots} slots after the one before`);
         assert.ok(slots <= cap + 1e-9, `${hands} ${size}: step ${i} is ${slots} slots after the one before, cap ${cap}`);
-        if (gap <= 4 && gap >= least && gap <= cap) {
-          assert.ok(Math.abs(slots - gap) < 1e-9, `${hands} ${size}: a gap of ${gap} sixteenths keeps its length`);
-        }
+        if (gap <= 4 && gap >= least && gap <= cap && Math.abs(slots - gap) > 1e-9) bent += 1;
         if (gap > 4) assert.ok(slots < gap, `${hands} ${size}: a gap of ${gap} sixteenths is shortened`);
         assert.equal(display.steps[i].x, display.x[i]);
         longest = Math.max(longest, gap);
         if (slots < gap - 1e-9) shortened += 1;
       }
+      assert.ok(bent < 0.03 * chart.steps.length, `${hands} ${size}: ${bent} gaps of up to a beat have not their own length`);
       told.push(`${shortened} at ${size.join('x')} (cap ${cap} slots)`);
     }
     t.diagnostic(`${hands}: ${chart.steps.length} steps, longest gap ${longest} sixteenths; shortened gaps: ${told.join(', ')}`);
+    if (chart === resting) assert.ok(longest > 32, 'two bars and more in which nothing is struck');
   }
 });
 
-test('letters fit into a slot, so that the axis in letters is the plain one', () => {
-  for (const chart of [...Object.values(charts), ...moved]) {
+test('letters fit into a slot, so that the axis in letters is the plain one, but for a chord at a bar line and one at the edge', (t) => {
+  const seen = { gaps: 0, longer: 0, shorter: 0 };
+  for (const chart of [...Object.values(everyChart), ...moved]) {
     for (const size of SIZES) {
-      const { layout, display } = displayOf(chart, size);
-      let x = 0;
-      plainGaps(chart, layout.strip).forEach((gap, i) => {
-        x += gap;
-        assert.equal(display.x[i], x, `${size}: step ${i}`);
+      const { layout: { strip }, display } = displayOf(chart, size);
+      const { x, steps } = display;
+      const plain = plainGaps(chart, strip);
+      // Whether step i ends at the edge, seen from two steps before it, or from the one before it while that is counted in to.
+      const isLast = (i) => {
+        if (!steps[i]) return false;
+        const left = (from) => (from < 0 ? Infinity : strip.ahead - (x[i] - x[from]) * strip.slot - namesWide(steps[i], strip));
+        return Math.min(left(i - 2), left(i - 1) - countLead(strip)) < 1;
+      };
+      letterGaps(chart, display, strip).forEach((gap, i) => {
+        if (i === 0) return;
+        const px = (x[i] - x[i - 1] - gap) * strip.slot;
+        const what = `${chart.hands} ${size}: step ${i} is ${px} px further from the one before than it should be`;
+        assert.ok(Math.abs(px) < 1e-3 || (px < 0 && (isLast(i) || isLast(i + 1))), what);
+        seen.gaps += 1;
+        if (px < -1e-3) seen.shorter += 1;
+        else if (gap > plain[i]) seen.longer += 1;
       });
     }
+  }
+  assert.ok(seen.longer > 100 && seen.shorter > 0 && seen.longer + seen.shorter < seen.gaps / 50, JSON.stringify(seen));
+  t.diagnostic(`not the plain gap, for the names of a chord before a bar line or at the edge of what is in sight: ${JSON.stringify(seen)}`);
+});
+
+test('in letters too the two gaps before a chord of four names in one row give way for it, the longer first', () => {
+  // A beat and a beat and a half on a phone held upright, where the left hand has one row: the fourth name would be cut by the edge.
+  const chart = chartOf({ key: [-5, false], R: 'Db5:24 Db5:24 Db5:24 r:24 Db5:96', L: 'r:48 Gb3+Bb3+Db4+Gb4:48 Db3:96' });
+  for (const [size, cut] of Object.entries({ '360x560': true, '360x640': true, '375x553': true, '390x664': false, '844x390': false })) {
+    const { layout: { strip }, display } = displayOf(chart, size.split('x').map(Number));
+    const plain = plainGaps(chart, strip);
+    const right = (gaps) => (gaps[1] + gaps[2]) * strip.slot + namesWide(display.steps[2], strip);
+    assert.equal(right(plain) > strip.ahead, cut, `${size}: the case is not here any more`);
+    const gaps = Array.from(display.x, (x, i) => (i ? x - display.x[i - 1] : 0));
+    assert.ok(right(gaps) <= strip.ahead, `${size}: the second step ahead ends ${right(gaps) - strip.ahead} px behind the edge`);
+    if (!cut) assert.deepEqual([gaps[1], gaps[2]], [plain[1], plain[2]], `${size}: nothing gives way where all is in sight`);
   }
 });
 
@@ -290,7 +346,7 @@ test('in Do Re Mi wide names push what follows, by as much as they need and no m
   const near = 1e-3; // px: the axis leaves a hair more than is needed, so that rounding to whole px takes nothing away
   const longer = []; // how much longer the whole song is than with names that fit
   const did = { sixteenths: 0, pushed: 0, chords: 0, lines: 0 };
-  for (const chart of [...Object.values(charts), ...moved]) {
+  for (const chart of [...Object.values(everyChart), ...moved]) {
     for (const size of SIZES) {
       const { layout, display } = displayOf(chart, size, 'solfege');
       const { strip } = layout;
@@ -320,11 +376,12 @@ test('in Do Re Mi wide names push what follows, by as much as they need and no m
         );
         assert.ok(px >= need - near && drawn >= need, `${where}: ${px} px, drawn as ${drawn}, ${need} are needed`);
         // What it may be more: room for all the names of a chord, before a bar line and before the next strike of its hand,
-        // there by a third of the way at the most.
+        // there by a third of the way at the most. Where both hands ask for it, the one that wants more has it, not one after the other.
         const own = Math.max(plain[i] * strip.slot, need);
         let most = own;
-        for (const [hand, from] of Object.entries(struck)) {
-          if (!barLine && !steps[i][hand]) continue;
+        for (const hand of ['R', 'L']) {
+          const from = struck[hand];
+          if (from === undefined || !(barLine || steps[i][hand])) continue;
           const before = (display.x[i - 1] - display.x[from]) * strip.slot;
           const clear = chart.steps[i].bar !== chart.steps[from].bar ? 2 * NAME_CLEAR : air;
           most = Math.max(most, Math.min(all(hand, from) + clear - before, barLine ? Infinity : own + (before + own) / 3));
@@ -357,7 +414,7 @@ test('the names of a run stand apart by the same share of their size on every sc
     const told = [];
     for (const names of ['letters', 'solfege']) {
       let least = Infinity; // px, of what is free after a name, as a share of its size
-      for (const chart of [...Object.values(charts), ...moved]) {
+      for (const chart of [...Object.values(everyChart), ...moved]) {
         const { layout: { strip }, display: { steps, x } } = displayOf(chart, size, names);
         // In letters what the slot leaves free by itself: a fifth, after A sharp, the widest. In syllables a quarter.
         const need = Math.max(NAME_CLEAR, Math.round(strip.name / (names === 'letters' ? 5 : 4)));
@@ -379,15 +436,14 @@ test('the names of a run stand apart by the same share of their size on every sc
 });
 
 test('room for the names of a chord comes before the air after them', () => {
-  // The right hand alone, a tone down, on a phone on its side: two rows for three long names, and a third more of the way to
-  // the next strike is enough for them, but not for a quarter of their size after them as well.
-  const chart = buildChart(song, { hands: 'right', transpose: -2 });
-  const { layout: { strip }, display: { steps, x } } = displayOf(chart, [844, 390], 'solfege');
-  const free = steps.flatMap(({ R: view }, i) => {
-    if (view.names.join(' ') !== 'Si Re# Sol#' || i + 1 === steps.length || steps[i + 1].bar !== steps[i].bar) return [];
-    return [(x[i + 1] - x[i]) * strip.slot - Math.ceil(rowsWidth(nameRows(view.names, strip.laneR.rows), strip.name))];
+  // The left hand alone on a phone on its side: two rows for three names, two of them long, and a third more of the way to the next
+  // strike is enough for them, but not for a quarter of their size after them as well.
+  const { layout: { strip }, display: { steps, x } } = displayOf(charts.left, [844, 390], 'solfege');
+  const free = steps.flatMap(({ L: view }, i) => {
+    if (view.names.join(' ') !== 'Solb Lab Do' || i + 1 === steps.length || steps[i + 1].bar !== steps[i].bar) return [];
+    return [(x[i + 1] - x[i]) * strip.slot - Math.ceil(rowsWidth(nameRows(view.names, strip.laneL.rows), strip.name))];
   });
-  assert.equal(strip.laneR.rows, 2);
+  assert.equal(strip.laneL.rows, 2);
   assert.ok(free.length > 5 && Math.min(...free) >= NAME_CLEAR, `px after the names of the chord: ${free}`);
   assert.ok(Math.min(...free) < Math.round(strip.name / 4), 'the case is not here any more: find another');
 });
@@ -403,8 +459,7 @@ test('the rows of a strike: a name to a row while the lane has them, then severa
 });
 
 test('xAt puts every step at its place and runs evenly between steps', () => {
-  for (const hands of HANDS) {
-    const chart = charts[hands];
+  for (const chart of Object.values(everyChart)) {
     const { display } = displayOf(chart, [390, 844]);
     const xAtTick = (tick) => display.xAt(chart.tickToTime(tick));
     for (const step of chart.steps) {
@@ -429,8 +484,8 @@ test('xAt puts every step at its place and runs evenly between steps', () => {
 });
 
 test('bar lines stand at their downbeats and beat lines between them', () => {
-  for (const hands of HANDS) {
-    const chart = charts[hands];
+  assert.equal(resting.bars.filter(({ number }) => !resting.steps.some((step) => step.bar === number)).length, 2, 'bars without a step');
+  for (const chart of Object.values(everyChart)) {
     const { display } = displayOf(chart, [390, 844]);
     let before = -Infinity;
     for (const bar of display.bars) {
@@ -470,7 +525,7 @@ test('a bar whose first beat was struck a little before its line begins with tha
 });
 
 test('in Do Re Mi too two whole steps are in sight, chords with several names side by side among them', (t) => {
-  for (const chart of [...Object.values(charts), ...moved]) {
+  for (const chart of [...Object.values(everyChart), ...moved]) {
     for (const size of SIZES) {
       const { layout, display } = displayOf(chart, size, 'solfege');
       const { strip } = layout;
@@ -484,7 +539,8 @@ test('in Do Re Mi too two whole steps are in sight, chords with several names si
       }
     }
   }
-  // What the longer names cost: beats in sight, the median over the steps of both hands.
+  // What the longer names cost: beats in sight, the median over the steps of both hands. It counts in sixteenths, and in this song
+  // every other strike of a hand is a chord of three names and more: on the smallest phone two sixteenths of nine are lost.
   const beats = (size, names) => {
     const { layout, display } = displayOf(charts.both, size, names);
     const { steps } = charts.both;
@@ -493,13 +549,17 @@ test('in Do Re Mi too two whole steps are in sight, chords with several names si
   for (const size of [...SIZES, [1200, 608], [1920, 1080]]) {
     const [letters, solfege] = [beats(size, 'letters'), beats(size, 'solfege')];
     t.diagnostic(`${size.join('x')}: ${letters.toFixed(2)} beats ahead in letters, ${solfege.toFixed(2)} in Do Re Mi`);
-    assert.ok(solfege >= 0.8 * letters, `${size}: ${letters} beats ahead in letters, ${solfege} in Do Re Mi`);
+    assert.ok(solfege >= 0.75 * letters, `${size}: ${letters} beats ahead in letters, ${solfege} in Do Re Mi`);
   }
 });
 
 test('a phone always has two whole steps in sight ahead of the one that is due', (t) => {
-  for (const hands of HANDS) {
-    const chart = charts[hands];
+  // One chord of the left hand is an exception on the narrowest phones: it has four names in the one row there is for them, and comes
+  // after two gaps of a beat, which leave room for two names.
+  const beyond = (chart, strip, step) => (
+    strip.w === 360 && strip.laneL.rows === 1 && chart.steps[step].bar === 56 && chart.steps[step + 2].notes.length === 5
+  );
+  for (const [hands, chart] of Object.entries(everyChart)) {
     for (const size of SIZES) {
       const { layout, display } = displayOf(chart, size);
       const counts = [];
@@ -507,7 +567,8 @@ test('a phone always has two whole steps in sight ahead of the one that is due',
       for (let i = 0; i < chart.steps.length; i++) {
         const ahead = stepsAhead(display, layout.strip, i);
         const left = chart.steps.length - 1 - i;
-        assert.ok(ahead >= Math.min(2, left), `${hands} ${size}: only ${ahead} whole steps ahead of step ${i}`);
+        const least = left > 1 && beyond(chart, layout.strip, i) ? 1 : 2;
+        assert.ok(ahead >= Math.min(least, left), `${hands} ${size}: only ${ahead} whole steps ahead of step ${i}`);
         if (left >= 2) {
           counts.push(ahead);
           beats.push((chart.steps[i + ahead].tick - chart.steps[i].tick) / PPQ);
@@ -534,8 +595,7 @@ test('a phone always has two whole steps in sight ahead of the one that is due',
 });
 
 test('a key is held only while a finger should be on it', (t) => {
-  for (const hands of HANDS) {
-    const chart = charts[hands];
+  for (const [hands, chart] of Object.entries(everyChart)) {
     const { display } = displayOf(chart, [390, 844]);
     let heldSteps = 0;
     let heldKeys = 0;
@@ -572,8 +632,20 @@ test('a key is held only while a finger should be on it', (t) => {
 });
 
 test('"the same again" and the repeat count are said of one hand striking the very same keys', (t) => {
-  for (const hands of HANDS) {
-    const chart = charts[hands];
+  // No key of the song comes more than four times in a row, and none goes on over a bar line. Here one does, struck at these beats:
+  // over the first line, once more after a rest of two beats, begun anew after a longer one, and begun anew with the second part.
+  const beats = [0, 1, 2, 3, 4, 5, 7, 9.5, 10, 11, 12, 13];
+  const repeats = buildChart({
+    ppq: PPQ,
+    sections: [{ label: 'One', tick: 0 }, { label: 'Two', tick: 12 * PPQ }],
+    notes: beats.map((beat) => ({ tick: beat * PPQ, dur: PPQ / 2, midi: 60, hand: 'R', vel: 80 })),
+  });
+  const again = displayOf(repeats, [390, 844]).display.steps.map(({ R }) => `${R.run.index + 1} of ${R.run.length}${R.same ? ' /' : ''}`);
+  assert.deepEqual(again, [
+    '1 of 7', '2 of 7 /', '3 of 7 /', '4 of 7 /', '5 of 7', '6 of 7 /', '7 of 7 /', '1 of 3', '2 of 3 /', '3 of 3 /', '1 of 2', '2 of 2 /',
+  ]);
+
+  for (const [hands, chart] of Object.entries(everyChart)) {
     const { display } = displayOf(chart, [390, 844]);
     const stats = { slashes: 0, runs: 0, longest: 0 };
     for (const hand of ['R', 'L']) {
@@ -645,6 +717,7 @@ test('the other hand is context: what it has down at each step, and its strikes 
 });
 
 test('key windows hold for a whole section wherever it fits, and move only while the hand rests', (t) => {
+  const outside = new Set(); // the keys that had no room
   for (const hands of HANDS) {
     const chart = charts[hands];
     const lines = [];
@@ -670,7 +743,8 @@ test('key windows hold for a whole section wherever it fits, and move only while
           }
         }
 
-        // Every key the panel has to show at a step lies wholly inside the window of that step.
+        // Every key the panel has to show at a step lies wholly inside the window of that step. Of a step that is wider than the
+        // window the highest does, which is where the tune is, and every one that has room beside it.
         const otherHand = hands === 'right' ? 'L' : 'R';
         const neededAt = (i) => {
           const view = display.steps[i];
@@ -686,12 +760,15 @@ test('key windows hold for a whole section wherever it fits, and move only while
         const width = panel.white * panel.keyW;
         for (let i = 0; i < chart.steps.length; i++) {
           const window = plan.list[plan.at[i]];
-          for (const midi of neededAt(i)) {
+          const needed = neededAt(i);
+          for (const midi of needed) {
             const box = keyBox(midi, window.low, panel.keyW);
+            if (box.x >= -1e-6 && box.x + box.w <= width + 1e-6) continue;
             assert.ok(
-              box.x >= -1e-6 && box.x + box.w <= width + 1e-6,
+              whiteSpan(midi, Math.max(...needed)) > panel.white,
               `${hands} ${size} panel ${panel.hand}: key ${midi} of step ${i} is outside its window`,
             );
+            outside.add(midi);
           }
         }
 
@@ -719,6 +796,8 @@ test('key windows hold for a whole section wherever it fits, and move only while
     }
     for (const line of lines) t.diagnostic(`${hands} ${line}`);
   }
+  // The chord that ends the trio goes from the lowest key of the song up over five octaves: 37 white keys, and a phone on its side has 36.
+  assert.deepEqual([...outside], [30]);
 });
 
 test('a window that must move inside a section does so where the hand has rested longest', () => {
@@ -891,7 +970,8 @@ test('the letter rows of a computer keyboard: white keys on two rows, the black 
 
 test('the letter rows start where the hands of a section play, so that the song can be played on them', (t) => {
   // How many steps can be played as the rows lie, how many once they have been moved, and how many when they are moved
-  // between two keys of a chord as well (where Follow waits, a chord may be found key by key).
+  // between two keys of a chord as well (where Follow waits, a chord may be found key by key). From no other place where each row
+  // begins among the keys of its hand, or the top row right behind the bottom one, could more be played.
   const reach = (chart) => {
     let still = 0;
     let moved = 0;
@@ -911,7 +991,18 @@ test('the letter rows start where the hands of a section play, so that the song 
       }
       const rows = [0, 1, -1, 2, -2].map((shift) => letterKeys(shift, starts).byMidi);
       const plays = (row, keys) => keys.every((midi) => row.has(midi));
-      still += steps.filter((keys) => plays(rows[0], keys)).length;
+      const played = (row) => steps.filter((keys) => plays(row, keys)).length;
+      const here = played(rows[0]);
+      const top = hands.L.length && hands.R.length ? hands.R : [0]; // where one hand has both rows, the second goes on behind the first
+      for (let low = 0; low < PIANO.white; low++) {
+        if (!among(low, hands.L.length ? hands.L : hands.R)) continue;
+        for (let high = low + 10; high < PIANO.white; high++) {
+          if (!among(high, top) && !(high === low + 10 && high > whiteIndex(Math.max(...top)))) continue;
+          const there = played(letterKeys(0, [low, high]).byMidi);
+          assert.ok(there <= here, `section ${section}: ${there} steps from ${low} and ${high}, and ${here} from ${starts}`);
+        }
+      }
+      still += here;
       moved += steps.filter((keys) => rows.some((row) => plays(row, keys))).length;
       found += steps.filter((keys) => keys.every((midi) => rows.some((row) => row.has(midi)))).length;
     });
@@ -924,14 +1015,21 @@ test('the letter rows start where the hands of a section play, so that the song 
   for (const [what, { steps, still, moved, found }] of Object.entries(ways)) {
     t.diagnostic(`${what}: ${still} of ${steps} steps without moving the rows, ${moved} when they are moved, ${found} key by key`);
     assert.equal(found, steps, `${what}: every step can be played`);
-    assert.ok(still >= 0.88 * steps, `${what}: ${still} of ${steps} steps without moving the rows`);
+    // Both hands of this song go up and down two octaves and more, and the rows are three wide between them: a quarter has no room.
+    assert.ok(still >= 0.75 * steps, `${what}: ${still} of ${steps} steps without moving the rows`);
   }
   assert.equal(ways.right.still, ways.right.steps);
+
+  // Of several places that are as good, the one where each hand has a row of its own. Here none has both steps on the rows: from C2 on
+  // the ten keys of the bottom one hold both hands of the first, and those from A4 on the left hand of the second.
+  const [C2, E3, A4, C6] = [36, 52, 69, 84];
+  const note = (beat, hand, midi) => ({ tick: beat * PPQ, dur: PPQ / 2, midi, hand, vel: 80 });
+  const apart = buildChart({ ppq: PPQ, notes: [note(0, 'L', C2), note(0, 'R', E3), note(1, 'L', C6)] });
+  assert.deepEqual(letterStarts(apart, 0), [whiteIndex(A4), whiteIndex(A4) + 10]);
 });
 
-test('the fixtures: every named Model is there, built on the real chart, at a step the display knows', (t) => {
-  const songFile = JSON.parse(readFileSync(path.join(pianoDir, 'songs', 'where-is-my-husband.json'), 'utf8'));
-  const tools = fixtureTools(songFile);
+test('the fixtures: every named Model is there, built on the chart of the song, at a step the display knows', (t) => {
+  const tools = fixtureTools(song);
   const all = fixtures(tools);
   assert.deepEqual(Object.keys(all).sort(), [...FIXTURE_NAMES].sort());
   // The ones the plan of the page names, whatever else there is.

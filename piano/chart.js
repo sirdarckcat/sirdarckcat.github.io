@@ -2,7 +2,7 @@
 // bars, sections and timing the page needs to draw them and a practice session needs to judge them.
 
 import { countUpTo, countWhile, endOfPlaying, SONG_LIMITS, songBars, soundEnds, struckTogether } from './song.js';
-import { transposeKey, transposeSymbol } from './theory.js';
+import { raisedInPiece, transposeKey, transposeSymbol } from './theory.js';
 
 const PIANO_LOW = 21; // A0
 const PIANO_HIGH = 108; // C8
@@ -79,7 +79,8 @@ const DEFAULT_SECTIONS = [{ label: 'Song', tick: 0 }];
 /**
  * @typedef {object} Chart
  * @property {import('./song.js').Song} song  the song the chart was built from; with a transposition,
- *   a copy of it with its notes, key and chord symbols moved
+ *   a copy of it with its notes, key and chord symbols moved. Where its notes ask for other names than are usual in its
+ *   key, it is a copy as well, whose key has a list `raised` for noteName (see raisedInPiece in theory.js)
  * @property {'both' | 'right' | 'left'} hands  the hands being practised
  * @property {number} transpose  semitones
  * @property {Step[]} steps  in playing order
@@ -661,7 +662,7 @@ export function buildChart(song, { hands = 'both', transpose = 0 } = {}) {
   }
 
   return {
-    song: source,
+    song: named(source, notes, together),
     hands,
     transpose,
     steps,
@@ -810,6 +811,14 @@ function transposed(song, semitones) {
       .filter((note) => note.midi >= PIANO_LOW && note.midi <= PIANO_HIGH),
     chords: (song.chords ?? []).map(({ tick, symbol }) => ({ tick, symbol: transposeSymbol(symbol, semitones, { key }) })),
   };
+}
+
+// The song with a list of the degrees that it raises, where they are not those that are usual in its key.
+function named(song, notes, together) {
+  if (!song.key) return song;
+  const strikesOf = (hand) => together(notes.filter((note) => note.hand === hand)).map((strike) => strike.map(({ midi }) => midi));
+  const raised = raisedInPiece(song.key, HAND_LETTERS.both.map(strikesOf));
+  return raised ? { ...song, key: { ...song.key, raised } } : song;
 }
 
 // Conversion between ticks and seconds for a list of tempo changes. The first tempo also holds

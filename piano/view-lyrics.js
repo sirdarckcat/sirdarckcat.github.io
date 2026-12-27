@@ -5,7 +5,8 @@
 // - The syllable that is sung with the step to strike stands on a block of ink, in the colour of the paper. What has been sung is
 //   paler, what is to come is in ink. Where nothing is sung with the step a thin upright line stands where it falls between them.
 // - The block and the line take no room: no letter moves until a line is done. Then the next one takes the first place, from where
-//   it was read ahead, in a short slide.
+//   it was read ahead, in a short slide. A line that a file has in one event, and that takes more rows than are in sight, goes on
+//   through them while it is sung, so that its end is seen too.
 // - It goes by steps in Follow and by the clock in play-along and listen, and at rest it stands where the strip does (view-strip.js).
 //   While play is counted in, the words wait where they will begin.
 // - On a step only classes change, and only those of what the step goes over. Where the rows begin is worked out once for a stretch
@@ -171,9 +172,10 @@ export function createLyrics(root) {
   }
 
   function show(place) {
-    if (!rows.length || (shown && shown.from === place.from && shown.to === place.to)) return;
-    const index = rowAt(rows, place);
+    if (!rows.length) return;
+    const index = rowAt(rows, place, band.rows * band.cols);
     const at = turn % rows.length;
+    if (shown && shown.from === place.from && shown.to === place.to && index === at) return;
     const next = sung.loop ? (at + 1) % rows.length : at + 1;
     if (!shown || (index !== at && index !== next)) setTurn(index, false);
     else if (index !== at) setTurn(turn + 1, true);
@@ -196,8 +198,8 @@ export function createLyrics(root) {
     const isEarly = clockTime === null || clockTime < chart.steps[practice.step]?.time;
     const waits = byClock && practice.state === 'countin' && isEarly;
     if (clockTime !== null && !waits) return placeAtTime(sung, clockTime);
-    const { from, to } = placeAtStep(sung, practice.step);
-    return { from, to: waits ? from : to };
+    const place = placeAtStep(sung, practice.step);
+    return waits ? { from: place.from, to: place.from, done: 0 } : place;
   }
 
   return {

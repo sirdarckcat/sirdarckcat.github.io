@@ -14,8 +14,9 @@
 // - A syllable that is held has nothing on the notes that follow, or a sign: _ - ~ + *
 // - Verses stand at the same ticks, one after the other, and all of them again wherever the song is repeated (MuseScore): the first
 //   is taken the first time, the second the second time.
-// - {Tags} and [readings] (RP-026) and the lines of .kar that begin with @ are not sung. Nor are text events ("Piano", "Verse",
-//   a copyright), unless the file is a karaoke file by its own signs.
+// - {Tags} and [readings] (RP-026), the lines of .kar that begin with @ and the names of chords, which some arrangers write between the
+//   words with a % (Tune 1000, Solton), are not sung. Nor are text events ("Piano", "Verse", a copyright), unless the file is a
+//   karaoke file by its own signs.
 //
 // Nothing in here throws, and the time it takes grows as the file does, whatever is in it. A file whose words cannot be made
 // out makes a song without words.
@@ -30,11 +31,12 @@ const REST_BEATS = 8; // two bars: a voice that is silent for as long leaves roo
 const MAX_VOICES = 64; // no song has more singers, and each takes a walk through all the words
 
 // Characters nobody sees: controls (but for tabs and line breaks, which part words), marks that turn the direction of the
-// writing round, and others without a width.
+// writing round, and others without a width. (Joiners stay: some scripts need them.)
 const UNSEEN = /[\0-\x08\x0e-\x1f\x7f-\x9f\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]+/g;
 
 const BETWEEN = '\v'; // stands between the texts while all of them are decoded; in a text of a file it is a blank like any other
 const NOT_SUNG = /\{[^{}\v]*\}|\[[^[\]\v]*\]|<[^<>\v]+>/g;
+const NO_WORDS = /^(?:@|%[A-H])/; // so begins a line that says something of the song, and the name of a chord (H is a German B)
 const AROUND = /[\s/\\_]/; // what may stand around a syllable and is no part of it
 const NEW_LINE = /[\r\n/\\]/; // what of that begins a line; a blank ends a word
 const HELD = /^[-~+*\s]*$/;
@@ -58,13 +60,23 @@ export function lyricsOf(parsed) {
 }
 
 /**
+ * A text without the characters nobody sees. One that turns the direction of the writing round does so with all that stands beside the
+ * text on the page: whatever a file brings, its lyrics, its name or the names of its sections, comes by here.
+ * @param {string} text
+ * @returns {string}
+ */
+export function onlySeen(text) {
+  return text.replace(UNSEEN, '');
+}
+
+/**
  * A text as it may stand in a song: without what is not seen, line breaks and the blanks at its ends, and cut where it is
  * too long.
  * @param {string} text
  * @returns {string} '' where nothing is left
  */
 export function cleaned(text) {
-  const plain = text.replace(UNSEEN, '').replace(/\s+/g, ' ').trim();
+  const plain = onlySeen(text).replace(/\s+/g, ' ').trim();
   if (plain.length <= MAX_SYLLABLE_LENGTH) return plain;
   // Between two words if it has any, and never through a character that counts as two.
   const blank = plain.lastIndexOf(' ', MAX_SYLLABLE_LENGTH - 1);
@@ -82,8 +94,14 @@ function areWords(syllables, ppq) {
   return 2 * syllables.filter(isFollowed).length > gaps;
 }
 
-// How many words a text has. Where they are written without blanks one has about two characters.
-const wordsIn = (text) => (UNSPACED.test(text) ? Math.max(1, text.length / 2) : text.split(' ').length);
+/**
+ * How many words a text has. Where they are written without blanks one has about two characters.
+ * @param {string} text  as cleaned() leaves it
+ * @returns {number} 1 and more, not always whole
+ */
+export function wordsIn(text) {
+  return UNSPACED.test(text) ? Math.max(1, text.length / 2) : text.split(' ').length;
+}
 
 // The text events of the track that holds the words of a karaoke file: it is called so, or its lines begin with slashes, or the
 // file says of itself that it is one (@KMIDI KARAOKE FILE). An empty list for any other file.
@@ -111,7 +129,7 @@ function voicesOf(lists, end) {
 // mean. All are read at once: a decoder takes as long for one syllable as for a hundred, and a file can have half a million.
 function withTexts(lists) {
   const bytes = lists.flatMap((events) => events.map((event) => event.bytes.replaceAll(BETWEEN, ' '))).join(BETWEEN);
-  const texts = decoded(bytes)?.replace(UNSEEN, '');
+  const texts = onlySeen(decoded(bytes) ?? '');
   if (!texts) return lists.map(() => []);
   // A file with tags may write a line break as a backslash and a letter (RP-026). In any other the slash begins a page and the letter
   // a word.
@@ -160,7 +178,7 @@ function decoded(bytes) {
 
 // An event taken apart: the syllable in it ('' where it has none), and what stands before and after that.
 function partsOf({ tick, text }) {
-  if (text.startsWith('@')) return { tick, before: '', syllable: '', after: '' };
+  if (NO_WORDS.test(text)) return { tick, before: '', syllable: '', after: '' };
   let from = 0;
   let to = text.length;
   while (from < to && AROUND.test(text[from])) from++;

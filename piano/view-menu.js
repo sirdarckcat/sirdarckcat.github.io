@@ -27,11 +27,12 @@
  * - A choice is a button with `aria-pressed`, and its filled block says which one is chosen; a switch is a button with
  *   `role="switch"` and the word On or Off; a number is two buttons round its value in words. What cannot be used now
  *   is `aria-disabled`, still readable, and says why. Every control is 64 px high.
- * - Nothing is announced. A passing notice of the app, which the sheet would hide, is shown in the sheet as well.
+ * - Nothing is announced but a passing notice of the app, which the sheet would hide: while it is open that is shown in it.
  *
  * Its style sheet is view-pages.css, every selector under `.part-menu`.
  */
 
+import { isSungIn } from './lyric-rows.js';
 import { loadScore } from './score-load.js';
 import { noteName, parseChord, symbolIn } from './theory.js';
 import { chordText, iconSvg, textHtml } from './view-glyphs.js';
@@ -191,6 +192,7 @@ export function loopPlan(model) {
 // ---------------------------------------------------------------- markup
 
 const BOOLEANS = new Set(['through', 'loop', 'chordNames', 'lyrics', 'octaves', 'accompany', 'headphones', 'clicks', 'keySounds']);
+const NEEDS_SONG = 'It needs a song first.'; // under what is of one song alone, on the first page
 
 const head = (text) => `<h3 class="mn-h">${lab(text)}</h3>`;
 // `html`: what makes markup of the text; sentenceHtml for one that names notes.
@@ -221,13 +223,13 @@ function toggle(key, on, title, sub, cannot = false) {
   });
 }
 
-function stepper(key, value, { name, text, sub = '', less, more }) {
+function stepper(key, value, { name, text, sub = '', less, more, cannot = false }) {
   const down = stepValue(key, value, -1);
   const up = stepValue(key, value, 1);
   const now = Number.isFinite(value) ? value : STEPPERS[key].start;
   const side = (to, say, id, drawn) => (
     `<button type="button" class="btn mn-nudge" data-id="${key}-${id}" data-set="${key}" data-value="${to}" aria-label="${esc(say)}"` +
-    `${to === now ? ' aria-disabled="true"' : ''}>${drawn}</button>`
+    `${cannot || to === now ? ' aria-disabled="true"' : ''}>${drawn}</button>`
   );
   return (
     `<div class="mn-step" role="group" aria-label="${esc(name)}">${side(down, less, 'less', MINUS)}` +
@@ -285,11 +287,15 @@ function notesBlock({ model, layout, lack = '' }) {
   );
 }
 
-// A song without words has none to show, whatever is wanted. In a very small window there may be no room for them.
-function lyricsSwitch(on, { song, menu }, layout) {
+// A song without words has none to show, whatever is wanted. Where they are wanted and not to be seen it says why: a window that is very
+// small, or a section or bars in which nobody sings.
+function lyricsSwitch(on, { song, menu, chart, practice }, layout) {
   if (menu.noLyrics) return toggle('lyrics', false, 'Lyrics', textHtml(menu.noLyrics), true);
-  const isFull = on && song.lyrics && !layout.lyrics;
-  return toggle('lyrics', on, 'Lyrics', isFull ? 'There is no room for them here.' : 'The words, under the music.');
+  let about = 'The words, under the music.';
+  if (on && song.lyrics && !layout.lyrics) {
+    about = practice && !isSungIn(chart, practice.range) ? 'Nobody sings here.' : 'There is no room for them here.';
+  }
+  return toggle('lyrics', on, 'Lyrics', about);
 }
 
 function tempoBlock({ model }) {
@@ -396,12 +402,13 @@ function transposeBlock({ model }) {
   const by = model.settings.transpose;
   const words = transposeWords(by);
   const keyName = model.song ? model.song.keyName : '';
+  // The key named is the one it is in now: where it was moved to, once it was moved.
+  const about = keyName ? `The song is ${by ? 'now' : 'written'} in ${keyName}.` : '';
   return (
+    // Every song is moved by itself, so without one there is nothing to move.
     `${head('Transpose')}${stepper('transpose', by, {
-      name: 'Transpose', text: words.text, sub: words.sub, less: 'Down a semitone', more: 'Up a semitone',
-    })}` +
-    // The key named is the one it is in now: where it was moved to, once it was moved.
-    `${note(keyName ? `The song is ${by ? 'now' : 'written'} in ${keyName}.` : '', '', sentenceHtml)}`
+      name: 'Transpose', text: words.text, sub: words.sub, less: 'Down a semitone', more: 'Up a semitone', cannot: !model.chart,
+    })}${note(model.chart ? about : NEEDS_SONG, '', sentenceHtml)}`
   );
 }
 
@@ -416,7 +423,7 @@ function themeBlock({ model }) {
 
 function pianoBlock({ model }) {
   const can = canCheck(model);
-  const why = model.chart ? 'It needs the microphone: turn it on first.' : 'It needs a song first.';
+  const why = model.chart ? 'It needs the microphone: turn it on first.' : NEEDS_SONG;
   return (
     `${head('Your piano')}${note(model.menu.tuning || 'The tuning has not been measured yet. The sound check measures it.', 'mn-tuning')}` +
     `<div class="mn-list">${row({

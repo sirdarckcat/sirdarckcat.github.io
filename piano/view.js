@@ -17,7 +17,8 @@
 //   handed nothing, and when it is wanted again it comes up where play is. What the sheet needs comes when the page already
 //   stands, and then the song has to be written down (score-load.js): until both are done the strip stands in for it, and
 //   where there can be no sheet the start page and the menu are told why;
-// - whether the words of the song stand under it: where it has some, they are wanted, and the Layout has a band for them;
+// - whether the words of the song stand under it: where they are wanted, somebody sings in the section or the bars that are
+//   practised, and the Layout has a band for them;
 // - the sheet over it, which is the menu or the songs it leads to: the scrim, the focus going in and coming back, Tab kept
 //   inside, Escape and the system's Back, the rest of the page made inert. Going from one to the other the sheet stays open;
 // - files dropped on the page, which are opened like those that were chosen among the songs;
@@ -27,12 +28,14 @@
 // - taps: those that were meant for what stood under the finger a moment ago are dropped, among them the second half of a
 //   double tap on Pause (a calm second tap goes on), and they strike no key of a piano that has come up there; a second
 //   finger's tap on a button, of which browsers make no click, is given its click;
-// - the passing notice.
+// - the passing notice: over the screen, or in the sheet that is open over that, never in both. It is announced politely, but for
+//   the practice screen, where the message line is the one thing that speaks.
 //
 // The parts (view-strip.js, view-score.js, view-lyrics.js, view-keys.js, view-sign.js, view-pages.js, view-menu.js,
 // view-songs.js) draw everything else, each inside its own root and knowing nothing of the others. Their contracts are the
 // headers of those files.
 
+import { isSungIn } from './lyric-rows.js';
 import { createScore, onScore, scoreFacts, scoreFor, scoreReady, scoreShown, scoreState } from './score-load.js';
 import { buildDisplay, chartFacts, displayKey, letterKeys, letterStarts, LETTER_SHIFT_MAX } from './view-data.js';
 import { measureLettering, textHtml } from './view-glyphs.js';
@@ -70,7 +73,8 @@ const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabi
  * @typedef {object} PartState
  * @property {import('./model.js').Model} model  exactly as the controller made it; never changed here
  * @property {import('./view-layout.js').Layout} layout  the same object until the size of the view, the facts of the
- *   chart, what the notes are called, the mode or the way the part is shown change (compare by identity)
+ *   chart, what the notes are called, the mode, the way the part is shown or whether anybody sings in the stretch change
+ *   (compare by identity)
  * @property {object | null} display  view-data.js buildDisplay(model.chart, layout, { names, chordNames }), both as in
  *   `model.settings`: the same object until the chart, the key windows or one of the two change; null while there is no
  *   chart ('loading', 'empty')
@@ -455,6 +459,12 @@ export function createView(root, { onAction }) {
     call('sign', 'heard', event);
   }
 
+  // Whether the words are to have a place: where nobody sings in what is practised it belongs to the music and the keys.
+  function wantsLyrics() {
+    const { chart, practice, settings } = model;
+    return Boolean(settings.lyrics && chart) && (practice ? isSungIn(chart, practice.range) : chart.lyrics.length > 0);
+  }
+
   // The Layout for the Model on show, made anew only when something it depends on is another. `music`: what it has to know of the
   // song to make room for it as sheet music (score-layout.js scoreFacts); null for the Layout with the strip.
   function layoutWith(music) {
@@ -462,7 +472,7 @@ export function createView(root, { onAction }) {
     const score = music ? 'staff' : 'names';
     const asked = {
       ...facts, screenKeys: model.input.source === 'keys', names, pause: mode === 'follow', score, chordNames: Boolean(music) && chordNames,
-      lyrics: Boolean(model.settings.lyrics && model.chart && model.chart.lyrics.length),
+      lyrics: wantsLyrics(),
     };
     const key = `${size.w}x${size.h}@${size.k}|${Object.values(asked).join('|')}`;
     const last = made[score];
@@ -600,18 +610,15 @@ export function createView(root, { onAction }) {
     drawNotice(arrived || relaid);
   }
 
-  // A notice shows while the Model holds one; a new id shows it afresh. `moved`: what it lies over is another screen now, or of
-  // another size. (Called when that is drawn: the notice keeps clear of the buttons that are there.)
+  // A notice shows while the Model holds one, here as long as no sheet is open: that has it in itself. `moved`: what it lies over is
+  // another screen now, or of another size. (Called when that is drawn: the notice keeps clear of the buttons that are there.)
   function drawNotice(moved = false) {
-    const { notice } = model;
-    if (!notice) {
-      if (noticeId !== null) noticeEl.classList.remove('on');
-      noticeId = null;
-    } else if (moved || notice.id !== noticeId) {
-      noticeId = notice.id;
-      placeNotice(notice);
-      noticeEl.classList.add('on');
-    }
+    const { notice, menu } = model;
+    if (practiceEl.hidden && !menu) noticeEl.setAttribute('aria-live', 'polite');
+    else noticeEl.removeAttribute('aria-live');
+    if (notice && (moved || notice.id !== noticeId)) placeNotice(notice);
+    noticeId = notice ? notice.id : null;
+    noticeEl.classList.toggle('on', Boolean(notice) && !menu);
   }
 
   // ---------------------------------------------------------------- the letter rows

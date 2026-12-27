@@ -76,7 +76,7 @@
  * @property {boolean} keySounds  the app sounds the keys that are struck. Kept apart for a MIDI keyboard (off at first:
  *   most sound by themselves) and for the screen keys (on): this is the value for the input chosen, and setting it
  *   changes that one
- * @property {number} transpose  semitones, -12 to 12
+ * @property {number} transpose  semitones, -12 to 12. Kept for every song by itself: this is the value for the one on the stand
  * @property {'names' | 'staff'} score  how the part is shown: the notes by their names, or as sheet music. Whatever is said in
  *   words names the notes all the same
  * @property {'letters' | 'solfege'} names  what the notes are called, wherever one is named: C D E or Do Re Mi. Until the
@@ -225,8 +225,9 @@
  *   are called by their bars: the name 'Bars 9\u201316' already says what `bars` says
  * @property {'' | 'left' | 'right'} noHand  the hand this song has no notes for: it cannot be chosen
  * @property {SongEntry[]} songs  those the person has opened from files, the one last used first
- * @property {string} importError  why a file chosen last could not be used, or some of them; '' again when a sheet is opened anew
- * @property {string} imported  what came of the files chosen last, where that is not to be seen otherwise: 'Three songs added.'
+ * @property {string} importError  why a file chosen last could not be used, or some of them; '' again once the songs have been left
+ * @property {string} imported  what came of the files chosen last, where that is not to be seen otherwise: '3 songs added.' It goes
+ *   with `importError`
  * @property {boolean} importBusy
  * @property {string} noLyrics  why there are no words to show; '' where the song has some
  * @property {string} tuning  what the app measured of the piano; '' until it has
@@ -242,7 +243,7 @@
  * @property {boolean} current  it is the one in use
  * @property {number} seconds  how long it is at the written tempo; 0 where that is not known
  * @property {boolean} lyrics  it has words
- * @property {boolean} kept  it is there on a later visit too. False where the browser keeps nothing, or had no room for it
+ * @property {boolean} kept  it is there on a later visit too. False where it could not be written down, for want of room or otherwise
  */
 
 /**
@@ -273,7 +274,7 @@
  * @typedef {{ type: 'menu', open: boolean, at?: 'menu' | 'songs' }} MenuAction  on every screen; opening it pauses play. `at`: which
  *   sheet, the menu where it is left out; while one is open it goes to the other
  * @typedef {{ type: 'set', key: string, value: * }} SetAction  a key of Settings and its new value, on every screen. 'score',
- *   'names', 'chordNames' and 'theme' change what is seen and leave play alone
+ *   'lyrics', 'names', 'chordNames' and 'theme' change what is seen and leave play alone
  * @typedef {{ type: 'import', files: File[] }} ImportAction  MIDI files, chosen or dropped on the page. They are read and kept; one
  *   alone comes into use at once, which closes the songs
  * @typedef {{ type: 'song', id: string }} SongAction  takes a song of the list into use; closes the songs

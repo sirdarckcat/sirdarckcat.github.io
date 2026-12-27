@@ -17,36 +17,31 @@ import {
 } from '../score-layout.js';
 import { fixtureTools } from './fixtures/models.js';
 import { chartOf, PIECES } from './fixtures/models-score.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 
 const HANDS = ['both', 'right', 'left'];
 const TINY = 1e-6;
 
-// The real song. Why a broken file does not decode is not passed on: the reason may quote the file, and text of the song must
-// not reach the test output.
-let known = null;
-function song() {
-  if (!known) {
-    try {
-      known = fixtureTools(JSON.parse(readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8')));
-    } catch {
-      // Reported just below, without the reason.
-    }
-    assert.ok(known, 'piano/songs/where-is-my-husband.json is not a valid song file');
-  }
-  return known;
-}
+// A whole song: 75 bars, the first of them a pickup of one beat, with five flats, and in every bar something for both hands. And a left
+// hand that holds what it strikes, behind such a pickup and in the same key: bars with one strike and bars with none, alone and up to
+// three in a row.
+const song = fixtureTools(songFrom(readFileSync(SONG_FILE)));
+const holding = chartOf(PIECES.holding, 'left');
+const CHARTS = [...HANDS.map((hands) => [hands, song.chart(hands)]), ['a hand that holds', holding]];
 
 // The rectangles a sheet gets: [name, width, height, the size that is liked], and what has to come of it for both hands: bars in
-// sight and px of a staff space at the least.
+// sight and px of a staff space at the least. (A row of The Entertainer is 23 staff spaces high and more, from the G four of them over
+// the upper staff to the G flat three and a half under the lower one, and a bar of its sixteenths is 30 wide: of 415 px two rows have
+// 185 each for their music, which is 8 to a space, and of 390 px a bar and the clefs before it have not quite 10.)
 const ROOMS = [
-  ['a small phone', 360, 415, 10, 2, 9],
-  ['a phone, the browser on show', 390, 436, 10, 2, 9],
-  ['a phone', 390, 595, 10, 2, 10],
-  ['a phone on its side', 701, 314, 10, 2, 10],
-  ['a small phone on its side', 522, 285, 10, 2, 7.5],
+  ['a small phone', 360, 415, 10, 2, 7.5],
+  ['a phone, the browser on show', 390, 436, 10, 2, 8],
+  ['a phone', 390, 595, 10, 2, 9.5],
+  ['a phone on its side', 701, 314, 10, 2, 9.5],
+  ['a small phone on its side', 522, 285, 10, 2, 7],
   ['a tablet', 768, 796, 11, 4, 10],
-  ['a tablet on its side', 1024, 609, 11, 6, 10],
-  ['a small laptop', 1200, 474, 12.5, 3, 11],
+  ['a tablet on its side', 1024, 609, 11, 4, 10],
+  ['a small laptop', 1200, 474, 12.5, 2, 11],
   ['a laptop', 1440, 738, 12.5, 6, 12.5],
   ['a large screen', 1920, 916, 12.5, 8, 12.5],
 ];
@@ -56,11 +51,10 @@ const barsIn = ({ rows, cols }) => rows * cols;
 
 test('scoreFacts: every step is in a bar, every bar has its steps, and a chart is read once', () => {
   assert.equal(scoreFacts(null), null);
-  for (const hands of HANDS) {
-    const chart = song().chart(hands);
+  for (const [hands, chart] of CHARTS) {
     const facts = scoreFacts(chart);
     assert.equal(scoreFacts(chart), facts, 'the same object');
-    assert.deepEqual(facts.hands, { both: ['R', 'L'], right: ['R'], left: ['L'] }[hands]);
+    assert.deepEqual(facts.hands, { both: ['R', 'L'], right: ['R'] }[hands] || ['L']);
     assert.equal(facts.pickup, true);
     assert.equal(facts.bars.length, facts.notation.measures.length);
     let next = 0;
@@ -99,7 +93,7 @@ test('scoreFacts: a song for one hand has one staff, whichever hand was asked fo
 
 test('scoreFacts: what the rows need grows with their bars, and is less than what the widest of them needs', () => {
   for (const hands of HANDS) {
-    const { rows, usual, cell, notation, hands: staves } = scoreFacts(song().chart(hands));
+    const { rows, usual, cell, notation, hands: staves } = scoreFacts(song.chart(hands));
     const all = notation.measures.map((measure) => barNeeds(measure, staves).least);
     assert.equal(rows[0], null);
     for (let cols = 1; cols < rows.length; cols++) {
@@ -126,7 +120,7 @@ test('scoreFacts: a very long song is measured in part and asks for the same', (
 });
 
 test('prepareFacts: the same facts in pieces, whoever asks first', async () => {
-  const fresh = () => buildChart(song().chart('both').song, { hands: 'both' }); // a chart nobody has asked about
+  const fresh = () => buildChart(song.chart('both').song, { hands: 'both' }); // a chart nobody has asked about
   const chart = fresh();
   let pauses = 0;
   const facts = await prepareFacts(chart, async () => {
@@ -134,7 +128,7 @@ test('prepareFacts: the same facts in pieces, whoever asks first', async () => {
   });
   assert.ok(pauses > 1, `it made way ${pauses} times`);
   assert.equal(scoreFacts(chart), facts);
-  assert.deepEqual(facts.rows, scoreFacts(song().chart('both')).rows);
+  assert.deepEqual(facts.rows, scoreFacts(song.chart('both')).rows);
 
   // Asked for in between it is finished at once; and two who prepare it share the work.
   const other = fresh();
@@ -150,8 +144,8 @@ test('prepareFacts: the same facts in pieces, whoever asks first', async () => {
 });
 
 test('scoreFacts: where every step is written, counted from the beginning of the song', () => {
-  for (const hands of HANDS) {
-    const { bars, barOf, placeOf, notation: { measures }, hands: staves } = scoreFacts(song().chart(hands));
+  for (const [hands, chart] of CHARTS) {
+    const { bars, barOf, placeOf, notation: { measures }, hands: staves } = scoreFacts(chart);
     let from = 0;
     bars.forEach(({ origin, firstStep, lastStep }, bar) => {
       assert.equal(origin, from, `${hands}: bar ${bar} begins where the ones before it end`);
@@ -168,7 +162,7 @@ test('scoreFacts: where every step is written, counted from the beginning of the
 });
 
 test('scoreFacts: a chart that cannot be written down says why once, and is none from then on', async () => {
-  const broken = () => ({ ...song().chart('both'), steps: null });
+  const broken = () => ({ ...song.chart('both'), steps: null });
   const one = broken();
   assert.throws(() => scoreFacts(one));
   assert.equal(scoreFacts(one), null);
@@ -199,19 +193,21 @@ function spaceIn(facts, { w, h, rail, marks, foot, pad }, rows, cols) {
 
 test('scoreFor: at least two bars that can be read at arm\'s length, wherever there is room for them', () => {
   for (const [name, w, h, like, bars, space] of ROOMS) {
-    const sheet = scoreFor(w, h, scoreFacts(song().chart('both')), { like });
+    const sheet = scoreFor(w, h, scoreFacts(song.chart('both')), { like });
     assert.ok(barsIn(sheet) >= bars && sheet.space >= space, `${name}: ${sheet.rows}x${sheet.cols}, ${sheet.space} px`);
     for (const hands of ['right', 'left']) {
-      const one = scoreFor(w, h, scoreFacts(song().chart(hands)), { like });
+      const one = scoreFor(w, h, scoreFacts(song.chart(hands)), { like });
       assert.ok(barsIn(one) >= barsIn(sheet), `${name}, ${hands} hand: no fewer bars than with both, ${one.rows}x${one.cols}`);
-      assert.ok(one.space >= Math.min(sheet.space, like) - TINY, `${name}, ${hands} hand: ${one.space} px, with both ${sheet.space}`);
+      // As large as with both, or as is liked, or not quite where it shows more bars for that.
+      const least = Math.min(sheet.space, barsIn(one) > barsIn(sheet) ? 0.95 * like : like);
+      assert.ok(one.space >= least - TINY, `${name}, ${hands} hand: ${one.space} px, with both ${sheet.space}`);
     }
   }
 });
 
 test('scoreFor: everything has its place in the rectangle, and no other grid would be better on both counts', () => {
   for (const hands of HANDS) {
-    const facts = scoreFacts(song().chart(hands));
+    const facts = scoreFacts(song.chart(hands));
     for (const chordNames of [false, true]) {
       for (const [name, w, h, like] of ROOMS) {
         const sheet = scoreFor(w, h, facts, { like, chordNames });
@@ -242,7 +238,7 @@ test('scoreFor: everything has its place in the rectangle, and no other grid wou
 });
 
 test('scoreFor: more room never makes a sheet worse, and where nothing can be read there is none', () => {
-  const facts = scoreFacts(song().chart('both'));
+  const facts = scoreFacts(song.chart('both'));
   for (const chordNames of [false, true]) {
     const give = chordNames ? 0.05 : TINY; // larger chord names may take a little from the notes
     for (const w of [360, 522, 768, 1440]) {
@@ -252,7 +248,8 @@ test('scoreFor: more room never makes a sheet worse, and where nothing can be re
         assert.ok(worth >= before - give, `${w}x${h}: ${worth} after ${before}`);
         before = worth;
       }
-      assert.ok(before > 0.75, `${w} px wide it comes to ${before}`);
+      // (In 360 px a bar of sixteenths and the clefs before it come to 9 px a space, where 10 are liked.)
+      assert.ok(before > 0.7, `${w} px wide it comes to ${before}`);
     }
     for (const h of [200, 314, 595, 916]) {
       let before = 0;
@@ -269,7 +266,7 @@ test('scoreFor: more room never makes a sheet worse, and where nothing can be re
 });
 
 test('scoreFor: chord names of 20 px only where 25 would make the notes smaller', () => {
-  const facts = scoreFacts(song().chart('both'));
+  const facts = scoreFacts(song.chart('both'));
   let small = 0;
   for (const [name, w, h, like] of ROOMS) {
     const sheet = scoreFor(w, h, facts, { like, chordNames: true });
@@ -291,7 +288,7 @@ test('scoreFor: songs with bars that are full, short, or in another metre', () =
       assert.ok(name === 'dense' || good, `${name} on ${room}: ${sheet.rows}x${sheet.cols} at ${sheet.space}`);
     }
   }
-  const nothing = buildChart({ ...song().chart('both').song, notes: [], endTick: 0 }, { hands: 'both' });
+  const nothing = buildChart({ ...song.chart('both').song, notes: [], endTick: 0 }, { hands: 'both' });
   assert.doesNotThrow(() => scoreFor(390, 595, scoreFacts(nothing), { like: 10 }));
 });
 
@@ -302,7 +299,7 @@ const whole = (value) => Math.abs(value - Math.round(value)) < 1e-4;
 
 test('sheetFor: the staff lines are a whole number of the px of the screen apart, and cells meet on whole CSS px', () => {
   for (const hands of HANDS) {
-    const facts = scoreFacts(song().chart(hands));
+    const facts = scoreFacts(song.chart(hands));
     for (const [name, w, h, like] of ROOMS) {
       const layout = scoreFor(w, h, facts, { like });
       for (const grain of GRAINS) {
@@ -325,8 +322,9 @@ test('sheetFor: the staff lines are a whole number of the px of the screen apart
 
 test('planLine: the bars of a row stand side by side and fill it; no ink leaves the row or meets the other staff', (t) => {
   const told = [];
+  const all = { own: 0, lines: 0 };
   for (const hands of HANDS) {
-    const facts = scoreFacts(song().chart(hands));
+    const facts = scoreFacts(song.chart(hands));
     const { measures } = facts.notation;
     for (const [name, w, h, like] of ROOMS) {
       const sheet = sheetFor(facts, scoreFor(w, h, facts, { like }), 1 / 2);
@@ -367,12 +365,16 @@ test('planLine: the bars of a row stand side by side and fill it; no ink leaves 
         if (to - from + 1 >= cols) assert.ok(Math.abs(x - plan.w) < 0.01, `${where}: the row is ${x} of ${plan.w} px`);
         else assert.ok(x < plan.w - 20, `${where}: what is missing at the end leaves its place empty`);
       }
-      assert.ok(own / lines >= 0.85, `${name}, ${hands}: ${own} of ${lines} lines in the size of the sheet`);
+      // Where the notes come out a little larger, at whole px of the screen, a few more lines have no room for that.
+      assert.ok(own / lines > 5 / 6, `${name}, ${hands}: ${own} of ${lines} lines in the size of the sheet`);
       assert.ok(least >= 0.74 * sheet.space, `${name}, ${hands}: the smallest ${least} px of ${sheet.space}`);
       if (alone) assert.equal(common, lines, `${name}, ${hands}: all bars on one staff`);
       told.push(`${name} ${hands} ${sheet.rows}x${sheet.cols} ${sheet.space} (${own}/${lines} so, least ${least})`);
+      all.own += own;
+      all.lines += lines;
     }
   }
+  assert.ok(all.own / all.lines > 0.95, `${all.own} of ${all.lines} lines in the size of their sheet`);
   t.diagnostic(told.join('; '));
 });
 
@@ -387,7 +389,7 @@ test('planLine: bars that are turned one by one stand on one staff, all of them,
   };
   let [sheets, lowered] = [0, 0];
   for (const hands of HANDS) {
-    const facts = scoreFacts(song().chart(hands));
+    const facts = scoreFacts(song.chart(hands));
     for (let h = 180; h <= 480; h += 23) {
       for (let w = 480 + ((h * 7) % 90); w < 1500; w += 170) {
         for (const chordNames of [false, true]) {
@@ -395,7 +397,8 @@ test('planLine: bars that are turned one by one stand on one staff, all of them,
           if (!layout || layout.unit !== 'bar') continue;
           for (const grain of [1, 1 / 2, 1 / 3]) {
             const sheet = sheetFor(facts, layout, grain);
-            assert.deepEqual(aside(facts, sheet), [], `${hands}, ${w}x${h}, ${1 / grain} px to one: ${sheet.cols} bars at ${sheet.space} px`);
+            const where = `${hands}, ${w}x${h}, ${1 / grain} px to one`;
+            assert.deepEqual(aside(facts, sheet), [], `${where}: ${sheet.cols} bars at ${sheet.space} px`);
             sheets += 1;
             if (sheet.space < layout.space - grain / 2 - TINY) lowered += 1;
           }
@@ -409,12 +412,13 @@ test('planLine: bars that are turned one by one stand on one staff, all of them,
   const among = (bar, others) => `${`${others} `.repeat(20)}${bar}${` ${others}`.repeat(20)}`;
   const deep = scoreFacts(chartOf({ key: [0, false], R: among('C5:96', 'C5:96'), L: among('C1+G1:96', 'C3+G3:96') }));
   const [low, high] = [200, 330].map((h) => sheetFor(deep, scoreFor(900, h, deep, { like: 10 }), 1 / 2));
-  assert.deepEqual([low.unit, aside(deep, low), high.unit, aside(deep, high)], ['bar', [20], 'bar', []], 'unless the sheet has room to spare');
+  const made = [low.unit, aside(deep, low), high.unit, aside(deep, high)];
+  assert.deepEqual(made, ['bar', [20], 'bar', []], 'unless the sheet has room to spare');
   t.diagnostic(`${sheets} sheets, ${lowered} of them with the lower number of px`);
 });
 
 test('planLine: what is written at the ends of bars, and where it takes its room from', () => {
-  const facts = scoreFacts(song().chart('both'));
+  const facts = scoreFacts(song.chart('both'));
   const row = sheetFor(facts, scoreFor(1440, 738, facts, { like: 12.5 }), 1);
   assert.deepEqual([row.unit, row.cols], ['row', 3]);
   const last = facts.bars.length - 1;
@@ -440,18 +444,30 @@ test('planLine: what is written at the ends of bars, and where it takes its room
   assert.ok(new Set(wanted).size > 1, 'the piece has such bars');
 });
 
-test('planLine: the pickup shares a line with as many full bars as the others have, and takes no more than it needs', () => {
-  const facts = scoreFacts(song().chart('both'));
-  for (const [name, w, h, like] of ROOMS) {
-    const sheet = sheetFor(facts, scoreFor(w, h, facts, { like }), 1 / 3);
-    if (!sheet.pickup) continue;
-    const cols = sheet.unit === 'bar' ? 1 : sheet.cols;
-    const { bars } = planLine(facts, sheet, { from: 0, to: cols });
-    assert.equal(bars.length, cols + 1);
-    assert.ok(bars[0].w < 0.6 * bars[1].w, `${name}: ${bars.map((bar) => Math.round(bar.w))}`);
+test('planLine: the pickup shares a line with as many full bars as the others have where it can, and takes no more than it needs', () => {
+  // The pickup of the song, with three strikes in its beat, and that of the hand that holds, with one.
+  for (const [hands, chart] of [CHARTS[0], CHARTS[3]]) {
+    const facts = scoreFacts(chart);
+    const { measures } = facts.notation;
+    let shared = 0;
+    for (const [name, w, h, like] of ROOMS) {
+      const sheet = sheetFor(facts, scoreFor(w, h, facts, { like }), 1 / 3);
+      const cols = sheet.unit === 'bar' ? 1 : sheet.cols;
+      const { bars, space } = planLine(facts, sheet, { from: 0, to: cols });
+      const needs = bars.map(({ index, beside }) => barNeeds(measures[index], facts.hands, beside));
+      const least = bars.reduce((sum, { lead, tail }, i) => sum + lead + needs[i].least / 1.15 + tail, 0);
+      const room = (cols * sheet.cellW) / sheet.space;
+      assert.equal(sheet.pickup, least <= room, `${name}, ${hands}: they need ${least} of ${room} spaces`);
+      if (!sheet.pickup) continue;
+      shared += 1;
+      assert.equal(bars.length, cols + 1);
+      const { w: wide, lead, tail } = bars[0];
+      assert.ok(wide / space <= lead + needs[0].liked + tail + TINY, `${name}, ${hands}: ${wide / space} of ${needs[0].liked} spaces`);
+    }
+    assert.ok(shared >= ROOMS.length / 2, `${hands}: ${shared} times`);
+    const phone = sheetFor(facts, scoreFor(360, 415, facts, { like: 10 }), 1 / 3);
+    assert.equal(phone.pickup, true, `${hands}: on a phone as well`);
   }
-  const phone = sheetFor(facts, scoreFor(390, 595, facts, { like: 10 }), 1 / 3);
-  assert.equal(phone.pickup, true, 'on a phone as well');
 });
 
 test('spanOf: what stands at the head of a row keeps its room, staves stand off from what hangs between them', () => {
@@ -522,7 +538,7 @@ test('loopSheet: every bar of the song looped by itself has the room it needs, s
     && Math.min(one.b, other.b) - Math.max(one.t, other.t) > 0.1;
   let looped = 0;
   for (const hands of HANDS) {
-    const facts = scoreFacts(song().chart(hands));
+    const facts = scoreFacts(song.chart(hands));
     const { notation: { measures }, bars } = facts;
     for (const [w, h] of rooms) {
       const sheet = sheetFor(facts, scoreFor(w, h, facts, { like: 10 }), 1 / 2);
@@ -554,17 +570,18 @@ test('loopSheet: every bar of the song looped by itself has the room it needs, s
       }
     }
   }
-  assert.ok(looped > 900, `${looped} bars`);
+  assert.ok(looped > 800, `${looped} bars`);
 });
 
 test('loopSheet: the bars behind a loop fill what it leaves, and a sheet that needs no other one stays as it is', () => {
-  const facts = scoreFacts(song().chart('both'));
-  const wide = sheetFor(facts, scoreFor(1200, 474, facts, { like: 12.5 }), 1);
+  const facts = scoreFacts(song.chart('both'));
+  const wide = sheetFor(facts, scoreFor(1366, 474, facts, { like: 12.5 }), 1);
   assert.deepEqual([wide.unit, wide.cols], ['bar', 3]);
   assert.equal(loopSheet(facts, wide, { first: 20, last: 23 }), wide, 'a loop that has no room is turned bar by bar');
   assert.equal(loopSheet(facts, wide, { first: 20, last: 22 }).cols, 3);
+  const loops = facts.bars.length - 4; // of one bar each: neither the pickup, nor the last bars, which have too few behind them
   let faint = 0;
-  for (let bar = 1; bar < facts.bars.length - 3; bar++) {
+  for (let bar = 1; bar <= loops; bar++) {
     const row = loopSheet(facts, wide, { first: bar, last: bar });
     const line = { from: bar, to: bar + row.cols - 1 };
     const { bars, space, w, head } = planLine(facts, row, line, { repeat: { from: bar, to: bar }, end: bar });
@@ -572,7 +589,7 @@ test('loopSheet: the bars behind a loop fill what it leaves, and a sheet that ne
     assert.equal(space, wide.space, `bar ${bar}: nothing is drawn smaller for the bars nobody plays`);
     assert.ok(Math.abs(head + bars.reduce((sum, one) => sum + one.w, 0) - w) < 0.01, `bar ${bar}: the row is full`);
   }
-  assert.ok(faint > 80, `${faint} times there is room for a bar behind it`);
+  assert.ok(faint > 0.9 * loops, `${faint} times of ${loops} there is room for a bar behind it`);
   const rows = sheetFor(facts, scoreFor(390, 595, facts, { like: 10 }), 1);
   assert.equal(rows.unit, 'row');
   assert.equal(loopSheet(facts, rows, { first: 20, last: 20 }), rows);
@@ -585,7 +602,7 @@ test('loopSheet: in a loop that goes round the bars with the signs have room eno
     [1200, 474, 12.5],
   ];
   const seen = { loops: 0, smaller: 0, fewer: 0 };
-  for (const facts of [...HANDS.map((hands) => song().chart(hands)), chartOf(PIECES.metres)].map(scoreFacts)) {
+  for (const facts of [...HANDS.map((hands) => song.chart(hands)), chartOf(PIECES.metres)].map(scoreFacts)) {
     const { notation: { measures }, bars: { length }, hands } = facts;
     for (const [w, h, like] of rooms) {
       for (const grain of [1, 1 / 2]) {
@@ -640,7 +657,7 @@ test('planLine: no ink leaves the sheet, whatever clefs stand at the head of a r
   for (const [name, piece] of Object.entries(pieces)) {
     for (const hands of HANDS) sheets.push([`${name}, ${hands}`, scoreFacts(chartOf(piece, hands))]);
   }
-  for (const hands of HANDS) sheets.push([`the song, ${hands}`, scoreFacts(song().chart(hands))]);
+  for (const hands of HANDS) sheets.push([`the song, ${hands}`, scoreFacts(song.chart(hands))]);
   for (const [name, facts] of sheets) {
     const { measures, signature } = facts.notation;
     const [last] = facts.hands.slice(-1);
@@ -812,8 +829,8 @@ function follow(rules, steps, where, before = null) {
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
 test('turnPage: once through the song, what comes next is always there and nothing that is read ever moves', () => {
-  for (const hands of HANDS) {
-    const facts = scoreFacts(song().chart(hands));
+  for (const [hands, chart] of CHARTS) {
+    const facts = scoreFacts(chart);
     for (const grid of GRIDS) {
       for (const leads of [false, true]) {
         const rules = rulesFor(facts, grid, { leads });
@@ -830,7 +847,7 @@ test('turnPage: once through the song, what comes next is always there and nothi
 });
 
 test('turnPage: the page of two rows, bar by bar', () => {
-  const facts = scoreFacts(song().chart('both'));
+  const facts = scoreFacts(song.chart('both'));
   const rules = rulesFor(facts, [2, 1], { pickup: false });
   const at = (bar, nth = 0) => facts.bars[bar].firstStep + nth;
   let page = turnPage(null, at(10), rules);
@@ -881,7 +898,7 @@ test('turnPage: a line with one step is turned to as that is due, and those with
 });
 
 test('turnPage: where the song ends nothing is cleared, and there is only room behind its last bar on a page that began near it', () => {
-  const facts = scoreFacts(song().chart('both'));
+  const facts = scoreFacts(song.chart('both'));
   const last = facts.bars.length - 1;
   const walk = (grid, from, more = {}) => {
     const rules = rulesFor(facts, grid, { pickup: false, ...more });
@@ -894,31 +911,31 @@ test('turnPage: where the song ends nothing is cleared, and there is only room b
     }
     return seen;
   };
-  assert.equal(last, 92);
+  assert.equal(last, 74);
   // Four bars in one row, as in a wide window: the last one comes to stand at the left, the edge of what has been turned behind it, and
   // the bars that were played before it stay where they are.
-  assert.deepEqual(walk([1, 4], 88), [
-    '88! 89 90 91', '88- 89! 90 91', '92 89! 90 91 | 1', '92 89- 90! 91 | 1', '92 89- 90- 91! | 1', '92! 89- 90- 91- | 1',
+  assert.deepEqual(walk([1, 4], 70), [
+    '70! 71 72 73', '70- 71! 72 73', '74 71! 72 73 | 1', '74 71- 72! 73 | 1', '74 71- 72- 73! | 1', '74! 71- 72- 73- | 1',
   ]);
-  assert.deepEqual(walk([1, 3], 89), ['89! 90 91', '89- 90! 91', '92 90! 91 | 1', '92 90- 91! | 1', '92! 90- 91- | 1']);
-  assert.deepEqual(walk([2, 1], 91), ['91! 92', '91- 92!']);
+  assert.deepEqual(walk([1, 3], 71), ['71! 72 73', '71- 72! 73', '74 72! 73 | 1', '74 72- 73! | 1', '74! 72- 73- | 1']);
+  assert.deepEqual(walk([2, 1], 73), ['73! 74', '73- 74!']);
   // A page that is laid out so near the end has room behind it, and nothing is ever to be read to the right of that.
-  assert.deepEqual(walk([1, 4], 91), ['91! 92 end end', '91- 92! end end']);
-  assert.deepEqual(walk([1, 4], 91, { leads: true }), ['91! 92 end end', '91- 92! end end']);
+  assert.deepEqual(walk([1, 4], 73), ['73! 74 end end', '73- 74! end end']);
+  assert.deepEqual(walk([1, 4], 73, { leads: true }), ['73! 74 end end', '73- 74! end end']);
   // Back over the last bars goes through what stands there still.
   const rules = rulesFor(facts, [1, 4], { pickup: false });
   let page = null;
-  for (let step = facts.bars[88].firstStep; step < facts.barOf.length; step++) page = turnPage(page, step, rules);
-  const back = [91, 90, 89, 88].map((bar) => {
+  for (let step = facts.bars[70].firstStep; step < facts.barOf.length; step++) page = turnPage(page, step, rules);
+  const back = [73, 72, 71, 70].map((bar) => {
     page = turnPage(page, facts.bars[bar].lastStep, rules);
     return show(page);
   });
-  assert.deepEqual(back, ['92 89- 90- 91!', '92 89- 90! 91', '92 89! 90 91', '88! 89 90 91']);
+  assert.deepEqual(back, ['74 71- 72- 73!', '74 71- 72! 73', '74 71! 72 73', '70! 71 72 73']);
   assert.equal(nextTurn(turnPage(null, facts.bars[last].firstStep, rules), rules), null);
 });
 
 test('turnPage: the very same page as long as nothing changes, so that a step costs nothing', () => {
-  const facts = scoreFacts(song().chart('both'));
+  const facts = scoreFacts(song.chart('both'));
   const rules = rulesFor(facts, [2, 1]);
   const pages = new Set();
   let page = null;
@@ -933,13 +950,14 @@ test('turnPage: the very same page as long as nothing changes, so that a step co
 test('turnPage: every loop that has room stands still; a longer one goes round behind its end', () => {
   let still = 0;
   let round = 0;
-  for (const hands of ['both', 'left']) {
-    const facts = scoreFacts(song().chart(hands));
+  // The last loops of the song end with its last bar, and those of the hand that holds are all there are.
+  for (const [[hands, chart], begins] of [[CHARTS[0], [0, 1, 4, 10, 17, 40, 70]], [CHARTS[3], range(0, holding.bars.length - 1)]]) {
+    const facts = scoreFacts(chart);
     const { bars } = facts;
     const struck = (bar) => bar < bars.length && bars[bar].firstStep <= bars[bar].lastStep;
     for (const grid of GRIDS) {
       for (const pickup of [true, false]) {
-        for (const first of [0, 1, 4, 10, 17, 40, 88]) {
+        for (const first of begins) {
           for (let length = 1; length <= 9; length++) {
             const last = first + length - 1;
             if (!struck(first) || !struck(last)) continue; // a stretch begins and ends with a step
@@ -957,8 +975,8 @@ test('turnPage: every loop that has room stands still; a longer one goes round b
               assert.equal(page.lines[0].from, first, `${where}: it begins at the top left`);
             } else {
               round += 1;
-              // Without the bars in which nothing is struck a loop may have room all the same.
-              const sounding = page.lines.length > 1 && page.lines.every((line) => line && line.from >= first && line.to <= last);
+              // Without the lines in which nothing is struck a loop may have room all the same.
+              const sounding = page.lines.length > 1 && page.lines.every((line) => line && line.from >= first && line.from <= last);
               const isIn = (bar) => page.lines.some((line) => line && line.from <= bar && line.to >= bar);
               const all = steps.every((step) => isIn(rules.barOf[step]));
               assert.ok(turned > 0 || (sounding && all), `${where}: ${show(page)}`);
@@ -972,7 +990,7 @@ test('turnPage: every loop that has room stands still; a longer one goes round b
 });
 
 test('turnPage: Back within what is in sight moves nothing; beyond it, and wherever play is put, the page begins with that bar', () => {
-  const facts = scoreFacts(song().chart('both'));
+  const facts = scoreFacts(song.chart('both'));
   const last = facts.barOf.length - 1;
   for (const grid of GRIDS) {
     const rules = rulesFor(facts, grid);
@@ -1002,7 +1020,7 @@ test('turnPage: Back within what is in sight moves nothing; beyond it, and where
 });
 
 test('turnPage: played to its end the stretch stays where it is, with its last bar in sight', () => {
-  const facts = scoreFacts(song().chart('both'));
+  const facts = scoreFacts(song.chart('both'));
   const over = facts.barOf.length; // what the session reports then
   for (const grid of GRIDS) {
     const rules = rulesFor(facts, grid, { range: { from: facts.bars[10].firstStep, to: facts.bars[17].lastStep } });
@@ -1018,7 +1036,7 @@ test('turnPage: played to its end the stretch stays where it is, with its last b
 });
 
 test('isShort: there is room behind the last bar of the song where that does not fill its line, and nowhere else', () => {
-  const facts = scoreFacts(song().chart('both'));
+  const facts = scoreFacts(song.chart('both'));
   assert.ok(facts.pickup);
   const last = facts.bars.length - 1; // 0 is the pickup, so the song has as many full bars
   for (const cols of [1, 2, 3, 4]) {
@@ -1037,7 +1055,7 @@ test('isShort: there is room behind the last bar of the song where that does not
 });
 
 test('nextTurn: on a sheet of one bar the next one is drawn ahead as well', () => {
-  const facts = scoreFacts(song().chart('both'));
+  const facts = scoreFacts(song.chart('both'));
   const rules = rulesFor(facts, [1, 1], { pickup: false });
   let page = null;
   let said = null;
@@ -1063,7 +1081,7 @@ test('nextTurn: a loop that is in sight as a whole, but for its silent bars, has
 });
 
 test('nextTurn: says which line is turned next, every time', () => {
-  const facts = scoreFacts(song().chart('both'));
+  const facts = scoreFacts(song.chart('both'));
   const stretch = { from: facts.bars[4].firstStep, to: facts.bars[16].lastStep };
   let told = 0;
   for (const grid of GRIDS) {

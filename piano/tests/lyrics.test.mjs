@@ -1,8 +1,9 @@
 // Tests of how the words of a MIDI file are read: files as each kind of program writes them, made here a byte at a time, and files
 // nobody should have written. Run with: node --test piano/tests/lyrics.test.mjs
 //
-// With PIANO_MIDI set to the path of the MIDI file the app's own song was made from, the words in that file are read as well. They
-// belong to somebody: no test prints them, whatever fails. All that is said of them is how many there are and where they stand.
+// The last test reads a whole song whose words are under copyright. Its file is not in this folder: PIANO_MIDI is the path of it, and
+// without that the test is skipped. No test prints those words, whatever fails: all that is said of them is how many there are and
+// where they stand.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
@@ -156,6 +157,10 @@ test('a hyphen is taken off where the file writes one wherever a word goes on, a
   const alone = [...Array(60).fill('la'), 'pat-', 'a-', 'cake', ...Array(40).fill('la')];
   assert.match(sung(alone), /^(la ){60}pat-\+a-\+cake( la){40}$/, 'a file with neither blanks nor a habit of hyphens');
   assert.match(sung([...alone, 'la ', 'la']), /^(la ){60}pat-\+a-\+cake( la){42}$/, 'one blank in a hundred syllables is a slip');
+  // One syllable in twenty is a habit, and no fewer.
+  const among = (count) => sung([...Array(count - 4).fill('la'), 'mer', 'ry-', 'go-', 'round']);
+  assert.match(among(40), /^(la ){36}mer ry\+go\+round$/);
+  assert.match(among(41), /^(la ){37}mer ry-\+go-\+round$/);
   assert.equal(sung(['Wait--', 'who ', 'goes ', 'there-- ', 'you ', 'or ']), 'Wait--+who goes there-- you or', 'two are a dash');
   assert.equal(sung(['Hum-', 'ble ', 'bum-', 'ble ', 'bee-']), 'Hum+ble bum+ble bee-', 'the last of the song goes on to nothing');
 });
@@ -228,6 +233,14 @@ test('tags, readings and the lines that begin with @ are not sung', () => {
   assert.equal(sung(untagged), 'Hum+ble bees / rise / up {+}high', 'in a file without tags a backslash is a page');
 });
 
+test('the names of chords that stand between the words with a % are not sung', () => {
+  const chords = ['%C', 'Hum', '%Am7', 'ble ', ['%Bb', 'bees '], '%D#/F', '%B m7', 'rise ', ['up ', '%H7'], '<now '];
+  assert.equal(sung(chords), 'Hum+ble bees rise up / now', 'among lyric events: a word goes on over them');
+  const texts = words(['/Hum', '%Emin', 'ble ', 'bees ', '%Amin', '/rise ', '/up '], { type: TEXT });
+  assert.equal(read(midi(tune(20), texts)), '/ Hum+ble bees / rise / up', 'and in a karaoke file');
+  assert.equal(sung(['99', '% ', 'sure ', 'and ', '1', '% ', 'not ']), '99+% sure and 1+% not', 'any other % is sung');
+});
+
 // ------------------------------------------------------------------------------------- tracks, ticks and verses
 
 const NOTES = tune(40);
@@ -247,6 +260,13 @@ test('the same words in several tracks are there once, and another voice is hear
   const slow = words(['Lit', 'tle ', 'bird ', 'up ', 'high, '], { step: BAR });
   const between = words(['ho ', 'ho ', 'ho ', 'ho ', 'chirp '], { from: 2 * PPQ, step: BAR });
   assert.equal(read(midi([...NOTES, ...slow], between)), 'Lit+tle bird up high, / chirp');
+  // Two bars to the tick are room enough.
+  const restingFor = (ticks) => {
+    const rests = [...words(['Lit', 'tle ', 'bird ', 'up ']), ...words(['high '], { from: 3 * PPQ + ticks })];
+    return read(midi([...NOTES, ...rests], words(['chirp ', 'chirp ', 'chirp '], { from: 5 * PPQ })));
+  };
+  assert.equal(restingFor(2 * BAR), 'Lit+tle bird up / chirp chirp chirp / high');
+  assert.equal(restingFor(2 * BAR - 1), 'Lit+tle bird up high');
   const remark = words(['Solo ', 'Flute '], { from: 10 * PPQ });
   assert.equal(read(midi([...NOTES, ...lead], remark)), once, 'two words in another track are a remark');
 });
@@ -461,13 +481,13 @@ test('two megabytes of words of any kind are gone through once', { timeout: 3000
   }
 });
 
-// ------------------------------------------------------------------------------------- the file the app's own song was made from
+// ------------------------------------------------------------------------------------- a file that is not in this folder
 
 const { PIANO_MIDI } = process.env;
 const theFile = PIANO_MIDI && existsSync(PIANO_MIDI) ? parseMidi(readFileSync(PIANO_MIDI)) : null;
 const needsTheFile = { skip: !theFile && 'PIANO_MIDI is not set' };
 
-test('the original MIDI file: every syllable is there, in its place, and words end where the file has a blank', needsTheFile, () => {
+test('a whole song: every syllable is there, in its place, and words end where the file has a blank', needsTheFile, () => {
   // Compared here, so that what fails says a number and never a text.
   const events = theFile.tracks[0].lyrics.map(({ tick, bytes }) => ({ tick, text: Buffer.from(bytes, 'latin1').toString('utf8') }));
   const ticks = [...new Set(events.map(({ tick }) => tick))];

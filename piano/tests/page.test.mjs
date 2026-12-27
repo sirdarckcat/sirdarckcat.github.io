@@ -16,15 +16,14 @@ import { fileURLToPath } from 'node:url';
 
 import { buildChart } from '../chart.js';
 import { parseMidi } from '../midifile.js';
-import { decodeSong, songFromMidi } from '../song.js';
-import { noteName } from '../theory.js';
+import { songFromMidi } from '../song.js';
 import { tuneBytes } from './fixtures/midi-bytes.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 import { chromium } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
 const PIANO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SONG_FILE = JSON.parse(fs.readFileSync(path.join(PIANO, 'songs/where-is-my-husband.json'), 'utf8'));
-const SONG = decodeSong(SONG_FILE);
+const SONG = songFrom(fs.readFileSync(SONG_FILE));
 const CHART = buildChart(SONG, { hands: 'both', transpose: 0 });
 const STORE = 'piano-follow:v1:';
 const PHONE = { width: 390, height: 844 };
@@ -97,20 +96,21 @@ after(async () => {
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-/** Leaves the song these tests play in the library of a browser, as if it had been opened on another day. */
+/** Leaves the song these tests play in the library of a browser, as if its file had been opened on another day. */
 async function keepSong(context) {
   const page = await context.newPage();
   await page.goto(`${site.url}/empty.html`);
-  await page.evaluate(async (file) => {
-    const [{ indexedBox }, { decodeSong: decode }, { keptSong }] = await Promise.all([
-      import('./piano/library.js'), import('./piano/song.js'), import('./piano/tests/fixtures/boxes.js'),
+  await page.evaluate(async () => {
+    const [{ indexedBox }, { SONG_FILE: file }, { openedSong }] = await Promise.all([
+      import('./piano/library.js'), import('./piano/tests/fixtures/song.js'), import('./piano/tests/fixtures/opened.js'),
     ]);
-    const { record, contents } = keptSong(decode(file));
+    const bytes = new Uint8Array(await (await fetch(file)).arrayBuffer());
+    const { record, contents } = await openedSong(bytes, 'The_Entertainer.mid');
     const box = indexedBox(indexedDB);
     await box.open();
     await box.put(record, contents, '');
     box.close();
-  }, SONG_FILE);
+  });
   await page.close();
 }
 
@@ -209,11 +209,13 @@ async function handOn(page, frame, context) {
     return points.map((point, id) => ({ x: point.x + box.x, y: point.y + box.y, id }));
   };
 
-  /** Strikes keys together, one finger each, and lets them go. */
-  const strike = async (...midis) => {
-    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: await spots(midis) });
+  const press = async (points) => {
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points });
     await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   };
+
+  /** Strikes keys together, one finger each, and lets them go. */
+  const strike = async (...midis) => press(await spots(midis));
 
   // What comes up by itself takes no tap in its first moment: a finger may be on its way to what stood there before.
   const settled = () => page.waitForTimeout(600);
@@ -228,6 +230,8 @@ async function handOn(page, frame, context) {
     page,
     frame,
     look,
+    spots,
+    press,
     strike,
     settled,
     ready: () => frame.waitForFunction(() => !['', 'loading'].includes(document.querySelector('#app')?.dataset.screen || ''), null, WAIT),
@@ -343,7 +347,7 @@ describe('the page', () => {
         buttons: [...document.querySelectorAll('.part-pages button')].map((button) => button.dataset.id),
       }));
       assert.equal(first.title, 'Piano', 'the page is called what it is, not after a song');
-      assert.match(first.words, /WHERE IS MY HUSBAND!/i);
+      assert.match(first.words, /The Entertainer/i);
       // (In one of its two wordings: in a list, or in the run of a text.)
       const kept = /nothing is recorded (and nothing is|or) sent anywhere/i;
       assert.match(first.words, kept, 'what becomes of the sound is said before it is asked for');
@@ -355,40 +359,45 @@ describe('the page', () => {
       let now = await look();
       assert.deepEqual(
         [now.screen, now.section, now.bar, now.word, now.message, now.button],
-        ['practice', 'Chorus 1', 'Pickup', 'Screen keys', 'Play all five keys.', 'I played it'],
+        ['practice', 'Part A 1', 'Pickup', 'Screen keys', 'Play all six keys.', 'I played it'],
       );
       assert.deepEqual(now.strike, keysOf(CHART, 0));
-      assert.deepEqual(now.flags, ['Right hand: F', 'Right hand: A', 'Right hand: C', 'Right hand: F', 'Left hand: F']);
+      assert.deepEqual(now.flags, [
+        'Right hand: A flat', 'Right hand: C', 'Right hand: E flat', 'Right hand: A flat', 'Left hand: A flat', 'Left hand: A flat',
+      ]);
       assert.deepEqual(await faults(), []);
 
-      // Four of the five keys are not the chord yet: the page waits, and says which one it waits for once it is clear
-      // that the fifth is not just on its way.
-      await strike(53, 65, 69, 72);
-      assert.equal((await look()).message, 'Play all five keys.');
-      await until(() => document.querySelector('.sg-msg').textContent.trim() !== 'Play all five keys.');
+      // Five of the six keys are not the chord yet: the page waits, and says which one it waits for once it is clear
+      // that the sixth is not just on its way.
+      await strike(32, 44, 68, 72, 75);
+      assert.equal((await look()).message, 'Play all six keys.');
+      await until(() => document.querySelector('.sg-msg').textContent.trim() !== 'Play all six keys.');
       now = await look();
-      assert.deepEqual([now.bar, now.message, now.strike], ['Pickup', 'One more: high F.', [77]]);
+      assert.deepEqual([now.bar, now.message, now.strike], ['Pickup', 'One more: high A flat.', [80]]);
       await strike(...keysOf(CHART, 0));
       now = await look();
-      assert.deepEqual([now.bar, now.strike], ['Bar 1', keysOf(CHART, 1)]);
+      assert.deepEqual([now.bar, now.strike], ['Pickup', keysOf(CHART, 1)]);
 
       // A wrong key is named, points at the right one, and holds nothing up.
-      await play(CHART, 1, 2);
-      const [wanted] = keysOf(CHART, 3);
-      assert.equal(wanted, 85);
-      await strike(86);
+      await play(CHART, 1, 3);
+      const [wanted] = keysOf(CHART, 4);
+      assert.equal(wanted, 73);
+      await strike(74);
       now = await look();
-      assert.deepEqual([now.word, now.message], ['Wrong key', 'That was D. Play D flat. It is the black key just to the left.']);
+      assert.deepEqual(
+        [now.bar, now.word, now.message],
+        ['Bar 1', 'Wrong key', 'That was D. Play D flat. It is the black key just to the left.'],
+      );
       assert.ok(now.flags.includes('Wrong key: D') && now.flags.includes('Right hand: D flat'), now.flags.join(', '));
-      assert.deepEqual(now.strike, [85]);
+      assert.deepEqual(now.strike, [73]);
       assert.deepEqual(await faults(), []);
 
       // "I played it" moves on where the ear failed, and Back takes a step back.
       await page.locator('.sg-main').tap();
       now = await look();
-      assert.deepEqual([now.message, now.strike], ['Marked as played.', keysOf(CHART, 4)]);
+      assert.deepEqual([now.message, now.strike], ['Marked as played.', keysOf(CHART, 5)]);
       const back = CHART.steps.findIndex((step) => step.bar === 2);
-      await play(CHART, 4, back + 2);
+      await play(CHART, 5, back + 2);
       await page.locator('.sg-back').tap();
       now = await look();
       assert.deepEqual([now.bar, now.message, now.strike], ['Bar 2', 'Back to bar 2.', keysOf(CHART, back)]);
@@ -406,23 +415,23 @@ describe('the page', () => {
           window.hasty = true;
         }).observe(app, { attributes: true, attributeFilter: ['data-screen'] });
       });
-      await play(CHART, back, 70);
+      await play(CHART, back, 105);
       await summary();
       assert.equal(await page.evaluate(() => window.hasty), true);
       now = await look();
-      assert.equal(now.heading, 'Chorus 1');
-      assert.deepEqual(now.tally, { confirmed: 70, moved: 1 });
+      assert.equal(now.heading, 'Part A 1');
+      assert.deepEqual(now.tally, { confirmed: 105, moved: 1 });
       const words = (await page.locator('.part-pages').innerText()).replace(/\s+/g, ' ');
-      assert.match(words, /Out of 71 steps\. 1 wrong key heard on the way\. It does not count against you\./i);
+      assert.match(words, /Out of 106 steps\. 1 wrong key heard on the way\. It does not count against you\./i);
       assert.doesNotMatch(words, /by ear/i, 'the screen keys need no ear');
-      assert.match(words, /Next: Verse 1/i);
+      assert.match(words, /Next: Part A 2/i);
 
       // On to the next part, where the last strike of this one has left nothing pressed or lit.
       await tap('main');
       now = await look();
-      assert.deepEqual([now.screen, now.section, now.bar, now.strike], ['practice', 'Verse 1', 'Bar 10', keysOf(CHART, 71)]);
+      assert.deepEqual([now.screen, now.section, now.bar, now.strike], ['practice', 'Part A 2', 'Bar 9', keysOf(CHART, 106)]);
       assert.deepEqual([now.down, now.lamps], [[], 0]);
-      await play(CHART, 71, 74);
+      await play(CHART, 106, 109);
       assert.deepEqual(await faults(), []);
     });
   });
@@ -430,14 +439,14 @@ describe('the page', () => {
   test('the menu: practice waits behind it, what is set there holds, and all of it is there on the next visit', LIMIT, async () => {
     await withPage({ size: { width: 844, height: 390 } }, async (hand) => {
       const { page, look, tap, play } = hand;
-      const setting = (name) => page.evaluate((key) => JSON.parse(localStorage.getItem(`${key}settings`)), STORE).then((all) => all[name]);
+      const kept = (name) => page.evaluate((key) => JSON.parse(localStorage.getItem(key)), `${STORE}${name}`);
       const choose = async (...names) => {
         await page.locator('.sg-menu').tap();
         for (const name of names) await tap(name);
         if ((await look()).menu) await tap('close'); // a section picked in it closes the menu by itself
       };
       await tap('way-keys');
-      await play(CHART, 0, 8);
+      await play(CHART, 0, 16);
 
       // Open: the practice behind it is out of reach and does not go on.
       await page.locator('.sg-menu').tap();
@@ -447,14 +456,14 @@ describe('the page', () => {
       assert.equal(await page.evaluate(() => document.querySelector('.part-menu').contains(document.activeElement)), true);
       await page.keyboard.press('Escape');
       now = await look();
-      assert.deepEqual([now.menu, now.word, now.strike], [false, 'Screen keys', keysOf(CHART, 9)]);
+      assert.deepEqual([now.menu, now.word, now.strike], [false, 'Screen keys', keysOf(CHART, 17)]);
 
       // One hand: the other is context, and its keys are not asked for. The bar is kept.
       const right = buildChart(SONG, { hands: 'right', transpose: 0 });
       await choose('hands-right');
       now = await look();
-      const at = right.steps.findIndex((step) => step.tick >= CHART.steps.find((other) => other.bar === CHART.steps[9].bar).tick);
-      assert.equal(now.bar, `Bar ${CHART.steps[9].bar}`);
+      const at = right.steps.findIndex((step) => step.bar === 2);
+      assert.equal(now.bar, 'Bar 2');
       assert.ok(now.flags.every((name) => name.startsWith('Right hand')), now.flags.join(', '));
       const here = stepWith(right, now.strike, at);
       assert.ok(here >= at && here < at + 12, 'the keys marked are the right hand\'s');
@@ -466,8 +475,8 @@ describe('the page', () => {
       now = await look();
       const up = stepWith(higher, now.strike, at);
       assert.ok(up >= at, 'the same place, two keys higher');
-      const written = (name) => name.replace(/^Right hand: |, .*$/g, '').replace(' flat', '\u266d').replace(' sharp', '\u266f');
-      assert.deepEqual(now.flags.map(written), keysOf(higher, up).map((midi) => noteName(midi, { key: higher.song.key, octave: false })));
+      const names = now.flags.map((name) => name.replace(/^Right hand: |, .*$/g, ''));
+      assert.deepEqual(names, ['G', 'B flat', 'G'], 'what was F, A flat and F');
       await play(higher, up, up + 3);
 
       // Dark, whatever the system says, up to the browser's own bar.
@@ -485,29 +494,27 @@ describe('the page', () => {
       await page.locator('.sg-menu').tap();
       await tap('section-2');
       now = await look();
-      assert.deepEqual([now.menu, now.section, now.bar], [false, 'Pre-Chorus 1', 'Bar 18']);
+      assert.deepEqual([now.menu, now.section, now.bar], [false, 'Part B 1', 'Bar 17']);
       const start = higher.sections[2].firstStep;
       await play(higher, start, start + 1);
-      assert.deepEqual(
-        [await setting('hands'), await setting('transpose'), await setting('theme'), await setting('input')],
-        ['right', 2, 'dark', 'keys'],
-      );
+      const { hands, theme, input } = await kept('settings');
+      assert.deepEqual([hands, theme, input, Object.values(await kept('moved'))], ['right', 'dark', 'keys', [2]]);
       await page.reload();
       await hand.ready();
       assert.equal((await colors())[0], dark);
       const welcome = (await page.locator('.part-pages').innerText()).replace(/\s+/g, ' ');
-      assert.match(welcome, /Pre-Chorus 1 \u00b7 bar 18/i, 'the place is named before it is gone to');
+      assert.match(welcome, /Part B 1 \u00b7 bar 17/i, 'the place is named before it is gone to');
       assert.match(welcome, /right hand/i);
       await tap('main');
       now = await look();
-      assert.deepEqual([now.screen, now.section, now.bar], ['practice', 'Pre-Chorus 1', 'Bar 18']);
+      assert.deepEqual([now.screen, now.section, now.bar], ['practice', 'Part B 1', 'Bar 17']);
       assert.ok(now.flags.every((name) => name.startsWith('Right hand')));
 
       // Loop: at the end of the part it goes round, and says how the round went.
-      await choose('sw-loop', 'section-8');
+      await choose('sw-loop', 'section-7');
       now = await look();
-      const loop = higher.sections[8];
-      assert.equal(now.section, 'Pre-Chorus 3');
+      const loop = higher.sections[7];
+      assert.equal(now.section, 'Bridge');
       await play(higher, loop.firstStep, loop.lastStep);
       now = await look();
       const steps = loop.lastStep - loop.firstStep + 1;
@@ -538,18 +545,18 @@ describe('the page', () => {
     await withPage({ size: DESK }, async (hand) => {
       const { page, look, tap, strike, play } = hand;
       let named = await page.evaluate(read);
-      assert.match(named.facts, /B flat minor/);
-      assert.deepEqual([named.chosen, new Set(named.flags)], [['letters'], new Set(['F', 'A', 'C'])]);
+      assert.match(named.facts, /D flat major/);
+      assert.deepEqual([named.chosen, new Set(named.flags)], [['letters'], new Set(['A flat', 'C', 'E flat'])]);
       assert.ok(named.cs.length > 3 && named.cs.every((name) => /^C\d$/.test(name)), named.cs.join(' '));
       await tap('names-solfege');
       named = await page.evaluate(read);
-      assert.match(named.facts, /Si flat minor/);
-      assert.deepEqual([named.chosen, new Set(named.flags)], [['solfege'], new Set(['Fa', 'La', 'Do'])]);
+      assert.match(named.facts, /Re flat major/);
+      assert.deepEqual([named.chosen, new Set(named.flags)], [['solfege'], new Set(['La flat', 'Do', 'Mi flat'])]);
       assert.deepEqual(new Set(named.cs), new Set(['Do']));
 
       await tap('way-keys');
-      await play(CHART, 0, 2);
-      await strike(86);
+      await play(CHART, 0, 3);
+      await strike(74);
       let now = await look();
       assert.deepEqual([now.word, now.message], ['Wrong key', 'That was Re. Play Re flat. It is the black key just to the left.']);
       named = await page.evaluate(read);
@@ -569,9 +576,9 @@ describe('the page', () => {
       await tap('close');
       now = await look();
       assert.deepEqual([now.menu, now.bar, now.strike], [false, 'Bar 1', wanted]);
-      await strike(86);
+      await strike(74);
       assert.equal((await look()).message, 'That was D. Play D flat. It is the black key just to the left.');
-      await play(CHART, 3, 5);
+      await play(CHART, 4, 6);
 
       // Without the names of the chords the part keeps the numbers of its bars.
       await page.locator('.sg-menu').tap();
@@ -580,13 +587,13 @@ describe('the page', () => {
       await tap('close');
       named = await page.evaluate(read);
       assert.deepEqual([named.chords, named.bars.includes('2')], [[], true], named.bars.join(' '));
-      await play(CHART, 6, 7);
+      await play(CHART, 7, 8);
 
       // Another day it is all as it was left.
       await page.reload();
       await hand.ready();
       named = await page.evaluate(read);
-      assert.deepEqual([named.chosen, /Si flat minor/.test(named.facts)], [['solfege'], true]);
+      assert.deepEqual([named.chosen, /Re flat major/.test(named.facts)], [['solfege'], true]);
       await tap('main');
       named = await page.evaluate(read);
       assert.ok(named.flags.every((name) => SUNG.test(name)), named.flags.join(', '));
@@ -599,7 +606,7 @@ describe('the page', () => {
       assert.deepEqual((await page.evaluate(read)).chosen, ['solfege']);
       await tap('names-letters');
       const named = await page.evaluate(read);
-      assert.deepEqual([named.chosen, /\bB flat minor/.test(named.facts)], [['letters'], true]);
+      assert.deepEqual([named.chosen, /\bD flat major/.test(named.facts)], [['letters'], true]);
       await page.reload();
       await hand.ready();
       assert.deepEqual((await page.evaluate(read)).chosen, ['letters']);
@@ -651,8 +658,8 @@ describe('the page', () => {
       // In the middle of a bar by the names of the notes, with those of the chords, and back.
       await tap('way-keys');
       await drawn('.view-practice');
-      await play(CHART, 0, 2);
-      assert.deepEqual(await page.evaluate(read), { ...NOTHING, sheet: keysOf(CHART, 3) });
+      await play(CHART, 0, 3);
+      assert.deepEqual(await page.evaluate(read), { ...NOTHING, sheet: keysOf(CHART, 4) });
       let there = await place();
       await menu();
       assert.equal((await page.evaluate(read)).chords, 'false');
@@ -660,20 +667,20 @@ describe('the page', () => {
       assert.deepEqual(await page.evaluate(read), { ...NOTHING, strip: 1, chosen: 'names', chords: 'true' });
       await tap('close');
       assert.deepEqual(await place(), there);
-      await play(CHART, 3, 5);
+      await play(CHART, 4, 6);
       there = await place();
       await menu();
       await tap('sw-chordNames');
       await tap('score-staff');
       await tap('sw-chordNames');
-      assert.deepEqual(await page.evaluate(read), { ...NOTHING, sheet: keysOf(CHART, 6), chosen: 'staff', chords: 'true' });
+      assert.deepEqual(await page.evaluate(read), { ...NOTHING, sheet: keysOf(CHART, 7), chosen: 'staff', chords: 'true' });
       await tap('score-names');
       assert.equal((await page.evaluate(read)).chords, 'false', 'each of the two keeps its own');
       await tap('score-staff');
       await tap('close');
       assert.deepEqual(await place(), there);
-      await play(CHART, 6, 9);
-      assert.deepEqual(await page.evaluate(read), { ...NOTHING, sheet: keysOf(CHART, 10) });
+      await play(CHART, 7, 10);
+      assert.deepEqual(await page.evaluate(read), { ...NOTHING, sheet: keysOf(CHART, 11) });
 
       // Another day it is as it was left.
       await page.reload();
@@ -720,7 +727,8 @@ describe('the page', () => {
       assert.deepEqual(await faults(), []);
 
       // What a reader does: look for the letter on the key that is marked, and press it. The letters are on the keys once
-      // a key of the rows has been pressed: here the two that move the rows, there and back, which strike nothing.
+      // a key of the rows has been pressed: here the two that move the rows, there and back, which strike nothing. The lowest
+      // key of the first chord lies below the rows: they are moved an octave down for it, and back.
       const letterOf = (midi) => page.evaluate(
         (key) => document.querySelector(`.part-keys .k[data-midi="${key}"] .let`)?.textContent.trim() || '', midi,
       );
@@ -730,13 +738,18 @@ describe('the page', () => {
         for (const letter of letters) await page.keyboard.down(letter);
         for (const letter of letters) await page.keyboard.up(letter);
       };
-      assert.equal(await letterOf(keysOf(left, 0)[0]), '');
+      const [low, high] = keysOf(left, 0);
+      assert.equal(await letterOf(high), '');
       await page.keyboard.press('Equal');
       await page.keyboard.press('Minus');
-      for (const step of [0, 1]) {
-        await strike(keysOf(left, step));
-        assert.deepEqual((await look()).strike, keysOf(left, step + 1));
-      }
+      assert.notEqual(await letterOf(high), '');
+      assert.equal(await letterOf(low), '');
+      await page.keyboard.press('Minus');
+      await strike([low, high]);
+      assert.deepEqual((await look()).strike, keysOf(left, 1));
+      await page.keyboard.press('Equal');
+      await strike(keysOf(left, 1));
+      assert.deepEqual((await look()).strike, keysOf(left, 2));
 
       // Space means pause, whatever was clicked last: here the big button itself.
       await click('.sg-main');
@@ -799,17 +812,17 @@ describe('the page', () => {
       }
     };
     await withPage({ size: { width: 1024, height: 768 }, init: ears }, async (hand) => {
-      const { page, look, tap, strike, until, summary, settled, faults } = hand;
+      const { page, look, tap, spots, press, until, summary, settled, faults } = hand;
       await page.locator('[data-id="menu"]:visible').tap();
       await tap('mode-along');
       for (let i = 0; i < 8; i++) await tap('tempo-less');
       await tap('close');
       await tap('way-keys');
       await page.locator('.sg-menu').tap();
-      await tap('section-8'); // two bars, so that the test is short
+      await tap('section-7'); // two bars, so that the test is short
       let now = await look();
-      const { firstStep, lastStep } = CHART.sections[8];
-      assert.deepEqual([now.section, now.word, now.button], ['Pre-Chorus 3', 'Ready', 'Start']);
+      const { firstStep, lastStep } = CHART.sections[7];
+      assert.deepEqual([now.section, now.word, now.button], ['Bridge', 'Ready', 'Start']);
       assert.deepEqual(await faults(), []);
       assert.equal(await page.evaluate(() => window.sounds.length), 0);
 
@@ -819,16 +832,21 @@ describe('the page', () => {
         const watch = () => {
           const box = document.querySelector('.sg-count');
           const value = box && !box.closest('[hidden]') ? box.querySelector('.lbl')?.textContent.trim() || '' : '';
-          if (value !== (window.counted.at(-1) || ['', 0])[0]) window.counted.push([value, performance.now()]);
+          if (value !== (window.counted.at(-1) || [''])[0]) window.counted.push([value, window.sounds.length]);
           requestAnimationFrame(watch);
         };
         watch();
       });
+      // The first chord is struck as soon as the count is over. The song does not wait for it, and on a busy machine every question to the
+      // page takes its time: where the keys are is asked before, and how the count went after.
+      const chord = await spots(keysOf(CHART, firstStep));
       await page.locator('.sg-main').tap();
       await until(() => window.counted.filter(([value]) => value).length === 4 && window.counted.at(-1)[0] === '');
+      await press(chord);
       const counted = await page.evaluate(() => window.counted);
-      const clicks = await page.evaluate(() => window.sounds.map((sound) => sound.when));
+      const sounds = await page.evaluate(() => window.sounds.map((sound) => sound.when));
       assert.deepEqual(counted.map(([value]) => value), ['1', '2', '3', '4', '']);
+      const clicks = sounds.slice(0, counted.at(-1)[1]);
       assert.equal(clicks.length, 4, 'a click for every beat');
       const beat = 60 / (SONG.tempo[0].bpm * 0.6);
       for (let i = 1; i < 4; i++) {
@@ -836,10 +854,8 @@ describe('the page', () => {
         assert.ok(Math.abs(heard - beat) < 0.002, `a beat of ${heard} s, not ${beat}`);
       }
 
-      // The first chord struck as soon as the count is over; then the hands rest and the song goes on without them.
-      await strike(...keysOf(CHART, firstStep));
-      const sounds = await page.evaluate(() => window.sounds.length);
-      assert.ok(sounds > 4, 'the screen keys sound when they are struck');
+      // Then the hands rest and the song goes on without them.
+      assert.ok(sounds.length > 4, 'the screen keys sound when they are struck');
       const strip = () => page.evaluate(() => document.querySelector('.part-strip .st-bar').getBoundingClientRect().left);
       const before = await strip();
       await until((from) => Math.abs(document.querySelector('.part-strip .st-bar').getBoundingClientRect().left - from) > 20, before);
@@ -849,7 +865,7 @@ describe('the page', () => {
       const { intime, early, late, missed } = now.tally;
       assert.deepEqual([intime + early + late, missed], [1, lastStep - firstStep]);
       const sounded = await page.evaluate(() => window.sounds.length);
-      assert.equal(sounded, sounds, 'but for the count and the keys struck the page makes no sound');
+      assert.equal(sounded, sounds.length, 'but for the count and the keys struck the page makes no sound');
 
       // Listening: the page plays, and the marks go along; paused, both stop.
       await page.locator('[data-id="menu"]:visible').tap();
@@ -1030,7 +1046,7 @@ describe('the page', () => {
     await screen('start');
     assert.match(await frame.locator('.part-pages').innerText(), /Evening tune/i);
     // In full where the band of the page has room for it.
-    assert.match((await look()).notice, /^(This browser keeps nothing\. The song stays until the page is closed|Not kept in this browser)\.$/);
+    assert.match((await look()).notice, /^(It could not be kept\. The song stays until the page is closed|Not kept in this browser)\.$/);
     await settled();
   }
 

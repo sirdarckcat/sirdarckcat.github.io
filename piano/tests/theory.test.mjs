@@ -16,6 +16,7 @@ import {
   noteName,
   parseChord,
   pitchClass,
+  raisedInPiece,
   symbolIn,
   transposeKey,
   transposeSymbol,
@@ -79,6 +80,7 @@ const LETTERS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
 const SIGNATURES = Array.from({ length: 15 }, (_, i) => i - 7); // seven flats to seven sharps
 const ALL_KEYS = SIGNATURES.flatMap((accidentals) => [false, true].map((minor) => keyFromSignature(accidentals, minor)));
 const PIANO = Array.from({ length: 128 }, (_, midi) => midi);
+const SCALES = { major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10] }; // in semitones above the tonic
 const pitchOf = (name) => parseChord(name).root;
 // The twelve names of a key, from C up.
 const octaveIn = (key, names) => Array.from({ length: 12 }, (_, pc) => noteName(60 + pc, { key, names, octave: false })).join(' ');
@@ -122,9 +124,10 @@ test('a note of the scale is written as the key signature writes it, any other a
     const [tonic, mode] = title.split(' ');
     assert.equal(octaveIn({ tonic, mode }), names, title);
   }
-  // No key at all, and one that has no signature, are spelled as C major.
-  for (const none of [null, undefined, { tonic: 'Fb', mode: 'major' }, { tonic: 'H', mode: 'minor' }, {}]) {
-    assert.equal(octaveIn(none), spelled['C major']);
+  // No key at all, and one that has no signature, are spelled as C major. So is what is no key but its name, or anything else.
+  for (const none of [null, undefined, { tonic: 'Fb', mode: 'major' }, { tonic: 'H', mode: 'minor' }, {}, 'Bb', 7, true]) {
+    assert.equal(octaveIn(none), spelled['C major'], JSON.stringify(none));
+    assert.equal(chordSymbol(10, 'm7', { key: none, bass: 1 }), 'Bbm7/Db', JSON.stringify(none));
   }
 });
 
@@ -166,6 +169,56 @@ test('in every key each key of the piano has one name, that name is its pitch, a
   }
 });
 
+test('a key with a list of its own of what it raises has other names for the black keys outside its scale, and for no others', () => {
+  const inG = (raised) => octaveIn({ tonic: 'G', mode: 'major', raised });
+  assert.equal(inG([1, 3, 6, 8, 10]), 'C C# D D# E F F# G G# A A# B', 'the F stays: a white key has its plain name');
+  assert.equal(inG([]), 'C Db D Eb E F F# G Ab A Bb B', 'and so does the F sharp of the scale');
+  assert.equal(octaveIn({ tonic: 'G', mode: 'major' }), 'C C# D Eb E F F# G G# A Bb B', 'the usual names are what they were');
+  assert.equal(octaveIn({ tonic: 'F', mode: 'minor', raised: [1] }, 'solfege'), 'Do Reb Re Mib Mi Fa Fa# Sol Lab La Sib Si');
+  for (const key of ALL_KEYS) for (const raised of [[], [1, 3, 4, 6, 8, 9, 10, 11]]) {
+    const usual = octaveIn(key).split(' ');
+    octaveIn({ ...key, raised }).split(' ').forEach((name, pc) => {
+      const isOutside = isBlackKey(pc) && !SCALES[key.mode].includes((pc - pitchOf(key.tonic) + 12) % 12);
+      if (isOutside) assert.deepEqual([pitchOf(name), name[1]], [pc, raised.length ? '#' : 'b']);
+      else assert.equal(name, usual[pc]);
+    });
+  }
+});
+
+test('what a piece strikes says which notes between the degrees of its key are raised', () => {
+  const inG = (...hands) => raisedInPiece(keyFromSignature(1, false), hands);
+  const RAISED_A = [1, 3, 6]; // the A sharp, beside the G sharp and the C sharp that are usual
+  // Thirds and sixths that a hand strikes with a note of the scale.
+  assert.deepEqual(inG([[66, 70, 73]]), RAISED_A, 'F# A# C#');
+  assert.equal(inG([[67, 70, 74]]), null, 'G Bb D');
+  assert.deepEqual([inG([[70, 78]]), inG([[70, 79]]), inG([[66, 82]])], [RAISED_A, null, RAISED_A], 'over the octave as well');
+  assert.deepEqual([inG([[70, 73]]), inG([[68, 77]]), inG([[65, 70]]), inG([[70, 71]])], [null, null, null, null], 'A# C#, no third');
+  // Steps of a semitone, in one hand.
+  assert.deepEqual(inG([[70], [71]]), RAISED_A, 'up to B');
+  assert.deepEqual([inG([[70], [69]]), inG([[70], [69, 71]]), inG([[70], [74], [71]]), inG([[70]], [[71]])], [null, null, null, null]);
+  // The usual name stands until more than a quarter more speaks for the other one.
+  const [flat, sharp] = [[67, 70], [66, 70]];
+  const mixed = (flats, sharps) => inG([...Array(flats).fill(flat), [60], ...Array(sharps).fill(sharp)]);
+  assert.deepEqual([mixed(4, 5), mixed(4, 6), mixed(8, 10), mixed(8, 11)], [null, RAISED_A, null, RAISED_A]);
+  assert.deepEqual(inG([[65, 68, 72]]), [6], 'what is raised as a rule can be lowered: F Ab C');
+  assert.deepEqual(inG([[65, 68, 72]], [[61], [60]]), [], 'and all of it');
+  assert.deepEqual(raisedInPiece(keyFromSignature(-3, true), [[[51, 54, 57]]]), [4, 9, 11], 'Eb Gb A in C minor, for Eb F# A');
+  for (const none of [null, { tonic: 'Fb', mode: 'major' }]) assert.equal(raisedInPiece(none, [[[66, 70, 73], [71]]]), null);
+});
+
+test('a piece raises the same degrees in whatever key it is played', () => {
+  // F sharp major in C, and what else a tune may bring: thirds of every kind, and steps up and down.
+  const strikes = [[66, 70, 73], [66, 70], [67], [63, 67], [64], [68, 71], [69], [62, 70], [71], [61, 64], [60]];
+  for (const minor of [false, true]) {
+    const lists = SIGNATURES.map((accidentals) => {
+      const key = keyFromSignature(accidentals, minor);
+      return raisedInPiece(key, [strikes.map((keys) => keys.map((midi) => midi + pitchOf(key.tonic)))]);
+    });
+    assert.notEqual(lists[0], null);
+    for (const list of lists) assert.deepEqual(list, lists[0]);
+  }
+});
+
 test('the number of the octave goes with the letter', () => {
   const gFlat = keyFromSignature(-6, false);
   const cSharp = keyFromSignature(7, false);
@@ -184,8 +237,6 @@ test('the number of the octave goes with the letter', () => {
 
 test('a song with five flats has the names everybody knows, and is spelled soundly in every transposition', () => {
   const names = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
-  // The notes of the scale, in semitones above its first one.
-  const scales = { major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10] };
   assert.deepEqual([SONG.key.mode, IN_MINOR.key.mode], ['major', 'minor']);
   for (const song of [SONG, IN_MINOR]) {
     assert.equal(song.key.accidentals, -5);
@@ -201,7 +252,7 @@ test('a song with five flats has the names everybody knows, and is spelled sound
         assert.equal(called.get(midi % 12), name, `${what}: one name for a key`);
       }
       // The scale of the song is seven different letters: no two keys beside each other share one.
-      const scale = scales[key.mode].map((above) => called.get((pitchOf(key.tonic) + above) % 12)[0]);
+      const scale = SCALES[key.mode].map((above) => called.get((pitchOf(key.tonic) + above) % 12)[0]);
       assert.equal(new Set(scale).size, 7, what);
       assert.ok(steps.every((step) => step.notes.every((note) => called.has(pitchClass(note.midi)))));
     }

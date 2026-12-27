@@ -76,7 +76,7 @@
 import { isBlackKey } from './theory.js';
 import { keyBox, PIANO, whiteIndex, whiteKey } from './view-data.js';
 import { CAP_HEIGHT, iconSvg, nameSvg, nameWidth, NAME_HEIGHT, spokenName } from './view-glyphs.js';
-import { FLAG, flagFloorFor, flagPadFor, flagSizeFor, MIN_TEXT, rectIn } from './view-layout.js';
+import { FLAG, flagFloorFor, flagPadFor, flagSizeFor, MIN_TEXT, rectIn, TIGHT_PAD } from './view-layout.js';
 
 const STRIKE_KINDS = new Set(['strike', 'ok', 'miss']);
 const isBare = ({ kind }) => kind === 'hold' || kind === 'context'; // a flag that is a name without a block
@@ -386,8 +386,8 @@ function leanOf(flag) {
  * The flags of wrong keys come into the row that is left, and must not push what is asked for off its keys: they lose
  * their arrows, they shrink, and only those nearest to a wanted key are named, with the number of the others over them
  * (left out only in a row lower than any on a phone). For the last of them the names of the keys to strike shrink too, by
- * a quarter at the most, and in a row that is too full as far as the Layout's promise (flagFloorFor); where that is not
- * enough the wrong key goes without a flag (it is still red, crossed and lit).
+ * a quarter of what they were before at the most, and in a row that is too full as far as the Layout's promise (flagFloorFor);
+ * where that is not enough the wrong key goes without a flag (it is still red, crossed and lit).
  *
  * A chord in syllables is often much wider than the keys it is struck on: its outer flags stand far beside theirs, and their
  * pointers lie flat. Then the flags of the row stand higher, as far as its height allows, and where that is not enough the
@@ -426,7 +426,7 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
   // The Layout's sizes are taken as they are (its promise is kept to the hair); only a size that had to give way
   // is cut to a tenth of a px.
   const chord = strikes.map((item) => item.name);
-  const pad = flagPadFor(layout, panel, chord);
+  let pad = flagPadFor(layout, panel, chord);
   const sizes = {
     strike: flagSizeFor(layout, panel, chord),
     wrong: Math.min(layout.flag.wrong, wrongSize),
@@ -498,12 +498,14 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
     return blocks;
   };
   const row = { from: edge === 'left' ? EDGE_ROOM : 0, to: rowW - (edge === 'right' ? EDGE_ROOM : 0), gap: FLAG.gap };
-  const over = () => {
+  // How much wider than the row what is to stand in it is, px. (Only what the arithmetic itself loses is forgiven: a row that is
+  // called full is full.)
+  const excess = () => {
     const blocks = build();
-    // Only what the arithmetic itself loses is forgiven: a row that is called full is full.
     const width = blocks.reduce((sum, block) => sum + block.before + block.width + block.after, (blocks.length - 1) * FLAG.gap);
-    return width > row.to - row.from + 1e-7;
+    return width - (row.to - row.from) - 1e-7;
   };
+  const over = () => excess() > 0;
   // How far the key to strike that lies farthest outside its flag is from it, px.
   const beside = () => {
     const blocks = build();
@@ -574,6 +576,8 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
   if (over()) options.counts = false;
   if (over()) options.holds = false;
   shrink(panel.context ? 'context' : 'strike', layout.flag.min);
+  // The smallest names of a chord may still be too wide beside the tab: then they give up air.
+  if (strikes.length > 1 && over()) pad = Math.max(TIGHT_PAD, pad - excess() / (2 * strikes.length * sizes.strike));
   if (strikes.length > 1 && beside() > BESIDE) {
     for (const hand of ['L', 'R']) {
       if (!options.counts || !(counts[hand] >= 2)) continue;
@@ -590,6 +594,9 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
   if (wrongs.length) {
     const { counts: counted } = options;
     const asked = sizes.strike;
+    // Without the held names the flags may have had to shrink already, to stand over their keys.
+    const right = new Map([...marks].filter(([, mark]) => mark.kind !== 'wrong'));
+    const before = planFlags({ layout, panel, low, marks: right, names, counts, edge, nudge }).find((flag) => STRIKE_KINDS.has(flag.kind));
     const full = sizes.wrong;
     const least = Number.isFinite(wrongSize) ? full : Math.max(WRONG.least, WRONG.share * asked);
     // A little farther from their keys than without a wrong key the flags may stand: it is there for a moment only.
@@ -607,7 +614,7 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
     let named = wrongs.length;
     while (!fits(named) && named > 1) named -= 1;
     if (crowded()) options.counts = false;
-    shrink('strike', Math.max(CHORD_CAP / CAP_HEIGHT, WRONG.leaves * asked), crowded);
+    shrink('strike', Math.max(CHORD_CAP / CAP_HEIGHT, WRONG.leaves * (before ? before.size : asked)), crowded);
     shrink('wrong', layout.flag.min);
     shrink('strike', Math.max(layout.flag.min, flagFloorFor(layout.width, layout.height) / CAP_HEIGHT));
     if (over()) {

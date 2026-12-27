@@ -28,7 +28,7 @@
  * @property {number} endTick
  */
 
-import { cleaned, lyricsOf, MAX_SYLLABLE_LENGTH, MAX_SYLLABLES } from './lyrics.js';
+import { cleaned, lyricsOf, MAX_SYLLABLE_LENGTH, MAX_SYLLABLES, onlySeen } from './lyrics.js';
 import { CHORD_QUALITIES, chordFitter, chordSymbol, keyFromSignature, parseChord, pitchClass } from './theory.js';
 
 const FORMAT = 'piano-follow-song';
@@ -692,7 +692,8 @@ function mergeSpans(spans) {
 }
 
 // The sections the markers of a file name, or null when they name none or too many.
-function markedSections(markers, firstNoteTick, ppq, endTick) {
+function markedSections(marked, firstNoteTick, ppq, endTick) {
+  const markers = marked.map(({ tick, text }) => ({ tick, text: onlySeen(text) }));
   const sections = [];
   for (let i = 0; i < markers.length; i++) {
     const { tick, text } = markers[i];
@@ -846,7 +847,8 @@ const OFF_BEAT = 0.5;
 const PASSING_BEATS = 0.45; // "less than half a beat", with room for notes written a tick short
 // A note has to sound for this share of a beat to be the beat's bass or to count as harmony being
 // there at all: the pedal coming up a tick after the bar line does not carry the old bass over.
-const AUDIBLE_SHARE = 0.25;
+// It is a quarter of the beat, with room for sixteenths that a program has written a tenth short.
+const AUDIBLE_SHARE = 0.225;
 // The price of changing chord, in the units of the weights above (a left-hand triad held for a
 // beat weighs 3). Harmony moves on bar lines more readily than inside the bar.
 const CHANGE_ON_DOWNBEAT = 0.75;
@@ -1346,6 +1348,9 @@ function rootArrives(bass, beat, i, root, slash) {
  * The keys always come in this order, so the same song always serialises to the same text. "lyrics"
  * is there only for a song with words; `how` is 1 where the word goes on with the next syllable, 2
  * where a line begins, 3 for both and 0 for neither.
+ *
+ * The library keeps songs as the bytes of their files. The one that an earlier version has kept, of
+ * which there is no file, is written down there in this form (`adopt` in library.js).
  * @param {Song} song
  * @returns {object} shares nothing with `song`
  * @throws {Error} when `song` is not a valid Song (the same checks as decodeSong, the ceilings of

@@ -294,11 +294,14 @@ export function tilePlace(plan, lane, strip, height) {
   return place;
 }
 
-// Width of a text in the label face, in em of the size it is set at. An upper bound for the faces the label
-// stack can end in (measured against the plain bold fallback and the narrow faces; the browser test holds the
-// real widths against it): a label that is thought a little too wide is pushed out a little too early, one that
-// is thought too narrow would be overprinted.
-export function labelEm(text) {
+/**
+ * How wide a text is in the label face as it is written, small letters and all. An upper bound for the faces the label stack can end
+ * in (measured against the plain bold fallback and the narrow faces; the browser test holds the real widths against it): a label that
+ * is thought a little too wide is pushed out a little too early, one that is thought too narrow would be overprinted.
+ * @param {string} text
+ * @returns {number} em of the size it is set at
+ */
+export function writtenEm(text) {
   let em = 0;
   for (const char of text) {
     if (char === '\u266d') em += 0.37;
@@ -315,7 +318,7 @@ export function labelEm(text) {
 
 /**
  * The width a rail label is given, in px, without measuring it: the boxed rehearsal letter, the boxed bar
- * number and the harmony, with the gaps between them. Never less than the label really takes (see labelEm), so
+ * number and the harmony, with the gaps between them. Never less than the label really takes (see writtenEm), so
  * that the label after it can be kept clear of it.
  *
  * @param {{ letter: string, number: number, chord: string }} label  `number` 0 for none (the pickup bar)
@@ -325,12 +328,12 @@ export function labelEm(text) {
 export function labelWidth(label, strip) {
   const size = strip.label;
   const box = stripSizes(strip).box;
-  const boxed = (text) => Math.max(box, labelEm(text) * size + 0.4 * size);
+  const boxed = (text) => Math.max(box, writtenEm(text) * size + 0.4 * size);
   const parts = [];
   if (label.letter) parts.push(boxed(label.letter));
   if (label.number) parts.push(boxed(String(label.number)));
   // The accidentals of the root and of the bass are drawn signs (view-glyphs.js chordHtml); the rest is text.
-  if (label.chord) parts.push(labelEm(chordText(label.chord)) * size);
+  if (label.chord) parts.push(writtenEm(chordText(label.chord)) * size);
   if (!parts.length) return 0;
   return Math.ceil(parts.reduce((sum, part) => sum + part, 0) + RAIL_PART_GAP * (parts.length - 1));
 }
@@ -461,7 +464,8 @@ function placeLabels(labels, bars, lines, barOf, slot, strip) {
  *     next tile) placed by tilePlace(), with `cy`, its middle from the top of the strip; `over`, how far the colour
  *     of its block reaches beyond it on the right when it is due (3 px, less where the next tile is near, but in
  *     syllables no less than 2); and `runBack`, how many px further left than its names its count begins, to end
- *     before the bar line after it (as few as will do: the block of the step before is close).
+ *     before the bar line after it (as few as will do: the block of the step before is close, and where the count
+ *     would lie in it there is none).
  *   - `barOf[i]`: the index into `lines` (and `display.bars`) of the bar step i is in.
  *   - `lines[k]`: the bar line that opens bar k of `display.bars`, and after the last bar one more, `final`, where
  *     the song ends. `px` its left edge: a little before the downbeat, moved right where the name before it
@@ -513,21 +517,27 @@ export function planStrip(display, strip) {
     tiles[i] = tile;
   }
 
+  // Where the names in sight at a step end: its own and those of the last strike of the other hand, which may reach further.
+  const reaches = { R: -Infinity, L: -Infinity };
+  const ends = tiles.map((tile) => {
+    for (const hand of HANDS) if (tile[hand]) reaches[hand] = tile.px + tile[hand].w;
+    return Math.max(reaches.R, reaches.L);
+  });
+
   const barOf = new Int32Array(steps.length);
   const starts = new Set(display.sections.filter((section) => section.barTo >= section.barFrom).map((section) => section.barFrom));
   const lines = display.bars.map((bar, index) => {
     for (let i = bar.firstStep; i <= bar.lastStep; i++) barOf[i] = index;
     let px = at(bar.x) - nowGap - 2;
-    const before = tiles[Math.min(bar.firstStep, tiles.length) - 1];
-    if (before) px = Math.max(px, before.px + before.w + LINE_CLEAR);
-    // Never into the block of its own first step, however wide the name before it is.
+    const before = Math.min(bar.firstStep, tiles.length) - 1;
+    if (before >= 0) px = Math.max(px, ends[before] + LINE_CLEAR);
+    // Never into the block of its own first step, however wide the names before it are.
     if (bar.firstStep <= bar.lastStep) px = Math.min(px, tiles[bar.firstStep].px - RING - BAR_LINE);
     const step = Math.max(0, Math.min(bar.firstStep, steps.length - 1));
     return { px, w: 0, x: bar.x, step, section: index > 0 && starts.has(index), final: false };
   });
-  const last = tiles[tiles.length - 1];
   const lastLine = lines[lines.length - 1];
-  const afterNames = last ? last.px + last.w + RING + 1 : 0; // clear of its block, too
+  const afterNames = tiles.length ? ends[tiles.length - 1] + RING + 1 : 0; // clear of the last block, too
   const end = Math.max(at(display.length) - nowGap - 2, afterNames, lastLine ? lastLine.px + BAR_LINE + LINE_CLEAR : 0);
   lines.push({ px: end, w: 0, x: display.length, step: Math.max(0, steps.length - 1), section: false, final: true });
   // The line of an empty bar never lies behind the next one, however wide the names before the two are.
@@ -535,14 +545,31 @@ export function planStrip(display, strip) {
     lines[k].px = Math.min(lines[k].px, lines[k + 1].px);
     lines[k].w = lines[k + 1].px - lines[k].px;
   }
+  // The count of a run begins further left where it would run into the bar line after it, but not on the names before it, nor in the
+  // colour of their block: rather no count than one that nobody can read. The strokes that follow say it too.
+  const struck = { R: null, L: null }; // each hand's strike before
+  const half = (CAP_HEIGHT * sizes.count) / 2;
   tiles.forEach((tile, i) => {
     tile.wide = tile.w;
     for (const hand of HANDS) {
-      if (!tile[hand] || !tile[hand].runAt) continue;
-      const wide = Math.ceil(labelEm(`\u00d7${tile[hand].run}`) * sizes.count) + 1;
+      const one = tile[hand];
+      if (!one) continue;
+      const before = struck[hand];
+      struck[hand] = tile;
+      if (!one.runAt) continue;
+      const wide = Math.ceil(writtenEm(`\u00d7${one.run}`) * sizes.count) + 1;
       const room = tile.px - lines[barOf[i]].px - BAR_LINE;
-      tile[hand].runBack = Math.max(0, Math.min(room, tile.px + wide - lines[barOf[i] + 1].px));
-      tile.wide = Math.max(tile.wide, wide - tile[hand].runBack);
+      const back = Math.max(0, Math.min(room, tile.px + wide - lines[barOf[i] + 1].px));
+      if (before && tile.px - back < before.px + before[hand].block + before[hand].over) {
+        const { top, h } = before[hand];
+        const middle = one.top + one.runY;
+        if (middle + half > top - RING_FILL && middle - half < top + h + RING_FILL) {
+          Object.assign(one, { runAt: '', runY: 0, runNear: false });
+          continue;
+        }
+      }
+      one.runBack = back;
+      tile.wide = Math.max(tile.wide, wide - back);
     }
   });
 
@@ -611,7 +638,7 @@ export function planStrip(display, strip) {
  * @param {number} reach  px to fill behind the closing line
  * @returns {ReturnType<typeof planStrip>}
  */
-export function loopPlan(plan, range, strip, reach) {
+export function planLoop(plan, range, strip, reach) {
   const { slot } = strip;
   const ends = stretchLines(plan, range);
   if (ends.from < 0) return plan;
@@ -844,12 +871,12 @@ function labelHtml(label) {
 }
 
 // A verdict mark and, with it, the wrong keys of its step: a cross for each, three at most, and a bar under
-// them for more than three. `where` says where the crosses go (see badAt).
-function markInner(status, wrong, where) {
+// them for more than three. `where` says where the crosses go (see badAt), `back` how many px further left than under the middle.
+function markInner(status, wrong, where, back = 0) {
   if (!wrong) return ICON[status] || '';
-  const hang = where.at === 'over' ? ` style="bottom:${-where.hang}px"` : '';
+  const style = where.at === 'over' ? `bottom:${-where.hang}px` : `margin-left:${-back}px`;
   const crosses = CROSS.repeat(Math.min(wrong, CROSSES_MOST));
-  return `${ICON[status] || ''}<span class="st-bad ${where.at}${wrong > CROSSES_MOST ? ' many' : ''}"${hang}>${crosses}</span>`;
+  return `${ICON[status] || ''}<span class="st-bad ${where.at}${wrong > CROSSES_MOST ? ' many' : ''}" style="${style}">${crosses}</span>`;
 }
 
 // ---------------------------------------------------------------- the part
@@ -1064,16 +1091,26 @@ export function createStrip(root, { onAction }) {
     return { at: 'over', hang: Math.max(0, Math.min(4, Math.floor(under - 1))) };
   }
 
+  // How wide the row of crosses of a step is, a px between two.
+  const crossRow = (i, cross) => Math.min(CROSSES_MOST, practice.results[i].wrong | 0) * (cross + 1) - 1;
+
+  // How much further left than under the middle of its mark a row of crosses stands: with the strip at rest at the step after
+  // it, a sixteenth further on, its end would lie on the now-line.
+  function crossesBack(i) {
+    const after = plan.tiles[i + 1];
+    if (!after) return 0;
+    const line = after.px - strip.nowGap - NOW_HALF - 1; // its left edge then, on the track's own axis, and a px of air
+    return Math.max(0, Math.ceil(plan.tiles[i].px + crossRow(i, sizes.cross) / 2 - line));
+  }
+
   // How far the verdict of a step reaches to the left of its instant: half its mark, or more where its row of
   // crosses is wider than the mark (they are counted once, on the upper tile: see addMarks).
   function markReach(i) {
     const half = strip.mark / 2;
-    const wrong = Math.min(CROSSES_MOST, practice.results[i].wrong | 0);
-    if (wrong < 2) return half;
+    if ((practice.results[i].wrong | 0) < 2) return half;
     const hand = plan.tiles[i].R ? 'R' : 'L';
-    const over = badAt(plan.tiles[i][hand], hand).at === 'over';
-    const row = wrong * ((over ? CORNER_CROSS : sizes.cross) + 1) - 1; // a px between two
-    return Math.max(half, over ? row - CORNER_OUT - sizes.mark[hand] / 2 : row / 2);
+    if (badAt(plan.tiles[i][hand], hand).at !== 'over') return Math.max(half, crossRow(i, sizes.cross) / 2 + crossesBack(i));
+    return Math.max(half, crossRow(i, CORNER_CROSS) - CORNER_OUT - sizes.mark[hand] / 2);
   }
 
   function applyLook(rec) {
@@ -1100,7 +1137,7 @@ export function createStrip(root, { onAction }) {
     rec.marks = [];
     for (const hand of HANDS) {
       if (!tile[hand] || !child) continue;
-      const inner = markInner(result.status, wrong, wrong ? badAt(tile[hand], hand) : null);
+      const inner = markInner(result.status, wrong, wrong ? badAt(tile[hand], hand) : null, wrong ? crossesBack(rec.i) : 0);
       child.insertAdjacentHTML('beforeend', `<span class="st-v"${away}>${inner}</span>`);
       rec.marks.push(child.lastElementChild);
       wrong = 0;
@@ -1378,7 +1415,7 @@ export function createStrip(root, { onAction }) {
       const loop = Boolean(settings.loop);
       const stretched = range.from !== shownFrom || range.to !== shownTo || loop !== shownLoop;
       if (fresh || (stretched && (loop || shownLoop))) {
-        plan = loop ? loopPlan(song, range, strip, viewRight + margin) : song;
+        plan = loop ? planLoop(song, range, strip, viewRight + margin) : song;
         strikes = strikesFrom(plan.tiles);
         clearAll();
         fresh = true;

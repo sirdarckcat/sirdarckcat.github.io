@@ -1216,8 +1216,9 @@ test('a chord that both hands roll up to a bar line is written in one bar, at an
       const chord = chart.steps.find((step) => step.notes.length === 6);
       if (!chord) continue; // the last keys of a slow roll are nearer to the beat than to one another
       tried += 1;
+      const isStruck = (event) => event.step === chord.index && event.notes.some((note) => !note.tieFrom);
       const bars = notate(chart).measures.flatMap(({ staves }, i) => HANDS.filter((hand) => (
-        staves[hand].voices.some(({ events }) => events.some((event) => event.step === chord.index && event.notes.some((note) => !note.tieFrom)))
+        staves[hand].voices.some(({ events }) => events.some(isStruck))
       )).map((hand) => `${hand} in bar ${i}`));
       assert.equal(bars.length, 2);
       assert.equal(new Set(bars.map((text) => text.slice(2))).size, 1, `${pace} ms from key to key at ${bpm} BPM: ${bars}`);
@@ -1293,12 +1294,37 @@ test('a key is spelled alike in every key of the music: a tune takes as many sig
   }
   // In C sharp minor the E would be an F double sharp. It is a G, and the G sharp after it takes a sign as well.
   assert.deepEqual(signsAt(tune, 3), { signature: 4, signs: 8 });
-  // The song is in major. With E sharps in E major, and B sharps and E sharps in B major, it is the same there as in C, D, A and B flat.
-  // (In its own key, D flat, a lowered third is called E and not F flat, and stands on the line of the second.)
+  // The song is in major, and leads to the third of its key from the second, raised: with an E sharp in D major and a B sharp in A
+  // major it has as many signs there as in C and in B flat.
+  // (In its own key, D flat, a lowered seventh is called B and not C flat, and stands on the line of the sixth.)
   const { signs } = signsAt(SONG, -1);
-  for (const [transpose, signature] of [[1, 2], [-4, 3], [3, 4], [-2, 5], [-3, -2]]) {
+  for (const [transpose, signature] of [[1, 2], [-4, 3], [-3, -2]]) {
     assert.deepEqual(signsAt(SONG, transpose), { signature, signs }, `the song moved by ${transpose}`);
   }
+  // In E major and in B major the raised second would take two sharps: it is the third with a natural, and that takes its sharp back.
+  const [inE, inB] = [signsAt(SONG, 3), signsAt(SONG, -2)];
+  assert.deepEqual([inE.signature, inB.signature, inB.signs], [4, 5, inE.signs]);
+  assert.ok(inE.signs > signs);
+});
+
+test('a chord outside the key stands on the staff as a chord, and is named so', () => {
+  // In G major the chords of G major, F sharp major and D sharp minor: each a line, the next but one and the one after that.
+  const chords = [[67, 71, 74], [66, 70, 73], [63, 66, 70]];
+  const key = keyFromSignature(1, false);
+  const chart = buildChart(makeSong(chords.flatMap((chord, bar) => chord.map((midi) => [bar * 1920, 1920, midi, 'R'])), { key }));
+  const heads = notate(chart).measures.flatMap(({ staves }) => staves.R.voices[0].events.map(({ notes }) => notes));
+  assert.deepEqual(heads.map((notes) => notes.map(({ line, sign }) => [line, sign])), [
+    [[4, null], [6, null], [8, null]],
+    [[3, null], [5, 'sharp'], [7, 'sharp']],
+    [[1, 'sharp'], [3, null], [5, 'sharp']],
+  ]);
+  const names = chart.steps.map(({ notes }) => notes.map(({ midi }) => noteName(midi, { key: chart.song.key, octave: false })).join(' '));
+  assert.deepEqual(names, ['G B D', 'F# A# C#', 'D# F# A#']);
+  // Where a white key is a raised degree the staff has its line, and the names have the plain one: G sharp major in E major.
+  const inE = { tonic: 'E', mode: 'major', accidentals: 4 };
+  const { key: raising } = buildChart(makeSong([68, 72, 75].map((midi) => [0, 960, midi, 'R']), { key: inE })).song;
+  assert.deepEqual([placeOnStaff(72, raising), noteName(72, { key: raising })], [{ line: 6, alter: 1 }, 'C5']);
+  assert.deepEqual(placeOnStaff(72, inE), { line: 7, alter: 0 });
 });
 
 // Print writes the raised degrees of keys with sharps as such, where noteName of theory.js has the plain name of a white key: which of F
@@ -1309,7 +1335,8 @@ const RAISED = {
 };
 
 test('every key of the piano is named on the staff as everywhere else, in every key, but for E sharp and B sharp', () => {
-  const notes = Array.from({ length: 128 }, (_, midi) => [midi * 480, 480, midi, 'R']);
+  // By fourths, which say nothing of how the notes between the degrees are to be written.
+  const notes = Array.from({ length: 128 }, (_, i) => [i * 480, 480, (i * 5) % 128, 'R']);
   const keys = [null, ...[false, true].flatMap((minor) => Array.from({ length: 15 }, (_, i) => keyFromSignature(i - 7, minor)))];
   for (const key of keys) {
     const notation = notate(buildChart(makeSong(notes, { key })));
@@ -2216,12 +2243,14 @@ test('noise is written down as well, whatever it looks like', () => {
 
 test('it is quick: a song on a phone, and the largest files', () => {
   const chart = buildChart(SONG);
+  // The time of the processor: the machine may have other things to do as well.
   const timeOf = (work) => {
-    const from = performance.now();
+    const before = process.cpuUsage();
     work();
-    return performance.now() - from;
+    const { user, system } = process.cpuUsage(before);
+    return (user + system) / 1000;
   };
-  // A slow phone takes about four times as long as this machine, which has other things to do as well: the best of a few counts.
+  // A slow phone takes about four times as long as this machine: the best of a few counts.
   const best = Math.min(...Array.from({ length: 40 }, () => timeOf(() => notate(chart))));
   assert.ok(4 * best < 50, `the song takes ${best.toFixed(1)} ms`);
 

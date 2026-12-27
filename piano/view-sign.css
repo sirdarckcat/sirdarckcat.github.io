@@ -69,6 +69,8 @@
 
 .part-sign-place .sg-name .lbl {
   max-width: 100%;
+  padding-block: 0.4em; /* what it is cut at has room for the accents of capitals, and takes none for them */
+  margin-block: -0.4em;
   overflow: hidden;
   text-overflow: ellipsis;
 }

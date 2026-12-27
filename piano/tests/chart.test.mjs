@@ -3,11 +3,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { isDeepStrictEqual } from 'node:util';
 import { buildChart, targetFor, whereStruck } from '../chart.js';
 import { createNoteMatcher } from '../matcher.js';
 import { createSession } from '../session.js';
-import { decodeSong, songBars, soundEnds } from '../song.js';
+import { songBars, soundEnds } from '../song.js';
+import { noteName } from '../theory.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 
 const BEAT = 480;
 const BAR = 4 * BEAT;
@@ -54,20 +55,6 @@ function rng(seed) {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-}
-
-// The committed song, decoded. Why a broken file does not decode is not passed on, since the
-// reason may quote the file: text of the song must not reach the test output (see the lyrics
-// guard in song.test.mjs).
-function committedSong() {
-  let song = null;
-  try {
-    song = decodeSong(JSON.parse(readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8')));
-  } catch {
-    // Reported just below, without the reason.
-  }
-  assert.ok(song, 'piano/songs/where-is-my-husband.json is not a valid song file');
-  return song;
 }
 
 // ------------------------------------------------------------- steps
@@ -1253,6 +1240,28 @@ test('a transposed chart spells its chords for the new key, and a slash bass as 
   ]);
 });
 
+test('the key of a chart says which degrees the song raises, whichever hands are practised', () => {
+  const key = { tonic: 'G', mode: 'major', accidentals: 1 };
+  // A bar of G major, one of F sharp major and one of B major. Each key of a chord is struck so many ticks after the one below it.
+  const chords = [[67, 71, 74], [66, 70, 73], [66, 71, 75]];
+  const struck = (late) => makeSong([
+    ...chords.flatMap((chord, bar) => chord.map((midi, i) => [bar * BAR + late * i, BAR / 2, midi, 'R'])),
+    [0, BAR, 43, 'L'], [BAR, BAR, 42, 'L'],
+  ], { key });
+  const song = struck(0);
+  const names = (chart) => {
+    const nameOf = (midi) => noteName(midi, { key: chart.song.key, octave: false });
+    return chart.steps.map((step) => keys(step).map(nameOf).join(' '));
+  };
+  assert.deepEqual(names(buildChart(song)), ['G G B D', 'F# F# A# C#', 'F# B D#']);
+  for (const hands of ['both', 'right', 'left']) assert.deepEqual(buildChart(song, { hands }).song.key, { ...key, raised: [1, 3, 6, 8] });
+  assert.deepEqual(song.key, key, 'the song itself has the key it came with');
+  assert.deepEqual(names(buildChart(song, { transpose: 7 })), ['D D F# A', 'C# C# F G#', 'C# F# A#'], 'the same degrees in another key');
+  assert.deepEqual(buildChart(struck(12)).song.key.raised, [1, 3, 6, 8], 'what is struck together is told as it is for the steps');
+  const usual = makeSong([[0, BAR, 67, 'R'], [0, BAR, 70, 'R'], [0, BAR, 74, 'R']], { key });
+  assert.equal(buildChart(usual).song, usual, 'where the usual names do nothing is said');
+});
+
 test('notes that a transposition would push off the piano are left out', () => {
   const song = makeSong([[0, BEAT, 21, 'L'], [0, BEAT, 60, 'R'], [BEAT, BEAT, 108, 'R'], [2 * BEAT, BEAT, 22, 'L']]);
   assert.deepEqual(buildChart(song, { transpose: -1 }).steps.map(keys), [[59], [107], [21]]);
@@ -1266,13 +1275,13 @@ test('notes that a transposition would push off the piano are left out', () => {
 // ----------------------------------------------------------- sections
 
 test('sections get unique names, and know their steps and bars', () => {
-  const labels = ['Chorus', 'Verse 1', 'Pre-Chorus', 'Chorus', 'Verse 2', 'Pre-Chorus', 'Chorus', 'Bridge'];
+  const labels = ['Intro', 'Chorus', 'Verse', 'Chorus', 'Verse', 'Solo 1', 'Bridge', 'Chorus'];
   const song = makeSong(
     labels.flatMap((_, i) => [[i * 2 * BAR, BEAT, 60 + i, 'R'], [i * 2 * BAR + BAR, BEAT, 48 + i, 'L']]),
     { sections: labels.map((label, i) => ({ label, tick: i * 2 * BAR })) },
   );
   const chart = buildChart(song);
-  const names = ['Chorus 1', 'Verse 1', 'Pre-Chorus 1', 'Chorus 2', 'Verse 2', 'Pre-Chorus 2', 'Chorus 3', 'Bridge'];
+  const names = ['Intro', 'Chorus 1', 'Verse 1', 'Chorus 2', 'Verse 2', 'Solo 1', 'Bridge', 'Chorus 3'];
   assert.deepEqual(chart.sections.map((section) => section.name), names);
   assert.deepEqual(chart.sections.map((section) => section.label), labels);
   assert.deepEqual(chart.sections[3], {
@@ -1707,57 +1716,71 @@ test('a song without notes gives an empty chart that still works', () => {
   near(chart.tickToTime(BAR), 2, 'tickToTime');
 });
 
-// ------------------------------------------------- the committed song
+// ------------------------------------------------------- a whole song
 
-test('the committed song charts as expected with both hands', () => {
-  const song = committedSong();
-  const chart = buildChart(song);
-  assert.equal(chart.steps.length, 923);
-  assert.equal(chart.steps.filter((step) => step.rolled).length, 5, 'rolled chords');
-  assert.equal(chart.steps.reduce((count, step) => count + step.notes.length, 0), 1719, 'every note is in a step');
+// "The Entertainer" (tests/songs/README.md). What is said of it was counted in its MIDI file by a few lines that know nothing of the
+// chart: every note of it is on the grid of sixteenths, so a step is what is struck at one tick and nothing else.
+const SONG = songFrom(readFileSync(SONG_FILE));
+
+test('a whole song charts as expected with both hands', () => {
+  const chart = buildChart(SONG);
+  assert.equal(chart.steps.length, 952);
+  assert.equal(chart.steps.filter((step) => step.rolled).length, 0, 'rolled chords');
+  assert.equal(chart.steps.reduce((count, step) => count + step.notes.length, 0), 2581, 'every note is in a step');
   assert.equal(Math.max(...chart.steps.map((step) => step.notes.length)), 6, 'chords of up to six notes');
-  assert.deepEqual(chart.range, { low: 27, high: 89 });
-  near(chart.duration, 176399 / 928, 'duration: 928 ticks to the second at 116 BPM');
+  assert.deepEqual(chart.range, { low: 30, high: 91 });
+  near(chart.duration, 142320 / 928, 'duration: 928 ticks to the second at 116 BPM');
   assert.deepEqual(chart.context, []);
 
-  assert.deepEqual(chart.bars.map((bar) => bar.number), Array.from({ length: 93 }, (_, i) => i), 'a pickup bar and bars 1 to 92');
+  assert.deepEqual(chart.bars.map((bar) => bar.number), Array.from({ length: 75 }, (_, i) => i), 'a pickup bar and bars 1 to 74');
   assert.deepEqual(chart.bars[0], { number: 0, tick: 0, time: 0, num: 1, den: 4 });
-  assert.deepEqual([chart.bars[1].tick, chart.bars[92].tick], [480, 480 + 91 * 1920]);
+  assert.deepEqual([chart.bars[1].tick, chart.bars[74].tick], [480, 480 + 73 * 1920]);
 
   const first = chart.steps[0];
-  assert.deepEqual([first.tick, first.bar, first.beat, first.chord, first.rolled], [0, 0, 1, 'F', false]);
-  assert.deepEqual(keys(first), [53, 65, 69, 72, 77]);
-  const downbeat = chart.steps[1];
-  assert.deepEqual([downbeat.tick, downbeat.bar, downbeat.beat, downbeat.chord], [480, 1, 1, 'Bbm']);
-  assert.deepEqual(keys(downbeat), [46, 49, 53, 70]);
-  assert.deepEqual(chart.steps[2].held, [46, 49, 53], 'the left-hand chord is held under the melody');
+  assert.deepEqual([first.tick, first.bar, first.beat, first.chord, first.rolled], [0, 0, 1, 'Ab', false]);
+  assert.deepEqual(keys(first), [32, 44, 68, 72, 75, 80]);
+  const downbeat = chart.steps[3];
+  assert.deepEqual([downbeat.tick, downbeat.bar, downbeat.beat], [480, 1, 1]);
+  assert.deepEqual(keys(downbeat), [49, 65]);
+  assert.deepEqual(chart.steps[6].held, [53, 56, 61], 'the left-hand chord is held under the melody');
   assert.deepEqual(targetFor(chart, 0, 4), {
     id: 0,
-    notes: [53, 65, 69, 72, 77],
+    notes: [32, 44, 68, 72, 75, 80],
     held: [],
     also: [],
-    then: [1, 2, 3, 4].map((id) => ({ id, notes: keys(chart.steps[id]), held: chart.steps[id].held, also: [] })),
+    then: [
+      { id: 1, notes: [56, 60, 63], held: [], also: [] },
+      { id: 2, notes: [64], held: [56, 60], also: [] },
+      { id: 3, notes: [49, 65], held: [], also: [] },
+      { id: 4, notes: [73], held: [49], also: [] },
+    ],
   });
 });
 
-test('the last steps of the committed song show the harmony that sounds at each', () => {
-  const chart = buildChart(committedSong());
-  // A walk up in octaves, E flat, E natural and F, with the melody a fourth above: the chord
-  // before it, E flat, is not shown over the E natural.
-  assert.deepEqual(chart.steps.filter((step) => step.bar >= 91).map((step) => [step.bar, step.beat, keys(step), step.chord]), [
-    [91, 1, [27, 39, 68], 'Eb'],
-    [91, 2.5, [28, 40, 69], 'N.C.'],
-    [91, 4, [29, 41, 70], 'Bbm/F'],
-    [92, 1.5, [70], 'Bbm/F'],
-    [92, 2, [29], 'Bbm/F'],
-    [92, 3, [34, 46, 61, 65, 70], 'Bbm'],
+test('the steps of a whole song show the harmony that sounds at each', () => {
+  const chart = buildChart(SONG);
+  // In bar 7 the bass comes down a step on every beat, D flat, C flat, B flat and A, each with a chord of its own.
+  assert.deepEqual(chart.steps.filter((step) => step.bar === 7).map((step) => [step.beat, step.chord]), [
+    [1, 'Db'], [1.25, 'Db'], [1.5, 'Db'], [1.75, 'Db'], [2, 'Db7'], [2.25, 'Db7'], [2.5, 'Db7'], [2.75, 'Db7'],
+    [3, 'Gb'], [3.25, 'Gb'], [3.5, 'Gb'], [3.75, 'Gb'], [4, 'Gbm'], [4.25, 'Gbm'], [4.5, 'Gbm'], [4.75, 'Gbm'],
+  ]);
+  // The end: the chord on the second degree, the one on the fifth, and home.
+  assert.deepEqual(chart.steps.filter((step) => step.bar >= 74).map((step) => [step.bar, step.beat, keys(step), step.chord]), [
+    [74, 1, [46, 58, 67, 73], 'Eb7'],
+    [74, 1.5, [39, 51, 67, 73], 'Eb7'],
+    [74, 2, [44, 56, 66, 72, 77], 'Ab'],
+    [74, 2.25, [66, 72, 75], 'Ab'],
+    [74, 2.5, [48, 60], 'Ab'],
+    [74, 2.75, [65, 68, 73], 'Ab'],
+    [74, 3, [49, 61], 'Db'],
+    [74, 3.5, [44, 56], 'Db'],
+    [74, 4, [37, 49, 73, 77, 80, 85], 'Db'],
   ]);
 });
 
-test('the steps of the committed song are in order and consistent', () => {
-  const song = committedSong();
+test('the steps of a whole song are in order and consistent', () => {
   for (const hands of ['both', 'right', 'left']) {
-    const chart = buildChart(song, { hands });
+    const chart = buildChart(SONG, { hands });
     chart.steps.forEach((step, i) => {
       assert.equal(step.index, i);
       assert.ok(i === 0 || step.time > chart.steps[i - 1].time, 'times rise');
@@ -1772,7 +1795,7 @@ test('the steps of the committed song are in order and consistent', () => {
         step.also.every((midi, n) => (n === 0 || midi > step.also[n - 1]) && !keys(step).includes(midi)),
         'also ascending, without own keys',
       );
-      assert.ok(step.bar >= 0 && step.bar <= 92 && step.beat >= 1 && step.beat < 5);
+      assert.ok(step.bar >= 0 && step.bar <= 74 && step.beat >= 1 && step.beat < 5);
       assert.ok(chart.sections[step.section].firstStep <= i && i <= chart.sections[step.section].lastStep);
       assert.equal(chart.stepAt(step.time), i);
       near(chart.timeToTick(step.time), step.tick, 'tick of a step');
@@ -1780,21 +1803,20 @@ test('the steps of the committed song are in order and consistent', () => {
   }
 });
 
-test('the committed song names the keys of the other hand around every step', () => {
-  const song = committedSong();
-  const both = buildChart(song);
+test('a whole song names the keys of the other hand around every step', () => {
+  const both = buildChart(SONG);
   assert.ok(both.steps.every((step) => Array.isArray(step.also) && step.also.length === 0), 'both hands: a step has keys of another hand');
   const expected = {
-    right: { steps: 842, withKeys: 410, keys: 1090, most: 6, first: [53], last: [29, 34, 46], passedOn: [] },
-    // Four times the left hand comes to an F that the right hand has just had.
+    right: { steps: 774, withKeys: 754, keys: 2238, most: 10, first: [32, 44], last: [37, 44, 49, 56, 61], passedOn: [] },
+    // Six times the left hand comes to an F that the right hand has just had.
     left: {
-      steps: 274,
-      withKeys: 257,
-      keys: 1035,
-      most: 12,
-      first: [65, 69, 72, 77],
-      last: [61, 65, 70],
-      passedOn: [[47, 65], [103, 65], [131, 65], [182, 65]],
+      steps: 569,
+      withKeys: 543,
+      keys: 2266,
+      most: 11,
+      first: [68, 72, 75, 80],
+      last: [73, 77, 80, 85],
+      passedOn: [[131, 65], [147, 65], [163, 65], [195, 65], [211, 65], [227, 65]],
     },
   };
   // The keys a step lists that the other hand does not strike around it: those passed on to it
@@ -1807,7 +1829,7 @@ test('the committed song names the keys of the other hand around every step', ()
       return step.also.filter((midi) => !around.includes(midi)).map((midi) => [i, midi]);
     });
   for (const [hands, numbers] of Object.entries(expected)) {
-    const chart = buildChart(song, { hands });
+    const chart = buildChart(SONG, { hands });
     const lists = chart.steps.map((step) => step.also);
     // Compared one by one, so that a difference names the step and not the whole song.
     lists.forEach((list, i) => assert.deepEqual(list, alsoAround(chart, i), `${hands} hand, step ${i}`));
@@ -1833,72 +1855,67 @@ test('the committed song names the keys of the other hand around every step', ()
   }
 });
 
-test('the committed song charts one hand at a time', () => {
-  const song = committedSong();
-  const right = buildChart(song, { hands: 'right' });
-  const left = buildChart(song, { hands: 'left' });
-  assert.deepEqual([right.steps.length, right.context.length], [842, 632]);
-  assert.deepEqual([left.steps.length, left.context.length], [274, 1087]);
-  assert.equal(right.steps.filter((step) => step.rolled).length, 0);
-  assert.equal(left.steps.filter((step) => step.rolled).length, 5, 'the rolled chords are in the left hand');
-  assert.equal(right.steps.reduce((count, step) => count + step.notes.length, 0), 1087);
-  assert.equal(left.steps.reduce((count, step) => count + step.notes.length, 0), 632);
+test('a whole song charts one hand at a time', () => {
+  const right = buildChart(SONG, { hands: 'right' });
+  const left = buildChart(SONG, { hands: 'left' });
+  assert.deepEqual([right.steps.length, right.context.length], [774, 1208]);
+  assert.deepEqual([left.steps.length, left.context.length], [569, 1373]);
+  assert.equal(right.steps.reduce((count, step) => count + step.notes.length, 0), 1373);
+  assert.equal(left.steps.reduce((count, step) => count + step.notes.length, 0), 1208);
   for (const chart of [right, left]) {
-    assert.deepEqual(chart.range, { low: 27, high: 89 });
-    near(chart.duration, 176399 / 928, 'duration');
+    assert.equal(chart.steps.filter((step) => step.rolled).length, 0, 'rolled chords');
+    assert.deepEqual(chart.range, { low: 30, high: 91 });
+    near(chart.duration, 142320 / 928, 'duration');
     assert.equal(chart.sections.length, 10);
   }
 });
 
-test('the sections of the committed song are named and placed', () => {
-  const chart = buildChart(committedSong());
-  const names = [
-    'Chorus 1', 'Verse 1', 'Pre-Chorus 1', 'Chorus 2', 'Verse 2', 'Pre-Chorus 2', 'Chorus 3', 'Bridge', 'Pre-Chorus 3', 'Chorus 4',
-  ];
-  // Names come from text in the song file, so a difference is reported without showing them.
-  assert.ok(isDeepStrictEqual(chart.sections.map((section) => section.name), names), 'the section names are not as expected');
+test('the sections of a whole song are named and placed', () => {
+  const chart = buildChart(SONG);
+  assert.deepEqual(
+    chart.sections.map((section) => section.name),
+    ['Part A 1', 'Part A 2', 'Part B 1', 'Part B 2', 'Part A 3', 'Trio 1', 'Trio 2', 'Bridge', 'Part C 1', 'Part C 2'],
+  );
   assert.deepEqual(chart.sections.map((section) => [section.firstBar, section.lastBar, section.firstStep, section.lastStep]), [
-    [0, 9, 0, 70], // Chorus 1
-    [10, 17, 71, 169], // Verse 1
-    [18, 25, 170, 247], // Pre-Chorus 1
-    [26, 34, 248, 327], // Chorus 2
-    [35, 42, 328, 428], // Verse 2
-    [43, 50, 429, 506], // Pre-Chorus 2
-    [51, 59, 507, 587], // Chorus 3
-    [60, 72, 588, 754], // Bridge
-    [73, 74, 755, 779], // Pre-Chorus 3
-    [75, 92, 780, 922], // Chorus 4
+    [0, 8, 0, 105], // Part A 1
+    [9, 16, 106, 209], // Part A 2
+    [17, 24, 210, 322], // Part B 1
+    [25, 32, 323, 434], // Part B 2
+    [33, 40, 435, 535], // Part A 3
+    [41, 48, 536, 629], // Trio 1
+    [49, 56, 630, 718], // Trio 2
+    [57, 58, 719, 741], // Bridge
+    [59, 66, 742, 847], // Part C 1
+    [67, 74, 848, 951], // Part C 2
   ]);
-  near(chart.sections[1].time, 17760 / 928, 'Verse 1 starts');
+  near(chart.sections[1].time, 15840 / 928, 'Part A 2 starts');
   chart.sections.forEach((section, i) => {
     assert.equal(chart.steps[section.firstStep].tick, section.tick, 'each section starts with a step on its first beat');
     assert.equal(section.firstStep, i === 0 ? 0 : chart.sections[i - 1].lastStep + 1);
   });
 });
 
-test('the committed song can be transposed', () => {
-  const song = committedSong();
-  const up = buildChart(song, { transpose: 2 });
-  assert.deepEqual(up.song.key, { tonic: 'C', mode: 'minor', accidentals: -3 });
-  assert.deepEqual(up.song.chords.slice(0, 5).map((chord) => chord.symbol), ['G', 'Cm', 'Eb', 'F', 'G']);
-  assert.deepEqual(keys(up.steps[0]), [55, 67, 71, 74, 79]);
-  assert.deepEqual(up.range, { low: 29, high: 91 });
-  assert.equal(up.steps.length, 923);
-  // Seven semitones down the lowest note, E flat 1, is off the keyboard.
-  const down = buildChart(song, { transpose: -7 });
-  assert.deepEqual(down.song.key, { tonic: 'Eb', mode: 'minor', accidentals: -6 });
-  assert.equal(down.song.notes.length, 1718);
-  assert.deepEqual(down.range, { low: 21, high: 82 });
-  // In that key the chord on the sixth degree, G flat in the song, is C flat.
-  const inEFlatMinor = new Set(down.song.chords.map((chord) => chord.symbol));
-  assert.ok(inEFlatMinor.has('Cb') && !inEFlatMinor.has('B'), 'the chord on C flat is not written B');
-  // Its two chords over a bass that is not the root, F/A and Bbm/F, in D minor and in G minor.
-  const slashChords = (transpose) => {
-    const symbols = buildChart(song, { transpose }).song.chords.map((chord) => chord.symbol);
-    return [...new Set(symbols)].filter((symbol) => symbol.includes('/'));
-  };
-  assert.deepEqual(slashChords(4), ['A/C#', 'Dm/A']);
-  assert.deepEqual(slashChords(-3), ['D/F#', 'Gm/D']);
+test('a whole song can be transposed', () => {
+  const up = buildChart(SONG, { transpose: 2 });
+  // The second note of the song leads to the third of the key: a D sharp in C, where it is mostly printed, and an F sharp here.
+  assert.deepEqual(up.song.key, { tonic: 'Eb', mode: 'major', accidentals: -3, raised: [1, 3, 6] });
+  // From the second beat of bar 7: Db7 Gb Gbm Db Ab.
+  const after = up.song.chords.filter((chord) => chord.tick >= 480 + 6 * 1920 + 480);
+  assert.deepEqual(after.slice(0, 5).map((chord) => chord.symbol), ['Eb7', 'Ab', 'Abm', 'Eb', 'Bb']);
+  assert.deepEqual(keys(up.steps[0]), [34, 46, 70, 74, 77, 82]);
+  assert.deepEqual(up.range, { low: 32, high: 93 });
+  assert.equal(up.steps.length, 952);
+  // Ten semitones down the lowest note, G flat 1, is off the keyboard. It is struck once, as an octave.
+  const down = buildChart(SONG, { transpose: -10 });
+  assert.deepEqual(down.song.key, up.song.key);
+  assert.equal(down.song.notes.length, 2580);
+  assert.deepEqual(down.range, { low: 22, high: 81 });
+  assert.equal(down.steps.length, 952);
+  // In G flat major the chord on the fourth degree, G flat in the song, is C flat.
+  const inGFlat = buildChart(SONG, { transpose: 5 }).song;
+  assert.deepEqual(inGFlat.key, { tonic: 'Gb', mode: 'major', accidentals: -6, raised: [1, 3, 6] });
+  const symbols = new Set(inGFlat.chords.map((chord) => chord.symbol));
+  assert.ok(symbols.has('Cb') && symbols.has('Cbm') && !symbols.has('B'), 'the chord on C flat is not written B');
 });
 
 // ------------------------------------------------------------------------------------- lyrics

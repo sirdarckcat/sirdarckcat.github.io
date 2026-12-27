@@ -19,7 +19,7 @@
 
 import { AS_ONE, LATE, ORNAMENT, SMALL, whereStruck } from './chart.js';
 import { countUpTo, countWhile } from './song.js';
-import { keyFromSignature, noteName } from './theory.js';
+import { keyFromSignature, noteName, raisedDegrees } from './theory.js';
 
 /**
  * Units of a quarter note: a 32nd is 3 of them, a sixteenth 6, an eighth of a triplet 8.
@@ -2235,18 +2235,15 @@ const NATURAL = [0, 2, 4, 5, 7, 9, 11];
 const FLATS = [6, 2, 5, 1, 4, 0, 3]; // the letters in the order a signature flattens them: B E A D G C F
 const SIGNS = new Map([[-2, 'doubleFlat'], [-1, 'flat'], [0, 'natural'], [1, 'sharp'], [2, 'doubleSharp']]);
 
-// The raised degrees of a key, in semitones over its tonic: the first and the fourth; the third, fourth, sixth and seventh.
-const RAISED = { major: [1, 6], minor: [4, 6, 9, 11] };
-
 // Where a key stands and what is before it: { line, alter }. It goes by the name the page has for it, but for one thing: noteName
 // calls a white key outside the scale by its plain name, and in keys with sharps print keeps the letter of the degree that is raised.
 // The leading note of F sharp minor is E sharp, one line below the tonic; as an F it would stand on the line of the tonic,
 // and every step from the one to the other would take a new sign.
 function speller(key) {
   const signature = signatureOf(key);
-  const mode = key?.mode === 'minor' ? 'minor' : 'major';
-  const tonic = 7 * signature + (mode === 'minor' ? 9 : 0);
-  const isRaised = (midi) => signature > 0 && RAISED[mode].includes((midi - tonic + 120) % 12);
+  const tonic = 7 * signature + (key?.mode === 'minor' ? 9 : 0);
+  const raised = raisedDegrees(key);
+  const isRaised = (midi) => signature > 0 && raised.includes((midi - tonic + 120) % 12);
   const known = new Array(128).fill(null);
   return (midi) => {
     let spelled = known[midi];
@@ -2278,7 +2275,8 @@ function signatureOf(key) {
 /**
  * Where a key is written, and altered how: for whoever puts something on a staff that notate has not written.
  * @param {number} midi
- * @param {{ tonic: string, mode: 'major' | 'minor' } | null} key  that of the song (chart.song.key); null: as in C major
+ * @param {{ tonic: string, mode: 'major' | 'minor', raised?: number[] } | null} key  that of the song (chart.song.key); null: as in
+ *   C major
  * @returns {{ line: number, alter: number }} the line as in a Note; -1 is a flat, 1 a sharp
  */
 export function placeOnStaff(midi, key) {

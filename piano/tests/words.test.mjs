@@ -4,11 +4,10 @@
 // Run: node --test piano/tests/words.test.mjs
 
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
 import { buildChart } from '../chart.js';
-import { decodeSong } from '../song.js';
 import { keyFromSignature, noteName } from '../theory.js';
 import {
   addedLine, askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, cleanTitle, darkLine, darkNotice,
@@ -17,11 +16,12 @@ import {
   refusedLine, roundNotice, silentNotice, spotText, stateLine, storageLine, titleFromFileName, transposedFinding, tuningFinding,
   tuningLine, unopenedNotice, unsavedNotice, unsureLine, waitingLine, wrongLine,
 } from '../words.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 
-const SONG = decodeSong(JSON.parse(fs.readFileSync(new URL('../songs/where-is-my-husband.json', import.meta.url), 'utf8')));
+const SONG = songFrom(readFileSync(SONG_FILE));
 const FLAT = '\u266d';
 const SHARP = '\u266f';
-const SONG_KEY = { key: SONG.key }; // B flat minor, in letters
+const SONG_KEY = { key: SONG.key }; // D flat major, in letters
 const D_MAJOR = { key: { tonic: 'D', mode: 'major' } };
 const DO_RE_MI = { key: SONG.key, names: 'solfege' };
 const real = (names) => names.replaceAll('b', FLAT).replaceAll('#', SHARP); // as they are shown
@@ -99,7 +99,7 @@ describe('note names follow the key of the song', () => {
 });
 
 describe('the one line of the sign', () => {
-  const chord = [53, 65, 69, 72, 77]; // F, F, A, C, F: the song's first step
+  const chord = [48, 60, 64, 67, 72]; // C, C, E, G, C: one name three times, low, high and in between
 
   test('waiting: a hint only where a stretch opens with a chord', () => {
     assert.equal(waitingLine({ keys: chord, first: true }), 'Play all five keys.');
@@ -113,17 +113,17 @@ describe('the one line of the sign', () => {
 
   test('building: how far a chord has got, and the one key that is left', () => {
     assert.equal(buildingLine({ have: [], missing: chord, keys: chord }), '', 'nothing counts yet: nothing to say');
-    assert.equal(buildingLine({ have: [53], missing: [65, 69, 72, 77], keys: chord }), 'One of five keys so far.');
-    assert.equal(buildingLine({ have: [53, 65], missing: [69, 72, 77], keys: chord }), 'Two of five keys so far.');
-    assert.equal(buildingLine({ have: [53, 65, 69], missing: [72, 77], keys: chord }), 'Three of five keys so far.');
-    assert.equal(buildingLine({ have: [53, 65, 69, 72], missing: [77], keys: chord }), 'One more: high F.');
-    assert.equal(buildingLine({ have: [65, 69, 72, 77], missing: [53], keys: chord }), 'One more: low F.');
-    assert.equal(buildingLine({ have: [53, 65, 72, 77], missing: [69], keys: chord }), 'One more: A.');
+    assert.equal(buildingLine({ have: [48], missing: [60, 64, 67, 72], keys: chord }), 'One of five keys so far.');
+    assert.equal(buildingLine({ have: [48, 60], missing: [64, 67, 72], keys: chord }), 'Two of five keys so far.');
+    assert.equal(buildingLine({ have: [48, 60, 64], missing: [67, 72], keys: chord }), 'Three of five keys so far.');
+    assert.equal(buildingLine({ have: [48, 60, 64, 67], missing: [72], keys: chord }), 'One more: high C.');
+    assert.equal(buildingLine({ have: [60, 64, 67, 72], missing: [48], keys: chord }), 'One more: low C.');
+    assert.equal(buildingLine({ have: [48, 60, 67, 72], missing: [64], keys: chord }), 'One more: E.');
     assert.equal(buildingLine({ have: [49, 53], missing: [46], keys: [46, 49, 53] }), `One more: low B${FLAT}.`);
     assert.equal(buildingLine({ have: [58], missing: [70], keys: [58, 70] }), `One more: high B${FLAT}.`);
     assert.equal(buildingLine({ have: [62], missing: [66], keys: [62, 66], naming: D_MAJOR }), `One more: F${SHARP}.`);
     assert.equal(buildingLine({ have: [49, 53], missing: [46], keys: [46, 49, 53], naming: DO_RE_MI }), `One more: low Si${FLAT}.`);
-    assert.equal(buildingLine({ have: [53, 65], missing: [69, 72, 77], keys: chord, naming: DO_RE_MI }), 'Two of five keys so far.');
+    assert.equal(buildingLine({ have: [48, 60], missing: [64, 67, 72], keys: chord, naming: DO_RE_MI }), 'Two of five keys so far.');
   });
 
   test('wrong, one key wanted: what it was, what to play, and where that is when it is next door', () => {
@@ -186,20 +186,20 @@ describe('the one line of the sign', () => {
 
   test('unsure: the doubt is the app\'s, and it names what it did not hear when it knows', () => {
     assert.equal(unsureLine({ missing: [46], keys: [46, 49, 53, 70] }), `Low B${FLAT} not heard. Again?`);
-    assert.equal(unsureLine({ missing: [77], keys: chord }), 'High F not heard. Again?');
-    assert.equal(unsureLine({ missing: [69, 72], keys: chord }), 'A and C not heard. Again?');
-    assert.equal(unsureLine({ missing: [53, 77], keys: chord }), 'Two keys not heard. Again?', 'two that a bare name does not tell apart');
+    assert.equal(unsureLine({ missing: [72], keys: chord }), 'High C not heard. Again?');
+    assert.equal(unsureLine({ missing: [64, 67], keys: chord }), 'E and G not heard. Again?');
+    assert.equal(unsureLine({ missing: [48, 72], keys: chord }), 'Two keys not heard. Again?', 'two that a bare name does not tell apart');
     assert.equal(unsureLine({ missing: [46, 53], keys: [46, 49, 53, 70] }), 'Two keys not heard. Again?', 'one of them has a twin');
     assert.equal(unsureLine({ missing: [46, 53], keys: [46, 49, 53] }), `B${FLAT} and F not heard. Again?`);
-    assert.equal(unsureLine({ missing: [65, 69, 72], keys: chord }), 'Three keys not heard. Again?');
-    assert.equal(unsureLine({ missing: [53, 65, 69, 72], keys: chord }), 'Four keys not heard. Again?');
+    assert.equal(unsureLine({ missing: [60, 64, 67], keys: chord }), 'Three keys not heard. Again?');
+    assert.equal(unsureLine({ missing: [48, 60, 64, 67], keys: chord }), 'Four keys not heard. Again?');
     assert.equal(unsureLine({ missing: [], keys: chord }), 'Not sure that was it. Again?');
     assert.equal(unsureLine({ missing: chord, keys: chord }), 'Not sure that was it. Again?', 'nothing of it heard is nothing known');
     assert.equal(unsureLine({ missing: undefined, keys: [70] }), 'Not sure that was it. Again?');
     assert.equal(unsureLine({ missing: [70], keys: [70] }), 'Not sure that was it. Again?');
     assert.equal(unsureLine({ missing: [66], keys: [62, 66, 69], naming: D_MAJOR }), `F${SHARP} not heard. Again?`);
     assert.equal(unsureLine({ missing: [46], keys: [46, 49, 53, 70], naming: DO_RE_MI }), `Low Si${FLAT} not heard. Again?`);
-    assert.equal(unsureLine({ missing: [69, 72], keys: chord, naming: DO_RE_MI }), 'La and Do not heard. Again?');
+    assert.equal(unsureLine({ missing: [64, 67], keys: chord, naming: DO_RE_MI }), 'Mi and Sol not heard. Again?');
   });
 
   test('moved on, back, and the states in which nothing is judged', () => {
@@ -271,15 +271,19 @@ describe('the one line of the sign', () => {
       assert.ok(!/\d\d\d|undefined|null|NaN|\[object/.test(line), `${what}: nothing of the machine in "${line}"`);
     };
     const withNames = (naming) => ({ ...naming, all: Array.from({ length: 12 }, (_, i) => keyLabel(60 + i, naming)) });
-    const untransposed = ['both', 'right', 'left'].map((hands) => ({ hands, title: `B${FLAT} minor` }));
-    for (const { title, ...options } of [
+    const untransposed = ['both', 'right', 'left'].map((hands) => ({ hands, title: `D${FLAT} major` }));
+    // The same notes taken for B flat minor, which has the same signature: a minor key raises its leading note, so that one with
+    // flats has sharps as well.
+    const minor = { ...SONG, key: keyFromSignature(-5, true) };
+    for (const { song = SONG, title, ...options } of [
       ...untransposed,
-      { hands: 'both', transpose: 1, title: 'B minor' }, // sharps only
-      { hands: 'left', transpose: -3, title: 'G minor' }, // flats, and sharps for its leading notes
-      { hands: 'both', transpose: 5, title: `E${FLAT} minor` }, // C flat
-      { hands: 'right', transpose: -2, title: `G${SHARP} minor` },
+      { hands: 'both', transpose: 1, title: 'D major' }, // sharps, and one flat
+      { hands: 'both', transpose: 5, title: `G${FLAT} major` }, // C flat
+      { hands: 'right', transpose: -2, title: 'B major' },
+      { song: minor, hands: 'both', transpose: 1, title: 'B minor' }, // sharps only
+      { song: minor, hands: 'left', transpose: -3, title: 'G minor' }, // flats and sharps
     ]) {
-      const chart = buildChart(SONG, options);
+      const chart = buildChart(song, options);
       assert.equal(keyTitle(chart.song.key), title);
       for (const names of ['letters', 'solfege']) {
         const naming = withNames({ key: chart.song.key, names });
@@ -310,7 +314,8 @@ describe('the one line of the sign', () => {
     for (const input of ['mic', 'midi']) check(askingLine(input), plain, 'asking');
     for (const code of ['no-midi-keyboard', 'no-sound', 'interrupted', 'recovering']) check(deafLine(code), plain, code);
     check(darkLine(), plain, 'dark');
-    assert.ok(lines > 60000 && named > 60000, 'the sweep said something');
+    // (Seventeen lines at least for each step of each chart, in either naming.)
+    assert.ok(lines > 200000 && named > 200000, 'the sweep said something');
     assert.ok(longest.length <= 64, `the longest line is one line of a sign: "${longest}" (${longest.length})`);
   });
 });
@@ -327,8 +332,8 @@ describe('the summary, the song map and the notices', () => {
     assert.equal(barsSpan(0, 0), '1');
     assert.equal(barLabel(0), 'P');
     assert.equal(barLabel(12), '12');
-    assert.equal(placeTitle('Verse 1', 12), 'Verse 1 \u00b7 Bar 12');
-    assert.equal(placeTitle('Chorus 1', 0), 'Chorus 1 \u00b7 Pickup');
+    assert.equal(placeTitle('Part B 1', 12), 'Part B 1 \u00b7 Bar 12');
+    assert.equal(placeTitle('Part A 1', 0), 'Part A 1 \u00b7 Pickup');
     assert.equal(placeTitle('', 7), 'Bar 7');
     assert.equal(placeTitle('Bars 9\u201316', 12), 'Bar 12', 'a part named by its bars is not named twice');
   });
@@ -480,6 +485,7 @@ describe('importing: one readable sentence, and a title from the name of the fil
     assert.equal(cleanTitle('  My\tsong \n for\u0007 two  '), 'My song for two');
     assert.equal(cleanTitle('Snow_man (B\u266d minor)!'), 'Snow_man (B\u266d minor)!', 'what was typed is not a file name');
     assert.equal(cleanTitle('\u200bA\u200e \u202egn\u2060os\u202c \ufeff'), 'A gnos', 'nor what turns the writing round or has no width');
+    assert.equal(cleanTitle('A so\u00adna\u061cta \ufff9\u206f in C'), 'A sonata in C', 'the same as in lyrics');
     assert.equal(cleanTitle('\u0645\u06cc\u200c\u062e'), '\u0645\u06cc\u200c\u062e', 'the joiners some scripts are written with stay');
     assert.equal(cleanTitle('\u2028one\u2029two\u0085'), 'one two');
     for (const none of ['', '   ', '\n\t', '\u200b\u200f', undefined, null, 7, {}, ['a']]) assert.equal(cleanTitle(none), '');
@@ -493,6 +499,7 @@ describe('importing: one readable sentence, and a title from the name of the fil
     assert.equal(titleFromFileName('moonlight sonata.MIDI'), 'moonlight sonata');
     assert.equal(titleFromFileName('song.kar'), 'song');
     assert.equal(titleFromFileName('a.b.c.smf'), 'a.b.c');
+    assert.equal(titleFromFileName('Song.RMI'), 'Song');
     assert.equal(titleFromFileName('  spaced   out__name .mid'), 'spaced out name');
     assert.equal(titleFromFileName('tab\there\nand\u0000there.mid'), 'tab here and there');
     assert.equal(titleFromFileName('.mid'), 'Your song');
@@ -524,8 +531,8 @@ describe('the songs that are kept: what has become of the files that were opened
       [[added], 'Kept in Songs.', 'Kept in Songs.'],
       [[{ ...added, lyrics: true }], 'Kept in Songs, with its lyrics.', 'Kept, with its lyrics.'],
       [[known], 'This one was in Songs already.', 'In Songs already.'],
-      [[loose], `This browser keeps nothing. ${stays}`, 'Not kept in this browser.'],
-      [[{ ...loose, lyrics: true }], `This browser keeps nothing. ${stays}`, 'Not kept in this browser.'],
+      [[loose], `It could not be kept. ${stays}`, 'Not kept in this browser.'],
+      [[{ ...loose, lyrics: true }], `It could not be kept. ${stays}`, 'Not kept in this browser.'],
       [[full], `There was no room to keep it. ${stays}`, 'No room to keep it.'],
       [[refused('a.mid', 'unreadable')], 'That file could not be read.', 'That file could not be used.'],
     ];
@@ -539,12 +546,16 @@ describe('the songs that are kept: what has become of the files that were opened
     assert.equal(addedLine([known, known]), '2 songs were there already.');
     assert.equal(addedLine([refused('a.mid', noMidi)]), '');
     assert.equal(addedLine([]), '');
-    assert.equal(addedLine([loose, loose]), '2 songs added. This browser keeps nothing. They stay until the page is closed.');
-    const alone = 'This browser keeps nothing. It stays until the page is closed.';
+    // One that is not kept says nothing of the others: the browser may have kept them, and more before them.
+    assert.equal(addedLine([loose, added, loose]), '3 songs added. 2 of them could not be kept. They stay until the page is closed.');
+    const alone = 'It could not be kept. It stays until the page is closed.';
     assert.equal(addedLine([loose, known]), `1 song added. ${alone} 1 was there already.`);
     const some = 'There was no room to keep 2 of them. They stay until the page is closed.';
     assert.equal(addedLine([full, added, full]), `3 songs added. ${some}`);
     assert.equal(addedLine([full]), '1 song added. There was no room to keep it. It stays until the page is closed.');
+    const stay = 'They stay until the page is closed.';
+    assert.equal(addedLine([loose, loose, known]), `2 songs added. None of them could be kept. ${stay} 1 was there already.`);
+    assert.equal(addedLine([full, full]), `2 songs added. There was no room to keep any of them. ${stay}`);
     const both = [added, refused('notes.txt', noMidi), refused('big.mid', 'too-large'), added];
     const why = 'That is not a MIDI file. Choose a file that ends in .mid or .midi.';
     assert.equal(refusedLine(both), `2 files could not be used. notes.txt: ${why}`);

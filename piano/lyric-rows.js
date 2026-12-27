@@ -5,6 +5,7 @@
 // place the better, after the end of a sentence or a comma, with a capital. The rows of a passage are chosen together, so that what
 // is best for one of them does not leave a word alone in the next.
 
+import { wordsIn } from './lyrics.js';
 import { countWhile } from './song.js';
 
 /** @typedef {import('./chart.js').ChartLyric} ChartLyric */
@@ -48,6 +49,8 @@ import { countWhile } from './song.js';
  * @typedef {object} Place
  * @property {number} from  every syllable before this one has been sung
  * @property {number} to  and those from there up to this one, itself not among them, are sung now: none where the two are the same
+ * @property {number} done  how much of the time of that which is sung now has passed, from 0 up to 1: a line that stands in one event
+ *   goes on for many steps. 0 where nothing is sung, or several at once
  */
 
 const LONG_REST = 2; // bars from one syllable to the next: after more than that a row says in which bar it begins
@@ -88,6 +91,13 @@ const JOINED = /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Mongolian}\p{Script
 // A letter as a reader sees it, with its accents: a flag, which is two of them to a computer, or a sign and all that is hung on it.
 const LETTER = /\p{Regional_Indicator}{2}|\P{M}(?:\p{M}|\u200d\P{M}|[\u{1f3fb}-\u{1f3ff}])*|\p{M}+/gu;
 
+/**
+ * A text letter by letter as a reader sees them, for whatever parts a text where it has no blank.
+ * @param {string} text
+ * @returns {string[]}
+ */
+export const lettersOf = (text) => text.match(LETTER) ?? [];
+
 const HELD = 0.8; // s of the song: so long a syllable is taken to be sung when a rest follows,
 const NO_REST = 1.2; // which is one when the next syllable is not sung within this time
 const LINE = 3; // words: a text of so many is a line that a file has in one event. It may take as long a time for each of them
@@ -107,11 +117,25 @@ function ticksOf({ steps, sections, bars }, { from, to }) {
   return { begin, end: line && line.tick > steps[to].tick ? Math.min(line.tick, after.tick) : after.tick };
 }
 
-// For how long a text is taken to be sung where a rest follows. Words without blanks between them have about two characters.
+// For how long a text is taken to be sung where a rest follows.
 function timeFor(text) {
-  const words = BEGINS_UNSPACED.test(text) ? text.length / 2 : text.split(' ').length;
+  const words = wordsIn(text);
   return words < LINE ? HELD : words * NO_REST;
 }
+
+// Whether a syllable belongs to a stretch: it is sung with one of its steps, or between them.
+function isWithin(chart, range) {
+  const { begin, end } = ticksOf(chart, range);
+  return ({ tick, step, on }) => (on ? step >= range.from && step <= range.to : tick >= begin && tick < end);
+}
+
+/**
+ * Whether anybody sings in a stretch of a song.
+ * @param {import('./chart.js').Chart} chart
+ * @param {{ from: number, to: number }} range  its first and its last step
+ * @returns {boolean}
+ */
+export const isSungIn = (chart, range) => chart.lyrics.some(isWithin(chart, range));
 
 /**
  * The words that are sung in a stretch of a song.
@@ -123,7 +147,7 @@ function timeFor(text) {
 export function sungIn(chart, range, loop) {
   const { steps, sections, bars, song } = chart;
   const { begin, end } = ticksOf(chart, range);
-  const lyrics = chart.lyrics.filter(({ tick, step, on }) => (on ? step >= range.from && step <= range.to : tick >= begin && tick < end));
+  const lyrics = chart.lyrics.filter(isWithin(chart, range));
   const since = lyrics.map(({ tick, step, on }) => (on || tick < steps[step].tick ? step : step + 1));
   const lasts = lyrics.map(({ text }) => timeFor(text));
   const by = lyrics.map(({ time, on }, i) => {
@@ -182,7 +206,7 @@ function piecesOf(lyrics) {
 // A piece in parts that fit.
 function cutUp(piece, fits) {
   const parts = [''];
-  for (const letter of piece.text.match(LETTER) ?? [piece.text]) {
+  for (const letter of lettersOf(piece.text)) {
     const text = parts[parts.length - 1] + letter;
     if (text === letter || fits(text)) parts[parts.length - 1] = text;
     else parts.push(letter);
@@ -341,7 +365,7 @@ export const boxRoom = (number, size) => Math.ceil((0.75 + 0.5 * String(number).
 // ------------------------------------------------------------------------------------- where the words are
 
 // At the end of a loop the first line is the one to come.
-const around = ({ lyrics, loop }, place) => (loop && place.from === lyrics.length ? { from: 0, to: 0 } : place);
+const around = ({ lyrics, loop }, place) => (loop && place.from === lyrics.length ? { from: 0, to: 0, done: 0 } : place);
 
 /**
  * Where the words are when a step is the one to strike: what is sung with the steps before it has been sung.
@@ -354,7 +378,8 @@ export function placeAtStep(sung, step) {
   const from = countWhile(by, (one) => one < step);
   let to = from;
   while (since[to] <= step) to += 1;
-  return around(sung, { from, to });
+  const done = to === from + 1 ? (step - since[from]) / (by[from] + 1 - since[from]) : 0;
+  return around(sung, { from, to, done });
 }
 
 /**
@@ -366,17 +391,27 @@ export function placeAtStep(sung, step) {
 export function placeAtTime(sung, time) {
   const { lyrics, lasts } = sung;
   const next = countWhile(lyrics, (one) => one.time <= time + EARLY);
-  if (next === 0) return { from: 0, to: 0 };
+  if (next === 0) return { from: 0, to: 0, done: 0 };
   const { time: begun } = lyrics[next - 1];
   const after = next < lyrics.length ? lyrics[next].time - begun : Infinity;
   const isSung = after <= NO_REST || time < begun + lasts[next - 1];
-  return around(sung, isSung ? { from: next - 1, to: next } : { from: next, to: next });
+  const done = clamp((time - begun) / Math.min(after, lasts[next - 1]), 0, 1);
+  return around(sung, isSung ? { from: next - 1, to: next, done } : { from: next, to: next, done: 0 });
 }
 
 /**
- * The row that stands first at a place: the one with the syllable that is sung, or is to be sung next, and the last one behind it.
+ * The row that stands first at a place: the one with the syllable that is sung, or is to be sung next, and the last one behind it. Of a
+ * line that stands in one event and takes more rows than are in sight it is a later one the longer it is sung, so that its end
+ * comes into sight as well.
  * @param {Row[]} rows  at least one
  * @param {Place} place
+ * @param {number} inSight  how many rows are, from the first on
  * @returns {number} its index
  */
-export const rowAt = (rows, { from }) => Math.min(rows.length - 1, countWhile(rows, (row) => row.to < from));
+export function rowAt(rows, { from, done }, inSight) {
+  const first = Math.min(rows.length - 1, countWhile(rows, (row) => row.to < from));
+  let last = first;
+  while (rows[last + 1]?.from === from) last += 1;
+  const hidden = Math.max(0, last + 1 - first - inSight);
+  return first + Math.min(hidden, Math.floor(done * (hidden + 1)));
+}

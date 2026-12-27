@@ -7,6 +7,7 @@
 // sign is read in a glance from a music desk, with both hands busy. And no word here comes from a song: section
 // names and titles are passed through as the song file gives them, and its lyrics do not come by here.
 
+import { onlySeen } from './lyrics.js';
 import { isBlackKey, nameIn, noteName, pitchClass } from './theory.js';
 
 const FLAT = '\u266d';
@@ -15,11 +16,7 @@ const NUMBER_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven
 // Under this many cents from A = 440 nobody would call a piano out of tune, and the measurement is no finer.
 const IN_TUNE_CENTS = 5;
 const MAX_SENTENCE = 240; // characters of a module's own message that are shown before it is cut
-const MAX_TITLE = 80;
-// What stands between words: blanks and line breaks of every kind, and control characters, which show nothing either.
-const GAPS = /[\s\u0000-\u001f\u007f-\u009f]+/g;
-// Characters without a width, and those that turn the direction of all that follows. (Joiners stay: some scripts need them.)
-const UNSEEN = /[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]+/g;
+const CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g; // they stand between words as blanks and line breaks do
 // The languages whose speakers learn the notes as Do Re Mi, each by the first part of its code. Two are here a second time,
 // under the older code that some browsers still give (iw for Hebrew, mo for Romanian); Breton and Basque for the countries
 // they are spoken in.
@@ -27,6 +24,9 @@ const SAY_DO_RE_MI = new Set([
   'es', 'ca', 'gl', 'pt', 'fr', 'it', 'ro', 'mo', 'el', 'ru', 'uk', 'be', 'bg', 'mk', 'sq', 'tr', 'ar', 'he', 'iw', 'fa', 'vi',
   'oc', 'co', 'sc', 'fur', 'rm', 'lad', 'ast', 'an', 'wa', 'lij', 'scn', 'vec', 'br', 'eu',
 ]);
+
+/** The most characters of a title. */
+export const MAX_TITLE = 80;
 
 const capital = (text) => (text ? text[0].toUpperCase() + text.slice(1) : text);
 const numberWord = (n) => (Number.isInteger(n) && n >= 0 && n < NUMBER_WORDS.length ? NUMBER_WORDS[n] : String(n));
@@ -46,8 +46,8 @@ export const INPUT_ABOUT = Object.freeze({
 /**
  * What decides how a key of the piano is called. Whoever names keys passes it on whole, so that no key has two names.
  * @typedef {object} Naming
- * @property {{ tonic: string, mode: string } | null} [key]  the key they are spelled in (chart.song.key); null when the song
- *   has none
+ * @property {{ tonic: string, mode: string, raised?: number[] } | null} [key]  the key they are spelled in (chart.song.key);
+ *   null when the song has none
  * @property {'letters' | 'solfege'} [names]  the setting: C D E or Do Re Mi; letters when left out
  */
 
@@ -466,7 +466,7 @@ export function importErrorLine(error) {
  * @returns {string} '' when nothing is left, or when it was no text
  */
 export function cleanTitle(text) {
-  const line = (typeof text === 'string' ? text : '').replace(UNSEEN, '').replace(GAPS, ' ').trim();
+  const line = onlySeen((typeof text === 'string' ? text : '').replace(CONTROLS, ' ')).replace(/\s+/g, ' ').trim();
   return line.slice(0, MAX_TITLE).replace(/[\ud800-\udbff]$/, '').trim(); // (nor is a character of two halves cut in two)
 }
 
@@ -477,7 +477,7 @@ export function cleanTitle(text) {
  */
 export function titleFromFileName(fileName) {
   const name = typeof fileName === 'string' ? fileName : '';
-  return cleanTitle(name.replace(/\.(mid|midi|kar|smf)$/i, '').replaceAll('_', ' ')) || 'Your song';
+  return cleanTitle(name.replace(/\.(mid|midi|kar|smf|rmi)$/i, '').replaceAll('_', ' ')) || 'Your song';
 }
 
 const isRefused = ({ as }) => as === 'refused';
@@ -496,8 +496,11 @@ export function addedLine(taken) {
   const said = [];
   if (added.length) said.push(`${plural(added.length, 'song', 'songs')} added.`);
   if (loose.length) {
-    const which = added.length === 1 ? 'it' : `${loose.length} of them`;
-    said.push(loose.some(({ full }) => full) ? `There was no room to keep ${which}.` : 'This browser keeps nothing.');
+    const alone = added.length === 1;
+    const all = loose.length === added.length;
+    const some = `${loose.length} of them`;
+    if (loose.some(({ full }) => full)) said.push(`There was no room to keep ${alone ? 'it' : all ? 'any of them' : some}.`);
+    else said.push(alone ? 'It could not be kept.' : all ? 'None of them could be kept.' : `${some} could not be kept.`);
     said.push(`${loose.length === 1 ? 'It stays' : 'They stay'} until the page is closed.`);
   }
   if (known) said.push(`${added.length ? plural(known, 'was', 'were') : plural(known, 'song was', 'songs were')} there already.`);
@@ -546,7 +549,7 @@ export function openedNotice(taken) {
   if (!one.kept) {
     const stays = 'The song stays until the page is closed.';
     if (one.full) return { text: `There was no room to keep it. ${stays}`, short: 'No room to keep it.' };
-    return { text: `This browser keeps nothing. ${stays}`, short: NOT_KEPT };
+    return { text: `It could not be kept. ${stays}`, short: NOT_KEPT };
   }
   if (one.lyrics) return { text: 'Kept in Songs, with its lyrics.', short: 'Kept, with its lyrics.' };
   return { text: 'Kept in Songs.', short: 'Kept in Songs.' };

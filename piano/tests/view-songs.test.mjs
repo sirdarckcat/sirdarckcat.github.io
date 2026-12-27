@@ -16,14 +16,16 @@ import { fileURLToPath } from 'node:url';
 import { chartFacts } from '../view-data.js';
 import { layoutFor } from '../view-layout.js';
 import { bandWords, keptLine, lengthText, songLine } from '../view-songs.js';
+import { ACCENTED, cutAway } from './fixtures/cut-away.js';
 import { fixtures, MARKUP, RIGHT_TO_LEFT, SONGS_FIXTURE_NAMES } from './fixtures/models-songs.js';
 import { fixtureTools } from './fixtures/models.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 import { chromium } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
 const pianoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (file) => readFileSync(path.join(pianoDir, file), 'utf8');
-const given = fixtures(fixtureTools(JSON.parse(read('songs/where-is-my-husband.json'))));
+const given = fixtures(fixtureTools(songFrom(readFileSync(SONG_FILE))));
 
 // ------------------------------------------------------------------------------------------ words and widths
 
@@ -47,10 +49,10 @@ test('songLine: what is known of a song, and nothing of what is not', () => {
   assert.match(songLine({ ...song, seconds: 185, lyrics: true }), /\u00a0\u00b7 /, 'a line may end after a dot and never begins with one');
 });
 
-test('keptLine: that songs are kept is said only where one is', () => {
+test('keptLine: that songs are kept is said only where one is, and of a list of others not that the browser keeps none', () => {
   const [kept, loose] = [{ kept: true }, { kept: false }];
   for (const songs of [[kept], [loose, kept]]) assert.match(keptLine(songs), /^Songs you open are kept in this browser on this device\./);
-  assert.match(keptLine([loose, loose]), /^This browser keeps no songs\./);
+  assert.equal(keptLine([loose, loose]), 'Nothing in this list is kept in this browser. It stays until this page is closed.');
 });
 
 test('bandWords: Close has its word before Menu has, and more of them never come with less room', () => {
@@ -70,7 +72,7 @@ test('the sources: no timers, nothing read or stored, one live region, and a sty
   assert.doesNotMatch(code, /\bwindow\b|\bdocument\b/, 'it knows the document only through its root');
   assert.equal(code.match(/aria-live|role="(status|alert|log)"/g).length, 1);
   const imported = [...code.matchAll(/\bfrom '([^']+)'/g)].map(([, from]) => from);
-  assert.deepEqual(imported, ['./view-glyphs.js', './view-pages.js', './view-text.js']);
+  assert.deepEqual(imported, ['./view-glyphs.js', './view-pages.js', './view-text.js', './words.js']);
   for (const { index, 1: name } of source.matchAll(/^export (?:function|const) (\w+)/gm)) {
     assert.ok(source.slice(0, index).trimEnd().endsWith('*/'), `${name} has no JSDoc`);
   }
@@ -222,6 +224,17 @@ test('every song with what is known of it, the last used first; titles are text,
       assert.ok(seen.songs.some((song) => song.title === MARKUP));
     });
   }
+});
+
+test('a title keeps the accents of its capitals, though a longer one would be cut', async () => {
+  await on('songs:four', {}, async (page) => {
+    const titles = await page.evaluate((title) => {
+      const songs = window.fixture.model.menu.songs.map((song, i) => ({ ...song, title: `${title} ${i}` }));
+      window.songs.change({ songs });
+      return songs.map((song) => song.title);
+    }, ACCENTED);
+    assert.deepEqual(await cutAway(page, '.part-songs .sn-title'), { whole: titles, cut: [] });
+  });
 });
 
 test('a song is one tap away, the menu and the page as well', async () => {

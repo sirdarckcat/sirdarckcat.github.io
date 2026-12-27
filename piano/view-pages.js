@@ -35,8 +35,9 @@
  *   They take nothing from the page, and Songs is left out where the heading would have to be smaller for it (bandPlan). On the
  *   start page it always has room.
  * - Sizes come from `layout` alone, never from the window, a media query or the document. Where it matters how wide a
- *   text is, that is reckoned from a table (labelEm, captionEm). One thing is measured, once a page is drawn: which line the
- *   footer would cut in two. It begins under the footer, whole (fold; on the start page leadPlan reckons it).
+ *   text is, that is reckoned from a table (labelEm, captionEm). What is measured, once a page is drawn, is its foot: which line
+ *   the footer would cut in two. It begins under the footer, whole (fold; on the start page leadPlan reckons it), and as long as
+ *   the page goes on there a mark on the line of the footer says so (markMore).
  * - A page is built once for its screen and its sizes; after that only the blocks whose content has changed are written
  *   again, and the control or the heading in them that had the focus gets it back. So another choice of names changes
  *   the names and nothing else. `heard` changes classes only.
@@ -45,14 +46,15 @@
  * Its style sheet is view-pages.css, every selector under `.part-pages`.
  */
 
+import { lettersOf } from './lyric-rows.js';
 import { loadScore, scoreSoon } from './score-load.js';
 import { NOTE_NAMES, noteName } from './theory.js';
 import { boardFor, createBoard } from './view-board.js';
 import { iconSvg, STATUS_ICON, textHtml } from './view-glyphs.js';
 import { createOpening, openingFor } from './view-opening.js';
 import {
-  cameHtml, esc, fileHtml, filesOf, inTwo, leadOf, NAMES_TITLE, namesEm, namesHtml, SCORE_TITLE, SCORE_WORDS, scoreHtml, sentenceHtml,
-  sentenceName, STAFF_SHAPE, whereIsKey,
+  cameHtml, esc, fileHtml, filesOf, inTwo, lab, leadOf, NAMES_TITLE, namesEm, namesHtml, SCORE_TITLE, SCORE_WORDS, scoreHtml,
+  sentenceHtml, sentenceName, STAFF_SHAPE, whereIsKey,
 } from './view-text.js';
 import { INPUT_ABOUT, listOf, placeTitle } from './words.js';
 
@@ -68,7 +70,10 @@ const LABEL_EM = {
   '+': 0.5, '%': 0.76, '&': 0.62, '?': 0.52, '#': 0.48,
 };
 const LABEL_EM_DIGIT = 0.48;
-const LABEL_EM_OTHER = 0.7; // a glyph the table does not know is taken to be wide
+const LABEL_EM_OTHER = 0.7; // a glyph the table does not know is taken to be wide,
+const LABEL_EM_SQUARE = 1; // and one of the Chinese, Japanese or Korean scripts, or an emoji, to be as wide as it is high:
+const FIRST_SQUARE = '\u2e80'; // they stand from here on
+const NO_ROOM = /[\p{Mn}\p{Me}\u200d]/u; // an accent that is a character by itself stands over the one before it
 const LABEL_SLACK = 1.06;
 const LABEL_LEAST = 22; // no label of a page is set smaller than this; one that still does not fit is cut with an ellipsis
 
@@ -98,9 +103,10 @@ const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
  */
 export function labelEm(text) {
   let em = 0;
-  for (const char of String(text).toUpperCase()) {
+  for (const char of String(text).normalize('NFC').toUpperCase()) {
     if (char >= '0' && char <= '9') em += LABEL_EM_DIGIT;
-    else em += Object.hasOwn(LABEL_EM, char) ? LABEL_EM[char] : LABEL_EM_OTHER;
+    else if (Object.hasOwn(LABEL_EM, char)) em += LABEL_EM[char];
+    else if (!NO_ROOM.test(char)) em += char >= FIRST_SQUARE ? LABEL_EM_SQUARE : LABEL_EM_OTHER;
   }
   return em * LABEL_SLACK;
 }
@@ -155,31 +161,32 @@ export function labelSize(text, width, size, least = LABEL_LEAST) {
 }
 
 /**
- * Breaks a text that is set as a label into lines that fit a width, at the spaces between its words. A label
- * is one line by its nature (style.css `.lbl`), so a heading that may be long, the title of an imported song,
- * is set as several labels, one a line.
+ * Breaks a text that is set as a label into lines that fit a width, at the spaces between its words, and where the line is full in
+ * a word that is wider than a line, as a whole title is in a script without spaces. A label is one line by its nature (style.css
+ * `.lbl`), so a heading that may be long, the title of an imported song, is set as several labels, one a line.
  * @param {string} text
  * @param {number} width  px a line may take
  * @param {number} size  px: the size of the label
  * @param {number} [most=3]  lines at most; what does not fit them stays on the last line, which the CSS cuts
- * @returns {string[]} the lines, none of them empty; no lines for an empty text. A single word wider than the
- *   width is a line of its own (and is cut).
+ * @returns {string[]} the lines, none of them empty; no lines for an empty text
  */
 export function wrapLabel(text, width, size, most = 3) {
   const lines = [];
-  let line = '';
-  for (const word of String(text).trim().split(/\s+/).filter(Boolean)) {
-    const next = line ? `${line} ${word}` : word;
-    if (line && labelEm(next) * size > width) {
-      lines.push(line);
-      line = word;
-    } else {
-      line = next;
+  let rest = String(text).normalize('NFC').trim().replace(/\s+/g, ' ');
+  while (lines.length < most - 1 && labelEm(rest) * size > width) {
+    let full = '';
+    let em = 0;
+    for (const letter of lettersOf(rest)) {
+      em += labelEm(letter);
+      if (full && em * size > width) break;
+      full += letter;
     }
+    // Of that the words that are whole, if there is one.
+    const line = rest[full.length] === ' ' ? full : full.replace(/ ?[^ ]*$/, '') || full;
+    lines.push(line);
+    rest = rest.slice(line.length).trim();
   }
-  if (line) lines.push(line);
-  const limit = Math.max(1, most);
-  return lines.length > limit ? [...lines.slice(0, limit - 1), lines.slice(limit - 1).join(' ')] : lines;
+  return rest ? [...lines, rest] : lines;
 }
 
 const SUB_SHARE = 0.7; // the second label of a band is this much of the size of the heading
@@ -237,26 +244,32 @@ export function footerPlan(buttons, width, size, least = LABEL_LEAST) {
   };
 }
 
-// The buttons in the band have room for their words from this width.
+// The buttons in the band of a page have room for their words from this width.
 const BAND_WORDS = 600;
 
-const wordRoom = (word, { width, page }) => (
-  Math.max(64, page.band) + (width >= BAND_WORDS ? Math.ceil(labelEm(word) * page.head * SUB_SHARE) + 10 : 0)
-);
+/**
+ * What the word of a button in the band of a page or a sheet takes, beside the button's mark.
+ * @param {string} word
+ * @param {import('./view-layout.js').Layout['page']} page
+ * @returns {number} px
+ */
+export const wordRoom = (word, { head }) => Math.ceil(labelEm(word) * head * SUB_SHARE) + 10;
+
+const wayRoom = (word, { width, page }) => Math.max(64, page.band) + (width >= BAND_WORDS ? wordRoom(word, page) : 0);
 
 /**
  * The width kept for the Menu button at the end of the band of a page: its mark, and its word where there is room.
  * @param {import('./view-layout.js').Layout} layout
  * @returns {number} px, a little more than the button takes
  */
-export const menuRoom = (layout) => wordRoom('Menu', layout);
+export const menuRoom = (layout) => wayRoom('Menu', layout);
 
 /**
  * The same for the Songs button, which stands before it.
  * @param {import('./view-layout.js').Layout} layout
  * @returns {number} px
  */
-export const songsRoom = (layout) => wordRoom('Songs', layout);
+export const songsRoom = (layout) => wayRoom('Songs', layout);
 
 // The choice of the names in the band is as large as the word Menu, with this much space either side of each half and a
 // rule before it.
@@ -527,7 +540,8 @@ export function picksPlan(layout, lack = '') {
 
 /**
  * How the title of the song is set on the start page: on one line where that does not make it small, otherwise on as
- * many as it takes, three at most. A phone has better uses for its height than a second line.
+ * many as it takes, three at most. A phone has better uses for its height than a second line. A line less is worth a fifth of the
+ * size, and a word is broken only where it would have to be small to stand on one line.
  * @param {string} title
  * @param {import('./view-layout.js').Layout} layout
  * @returns {{ size: number, lines: string[] }} `size` px of the label
@@ -535,9 +549,19 @@ export function picksPlan(layout, lack = '') {
 export function titlePlan(title, layout) {
   const { lead, brief } = startWays(layout);
   const liked = Math.round(layout.type.label * 1.3);
-  const size = labelSize(title, lead, liked);
-  const fits = labelEm(title) * size <= lead && size >= liked * (brief || layout.width < 600 ? 0.6 : 0.8);
-  return fits ? { size, lines: [title] } : { size: liked, lines: wrapLabel(title, lead, liked) };
+  const small = Math.max(LABEL_LEAST, liked * (brief || layout.width < 600 ? 0.6 : 0.8));
+  // The size at which all of a text stands on one line.
+  const whole = (text) => Math.min(liked, Math.floor(lead / labelEm(text)));
+  if (whole(title) >= small) return { size: whole(title), lines: [title] };
+  const word = Math.min(...title.split(/\s+/).map(whole));
+  let size = word >= small ? word : liked;
+  const least = Math.max(small, size * 0.8);
+  let fewest = Infinity;
+  for (let px = size; px >= least; px -= 1) {
+    const { length } = wrapLabel(title, lead, px, Infinity);
+    if (length < fewest) [fewest, size] = [length, px];
+  }
+  return { size, lines: wrapLabel(title, lead, size) };
 }
 
 /**
@@ -603,16 +627,17 @@ const BOARD_LEAST = 130; // px: a keyboard lower than this, with its flags, is n
  * where that does not help either a sentence goes: its limits first, then what it does, and what becomes of the sound last, for
  * that is what a person wants to know who is asked for a microphone: even the first sentence of the page goes before it. What
  * has gone stands behind the other ways in. A keyboard at the foot of the page gives up a quarter of its height before a
- * sentence goes, and more where that does not help: a page that has one is never scrolled.
+ * sentence goes, and more where that does not help: a page that has one is never scrolled. Where there is none a title that is larger
+ * than the headings gives up as much of that as is missing, before the other ways lose their sentences or the page one of its own.
  * @param {import('./model.js').Model} model  `song`, `settings`, `input` and `start` are read
  * @param {import('./view-layout.js').Layout} layout
  * @param {string} [lack]  the sentence under the choices (picksPlan)
  * @returns {{ title: { size: number, lines: string[] }, facts: string, tight: boolean, brief: boolean, what: string,
  *   how: string, notes: string[], later: { how: string, notes: string[] }, fold: boolean, board: number, spare: number }}
- *   `title` as titlePlan has it; `facts` the line under it: the key of the song and its tempo, and that it has lyrics where the
- *   line holds that as well. `tight`: everything stands closer, as it always does in a low window. `brief`: another way in is a
- *   mark with its name and no sentence (`brief` of startWays, and in more windows than there). `what` (the first sentence of the
- *   page), `how` ('' for none) and `notes`: what is said in the lead, and in `later` what is said behind the other ways. `fold`:
+ *   `title` as titlePlan has it, or smaller; `facts` the line under it: the key of the song and its tempo, and that it has lyrics
+ *   where the line holds that as well. `tight`: everything stands closer, as it always does in a low window. `brief`: another way
+ *   in is a mark with its name and no sentence (`brief` of startWays, and in more windows than there). `what` (the first sentence of
+ *   the page), `how` ('' for none) and `notes`: what is said in the lead, and in `later` what is said behind the other ways. `fold`:
  *   there is no room reckoned for that, so it begins under the edge of what is in sight. `board`: px for the keyboard, 0 for
  *   none. `spare`: px that stay free, less than 0 where the window is too low for all that has to be in sight
  */
@@ -625,6 +650,7 @@ export function leadPlan(model, layout, lack = '') {
   const { lead: width, room } = plan;
   const title = titlePlan(song.title, layout);
   const liked = firstRoom(layout, title.lines.length);
+  const tall = title.lines.length * 1.16 - 0.16; // its height, in sizes of its type
 
   // Every height with the space over it, as view-pages.css sets them.
   const bold = (said, height) => linesOf(said, width, text) * text * height;
@@ -640,7 +666,7 @@ export function leadPlan(model, layout, lack = '') {
   // How all that has to be in sight in the lead stands: `tight` as close as it can. With the px it takes, and those there are
   // between the band and the footer, without the space at both ends.
   const standing = (tight) => {
-    const named = title.size * (title.lines.length * 1.16 - 0.16) + (facts ? (tight ? 6 : 9) + bold(facts, 1.25) : 0);
+    const named = title.size * tall + (facts ? (tight ? 6 : 9) + bold(facts, 1.25) : 0);
     const below = why ? (tight ? 6 : 8) + why : 0;
     const line = plan.line && plan.line + below;
     const picks = plan.line ? 0 : (tight ? 0 : 2) + (abreast ? 1 : 2) * (plan.pick + (tight ? 6 : 8)) + below;
@@ -661,7 +687,7 @@ export function leadPlan(model, layout, lack = '') {
   const limits = !returning && room >= 450 ? [LIMITS] : [];
   const inText = kept.map(() => PRIVATE_SHORT);
   const joined = [how, ...inText].filter(Boolean).join(' ');
-  // One group for as much as can be said, the most first; in a group the same in less and less room.
+  // One group for as much as can be said, the most first; in a group the same in less and less room, at last under a smaller title.
   const [all, close] = [{ how, notes: [...kept, ...limits] }, { how: joined, notes: limits }];
   const less = [
     [{ how, notes: kept }, { how: joined, notes: [] }],
@@ -672,8 +698,10 @@ export function leadPlan(model, layout, lack = '') {
   ];
   // Behind the other ways in is out of sight on a phone: before a sentence goes there, the rest stands closer.
   const closer = (group) => stands.flatMap((stand) => group.map((form) => ({ ...form, brief: true, stand })));
-  const tried = phone ? [all, close, ...[[all, close], ...less].flatMap(closer)] : [all, ...less.flat()];
-  const forms = tried.map(({ brief = small, what = first, stand = stands[0], ...form }) => {
+  const groups = phone ? [...(small ? [] : [[all, close]]), ...[[all, close], ...less].map(closer)] : [[all], ...less];
+  const larger = liked ? 0 : Math.max(0, title.size - label); // px that the title can give
+  const tried = groups.flatMap((group) => [...group, { ...group[group.length - 1], gives: larger }]);
+  const forms = tried.map(({ brief = small, what = first, stand = stands[0], gives = 0, ...form }) => {
     const told = (said) => form.notes.includes(said) || form.how.includes(said === PRIVATE ? PRIVATE_SHORT : said);
     const gone = [how, ...kept, ...limits].filter((said) => said && !told(said));
     const later = gone.includes(how)
@@ -684,16 +712,18 @@ export function leadPlan(model, layout, lack = '') {
     const over = sideOf(brief) + (liked ? behind : 0);
     const { tight, lead, height } = stand;
     const opens = what ? (tight ? 8 : 13) + whatSize(width, layout) * 1.16 : form.how ? 3 : 0;
-    const words = lead + opens + saidHeight(form, width) + (columns === 2 ? 20 + button : 0);
+    const words = lead - gives * tall + opens + saidHeight(form, width) + (columns === 2 ? 20 + button : 0);
     const need = plan.beside ? Math.max(words, over) : words + (tight ? 8 : plan.under) + over;
-    return { tight, brief, what, ...form, later, spare: height - need };
+    return { tight, brief, what, ...form, later, gives, spare: height - need };
   });
   // The keyboard gives a quarter before a sentence goes, as long as it stays a picture of one.
   const most = Math.max(...forms.map((form) => form.spare));
   const least = !liked || most < BOARD_LEAST ? 0 : Math.min(Math.max(BOARD_LEAST, liked * 0.75), most);
-  const { spare, ...said } = forms.find((form) => form.spare >= least) || forms[forms.length - 1];
+  const { spare, gives, ...said } = forms.find((form) => form.spare >= least) || forms[forms.length - 1];
   const board = least > 0 ? Math.min(liked, Math.floor(spare)) : 0;
-  return { title, facts, ...said, fold: !liked, board, spare: spare - board };
+  const stays = Math.min(gives, Math.max(0, Math.floor(spare / tall))); // the title gives no more than is missing
+  const size = title.size - gives + stays;
+  return { title: { ...title, size }, facts, ...said, fold: !liked, board, spare: spare - board - stays * tall };
 }
 
 // px: the size of the first sentence of the page, which stands on one line.
@@ -1095,21 +1125,18 @@ export function barWords(bar, input) {
 const PAGE_NAMES = {
   loading: 'Piano', empty: 'Piano', start: 'Piano', soundcheck: 'Sound check', trouble: 'Trouble', summary: 'Summary',
 };
-const label = (text, cls = '', size = 0) => (
-  `<span class="lbl${cls ? ` ${cls}` : ''}"${size ? ` style="--fs:${size}px"` : ''}>${textHtml(text)}</span>`
-);
 
 function bandHtml(band, layout) {
   const plan = bandPlan(band, layout);
   const way = (act, word, cls) => (
     `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${act}"${plan.caption ? '' : ` aria-label="${word}"`}>` +
-    `${iconSvg(act)}${plan.caption ? label(word) : ''}</button>`
+    `${iconSvg(act)}${plan.caption ? lab(word) : ''}</button>`
   );
   return (
     `${band.icon ? iconSvg(band.icon, 'pg-mark') : ''}` +
     // The view gives the heading the focus when the page comes up, and put() again when it is written anew.
-    `<h1 class="pg-title" data-id="title" tabindex="-1">${label(band.title, '', plan.size)}</h1>` +
-    `${plan.sub ? label(band.sub, 'pg-sub', Math.round(plan.size * SUB_SHARE)) : ''}` +
+    `<h1 class="pg-title" data-id="title" tabindex="-1">${lab(band.title, '', plan.size)}</h1>` +
+    `${plan.sub ? lab(band.sub, 'pg-sub', Math.round(plan.size * SUB_SHARE)) : ''}` +
     `${plan.songs ? way('songs', 'Songs', 'pg-songs') : ''}${band.menu ? way('menu', 'Menu', 'pg-menu') : ''}` +
     `${band.names ? namesHtml(band.names, 'pg-names') : ''}`
   );
@@ -1121,7 +1148,7 @@ function buttonsHtml(buttons, width, layout) {
   const row = buttons.map(({ act, cls, id, data = '', after = false }, at) => {
     const { text, icon } = plan.forms[at];
     const mark = icon ? iconSvg(icon) : '';
-    const word = label(text);
+    const word = lab(text);
     const held = after ? word + mark : mark + word;
     return `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${id}"${data}>${held}</button>`;
   });
@@ -1145,7 +1172,7 @@ function waysHtml(heading, ways, chosen, plan, layout) {
   // The heading is of the size view-pages.css gives an h2, and smaller where its column is narrow.
   const size = labelSize(heading, plan.ways, layout.type.label * 0.9);
   return (
-    `<h2>${label(heading, '', size)}</h2>` +
+    `<h2>${lab(heading, '', size)}</h2>` +
     `<div class="alts${plan.brief ? ' brief' : ''}" style="--alts:${cols}">${cards.map(card).join('')}</div>`
   );
 }
@@ -1153,7 +1180,7 @@ function waysHtml(heading, ways, chosen, plan, layout) {
 // ---- no song yet
 
 const fileToldHtml = (asked, width) => (
-  (asked ? `<h2>${label(FILE_ASKED)}</h2>` : '') +
+  (asked ? `<h2>${lab(FILE_ASKED)}</h2>` : '') +
   fileTold(width).map(({ words, drop }) => `<p${drop ? ' class="em-drop"' : ''}>${words}</p>`).join('')
 );
 
@@ -1165,7 +1192,7 @@ const PLAIN_NAMES = Object.fromEntries(NOTE_NAMES.map((names) => (
 // ---- start
 
 const songHtml = ({ title, facts }) => (
-  `<h2 class="st-song" style="--fs:${title.size}px">${title.lines.map((line) => label(line)).join(' ')}</h2>` +
+  `<h2 class="st-song" style="--fs:${title.size}px">${title.lines.map((line) => lab(line)).join(' ')}</h2>` +
   `${facts ? `<p class="st-facts">${sentenceHtml(facts)}</p>` : ''}`
 );
 
@@ -1203,7 +1230,7 @@ function aboutHtml(model, start, said, layout) {
   const { place } = model.start;
   const { lead: width } = startWays(layout);
   const size = labelSize(place, width - 24, Math.round(layout.type.label * 0.8));
-  const where = place ? `<span class="boxed">${label(place, '', size)}</span> ` : '';
+  const where = place ? `<span class="boxed">${lab(place, '', size)}</span> ` : '';
   const setup = start.setup.length
     ? `<p class="st-setup"><span class="vh">It starts with: </span>${where}<b>${start.setup.join(' \u00b7 ')}</b></p>`
     : '';
@@ -1226,7 +1253,7 @@ function ladderHtml() {
 
 function zonesHtml(level) {
   const zones = ['quiet', 'good', 'loud'].map((zone) => (
-    `<span class="zone${level === zone ? ' on' : ''}" style="flex:${LADDER[zone]} 1 0">${label(zone)}</span>`
+    `<span class="zone${level === zone ? ' on' : ''}" style="flex:${LADDER[zone]} 1 0">${lab(zone)}</span>`
   ));
   const said = level === 'none' ? 'nothing heard yet' : level;
   return `<span class="zones" aria-hidden="true">${zones.join('')}</span><span class="vh">${said}</span>`;
@@ -1234,12 +1261,12 @@ function zonesHtml(level) {
 
 // What the check found: one line until there is something.
 function findingsHtml({ findings, finished }) {
-  if (!findings.length) return `<h2>${label('Your piano')}</h2><p>${finished ? 'Nothing to report.' : 'Nothing yet.'}</p>`;
+  if (!findings.length) return `<h2>${lab('Your piano')}</h2><p>${finished ? 'Nothing to report.' : 'Nothing yet.'}</p>`;
   const facts = findings.map((finding) => {
     const [lead, rest] = leadOf(finding.text);
-    return `<div><dt>${label(finding.label)}</dt><dd><b>${sentenceHtml(lead)}</b>${rest ? ` ${sentenceHtml(rest)}` : ''}</dd></div>`;
+    return `<div><dt>${lab(finding.label)}</dt><dd><b>${sentenceHtml(lead)}</b>${rest ? ` ${sentenceHtml(rest)}` : ''}</dd></div>`;
   });
-  return `<h2>${label(finished ? 'Your piano' : 'Your piano, so far')}</h2><dl class="facts">${facts.join('')}</dl>`;
+  return `<h2>${lab(finished ? 'Your piano' : 'Your piano, so far')}</h2><dl class="facts">${facts.join('')}</dl>`;
 }
 
 // The microphone in use by its whole name, and how it is doing in a mark and a word.
@@ -1247,7 +1274,7 @@ function micHtml({ device, status }) {
   const [icon, word] = MIC_STATES[status] || ['micoff', 'Off'];
   return (
     `${iconSvg('mic')}<b>${esc(device || 'Microphone')}</b>` +
-    `<span class="pill" data-mic="${status}">${iconSvg(icon)}${label(word)}</span>`
+    `<span class="pill" data-mic="${status}">${iconSvg(icon)}${lab(word)}</span>`
   );
 }
 
@@ -1265,7 +1292,7 @@ function troubleLead(trouble, heading) {
   const fine = heading.kind === 'midi' ? 'Your keyboard is fine.' : 'Your piano is fine.';
   return (
     `<p class="txt tr-what">${textHtml(trouble.message)}</p><p class="tr-fine">${fine}</p>` +
-    `<h2>${label('What to do')}</h2><p class="tr-hint">${textHtml(trouble.hint)}</p>`
+    `<h2>${lab('What to do')}</h2><p class="tr-hint">${textHtml(trouble.hint)}</p>`
   );
 }
 
@@ -1316,7 +1343,7 @@ export function chordsHtml(names) {
 }
 
 function spotsHtml(summary, chart) {
-  const heading = `<h2>${label('Hardest spots')}</h2>`;
+  const heading = `<h2>${lab('Hardest spots')}</h2>`;
   if (!summary.spots.length) return `${heading}<p class="sm-nospots">No bar stood out in this pass.</p>`;
   const no = (step) => (chart.steps[step].bar === 0 ? 'P' : String(chart.steps[step].bar));
   const cards = summary.spots.map((spot, at) => {
@@ -1324,7 +1351,7 @@ function spotsHtml(summary, chart) {
     return (
       `<li><button type="button" class="btn spot" data-act="loop-spot" data-id="spot-${at}" data-from="${spot.from}" ` +
       `data-to="${spot.to}"><span class="bn"><small><span class="vh">Loop </span>${first === last ? 'Bar' : 'Bars'}</small>` +
-      `${label(first === last ? first : `${first}\u2013${last}`)}</span><span class="tx">` +
+      `${lab(first === last ? first : `${first}\u2013${last}`)}</span><span class="tx">` +
       `<b class="names" translate="no">${chordsHtml(spot.names)}</b>` + // no words, for a browser that translates the page
       `<span class="d">${textHtml(spot.text)}</span></span>${iconSvg('loop')}</button></li>`
     );
@@ -1361,7 +1388,7 @@ function partHtml(summary, chart, layout) {
   const plan = partPlan(summary, chart, summaryPlan(layout).part);
   const barHtml = (bar) => (
     `<button type="button" class="mp-bar" data-act="seek" data-step="${bar.step}" data-id="bar-${esc(bar.label)}" data-bar="${bar.bar}" ` +
-    `style="flex:${bar.weight} 1 0" aria-label="${esc(barWords(bar, input))}. Go there."><span class="mp-no">${label(bar.label)}</span>` +
+    `style="flex:${bar.weight} 1 0" aria-label="${esc(barWords(bar, input))}. Go there."><span class="mp-no">${lab(bar.label)}</span>` +
     `<svg class="mp-marks" width="100%" height="${BAR.height - 2 * BAR.edge}" aria-hidden="true" focusable="false">` +
     `${bar.marks.map((mark) => markSvg(mark, bar.size, BAR.marks - BAR.edge)).join('')}</svg></button>`
   );
@@ -1380,12 +1407,14 @@ function partHtml(summary, chart, layout) {
   if (marks.some((mark) => mark.wrong)) legend.push(`<span class="wx">${iconSvg('cross')}wrong key</span>`);
   if (summary.spots.length) legend.push(`<span>${iconSvg('loop')}hard spot</span>`);
   return (
-    `<h2>${label('The part, marked')}</h2><div class="mp">${rows.join('')}</div><p class="legend">${legend.join('')}</p>` +
+    `<h2>${lab('The part, marked')}</h2><div class="mp">${rows.join('')}</div><p class="legend">${legend.join('')}</p>` +
     '<p class="sm-tap">Tap a bar to go there. The menu can loop it.</p>'
   );
 }
 
 // ---------------------------------------------------------------- the part
+
+const FOOT_AIR = 16; // px: no more than that under the edge is the air after the last line (view-pages.css .pg-in), nothing to read
 
 // What of a Layout the pages are made from. Another name for the notes or another mode makes another Layout, which is the
 // same in this.
@@ -1480,7 +1509,7 @@ export function createPages(root, { onAction }) {
         `<section class="st-first">${slot('first', 'p', 'vh')}${picture}</section>`,
       soundcheck:
         `${slot('now', 'p', 'txt sc-now')}${slot('keys', 'p', 'vh')}${picture}<div class="sc">` +
-        `<div class="sc-play"><div class="sc-level">${label('Level')}${ladderHtml()}${slot('zones', 'span', 'sc-zones')}</div>` +
+        `<div class="sc-play"><div class="sc-level">${lab('Level')}${ladderHtml()}${slot('zones', 'span', 'sc-zones')}</div>` +
         '<p class="sc-note">One key at a time. A lamp lights under every key the app hears.</p>' +
         `${slot('picks', 'div', 'st-picks')}</div>` +
         `${slot('found', 'section', 'sc-report')}<section class="sc-mic"><h2 class="vh">Microphone</h2>` +
@@ -1505,11 +1534,11 @@ export function createPages(root, { onAction }) {
   }
 
   // Shows a keyboard on the page, made anew only for other keys, names or room.
-  function drawBoard({ height, hands, asks, names }, at) {
+  function drawBoard({ height, hands, asks, names, ways }, at) {
     const from = JSON.stringify([height, hands, asks]);
     if (!board) board = createBoard(root.querySelector('.pg-board'));
     if (!boardFrom || boardFrom.from !== from || boardFrom.names !== names) {
-      boardFrom = { from, names, made: boardFor({ height, hands, asks, names, view: shownLayout }) };
+      boardFrom = { from, names, made: boardFor({ height, hands, asks, names, ways, view: shownLayout }) };
     }
     board.show(boardFrom.made, at);
   }
@@ -1521,11 +1550,11 @@ export function createPages(root, { onAction }) {
     const { title, tight, asked, board: height } = emptyPlan(opening, layout);
     root.classList.toggle('pg-tight', tight);
     put(slots.band, bandHtml({ title: 'Piano', menu: true }, layout));
-    put(slots.title, title.lines.map((line) => label(line)).join(' '));
+    put(slots.title, title.lines.map((line) => lab(line)).join(' '));
     slots.title.style.setProperty('--fs', `${title.size}px`);
     const [word, icon] = opening.busy ? ['Reading MIDI files', 'ring'] : ['Open a MIDI file', 'songs'];
     const { size } = footerPlan([{ forms: forms([word], icon), main: true }], waysPlan(layout).lead, layout.type.label);
-    put(slots.open, `${iconSvg(icon)}${label(word, '', size)}`);
+    put(slots.open, `${iconSvg(icon)}${lab(word, '', size)}`);
     put(slots.said, `${opening.busy ? '<p class="vh">Reading MIDI files.</p>' : ''}${cameHtml(opening.said, opening.error)}`);
     put(slots.file, fileToldHtml(asked, layout.width));
     root.querySelector('.st-first').hidden = !height;
@@ -1592,10 +1621,11 @@ export function createPages(root, { onAction }) {
     const called = display.names;
     const words = checkWords(check, model.input.status, called, names);
     // Reckoned for every way to call the notes: the choice of the names stays under the finger that has just used it.
-    const spelling = { key: model.chart.song.key, octave: false };
-    const asked = (midi, way) => askWords({ midi, tries: 1 }, { [midi]: noteName(midi, { ...spelling, names: way }) }, way);
+    const { key } = model.chart.song;
+    const calledIn = (way) => Object.fromEntries(keys.map(({ midi }) => [midi, noteName(midi, { key, octave: false, names: way })]));
+    const ways = NOTE_NAMES.map(calledIn);
     const { size, lines } = askPlan(
-      finished ? [words] : NOTE_NAMES.flatMap((way) => keys.map(({ midi }) => asked(midi, way))), layout,
+      finished ? [words] : ways.flatMap((way, i) => keys.map(({ midi }) => askWords({ midi, tries: 1 }, way, NOTE_NAMES[i]))), layout,
     );
     const heard = keys.filter((key) => key.state === 'done');
     // Names are read here for the first time: the choice stands in the band wherever that holds it beside the heading and
@@ -1604,8 +1634,7 @@ export function createPages(root, { onAction }) {
     const band = (sub, choice) => ({ title: 'Sound check', sub, names: choice ? names : '' });
     const fits = (sub, choice) => bandPlan(band(sub, choice), layout).sub;
     const choice = fits(`${keys.length} of ${keys.length}`, true);
-    const ways = waysPlan(layout);
-    const plan = checkPlan(layout, lines, finished ? foundHeight(check.findings, layout) : 0, choice ? 0 : ways.pick);
+    const plan = checkPlan(layout, lines, finished ? foundHeight(check.findings, layout) : 0, choice ? 0 : waysPlan(layout).pick);
     const counts = finished ? [] : [`${heard.length} of ${keys.length} heard`, `${heard.length} of ${keys.length}`];
     put(slots.band, bandHtml(band(counts.find((count) => fits(count, choice)), choice), layout));
     put(slots.now, `<span>${sentenceHtml(words)}</span>`);
@@ -1632,7 +1661,7 @@ export function createPages(root, { onAction }) {
         : midis.map((midi, at) => ({ L: [], R: midis.slice(0, at + 1), must: [midi] }));
       const step = finished ? 0 : keys.findIndex((key) => key.state === 'now');
       const verdict = { kind: 'unsure', have: of('done'), missing: lost, wrong: [] };
-      drawBoard({ height: plan.board, hands: 'right', asks, names: called }, { step, verdict, input: model.input });
+      drawBoard({ height: plan.board, hands: 'right', asks, names: called, ways }, { step, verdict, input: model.input });
     }
 
     const buttons = finished
@@ -1701,6 +1730,13 @@ export function createPages(root, { onAction }) {
     return range;
   };
 
+  // Where the line of a label ends: what its box has under that is for the tails of its capitals (view-pages.css).
+  const endOf = (label, boxesOf) => {
+    const [{ top, bottom }] = boxesOf(label);
+    const under = parseFloat(doc.defaultView.getComputedStyle(label).paddingBottom) / label.offsetHeight;
+    return bottom - under * (bottom - top);
+  };
+
   // Where the lines of text are in what scrolls, each with its element. The keyboard and the marked bars are pictures.
   // `air`: the share of the box of a line that is over its letters.
   function linesIn(scroller, boxesOf, air) {
@@ -1714,10 +1750,14 @@ export function createPages(root, { onAction }) {
       const text = texts.currentNode;
       const el = text.parentElement;
       if (!text.data.trim() || el.closest('.vh, .pg-board, .mp, select')) continue;
-      // What stands in a block of its own begins where that does, and the capitals of a label end where its box does.
-      const [block, label] = ['.bad, .pill, .zone .lbl', '.lbl'].map((one) => el.closest(one)).map((one) => one && boxesOf(one)[0]);
+      // What stands in a block of its own begins where that does.
+      const [block, label] = ['.bad, .pill, .zone .lbl', '.lbl'].map((one) => el.closest(one));
       for (const { top, bottom } of boxesOf(rangeOf(text))) {
-        lines.push({ el, top: block ? block.top : top + air * (bottom - top), bottom: label ? label.bottom : bottom });
+        lines.push({
+          el,
+          top: block ? boxesOf(block)[0].top : top + air * (bottom - top),
+          bottom: label ? endOf(label, boxesOf) : bottom,
+        });
       }
     }
     return lines;
@@ -1791,6 +1831,15 @@ export function createPages(root, { onAction }) {
     probe.remove();
   }
 
+  // As long as there is more of the page under what is in sight, a mark hangs from the line there (view-pages.css pg-more): where no
+  // line of text is cut, a page looks as if it ended.
+  function markMore() {
+    const main = root.querySelector('.pg-main');
+    const scroller = shownLayout.page.low ? main : root.querySelector('.pg-body');
+    const under = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+    main.nextElementSibling.classList.toggle('pg-more', under > FOOT_AIR);
+  }
+
   const draw = {
     empty: drawEmpty,
     start: drawStart,
@@ -1825,6 +1874,7 @@ export function createPages(root, { onAction }) {
 
   root.addEventListener('click', onClick);
   root.addEventListener('change', onChange);
+  root.addEventListener('scroll', markMore, { capture: true, passive: true });
 
   return {
     update({ model, layout, display, lack }) {
@@ -1837,6 +1887,7 @@ export function createPages(root, { onAction }) {
       if (model.screen !== page) build(model.screen, layout);
       draw[page](model, layout, display, lack);
       if (fresh && page !== 'start') fold(layout);
+      if (fresh) markMore();
       fresh = false;
     },
     heard(event) {
@@ -1847,6 +1898,7 @@ export function createPages(root, { onAction }) {
       clearPicture();
       root.removeEventListener('click', onClick);
       root.removeEventListener('change', onChange);
+      root.removeEventListener('scroll', markMore, { capture: true });
       root.replaceChildren();
       root.classList.remove('pg-low', 'pg-cols2', 'pg-beside', 'pg-line', 'pg-tight', 'pg-fold', 'pg-narrow', 'pg-done', 'sc-bare');
       delete root.dataset.page;
