@@ -671,23 +671,24 @@
   height: 40px;
 }
 
-/* The big button: a block of ink where it is the way on, an outline where it is the way out. */
-.part-sign-controls .sg-main:not(.out) {
+/* The big button, and the two that take its place while one hand is offered: a block of ink where it is the way on, an outline
+   where it is the way out. */
+.part-sign-controls .sg-big:not(.out) {
   background: var(--ink);
   color: var(--ground);
 }
 
 /* Where the mark and the label only just fit side by side. */
-.part-sign-controls .sg-main.tight {
+.part-sign-controls .sg-big.tight {
   gap: 8px;
 }
 
-.part-sign-controls .sg-main.tight .ic {
+.part-sign-controls .sg-big.tight .ic {
   width: 22px;
   height: 22px;
 }
 
-.part-sign-controls .sg-main.stack {
+.part-sign-controls .sg-big.stack {
   flex-direction: column;
   gap: 8px;
 }
@@ -723,7 +724,7 @@
   color: var(--sheet);
 }
 
-.part-sign-controls .sg-main:focus-visible {
+.part-sign-controls .sg-big:focus-visible {
   border-color: var(--ink);
   background: var(--ground);
   color: var(--ink);

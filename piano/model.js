@@ -140,6 +140,9 @@
  * @property {Verdict} verdict
  * @property {{ step: number, status: string } | null} lastAdvance  the step finished last; null at the start of a pass
  *   and after going to another place
+ * @property {'' | 'right' | 'left'} offer  the hand it is offered to practise alone, to somebody of whom only that one is heard
+ *   where both are asked for: `message` asks, and two buttons take the place of the ways on until one of them is pressed ('set'
+ *   the hands, or 'both-hands') or the other hand is heard after all. Once a song and visit, in follow while play is going on
  * @property {string} message  the one line of the sign, ready to be shown and read out; '' when there is nothing to say
  */
 
@@ -155,17 +158,32 @@
  * @property {number[]} have  keys of the step that count so far
  * @property {number[]} missing  keys of the step not heard yet; empty when that is not known
  * @property {number[]} wrong  the keys heard instead; may be empty: wrong, but not known which
- * @property {number} tries  unsure tries at this step
+ * @property {number} tries  unsure tries at this step that count so far. In a loud room they lapse after a while
  * @property {number} of  tries that move play on; 0 is never
  */
 
 /**
  * @typedef {object} SoundCheck
  * @property {Array<{ midi: number, state: 'done' | 'now' | 'todo' | 'missed', tries: number }>} keys  from low to high
- * @property {'none' | 'quiet' | 'good' | 'loud'} level
+ * @property {CheckChord | null} chord  what is asked for after them; null for a song without a chord, and where hardly a key was heard
+ * @property {'none' | 'quiet' | 'good' | 'loud'} level  of the keys struck; 'none' also where none of them stood out of the room
+ * @property {boolean} noisy  noise in the room costs strikes
  * @property {Array<{ label: string, text: string }>} findings
  * @property {Array<{ id: string, label: string, selected: boolean }>} devices  empty when there is no choice
- * @property {boolean} finished  every key is done or missed
+ * @property {boolean} finished  every key is done or missed, and so is the chord
+ */
+
+/**
+ * The chord of the sound check: one that practice will ask for.
+ *
+ * @typedef {object} CheckChord
+ * @property {Array<{ midi: number, hand: 'R' | 'L' }>} keys  from low to high
+ * @property {'done' | 'now' | 'todo' | 'missed'} state
+ * @property {number} tries  strikes that were not all of it
+ * @property {number[]} have  its keys that came through at the last strike
+ * @property {number[]} missing  those that did not; empty when that is not known
+ * @property {boolean} building  the last strike was one key more: it is found key by key
+ * @property {number[]} lost  once it is 'missed', the keys that came through at none of its strikes
  */
 
 /**
@@ -275,6 +293,7 @@
  *   sheet, the menu where it is left out; while one is open it goes to the other
  * @typedef {{ type: 'set', key: string, value: * }} SetAction  a key of Settings and its new value, on every screen. 'score',
  *   'lyrics', 'names', 'chordNames' and 'theme' change what is seen and leave play alone
+ * @typedef {{ type: 'both-hands' }} BothHandsAction  the no to `practice.offer`: play goes on as it was
  * @typedef {{ type: 'import', files: File[] }} ImportAction  MIDI files, chosen or dropped on the page. They are read and kept; one
  *   alone comes into use at once, which closes the songs
  * @typedef {{ type: 'song', id: string }} SongAction  takes a song of the list into use; closes the songs
@@ -286,7 +305,7 @@
  *
  * @typedef {StartAction | ListenAction | RetryAction | CheckAction | PickMicAction | MainAction | PauseAction |
  *   ForwardAction | BackAction | SeekAction | SectionAction | LoopSpotAction | SummaryAction | MenuAction | SetAction |
- *   ImportAction | SongAction | RenameSongAction | ForgetSongAction | KeyAction} Action
+ *   BothHandsAction | ImportAction | SongAction | RenameSongAction | ForgetSongAction | KeyAction} Action
  */
 
 export {};

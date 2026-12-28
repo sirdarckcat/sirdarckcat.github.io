@@ -39,7 +39,7 @@ import {
   fileHtml, inTwo, keptHtml, leadOf, NAMES_TITLE, namesEm, namesHtml, SCORE_FULL, SCORE_LOST, SCORE_NEVER, SCORE_TITLE, SCORE_TURN,
   scoreHtml, segment, sentenceHtml, sentenceName, whereIsKey,
 } from '../view-text.js';
-import { barsTitle, INPUT_ABOUT, titleFromFileName } from '../words.js';
+import { barsTitle, checkNote, INPUT_ABOUT, listOf, titleFromFileName } from '../words.js';
 import { ACCENTED, cutAway } from './fixtures/cut-away.js';
 import { fixtures as givenFixtures, fixtureTools, MIC_ERROR_CODES } from './fixtures/models.js';
 import { fixtures as ownFixtures, PAGES_FIXTURE_NAMES } from './fixtures/models-pages.js';
@@ -715,6 +715,16 @@ test('checkPlan: the sentence, the keyboard and the level stand between the band
       const left = height - page.band - page.footer - over.said - found;
       assert.equal(over.board, left < 170 ? 0 : left, `${width}x${height}, findings of ${found} px`);
     }
+    // When the line under the level has something to tell that is nowhere else in sight, the keyboard leaves it room.
+    for (const told of [2, 3]) {
+      const noted = checkPlan(layout, 2, 0, 0, told);
+      const under = height - page.footer - page.band - noted.said - noted.board;
+      if (page.low || page.columns === 2) assert.deepEqual(noted, without, `${width}x${height}`);
+      else {
+        const good = under >= 86 + told * page.text * 1.3 && noted.board >= 100;
+        assert.ok(good, `${width}x${height}: ${JSON.stringify(noted)}, ${under} px under it`);
+      }
+    }
   }
 });
 
@@ -737,6 +747,11 @@ test('askPlan: the sentence of the sound check is a little smaller where that sa
     assert.equal(askPlan([...letters, ...solfege], layout).size, layout.type.text, `${width}x${height}`);
   }
   assert.deepEqual(askPlan(['4 of 4 keys heard.'], phone), { size: text, lines: 1 });
+  // The chord takes two lines as a key does, on the smallest phone too.
+  const both = 'Now a chord: all six keys at once, both hands.';
+  for (const [width, height] of [[320, 568], ...CHECK_SIZES]) {
+    assert.ok(askPlan([both], layoutAt(width, height)).lines <= (width < 640 ? 2 : 1), `${width}x${height}`);
+  }
 });
 
 test('foundHeight: an upper estimate of what the check found, in one column on a phone and in two beside each other', () => {
@@ -750,6 +765,7 @@ test('foundHeight: an upper estimate of what the check found, in one column on a
   assert.ok(none < 60 && one > none + 70 && two > one + 50 && three > two + 90, `${heights(phone)}`);
   const [, a, b, c] = heights(desk);
   assert.ok(b === a && c > b, `two to a row on a desk: ${heights(desk)}`);
+  assert.equal(foundHeight(facts, desk) - foundHeight(facts, desk, true), foundHeight([], desk), 'and without their heading');
   assert.equal(
     checkPlan(layoutAt(375, 553), 2, foundHeight(facts, layoutAt(375, 553))).board, 0, 'no keyboard over three findings on a small phone',
   );
@@ -778,13 +794,24 @@ test('checkWords: the key asked for in one sentence, and at the end how many wer
   // In Do Re Mi the key and middle C are both called by these names.
   const { model } = own['soundcheck-solfege'];
   const sung = buildDisplay(model.chart, layoutAt(390, 844, model), { names: 'solfege' }).names;
-  const asked = (midi, tries) => checkWords({ keys: [{ midi, state: 'now', tries }] }, 'listening', sung, 'solfege');
+  const naming = { key: model.chart.song.key, names: 'solfege' };
+  const asked = (midi, tries) => checkWords({ keys: [{ midi, state: 'now', tries }] }, 'listening', sung, naming);
   assert.equal(asked(34, 1), 'Once more: Si\u266d, the third Si\u266d below middle Do.');
   assert.equal(asked(60, 0), 'Now: Do, middle Do.');
   const lost = [58, 73, 80].map((midi, i) => ({ midi, state: i ? 'missed' : 'done', tries: 0 }));
-  assert.equal(
-    checkWords({ keys: lost, finished: true }, 'listening', sung, 'solfege'), '1 of 3 keys heard. Not heard: Re\u266d and La\u266d.',
-  );
+  const ended = (more) => checkWords({ keys: lost, finished: true, ...more }, 'listening', sung, naming);
+  assert.equal(ended(), '1 of 3 keys heard. Not heard: Re\u266d and La\u266d.');
+
+  // The chord, asked for after the keys, and what is said of it at the end.
+  const { soundcheck } = own['soundcheck-chord-again'].model;
+  const chord = (more) => ({ ...soundcheck, chord: { ...soundcheck.chord, ...more } });
+  assert.equal(checkWords(chord({ tries: 0, missing: [] }), 'listening', names), 'Now a chord: all six keys at once, both hands.');
+  assert.equal(checkWords(chord(), 'listening', names, { key: model.chart.song.key }), 'Low A\u266d not heard. Again?');
+  assert.equal(checkWords(chord(), 'listening', sung, naming), 'Low La\u266d not heard. Again?');
+  assert.equal(checkWords(chord(), 'recovering', names), 'The microphone is coming back.');
+  assert.equal(checkWords({ ...chord({ state: 'missed' }), finished: true }, 'listening', names), '4 of 4 keys heard, but not this chord.');
+  const through = { ...soundcheck.chord, state: 'done' };
+  assert.equal(ended({ chord: through }), '1 of 3 keys and the chord heard. Not heard: Re\u266d and La\u266d.');
 });
 
 test('whereIsKey, sentenceName and leadOf: what the pages and the menu do to a text', () => {
@@ -1291,6 +1318,17 @@ test('boardFor: one keyboard between the margins of the view, in the room it is 
   const chord = boardFor({ height: 300, hands: 'both', asks: [{ L: [41], R: [65, 69, 72] }], names, view });
   assert.deepEqual([chord.display.steps[0].L.keys, chord.display.steps[0].R.keys], [[41], [65, 69, 72]]);
   assert.equal(boardFor({ height: 300, hands: 'both', asks: [{ L: [], R: [65] }], names, view }).display.steps[0].L, null);
+  // A chord that is to be struck is there whole on the narrowest phone too, on keys as narrow as that takes.
+  const wide = [{ L: [32, 44], R: [68, 72, 75, 80] }];
+  for (const [width, height] of [[320, 568], ...CHECK_SIZES]) {
+    const phone = layoutAt(width, height);
+    const made = (whole) => boardFor({ height: 200, hands: 'both', asks: wide, names, view: phone, whole });
+    const [{ L, R }] = made(true).display.steps;
+    assert.deepEqual([L.keys, R.keys], [wide[0].L, wide[0].R], `${width}x${height}`);
+    const [{ low, count }] = made(true).display.windows[0].list;
+    assert.ok(whiteIndex(32) >= low && whiteIndex(80) < low + count, `${width}x${height}: ${count} keys from ${low}`);
+    if (width >= 640) assert.deepEqual(made(true).layout, made(false).layout, `${width}x${height}: no narrower than they need be`);
+  }
 });
 
 // ======================================================================================= pure: view-menu.js
@@ -1882,7 +1920,7 @@ function inspect() {
     }
     // Labels that must be whole wherever they stand.
     for (const one of all(root, 'h2 .lbl, .zone .lbl, .sc-level .lbl, .facts .lbl, .pill .lbl, .st-setup .lbl, .mp-no .lbl, .bn .lbl')) {
-      if (shown(one) && !one.closest('.st-song') && clipped(one)) bad(`the label "${text(one)}" is cut`);
+      if (shown(one) && !one.closest('.st-song, .vh') && clipped(one)) bad(`the label "${text(one)}" is cut`);
     }
     // The title of the song: three lines at most, and only the last of them may be cut (a title longer than that).
     const titleLines = all(root, '.st-song .lbl');
@@ -2000,7 +2038,7 @@ function inspect() {
     // Where the parts of the page end that must be in sight before anything is scrolled. (What the sound check found has a
     // box as high as the microphone's beside it: its last line counts.)
     marked.bottoms = Object.fromEntries(
-      ['.alts', '.sc-now', '.pg-board', '.sc-level', '.sc-report > :last-child', '.spot', '.st-go']
+      ['.alts', '.sc-now', '.pg-board', '.sc-level', '.sc-play .sc-note', '.sc-report > :last-child', '.spot', '.st-go']
         .map((selector) => [selector, root.querySelector(selector)])
         .filter(([, el]) => el && shown(el))
         .map(([selector, el]) => [selector, box(el).b]),
@@ -2063,10 +2101,13 @@ function inspect() {
         zones: steps.map((el) => el.className.trim()[0]).join(''),
         zoneOn: all(root, '.zone.on').map((el) => /\b(quiet|good|loud)\b/i.exec(text(el))[1].toLowerCase()),
         level: text(root.querySelector('.sc-zones .vh')),
+        note: text(root.querySelector('.sc-play .sc-note')),
+        beside: text(root.querySelector('.pg-foot .sc-note')),
         devices: select
           ? [...select.options].map((option) => ({ id: option.value, label: option.textContent, selected: option.selected }))
           : null,
         found: text(root.querySelector('.sc-report h2')),
+        bare: root.querySelector('.sc-report h2').matches('.vh'),
         findings: all(root, '.facts > div').map((el) => ({
           label: text(el.querySelector('dt')), text: text(el.querySelector('dd')), lead: text(el.querySelector('dd b')),
         })),
@@ -2403,12 +2444,16 @@ function checkPage(seen, fixture, where) {
     const { names } = seen;
     const heard = check.keys.filter((key) => key.state === 'done').length;
     assert.equal(marked.band.title, 'Sound check');
-    // How many were heard is said once: in the band while it goes on, in the sentence when it is over.
+    // How many were heard is said once: in the band while it goes on (the narrowest has no room for it), in the sentence when it is
+    // over.
     const count = check.finished ? null : `${heard} of ${check.keys.length}`;
-    if (count) assert.ok([count, `${count} heard`].includes(marked.band.sub), `${where}: ${marked.band.sub}`);
+    const counts = [count, `${count} heard`, ...(layout.width < 360 ? [null] : [])];
+    if (count) assert.ok(counts.includes(marked.band.sub), `${where}: ${marked.band.sub}`);
     else assert.equal(marked.band.sub, null, where);
     assert.equal((marked.words.match(/\d of \d/g) || []).length, check.finished ? 1 : 0, where);
-    assert.equal(c.now, spoken(checkWords(check, model.input.status, names, called)), `${where}: the sentence`);
+    const { chord } = check;
+    const naming = { key: model.chart.song.key, names: called };
+    assert.equal(c.now, spoken(checkWords(check, model.input.status, names, naming)), `${where}: the sentence`);
     // The sentence and what it speaks of are in sight without a hand on the page; so are the level, and the result.
     inSight('.sc-now');
     if (check.finished) {
@@ -2417,11 +2462,37 @@ function checkPage(seen, fixture, where) {
     } else {
       inSight('.pg-board', '.sc-level');
     }
-    // The keyboard: the key asked for planted, the heard ones ticked, and middle C to count from.
+    // What the room does is said where it is seen from the piano: among the findings beside the keyboard, else in short under the
+    // level, and in a low window beside the button.
+    const { low, columns } = layout.page;
+    const chordNow = Boolean(chord) && chord.state === 'now';
+    const under = check.noisy && !low && columns === 1;
+    if (!check.finished) {
+      assert.equal(c.note, spoken(checkNote({ noisy: under, chord: chordNow })), `${where}: under the level`);
+      if (under) inSight('.sc-play .sc-note');
+    }
+    assert.equal(c.beside, check.noisy && low && !check.finished ? checkNote({ noisy: true, chord: chordNow }) : null, where);
     const board = marked.board;
     assert.ok(board || check.finished, `${where}: no keyboard`);
     if (board) {
       assert.deepEqual(board.across, [layout.margin, layout.width - layout.margin], `${where}: from margin to margin`);
+      assert.equal(board.cut, 0, `${where}: a verdict cut off at the end of the keyboard`);
+    }
+    if (board && (chordNow || (check.finished && chord && chord.state === 'missed' && heard === check.keys.length))) {
+      // The chord, asked for or all that was not heard: the whole of it, each hand's keys in its own ink, as practice shows it.
+      const [there, gone] = check.finished
+        ? [chord.keys.map((key) => key.midi).filter((midi) => !chord.lost.includes(midi)), chord.lost]
+        : [chord.have, chord.building ? [] : chord.missing];
+      const kindOf = (midi) => (there.includes(midi) ? 'ok' : gone.includes(midi) ? 'miss' : 'strike');
+      assert.deepEqual(board.keys, Object.fromEntries(chord.keys.map(({ midi }) => [midi, kindOf(midi)])), `${where}: the chord`);
+      const said = { ok: ', heard', miss: ', not heard', strike: '' };
+      const flags = chord.keys.map(({ midi, hand }) => (
+        [kindOf(midi), `${hand === 'L' ? 'Left' : 'Right'} hand: ${spokenKey(names[midi])}${said[kindOf(midi)]}`]
+      ));
+      assert.deepEqual([...board.flags].sort(), flags.sort(), `${where}: the flags of the chord`);
+      assert.equal(board.middleC, 1, `${where}: middle C`);
+    } else if (board) {
+      // The key asked for planted, the heard ones ticked, and middle C to count from.
       const KIND = { done: 'ok', now: 'strike', missed: 'miss' };
       const wanted = check.keys.filter((key) => key.state !== 'todo');
       const kinds = new Map(wanted.map((key) => [String(key.midi), KIND[key.state]]));
@@ -2431,23 +2502,17 @@ function checkPage(seen, fixture, where) {
       const flagOf = (key) => `Right hand: ${spokenKey(names[key.midi])}${{ done: ', heard', missed: ', not heard', now: '' }[key.state]}`;
       const inPicture = wanted.filter((key) => board.keys[key.midi]);
       assert.deepEqual(board.flags, inPicture.map((key) => [KIND[key.state], flagOf(key)]), `${where}: the flags`);
-      assert.equal(board.cut, 0, `${where}: a verdict cut off at the end of the keyboard`);
       const near = asked && Math.abs(whiteIndex(asked.midi) - whiteIndex(60)) < Math.floor(layout.width / 30) - 1;
       if (near) assert.equal(board.middleC, 1, `${where}: middle C`);
     }
     if (!check.finished) {
-      assert.equal(
-        c.keys,
-        spoken(
-          check.keys
-            .map((key) => {
-              const said = { done: 'heard', now: 'asked for now', todo: 'still to come', missed: 'not heard' };
-              return `${whereIsKey(key.midi, names[key.midi], called)}: ${said[key.state]}`;
-            })
-            .join('. '),
-        ),
-        where,
-      );
+      const said = { done: 'heard', now: 'asked for now', todo: 'still to come', missed: 'not heard' };
+      const states = check.keys.map((key) => `${whereIsKey(key.midi, names[key.midi], called)}: ${said[key.state]}`);
+      const hands = (chordNow ? ['L', 'R'] : [])
+        .map((hand) => [hand, chord.keys.filter((key) => key.hand === hand).map((key) => sentenceName(names[key.midi]))])
+        .filter(([, list]) => list.length)
+        .map(([hand, list]) => `${hand === 'L' ? 'left' : 'right'} hand ${listOf(list)}`);
+      assert.equal(c.keys, spoken([...states, ...(hands.length ? [`The chord: ${hands.join(', ')}`] : [])].join('. ')), where);
     }
     // The level: the ladder of what was heard last, and the zone the check names.
     const event = fixture.heard || { level: -Infinity, notes: [] };
@@ -2474,6 +2539,11 @@ function checkPage(seen, fixture, where) {
       `${where}: the microphones`,
     );
     assert.equal(c.found, check.findings.length && !check.finished ? 'Your piano, so far' : 'Your piano');
+    // Its line is given up in a low window alone, and only where the findings are whole then.
+    if (c.bare) {
+      assert.ok(check.finished && layout.page.low, where);
+      inSight('.sc-report > :last-child');
+    }
     assert.deepEqual(
       c.findings.map((finding) => [finding.label, finding.text, finding.lead]),
       check.findings.map((finding) => [finding.label, spoken(finding.text), spoken(leadOf(finding.text)[0])]), `${where}: the findings`,
@@ -2830,7 +2900,7 @@ describe('in the browser', { concurrency: false }, () => {
           const fx = window.fixture;
           fx.show({ ...fx.model, theme: mode, settings: { ...fx.model.settings, theme: mode } });
         }, theme);
-        for (const [width, height] of fixture.model.screen === 'soundcheck' ? CHECK_SIZES : SIZES) {
+        for (const [width, height] of fixture.model.screen === 'soundcheck' ? [[320, 568], ...CHECK_SIZES] : SIZES) {
           const where = `${name} ${width}x${height} ${theme}`;
           await resize(width, height);
           // A sound is heard 10 to 20 times a second in the app; here once, after the page was laid out anew.
@@ -3691,8 +3761,9 @@ describe('in the browser', { concurrency: false }, () => {
       for (const [width, height] of FOOT_SIZES.slice(0, 12)) {
         await resize(width, height);
         const gap = await page.evaluate(() => {
-          const [head, first] = ['h2', 'dt'].map((one) => document.querySelector(`.part-pages .sc-report ${one}`));
-          return first.getBoundingClientRect().top - head.getBoundingClientRect().bottom;
+          const [report, head, first] = ['', ' h2', ' dt'].map((one) => document.querySelector(`.part-pages .sc-report${one}`));
+          const above = head.matches('.vh') ? report.getBoundingClientRect().top : head.getBoundingClientRect().bottom;
+          return first.getBoundingClientRect().top - above;
         });
         assert.ok(gap >= 0 && gap <= 16, `${told} told, ${width}x${height}: ${gap} px`);
       }
@@ -3703,7 +3774,7 @@ describe('in the browser', { concurrency: false }, () => {
     const moved = new Set();
     for (const name of ['summary', 'pages:summary-mixed', 'soundcheck-finished']) {
       await open(name);
-      for (const [width, height] of [...FOOT_SIZES.filter(([, h]) => h < 700), [568, 320], [667, 331], [812, 331]]) {
+      for (const [width, height] of [...FOOT_SIZES.filter(([, h]) => h < 700), [390, 844], [568, 320], [667, 331], [812, 331]]) {
         await resize(width, height);
         const seen = await page.evaluate(() => {
           const root = document.querySelector('.part-pages');

@@ -13,7 +13,8 @@ const FLAT = '\u266d';
 export const SIGN_FIXTURE_NAMES = Object.freeze([
   'long-name', 'last-section', 'short-section', 'pickup', 'loop-spot', 'left-rest-bars',
   'hears-three', 'loud', 'silent', 'building-wide', 'building-two', 'wrong-chord', 'unsure-2', 'unsure-never', 'unsure-5',
-  'follow-unsure-ring', 'moved-unconfirmed', 'along-missed', 'along-missed-midi', 'along-early', 'along-late', 'along-slow',
+  'unsure-firmly', 'unsure-room', 'follow-unsure-ring', 'moved-unconfirmed', 'taken-again', 'offer-right', 'offer-left',
+  'along-missed', 'along-missed-midi', 'along-early', 'along-late', 'along-slow',
   'mic-starting', 'mic-recovering', 'mic-error', 'mic-held', 'off', 'warn-no-sound', 'warn-interrupted', 'warn-processing',
   'warn-low-sample-rate', 'warn-lossy-path', 'warn-main-thread-engine', 'warn-blocks-lost', 'warn-cannot-keep-up',
   'warn-processing-message', 'midi', 'midi-no-keyboard', 'keys-live',
@@ -153,6 +154,26 @@ export function fixtures(tools) {
     }),
     heard: heard(-37),
   };
+  // The same key of the chord is not heard for the second time running: the line says what to do about it.
+  all['unsure-firmly'] = {
+    model: model({
+      practice: practice(both, {
+        step: 33, marks: { 33: { unclear: 2 } }, verdict: { kind: 'unsure', have: [56, 61, 65], missing: [59], tries: 2 },
+        message: 'B not heard. More firmly?',
+      }),
+    }),
+    heard: heard(-27, 56, 61, 65),
+  };
+  // Two strikes that hardly stood out of a loud room: the line names the room.
+  all['unsure-room'] = {
+    model: model({
+      practice: practice(both, {
+        step: 33, marks: { 33: { unclear: 2 } }, verdict: { kind: 'unsure', tries: 2 },
+        message: 'Noise in the room. I could not hear that one. Again?',
+      }),
+    }),
+    heard: heard(-23, 61),
+  };
   // After an unsure strike the app listens again: the big button would now end the step as not confirmed.
   all['follow-unsure-ring'] = {
     model: model({ practice: practice(both, { step: 33, marks: { 33: { unclear: 1 } } }) }),
@@ -167,6 +188,33 @@ export function fixtures(tools) {
       }),
     }),
     heard: heard(-50),
+  };
+  // The chord just taken was struck once more, at a step that asks for something else.
+  all['taken-again'] = {
+    model: model({ practice: practice(both, { step: 34, message: 'That one is done. Here is the next.' }) }),
+    heard: heard(-22, 56, 59, 61, 65),
+  };
+  // Only the right hand is heard at the third chord for both in a row: it is offered alone, and two buttons take the place of the
+  // others. The same for the left hand.
+  all['offer-right'] = {
+    model: model({
+      practice: practice(both, {
+        step: 33, marks: { 28: 'unconfirmed', 32: 'unconfirmed', 33: { unclear: 1 } },
+        verdict: { kind: 'unsure', have: [65], missing: [56, 59, 61], tries: 1 },
+        offer: 'right', message: 'Practise one hand? I hear only one.',
+      }),
+    }),
+    heard: heard(-28, 65),
+  };
+  all['offer-left'] = {
+    model: model({
+      practice: practice(both, {
+        step: 86, marks: { 80: 'unconfirmed', 84: 'unconfirmed', 86: { unclear: 1 } },
+        verdict: { kind: 'unsure', have: [46, 58], missing: [77, 89], tries: 1 },
+        offer: 'left', message: 'Practise one hand? I hear only one.',
+      }),
+    }),
+    heard: heard(-27, 46, 58),
   };
   // Play-along has just gone by a step that did not come in time: what the sign says of it stands for a second.
   const alongAfter = (status, { more = {}, at = input(), names = [] } = {}) => ({

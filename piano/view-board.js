@@ -71,17 +71,20 @@ const rowOf = (size) => Math.ceil(size * (NAME_HEIGHT + 2 * FLAG.padY) + 2 * FLA
  * @param {string[]} what.names  how every key is called (Display.names)
  * @param {Array<Record<number, string>>} [what.ways]  how those keys are called in every way the page has to choose from: it is as
  *   high in each of them, so that what stands under it, the choice itself, does not move
+ * @param {boolean} [what.whole]  every key asked for is in the picture, however narrow that makes the keys: a chord that is to be
+ *   struck, of both hands on a phone. Else none is narrower than it should be, and those that have no room are left out
  * @param {import('./view-layout.js').Layout} what.view  the Layout of the view: it stands between its margins
  * @returns {{ height: number, layout: object, display: object }} `height`: px it takes; `layout` and `display`: what
  *   view-keys.js reads of a Layout and a Display
  */
-export function boardFor({ height, hands, asks, names, ways = [], view }) {
+export function boardFor({ height, hands, asks, names, ways = [], whole = false, view }) {
   const width = view.width - 2 * view.margin;
   const all = asks.map((ask) => [...ask.L, ...ask.R]);
   const [first, last] = spanOf([...all.flat(), MIDDLE_C]);
   // As many keys as are liked, or as many as hold every key asked for and one more at each end, as far as that leaves
   // each the width it needs.
-  const white = clamp(Math.floor(width / KEY_LIKED), Math.min(last - first + 3, Math.floor(width / KEY_LEAST)), PIANO.white);
+  const most = whole ? PIANO.white : Math.floor(width / KEY_LEAST);
+  const white = clamp(Math.floor(width / KEY_LIKED), Math.min(last - first + 3, most), PIANO.white);
   const keyW = width / white;
   const lows = boardWindows(asks.map(({ must }, i) => {
     const [from, to] = spanOf(all[i]);
@@ -118,7 +121,7 @@ export function boardFor({ height, hands, asks, names, ways = [], view }) {
 
   const total = flags + keys + lamps + locator;
   const rect = (y, h) => ({ x: view.margin, y, w: width, h });
-  const most = (hand) => Math.max(...steps.map((step) => (step[hand] ? step[hand].keys.length : 0)));
+  const atOnce = (hand) => Math.max(...steps.map((step) => (step[hand] ? step[hand].keys.length : 0)));
   const list = [...new Set(lows)].map((low) => ({ low, count: white }));
   return {
     height: total,
@@ -126,7 +129,7 @@ export function boardFor({ height, hands, asks, names, ways = [], view }) {
       width: view.width,
       height: view.height,
       type: view.type,
-      facts: { chordRight: most('R'), chordLeft: most('L'), names: view.facts.names },
+      facts: { chordRight: atOnce('R'), chordLeft: atOnce('L'), names: view.facts.names },
       flag: { single: size, chord: size, hold: MIN_TEXT, wrong: size, min: MIN_TEXT, tail: tailOf(size), row: flags },
       hands: rect(0, total),
       panels: [{

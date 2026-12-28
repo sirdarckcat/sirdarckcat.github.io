@@ -121,11 +121,14 @@ function read(notation) {
           assert.ok(same(event.length, lasts), `${told}: length ${event.length} where ${lasts} is written`);
           if (event.kind === 'rest') {
             assert.deepEqual(event.notes, [], told);
-            assert.ok(event.step === -1 && event.beam === -1 && !event.rolled && !event.grace, `${told}: a rest that is struck`);
+            const isStruck = event.step >= 0 || event.beam >= 0 || event.rolled || event.grace || event.short;
+            assert.ok(!isStruck, `${told}: a rest that is struck`);
             assert.ok(!event.hidden || voices.length === 2, `${told}: a hidden rest in the only voice`);
             if (!event.hidden) silent.push([at, at + lasts]);
           } else {
             assert.ok(event.notes.length > 0 && !event.hidden, told);
+            const isWhole = !event.grace && event.notes.every((note) => !note.tieFrom && !note.tieTo);
+            assert.ok(!event.short || (isWhole && event.value >= 8 && event.dots === 0), `${told}: a dot that says nothing`);
             chords.push({ event, voice, at, end: at + lasts });
           }
           at += lasts;
@@ -205,8 +208,9 @@ function read(notation) {
             sound.length = end - sound.at;
             sound.inTuplet = event.tuplet !== null;
           } else {
-            const { step, grace, rolled, tuplet } = event;
-            sound = { at, length: end - at, midi, step, grace, rolled, inTuplet: tuplet !== null };
+            // With a staccato dot it is held for half of its value.
+            const { step, grace, rolled, tuplet, short } = event;
+            sound = { at, length: (end - at) / (short ? 2 : 1), midi, step, grace, rolled, inTuplet: tuplet !== null };
             struck[hand].push(sound);
           }
           if (tieTo) tied[hand].push({ line, alter, voice, at, end, sound });
@@ -404,6 +408,11 @@ function checkStyle(notation) {
       const stronger = inside(from, to).filter((place) => place < weaker);
       return VALUES.has(to - from) && stronger.length < 2 && stronger.every((place) => place === weaker - 1);
     };
+    // Nothing as strong as either end lies inside a rest; two thirds of a beat of three are the exception, at its start.
+    const mayBeRest = (from, to) => {
+      const isTwoThirds = isThrees && to - from === 24 && from % 36 === 0;
+      return isTwoThirds || inside(from, to).every((place) => place > Math.max(weak(from), weak(to)));
+    };
     for (const hand of HANDS) {
       const { voices } = staves[hand];
       const told = (at, text) => `bar ${number} (${num}/${den}), ${hand} at ${at}: ${text}`;
@@ -417,20 +426,28 @@ function checkStyle(notation) {
       }));
       for (const voice of voices) {
         const events = voice.events.filter((event) => !event.grace);
-        events.forEach(({ kind, at, length: lasts, tuplet, notes }, i) => {
+        events.forEach(({ kind, at, length: lasts, value, dots, tuplet, short, notes }, i) => {
           looked++;
           const to = at + lasts;
           const next = events[i + 1];
           if (tuplet) return;
           if (kind === 'rest') {
-            // Nothing as strong as either end lies inside a rest; two thirds of a beat of three are the exception, at its start.
             const isBar = events.length === 1 && start === 0;
-            const isTwoThirds = isThrees && lasts === 24 && at % 36 === 0;
-            const strongest = Math.max(weak(at), weak(to));
-            assert.ok(isBar || isTwoThirds || inside(at, to).every((place) => place > strongest), told(at, `a rest of ${lasts}`));
+            assert.ok(isBar || mayBeRest(at, to), told(at, `a rest of ${lasts}`));
             return;
           }
           assert.ok(mayBeOne(at, to), told(at, `a note of ${lasts} hides a beat`));
+          // What is let go in its middle is one value with a dot, not half of it and a rest, wherever there is room for that and the hand
+          // does not go on meanwhile in its other voice. Behind a rest there is room only where there would be for a rest as well.
+          const isOneWithDot = (until) => {
+            const isIn = (event) => event.at >= (at + until) / 2 && event.at < until && event.notes.some(({ tieFrom }) => !tieFrom);
+            return !chords.flat().some(isIn) && (events[i - 1]?.kind === 'rest' ? mayBeRest : mayBeOne)(at, until);
+          };
+          if (short && value === 8) assert.ok(isOneWithDot(to), told(at, `${lasts} with a dot`));
+          const isLoose = value >= 16 && dots === 0 && notes.every((note) => !note.tieFrom && !note.tieTo);
+          if (isLoose && next?.kind === 'rest' && !next.tuplet && next.length === lasts) {
+            assert.ok(!isOneWithDot(to + lasts), told(at, `${lasts} and a rest as long could be one note with a dot`));
+          }
           const isSame = (note, k) => note.tieFrom && notes[k].tieTo && note.midi === notes[k].midi;
           const goesOn = next?.kind === 'chord' && !next.tuplet && next.notes.length === notes.length && next.notes.every(isSame);
           if (goesOn) assert.ok(!mayBeOne(at, to + next.length), told(at, `${lasts} and ${next.length} are tied and could be one note`));
@@ -466,7 +483,7 @@ function checkStyle(notation) {
 
 test('a pickup and a bar, field by field', () => {
   const song = songOf({ metres: [[1, 4], [4, 4]], key: [-1, false], R: 'A4:24 B4+D5:36 C5:12 r:48', L: 'r:24 F3:120' });
-  const chord = { kind: 'chord', dots: 0, tuplet: null, beam: -1, rolled: false, grace: false, hidden: false };
+  const chord = { kind: 'chord', dots: 0, tuplet: null, beam: -1, rolled: false, grace: false, short: false, hidden: false };
   const rest = { ...chord, kind: 'rest', notes: [], step: -1 };
   const note = { sign: null, courtesy: false, tieFrom: false, tieTo: false };
   const alone = (events) => [{ stems: 'free', events }];
@@ -702,7 +719,8 @@ function songOf({ R = [], L = [], metres = [[4, 4]], key = null }) {
 }
 
 // What is written for a hand, as text: 'C5:8 D5:4.' are an eighth and a dotted quarter; [ ] go around a beam and 3:2{ } around a
-// tuplet, + joins the notes of a chord and ~ is a tie; r is a rest and (r:4) a hidden one, * a rolled chord and :g a grace note.
+// tuplet, + joins the notes of a chord and ~ is a tie; r is a rest and (r:4) a hidden one, * a rolled chord, :g a grace note and :8' an
+// eighth with a staccato dot.
 // A sign stands where it is written: Eb5 has a flat before it, E=5 a natural, E(=)5 one that only reminds, and E5 has none, whatever
 // it sounds like. Bars are divided by |, voices by /.
 function textOf(notation, hand) {
@@ -712,9 +730,10 @@ function textOf(notation, hand) {
     return `${tieFrom ? '~' : ''}${'CDEFGAB'[letterOf(line)]}${written}${Math.floor(line / 7) + 4}${tieTo ? '~' : ''}`;
   };
   const eventText = (event, i, events) => {
-    const { kind, value, dots, tuplet, notes, beam, rolled, grace, hidden } = event;
+    const { kind, value, dots, tuplet, notes, beam, rolled, grace, short, hidden } = event;
     const [before, after] = [events[i - 1], events[i + 1]];
     let text = `${rolled ? '*' : ''}${kind === 'rest' ? 'r' : notes.map(headText).join('+')}:${grace ? 'g' : value + '.'.repeat(dots)}`;
+    if (short) text += '\'';
     if (hidden) text = `(${text})`;
     if (beam >= 0 && beam !== before?.beam) text = `[${text}`;
     if (beam >= 0 && beam !== after?.beam) text += ']';
@@ -812,11 +831,91 @@ const CASES = {
     ['they fill up the beat, then the half bar', { R: 'C5:12 r:84 D5:96' }, 'C5:8 r:8 r:4 r:2 | D5:1'],
     ['none lies over the middle', { R: 'C5:24 r:48 D5:24' }, 'C5:4 r:4 r:4 D5:4'],
     ['half a bar', { R: 'r:48 C5:48' }, 'r:2 C5:2'],
-    ['sixteenths', { R: 'C5:6 r:18 r:6 D5:18 E5:48' }, 'C5:16 r:16 r:8 r:16 D5:8. E5:2'],
+    ['sixteenths', { R: 'r:6 C5:6 r:12 r:6 D5:18 E5:48' }, 'r:16 C5:16 r:8 r:16 D5:8. E5:2'],
     ['a bar of silence', { R: 'C5:96 r:96 D5:96' }, 'C5:1 | r:1 | D5:1'],
     ['a hand that has nothing to do', { L: 'C3:96' }, 'r:1', 'C3:1'],
     ['a small gap is none', { R: 'C5:20 r:4 D5:20 r:4 E5:9 r:3 F5:9 r:3 G5:22 r:2' }, 'C5:4 D5:4 [E5:8 F5:8] G5:4'],
     ['a sixteenth is one', { R: 'C5:18 r:6 D5:24 E5:48' }, 'C5:8. r:16 D5:4 E5:2'],
+  ],
+  'notes that are struck short': [
+    [
+      'a row of eighths', { R: 'C5:6 r:6 D5:6 r:6 E5:6 r:6 F5:6 r:6 G5:6 r:6 A5:6 r:6 B5:6 r:6 A5:6 r:6' },
+      "[C5:8' D5:8' E5:8' F5:8'] [G5:8' A5:8' B5:8' A5:8']",
+    ],
+    ['the same for a third of their time', { R: 'C5:4 r:8 D5:4 r:8 E5:4 r:8 F5:4 r:8 G5:48' }, "[C5:8' D5:8' E5:8' F5:8'] G5:2"],
+    ['in triplets', { R: 'C5:4 r:4 D5:4 r:4 E5:4 r:4 F5:4 r:12 G5:4 r:4 A5:48' }, "3:2{[C5:8' D5:8' E5:8']} 3:2{F5:8' r:8 G5:8'} A5:2"],
+    [
+      'in a sextuplet', { R: 'C5:2 r:2 D5:2 r:2 E5:2 r:2 F5:2 r:2 G5:2 r:2 A5:2 r:2 B5:72' },
+      "6:4{[C5:16' D5:16' E5:16' F5:16' G5:16' A5:16']} B5:2.",
+    ],
+    ['sixteenths', { R: 'C5:3 r:3 D5:3 r:3 E5:3 r:3 F5:3 r:3 G5:72' }, "[C5:16' D5:16' E5:16' F5:16'] G5:2."],
+    ['sixteenths up to a rest', { R: 'C5:3 r:3 D5:3 r:3 E5:3 r:3 F5:3 r:27 G5:48' }, "[C5:16' D5:16' E5:16' F5:16'] r:4 G5:2"],
+    [
+      'one sixteenth among others, which may be let go early for no reason', { R: 'C5:6 D5:3 r:3 E5:6 F5:6 G5:72' },
+      '[C5:16 D5:16 E5:16 F5:16] G5:2.',
+    ],
+    ['one alone on a beat, and what is left is a rest', { R: 'C5:6 r:18 D5:24 E5:48' }, "C5:8' r:8 D5:4 E5:2"],
+    ['one alone off the beat', { R: 'C5:24 r:12 D5:6 r:6 E5:48' }, "C5:4 r:8 D5:8' E5:2"],
+    ['one in the middle of a beat', { R: 'C5:6 D5:6 r:6 E5:6 F5:72' }, "[C5:16 D5:8' E5:16] F5:2."],
+    [
+      'after every eighth, where all are written alike', { R: 'r:6 C5:6 r:6 C5:6 r:6 D5:6 r:6 D5:6 E5:48' },
+      'r:16 C5:16 r:16 C5:16 r:16 D5:16 r:16 D5:16 E5:2',
+    ],
+    [
+      'the same behind sixteenths that have a dot', { R: 'C5:3 r:3 D5:3 r:3 E5:3 r:3 F5:3 r:9 G5:6 r:6 G5:4 r:8 A5:4 r:8 A5:6 B5:24' },
+      "[C5:16' D5:16' E5:16' F5:16'] r:16 G5:16 r:16 G5:16 r:16 A5:16 r:16 A5:16 B5:4",
+    ],
+    ['a sixteenth off the beat before a longer rest, which shows the beat', { R: 'r:6 C5:6 r:12 D5:72' }, 'r:16 C5:16 r:8 D5:2.'],
+    ['nor does an eighth hide the next beat', { R: 'C5:18 D5:6 r:6 E5:18 F5:48' }, '[C5:8. D5:16] r:16 E5:8. F5:2'],
+    ['nor the bar line', { R: 'C5:72 D5:18 E5:6 r:6 F5:18 G5:72' }, 'C5:2. [D5:8. E5:16] | r:16 F5:8. G5:2.'],
+    [
+      'sixteenths among them that are held in full', { R: 'C5:6 r:6 D5:6 E5:6 F5:6 G5:6 A5:6 r:6 B5:12 C6:6 r:6 C5:24' },
+      "[C5:8' D5:16 E5:16] [F5:16 G5:16 A5:8'] [B5:8 C6:8'] C5:4",
+    ],
+    ['eighths and quarters keep their rests', { R: 'C5:12 r:12 D5:12 r:12 E5:24 r:24' }, 'C5:8 r:8 D5:8 r:8 E5:4 r:4'],
+    [
+      'so does a dotted sixteenth, which is a beat where it has a rest as long', { metres: [[9, 32]], R: 'C5:9 D5:9 r:9 E5:27' },
+      'C5:16. D5:16. r:16. | E5~:8. ~E5:16.',
+    ],
+    ['chords', { R: 'C5+E5:6 r:6 D5+F5:6 r:6 E5+G5+C6:6 r:18 C5:48' }, "[C5+E5:8' D5+F5:8' E5+G5+C6:8'] r:8 C5:2"],
+    [
+      'a chord of which one key is held on', { R: ['C5+E5:6 r:18 C5+E5:6 r:66', 'G5:24'] },
+      "[C5+E5+G5~:16 ~G5:8.] C5+E5:8' r:8 r:2",
+    ],
+    ['what is held into a bar and let go at once', { R: 'C5:72 D5:30 r:18 E5:72' }, 'C5:2. D5~:4 | ~D5:16 r:16 r:8 E5:2.'],
+    [
+      'chords over a bass that is held', { L: ['r:24 E3+G3:6 r:18 r:12 E3+G3:6 r:6 E3+G3:6 r:18', 'C3:96'] },
+      'r:1', "r:4 E3+G3:8' r:8 r:8 [E3+G3:8' E3+G3:8'] r:8 / C3:1",
+    ],
+    [
+      'one in a voice that comes and goes', { R: ['G5:12 A5:12 B5:12 A5:12 G5:48', 'r:12 C5:24 r:24 D5:6 r:30'] },
+      "[G5:8 A5:8 B5:8 A5:8] G5:2 / (r:8) C5:4 (r:8) (r:8) D5:8' (r:4)",
+    ],
+    [
+      'a key that the other voice strikes meanwhile', { R: ['r:12 E5+A5:6 r:6 C6:12 D6:12 E6:48', 'r:18 A5:30 r:48'] },
+      'r:8 E5+A5:16 r:16 [C6:8 D6:8] E6:2 / (r:8) (r:16) A5~:16 ~A5:4 (r:2)',
+    ],
+    [
+      'a key that it strikes before the rest is over', { R: ['E5:21 C5:3 G5:72', 'r:12 C5:6 r:78'] },
+      '[E5~:8 ~E5:16. C5:32] G5:2. / (r:8) C5:16 (r:16) (r:4) (r:2)',
+    ],
+    [
+      'one at whose end the hand goes on in its other voice', { R: ['E5:12 F5:12 G5:72', 'A4:6 B4:6 r:84'] },
+      '[E5:8 F5:8] G5:2. / [A4:16 B4:16] (r:8) (r:4) (r:2)',
+    ],
+    ['a rolled chord', { L: ['C3:6 r:42 C3:48', 'r:0.5 G3:5.5', 'r:1 E4:5'] }, 'r:1', "*C3+G3+E4:8' r:8 r:4 C3:2"],
+    [
+      'three eight', { metres: [[3, 8]], R: 'C5:6 r:6 D5:6 r:6 E5:6 r:6 F5:6 r:30 G5:36' },
+      "[C5:8' D5:8' E5:8'] | F5:8' r:8 r:8 | G5:4.",
+    ],
+    [
+      'five eight', { metres: [[5, 8]], R: 'C5:6 r:6 D5:6 r:6 E5:6 r:6 F5:6 r:6 G5:6 r:6', L: 'C3:36 G2:24' },
+      "[C5:8' D5:8' E5:8'] [F5:8' G5:8']", 'C3:4. G2:4',
+    ],
+    [
+      'a pickup, and the last note of the piece', { metres: [[1, 8], [2, 4]], R: 'C5:6 r:6 D5:24 E5:12 F5:12 G5:6 r:42' },
+      "C5:8' | D5:4 [E5:8 F5:8] | G5:8' r:8 r:4", 'r:8 | r:1 | r:1',
+    ],
   ],
   voices: [
     ['a held note over moving ones', { R: ['C5:96', 'E4:24 F4:24 G4:24 A4:24'] }, 'C5:1 / E4:4 F4:4 G4:4 A4:4'],
@@ -943,12 +1042,17 @@ const CASES = {
   'grace notes and rolled chords': [
     ['before the beat', { R: 'C5:22 Eb5:2 E5:24 F5:48' }, 'C5:4 Eb5:g E=5:4 F5:2'],
     ['on the beat', { R: 'C5:24 Eb5:2.6 E5:21.4 F5:48' }, 'C5:4 Eb5:g E=5:4 F5:2'],
+    ['before one that is struck short', { R: 'C5:22 Eb5:2 E5:6 r:18 F5:48' }, "C5:4 Eb5:g E=5:8' r:8 F5:2"],
     ['two of them', { R: 'C5:19 D5:2.5 Eb5:2.5 E5:24 F5:48' }, 'C5:4 D5:g Eb5:g E=5:4 F5:2'],
     ['two that the chart takes as one step', { R: 'C5:21 D5:1.5 Eb5:1.5 E5:24 F5:48' }, 'C5:4 D5:g Eb5:g E=5:4 F5:2'],
     ['three, over the bar line', { R: 'C5:91.4 C5:1.55 D5:1.5 Eb5:1.55 E5:96' }, 'C5:1 | C5:g D5:g Eb5:g E=5:1'],
     [
       'two that are farther apart, over the bar line', { R: 'C5:24 G5:24 F5:42.8 D5:2.6 Eb5:2.6 E5:48 C5:48' },
       'C5:4 G5:4 F5:2 | D5:g Eb5:g E=5:2 C5:2',
+    ],
+    [
+      'right before the bar line, the last in one step with its note', { R: 'C5:24 G5:24 F5:43.8 D5:1.4 F5:1.4 Eb5:1.4 E5:48 C5:48' },
+      'C5:4 G5:4 F5:2 | D5:g F5:g Eb5:g E=5:2 C5:2',
     ],
     [
       'over the bar line, in both hands at once', { R: 'C5:24 G5:24 F5:42.8 D5:2.6 Eb5:2.6 E5:48 C5:48', L: 'C3:48 G3:45.4 B2:2.6 C3:96' },
@@ -987,6 +1091,12 @@ const CASES = {
       'before the beat, where the other hand comes with the note', { R: 'C5:22 Eb5:2 E5:24 F5:48', L: 'C3+G3:24 E3+G3:24 C3+G3:48' },
       'C5:4 Eb5:g E=5:4 F5:2', 'C3+G3:4 E3+G3:4 C3+G3:2',
     ],
+    [
+      'before strokes that come after every eighth, which are written alike with them and without', {
+        R: 'r:5 B4:1 C5:6 r:6 C5:6 r:5 B4:1 D5:6 r:6 D5:6 E5:48',
+      },
+      'r:16 B4:g C5:16 r:16 C5:16 r:16 B4:g D5:16 r:16 D5:16 E5:2',
+    ],
     ['32nds, which are none', { R: 'C5:21 D5:3 E5:18 D5:3 E5:3 F5:48' }, '[C5~:8 ~C5:16. D5:32] [E5:8. D5:32 E5:32] F5:2'],
     [
       '32nds of which one comes late, which are none either', { R: 'C5:3 D5:3.4 E5:2.6 F5:3 G5:12 A5:24 F5:48' },
@@ -998,6 +1108,24 @@ const CASES = {
       'r:1', 'C3+G3:2 *C3+G3+E4:2',
     ],
     ['a rolled fifth from above', { L: ['r:1 C3:47', 'G3:48 r:48'] }, 'r:1', '*C3+G3:2 r:2'],
+    [
+      'a grace note before a rolled chord, in one step with it', { L: ['C3:24 D3:22.6 A3:1.4 C3:48', 'r:49.5 G3:46.5', 'r:51 E4:45'] },
+      'r:1', 'C3:4 D3:4 A3:g *C3+G3+E4:2',
+    ],
+    [
+      'the same, over the bar line', { L: ['C3:48 D3:46.6 A3:1.4 C3:96', 'r:97.5 G3:94.5', 'r:99 E4:93'] },
+      'r:1 | r:1', 'C3:2 D3:2 | A3:g *C3+G3+E4:1',
+    ],
+    [
+      'the same from the beat on, where the other hand strikes',
+      { R: 'C5:24 D5:24 E5:48', L: ['C3:24 D3:24 A2:1.3 C3:46.7', 'r:50.65 G3:45.35', 'r:52 E4:44'] },
+      'C5:4 D5:4 E5:2', 'C3:4 D3:4 A2:g *C3+G3+E4:2',
+    ],
+    [
+      'the same in the right hand',
+      { R: ['C5:24 D5:24 B4:1.3 C5:46.7', 'r:50.65 E5:45.35', 'r:52 G5:44'], L: 'C3:24 D3:24 E3:48' },
+      'C5:4 D5:4 B4:g *C5+E5+G5:2', 'C3:4 D3:4 E3:2',
+    ],
   ],
 };
 
@@ -1060,6 +1188,21 @@ test('32nds that are a little off, in a file that was written, are 32nds and no 
       const notes = played.notes.map((note) => ({ ...note, tick: Math.max(0, note.tick + off()) }));
       const text = textOf(notate(buildChart({ ...played, notes, tempo: [{ tick: 0, bpm }] })), 'R');
       assert.ok(!text.includes(':g'), `seed ${seed} at ${bpm} BPM: ${text}`);
+    }
+  }
+});
+
+test('the end of a tuplet before a bar line is written as one at a quick tempo as well, and not as grace notes', () => {
+  const ends = [
+    [{ R: 'C5:48 D5:33.6 E5:4.8 F5:4.8 G5:4.8 A5:96' }, 'C5:2 D5~:4 5:4{[~D5:8 E5:16 F5:16 G5:16]} | A5:1'],
+    [{ metres: [[1, 16], [4, 4]], R: 'G4:6 C5:48 D5:36 F5:4 G5:4 A5:4 B5:96' }, 'G4:16 | C5:2 D5:4. 3:2{[F5:16 G5:16 A5:16]} | B5:1'],
+  ];
+  for (const [played, written] of ends) {
+    for (const bpm of [60, 126, 150]) {
+      const chart = buildChart({ ...songOf(played), tempo: [{ tick: 0, bpm }] });
+      const notation = notate(chart);
+      assert.equal(textOf(notation, 'R'), written, `${bpm} BPM`);
+      assert.deepEqual(stepsApart(chart, notation), [], `${bpm} BPM`);
     }
   }
 });
@@ -1146,8 +1289,8 @@ test('what is let go inside a triplet can be written in any metre, however near 
     }
   }
   const cases = [
-    ['a third', 'C5:12 r:4 E5:3 r:8 G5:21 r:48', '3:2{C5:4 E5:16 r:16} r:32 [G5~:16. ~G5:8] r:2'],
-    ['short thirds', 'C5:1.5 r:6.5 D5:1.5 r:6.5 E5:1.5 r:6.5 F5:72', '6:4{C5:16 r:16 D5:16 r:16 E5:16 r:16} F5:2.'],
+    ['a third', 'C5:12 r:4 E5:3 r:8 G5:21 r:48', '3:2{C5:4 E5:8\'} r:32 [G5~:16. ~G5:8] r:2'],
+    ['short thirds', 'C5:1.5 r:6.5 D5:1.5 r:6.5 E5:1.5 r:6.5 F5:72', '3:2{[C5:8\' D5:8\' E5:8\']} F5:2.'],
     ['a fifth', 'C5:4.8 D5:4.8 E5:4.8 F5:4.8 G5:1.5 r:6.3 A5:21 r:48', '5:4{[C5:16 D5:16 E5:16 F5:16 G5:16]} r:32 [A5~:16. ~A5:8] r:2'],
   ];
   for (const [name, played, right] of cases) assert.equal(textOf(notate(buildChart(songOf({ R: played }))), 'R'), right, name);
@@ -1225,6 +1368,114 @@ test('a chord that both hands roll up to a bar line is written in one bar, at an
     }
   }
   assert.ok(tried > 200, `${tried} chords`);
+});
+
+test('where one hand is practised, what it strikes while the other one rolls a chord up to a bar line is written before the line', () => {
+  // The last value of the tune comes after the first key of the chord, and its hand has nothing on the line.
+  const written = (hands, played, bpm = 120) => {
+    const chart = buildChart({ ...songOf(played), tempo: [{ tick: 0, bpm }] }, { hands });
+    const notation = notate(chart);
+    assert.deepEqual(stepsApart(chart, notation), [], hands);
+    return HANDS.map((hand) => textOf(notation, hand));
+  };
+  assert.deepEqual(written('right', {
+    R: 'C5:24 D5:24 E5:24 F5:18 G5:6 r:24 A5:24 G5:48', L: ['C3:48 G2:41.6 C2:102.4', 'r:92.8 G2:99.2', 'r:96 E3:96'],
+  }), ['C5:4 D5:4 E5:4 [F5:8. G5:16] | r:4 A5:4 G5:2', 'C3:2 G2~:4 ~G2:8. r:16 | *C2+G2+E3:1']);
+  assert.deepEqual(written('left', {
+    R: ['C5:48 G5:41.6 C4:102.4', 'r:92.8 G4:99.2', 'r:96 E5:96'], L: 'C3:24 D3:24 E3:24 F3:18 G3:6 r:24 A3:24 G3:48',
+  }), ['C5:2 G5~:4 ~G5:8. r:16 | *C4+G4+E5:1', 'C3:4 D3:4 E3:4 [F3:8. G3:16] | r:4 A3:4 G3:2']);
+  // The chord is on the line also where the tune has a note there, and its last value begins with the first key of the chord.
+  assert.deepEqual(written('right', {
+    R: 'C5:24 D5:24 E5:24 F5:18 G5:6 A5:24 r:24 G5:48', L: ['C3:48 G2:42 C2:102', 'r:92 G2:100', 'r:94 C3:98', 'r:96 E3:96'],
+  }), ['C5:4 D5:4 E5:4 [F5:8. G5:16] | A5:4 r:4 G5:2', 'C3:2 G2~:4 ~G2:8. r:16 | *C2+G2+C3+E3:1']);
+  // But the small notes of both hands go over the line together.
+  assert.deepEqual(written('right', {
+    R: 'C5:24 D5:24 E5:24 F5:23.3 C#5:0.7 B4:96', L: 'C3:24 D3:24 E3:24 F3:21.95 E2:0.65 Eb2:0.7 F#2:0.7 D2:96',
+  }, 43), ['C5:4 D5:4 E5:4 F5:4 | C#5:g B4:1', 'C3:4 D3:4 E3:4 F3:4 | E2:g Eb2:g F#2:g D2:1']);
+  // A chord of its own that ends before the line is written before it as well, also where a small note follows that leads over the line.
+  assert.deepEqual(written('left', {
+    R: ['C5:48 E5:45.2 C5:98.8', 'r:94.6 E5:97.4', 'r:96 G5:96'], L: ['C3:48 G2:45.2 E3:98.8', 'r:94.6 G3:97.4', 'r:95.1 B2:0.9 C4:96'],
+  }, 60), ['C5:2 E5:2 | *C5+E5+G5:1', 'C3:2 G2~:4. [~G2:16. *E3~+G3~:32] | ~E3+~G3:1 / B2:g C4:1']);
+  // The first at any tempo, with a chord that takes more or less of the beat.
+  const [beat, line] = [24 * UNIT, 2 * 96 * UNIT];
+  for (let bpm = 50; bpm <= 200; bpm += 5) {
+    for (const pace of [50, 67]) { // ms from key to key
+      const between = Math.round((pace * bpm * beat) / 60000);
+      for (const value of [beat / 4, beat / 3, beat / 2]) {
+        const notes = Array.from({ length: 7 }, (_, i) => [[i * beat, beat, 72 + (i % 3), 'R'], [i * beat, beat, 48, 'L']]).flat();
+        notes.push([line - beat, beat - value, 72, 'R'], [line - value, value, 74, 'R'], [line + beat, beat, 72, 'R']);
+        for (const i of [0, 1, 2]) notes.push([line - (2 - i) * between, 3 * beat + (2 - i) * between, 36 + 7 * i, 'L']);
+        const chart = buildChart(makeSong(notes, { tempo: [{ tick: 0, bpm }] }), { hands: 'right' });
+        assert.deepEqual(stepsApart(chart), [], `${pace} ms from key to key at ${bpm} BPM, ${value} ticks before the line`);
+      }
+    }
+  }
+  // And the chord of its own with the small note after it: the hand rolls two or three keys with the first ones of the other.
+  for (let bpm = 30; bpm <= 200; bpm += 10) {
+    for (const pace of [40, 50, 67]) {
+      const between = Math.round((pace * bpm * beat) / 60000);
+      for (const keys of [2, 3]) {
+        const rolled = (hand, count, low) => (
+          Array.from({ length: count }, (_, i) => [line - (keys - i) * between, 4 * beat + (keys - i) * between, low + 4 * i, hand])
+        );
+        const notes = Array.from({ length: 7 }, (_, i) => [[i * beat, beat, 72, 'R'], [i * beat, beat, 48 + (i % 3), 'L']]).flat();
+        const small = line - Math.round(between / 2);
+        notes.push(...rolled('R', keys + 1, 60), ...rolled('L', keys, 36), [small, line - small, 35, 'L'], [line, 4 * beat, 47, 'L']);
+        const chart = buildChart(makeSong(notes, { tempo: [{ tick: 0, bpm }] }), { hands: 'left' });
+        assert.deepEqual(stepsApart(chart), [], `${keys} keys of its own, ${pace} ms from key to key at ${bpm} BPM`);
+      }
+    }
+  }
+});
+
+test('a chord that is rolled up to a bar line while the other hand goes on is written in the bar it is counted to', () => {
+  // The left hand rolls every chord up to its beat. So most keys are off the grid, and the chart goes by where they are struck: the
+  // last chord begins before the line, with the first note of a turn, and the last note of the turn is a small one that leads over it.
+  const [beat, line, between] = [24 * UNIT, 2 * 96 * UNIT, 73]; // 60 ms from key to key
+  const rolled = (to, lasts, keys) => keys.map((midi, i) => [to - (2 - i) * between, lasts + (2 - i) * between, midi, 'L']);
+  const notes = [];
+  for (let at = 0; at < line - beat; at += beat) {
+    notes.push([at, beat, 72, 'R']);
+    if (at > 0) notes.push(...rolled(at, beat - 10, [48, 52, 55]));
+  }
+  notes.push([line - beat, beat - 120, 72, 'R'], ...[74, 76, 77, 76].map((midi, i) => [line - 120 + 30 * i, 29, midi, 'R']));
+  notes.push([line, 2 * beat, 74, 'R'], ...rolled(line, 2 * beat, [36, 43, 52]));
+  const chart = buildChart(makeSong(notes, { tempo: [{ tick: 0, bpm: 152 }] }));
+  const [chord, , last] = chart.steps.slice(-3);
+  assert.deepEqual([chord.notes.length, chord.bar, last.bar], [4, 2, 3]);
+  const notation = notate(chart);
+  assert.deepEqual(stepsApart(chart, notation), []);
+  const written = textOf(notation, 'L').split(' | ').slice(1);
+  assert.deepEqual(written, [`${'*C3+E3+G3:4 '.repeat(3)}r:8 r:16 *C2~+G2~+E3~:16`, '~C2+~G2+~E3:2 r:2']);
+});
+
+test('a chord that is rolled up to a beat is on it, also where the other hand begins a step of its own meanwhile', () => {
+  // The other hand has a small note before what it strikes on the third beat. The bars count from one, or from zero where a single beat
+  // comes before the first whole one.
+  const [quarter, beat] = [24 * UNIT, 48 * UNIT];
+  for (const from of [0, quarter]) {
+    const timeSignatures = [...(from ? [{ tick: 0, num: 1, den: 4 }] : []), { tick: from, num: 4, den: 4 }];
+    for (const [rolling, other] of ['LR', 'RL']) {
+      for (const [bpm, pace, small] of [[120, 60, 40], [90, 60, 60], [150, 55, 30], [72, 67, 80]]) { // ms: to the next key, the small note
+        const [between, short] = [pace, small].map((ms) => Math.round((ms * bpm * quarter) / 60000));
+        const notes = from ? [[0, from, 67, 'R'], [0, from, 43, 'L']] : [];
+        const add = (at, to, midi, hand) => notes.push([from + at, to - at, midi, hand]);
+        const low = { L: 48, R: 72 };
+        add(0, beat - 2 * between, low[rolling], rolling);
+        [0, 4, 7].forEach((up, i) => add(beat - (2 - i) * between, 2 * beat, low[rolling] + up, rolling));
+        add(0, beat - short, low[other], other);
+        add(beat - short, beat, low[other] + 2, other);
+        add(beat, 2 * beat, low[other] + 4, other);
+        const chart = buildChart(makeSong(notes, { timeSignatures, tempo: [{ tick: 0, bpm }] }));
+        const notation = notate(chart);
+        const lastBar = (hand) => textOf(notation, hand).split(' | ').slice(-1)[0];
+        const label = `${rolling} rolls, ${pace} ms from key to key, a small note of ${small} ms, ${bpm} BPM, first bar from ${from}`;
+        assert.equal(lastBar(rolling).split(' ').slice(-1)[0], { L: '*C3+E3+G3:2', R: '*C5+E5+G5:2' }[rolling], label);
+        assert.equal(lastBar(other), { L: 'C3:2 D3:g E3:2', R: 'C5:2 D5:g E5:2' }[other], label);
+        assert.deepEqual(stepsApart(chart, notation), [], label);
+      }
+    }
+  }
 });
 
 test('a bar of five or seven has the grouping of the piece, or the one that both hands give it', () => {
@@ -1662,6 +1913,12 @@ test('a chord that is rolled is one chord with a wavy line, where it is written,
     checkRolls(withRolls(TO_ROLL, bpm, 1 / 15, (hand, tick) => tick === 4 * QUARTER * UNIT), `one, ${bpm} BPM`);
     checkRolls(withRolls(TO_ROLL, bpm, 1 / 15, (hand, tick) => tick > 0, { before: true }), `before their time, ${bpm} BPM`);
   }
+  // So is one that is so short that its last key comes as the others are let go.
+  const short = songOf({ R: 'C5+E5+G5:12 D5:12 E5:12 F5:12 C5+E5+G5:12 D5:12 E5:24', L: 'C3:48 G2:48' });
+  for (const bpm of [100, 120, 140, 150, 160]) {
+    const text = textOf(notate(buildChart(withRolls(short, bpm, 1 / 15)[0])), 'R');
+    assert.equal(text, '[*C5+E5+G5:8 D5:8 E5:8 F5:8] [*C5+E5+G5:8 D5:8] E5:4', `${bpm} BPM`);
+  }
   // What the other hand strikes before the last key has come has its own place.
   const [long] = withRolls(songOf({ R: 'C5:12 D5:12 E5:24 F5:48', L: 'C2+G2+C3+E3+G3+C4:96' }), 144, 1 / 15);
   const notation = notate(buildChart(long));
@@ -1695,12 +1952,13 @@ test('a whole song played by hand comes back', () => {
 });
 
 test('what is clean and what is played well are written the same', () => {
-  // Without the grace notes, which are played as 32nds, and without what has a silent bar at its end when it is let go late.
+  // Without the grace notes, which are played as 32nds, and without what has a silent bar at its end when it is let go late. Sixteenths
+  // have a dot only where a program has cut them short.
   const topics = Object.entries(CASES).filter(([topic]) => !topic.startsWith('grace')).flatMap(([, cases]) => cases);
   const other = [];
   for (const [name, played, right] of topics) {
     const notation = notate(buildChart(playedByHand(songOf(played), 7, 0.006, 100)));
-    if (!textOf(notation, 'R').startsWith(right)) other.push(name);
+    if (!textOf(notation, 'R').startsWith(right.replace(/16'/g, '16'))) other.push(name);
   }
   assert.ok(other.length <= 0.05 * topics.length, `${other.length} of ${topics.length} are not: ${other.join('; ')}`);
 });
@@ -1985,6 +2243,76 @@ test('played by hand, a few quick notes before a longer one are grace notes, and
   assert.ok(others.length <= 3, others.join('\n'));
 });
 
+test('played by hand, a chord is one however short it is, also where its first key is let go as the others come', () => {
+  const song = songOf({
+    R: 'C5+E5+G5:24 D5:24 E5+G5+B5:24 F5:24 D5+F5+A5:24 G5:24 C5+E5+G5:48 B4+D5+G5:24 E5:24 C5+F5+A5:24 D5:24 E5+G5+C6:96',
+    L: 'C3:48 G3:48 B2:48 G2:48 C3:48 F3:48 C3:96',
+  });
+  // The keys that are written for the right hand, without their lengths and the rests.
+  const keysOf = (notation) => textOf(notation, 'R').replace(/ r:\S+/g, '').replace(/:(?!g)\S+/g, '');
+  const written = keysOf(notate(buildChart(song)));
+  // Where a chord `isMoved`, each of its keys is struck so many ms after the lowest one and is down for so many: [ms, ms].
+  const played = (keys, isMoved, bpm, seed) => {
+    const ticks = (ms) => Math.round((ms * bpm * PPQ) / 60000);
+    const { notes, ...rest } = playedByHand(song, seed, 0.005, bpm);
+    for (const meant of new Set(notes.map((note) => note.meant))) {
+      const chord = notes.filter((note) => note.hand === 'R' && note.meant === meant).sort((a, b) => a.midi - b.midi);
+      if (chord.length < 3 || !isMoved(meant)) continue;
+      const from = chord[0].tick;
+      chord.forEach((note, i) => Object.assign(note, { tick: from + ticks(keys[i][0]), dur: ticks(keys[i][1]) }));
+    }
+    notes.sort((a, b) => a.tick - b.tick || a.midi - b.midi);
+    return keysOf(notate(buildChart({ ...rest, notes })));
+  };
+  for (const bpm of [60, 76, 92]) {
+    for (let seed = 1; seed <= 4; seed++) {
+      for (const keys of [[[0, 36], [24, 34], [28, 44]], [[0, 26], [20, 44], [30, 30]], [[0, 25], [20, 38], [20, 38]]]) {
+        assert.equal(played(keys, () => true, bpm, seed), written, `${keys.join(' ')} ms, ${bpm} BPM, seed ${seed}`);
+      }
+      // One that is as close to keys that are held is a grace note.
+      const graced = played([[0, 26], [24, 300], [28, 300]], (meant) => meant === 96 * UNIT, bpm, seed);
+      assert.equal(graced, written.replace('| D5+F5+A5', '| D5:g F5+A5'), `${bpm} BPM, seed ${seed}`);
+    }
+  }
+  // So it is where the keys after it are no longer but come later than those of a chord. And two single keys, one after the other, are two.
+  for (let seed = 1; seed <= 4; seed++) {
+    const second = (keys, bpm) => played(keys, (meant) => meant === 96 * UNIT, bpm, seed);
+    assert.equal(second([[0, 50], [66, 90], [70, 90]], 40), written.replace('| D5+F5+A5', '| D5:g F5+A5'), `seed ${seed}`);
+    assert.equal(second([[-66, 28], [-34, 28], [0, 300]], 60), written.replace('| D5+F5+A5', '| D5:g F5:g A5'), `seed ${seed}`);
+  }
+});
+
+test('played by hand, a grace note before a chord that is rolled is one, and the chord is on the beat, whichever hand is practised', () => {
+  // The bass is struck a little before the first key of the chord or after it, now and then before the grace note.
+  const song = songOf({
+    R: 'C5:24 D5:24 E5:24 F5:24 E5:24 D5:24 C5:24 B4:24 E4+A4+C5+E5:96 C5:24 D5:24 E5:24 F5:24',
+    L: new Array(8).fill('C3:24 G2:24').join(' '),
+  });
+  const written = {
+    R: 'C5:4 D5:4 E5:4 F5:4 | E5:4 D5:4 C5:4 B4:4 | B5:g *E4+A4+C5+E5:1 | C5:4 D5:4 E5:4 F5:4',
+    L: new Array(4).fill('C3:4 G2:4 C3:4 G2:4').join(' | '),
+  };
+  for (const bpm of [80, 100, 120]) {
+    const ticks = (seconds) => Math.round((seconds * bpm * PPQ) / 60);
+    for (const [before, pace] of [[0.02, 0.065], [0.03, 0.045], [0.03, 0.09]]) {
+      for (let seed = 1; seed <= 4; seed++) {
+        const [{ notes, ...rest }] = withRolls(playedByHand(song, seed, 0.008, bpm), bpm, pace);
+        const main = notes.find(({ midi, meant }) => midi === midiOf('E4') && meant === 192 * UNIT);
+        const grace = { ...main, midi: midiOf('B5'), tick: main.tick - ticks(before), dur: ticks(before - 0.005) };
+        const upTo = ({ tick, dur, hand }) => (hand === 'R' && tick < grace.tick ? Math.min(dur, grace.tick - tick) : dur);
+        const all = [...notes.map((note) => ({ ...note, dur: upTo(note) })), grace].sort((a, b) => a.tick - b.tick || a.midi - b.midi);
+        for (const hands of ['both', 'right', 'left']) {
+          const chart = buildChart({ ...rest, notes: all }, { hands });
+          const notation = notate(chart);
+          const label = `${1000 * before} ms before keys that are ${1000 * pace} ms apart, practising ${hands}, ${bpm} BPM, seed ${seed}`;
+          assert.deepEqual({ R: textOf(notation, 'R'), L: textOf(notation, 'L') }, written, label);
+          assert.deepEqual(stepsApart(chart, notation), [], label);
+        }
+      }
+    }
+  }
+});
+
 test('played by hand, a quick note before a beat is a grace note at a quick tempo too, and a lone sixteenth is none', () => {
   // A grace note 50 ms before every G5 that is on the third beat of the first of four bars, or on the first of the second.
   const pieceOf = (beat) => songOf({
@@ -2086,6 +2414,68 @@ function ledgersOf({ clef, octave, voices }) {
   const onStaff = lines.map((line) => line - 7 * octave - BOTTOM_LINE[clef]);
   return Math.max(0, ...onStaff.map((line) => Math.floor((line > 8 ? line - 8 : -line) / 2)));
 }
+
+test('played by hand, a passage that is struck short has a dot on every note, and one that is held in full has none', () => {
+  // Two bars of each by turns. No two keys are held for the same share of their time.
+  const tune = ['C5', 'D5', 'E5', 'F5', 'G5', 'A5', 'G5', 'F5'];
+  const count = { short: 0, dotted: 0, full: 0, odd: 0 };
+  for (let seed = 1; seed <= 40; seed++) {
+    const random = rng(seed);
+    const isShort = (i) => Math.floor(i / 16) % 2 === 0;
+    const notes = Array.from({ length: 96 }, (_, i) => {
+      const share = isShort(i) ? 0.25 + 0.45 * random() : 0.75 + 0.3 * random();
+      return [12 * i * UNIT, Math.round(12 * share * UNIT), midiOf(tune[i % 8]), 'R'];
+    });
+    const chart = buildChart(playedByHand(makeSong(notes), seed, 0.01, 120));
+    for (const event of eventsOf(notate(chart)).filter(({ step }) => step >= 0)) {
+      assert.equal(event.value, 8, `seed ${seed}: step ${event.step} is an eighth, however short`);
+      count[isShort(event.step) ? 'short' : 'full']++;
+      if (event.short) count[isShort(event.step) ? 'dotted' : 'odd']++;
+    }
+  }
+  assert.equal(count.short + count.full, 40 * 96);
+  assert.ok(count.dotted > 0.95 * count.short, `${count.dotted} of ${count.short} that are struck short have a dot`);
+  assert.ok(count.odd < 0.01 * count.full, `${count.odd} of ${count.full} that are held in full have one`);
+});
+
+test('played by hand, eighths that are let go early have a dot, but none where the pedal holds them', () => {
+  const tune = ['C5', 'E5', 'G5', 'E5', 'F5', 'A5', 'G5', 'E5'];
+  const pedal = Array.from({ length: 8 }, (_, bar) => ({ down: 96 * bar * UNIT + 40, up: 96 * (bar + 1) * UNIT - 10 }));
+  for (let seed = 1; seed <= 10; seed++) {
+    const random = rng(seed);
+    const notes = Array.from({ length: 64 }, (_, i) => {
+      const from = Math.max(0, 12 * i + random() - 0.5);
+      return [Math.round(from * UNIT), Math.round(12 * (0.25 + 0.34 * random()) * UNIT), midiOf(tune[i % 8]), 'R'];
+    });
+    const eighths = (spans, dotted) => eventsOf(notate(buildChart({ ...makeSong(notes), pedal: spans })))
+      .filter(({ kind, value, short }) => kind === 'chord' && value === 8 && short === dotted).length;
+    assert.equal(eighths([], true), 64, `seed ${seed}, without the pedal`);
+    assert.equal(eighths(pedal, false), 64, `seed ${seed}, with it`);
+  }
+});
+
+test('sixteenths that are let go early have a dot where a program has written them so, and none where a hand has played them', () => {
+  const tune = ['C5', 'D5', 'E5', 'F5', 'G5', 'A5', 'G5', 'F5'];
+  const row = Array.from({ length: 64 }, (_, i) => 6 * i);
+  const afterEighths = row.filter((_, i) => i % 2);
+  // How many have a dot of those that are struck so many units beside their places at most and are held for a share of a sixteenth.
+  const dotted = (places, off, shareOf, pedal = []) => {
+    const random = rng(places.length);
+    const notes = places.map((at, i) => {
+      const from = Math.max(0, at + off * (2 * random() - 1));
+      return [Math.round(from * UNIT), Math.round(6 * shareOf(random) * UNIT), midiOf(tune[i % 8]), 'R'];
+    });
+    return eventsOf(notate(buildChart({ ...makeSong(notes), pedal }))).filter(({ short }) => short).length;
+  };
+  const byHand = (random) => 0.25 + 0.5 * random();
+  for (const places of [row, afterEighths]) {
+    for (const share of [0.33, 0.46, 0.5]) assert.equal(dotted(places, 0, () => share), places.length, `cut to ${100 * share} %`);
+    assert.equal(dotted(places, 0, () => 0.5, [{ down: 40, up: 384 * UNIT }]), places.length, 'whatever the pedal does');
+    assert.equal(dotted(places, 0, byHand), 0, 'played, and put on the grid without their ends');
+    assert.equal(dotted(places, 0.5, byHand), 0, 'played');
+    assert.equal(dotted(places, 0.5, () => 0.5), 0, 'cut by a program, but off the grid as if played');
+  }
+});
 
 test('clefs: treble and bass, another one where more than four ledger lines would be needed, and no to and fro', () => {
   const bars = { low: 'C2:48 E2:48', mid: 'C5:48 E5:48', high: 'C7:48 E7:48', edge: 'A6:48 E6:48', deep: 'C1:48 A0:48', none: 'r:96' };

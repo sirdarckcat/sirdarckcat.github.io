@@ -20,7 +20,9 @@ export const PAGES_FIXTURE_NAMES = Object.freeze([
   'start-solfege', 'start-solfege-returning', 'start-solfege-sharps',
   'start-staff', 'start-staff-returning', 'start-staff-solfege', 'start-staff-no-room',
   'soundcheck-first', 'soundcheck-loud', 'soundcheck-restarting', 'soundcheck-two-keys', 'soundcheck-one-lost', 'soundcheck-transposed',
-  'soundcheck-solfege', 'soundcheck-solfege-finished',
+  'soundcheck-solfege', 'soundcheck-solfege-finished', 'soundcheck-noisy', 'soundcheck-chord', 'soundcheck-chord-building',
+  'soundcheck-chord-again', 'soundcheck-chord-noisy', 'soundcheck-chord-two', 'soundcheck-chord-through', 'soundcheck-chord-lost',
+  'soundcheck-chord-hand', 'soundcheck-chord-solfege',
   'trouble-unknown-code', 'trouble-two-ways', 'trouble-picked-mic',
   'summary-clean', 'summary-last-section', 'summary-mixed', 'summary-long-names', 'summary-one-wrong', 'summary-keys', 'summary-along-keys',
   'summary-notice', 'summary-solfege',
@@ -148,7 +150,9 @@ export function fixtures(tools) {
       { midi: 44, state: 'now', tries: 0 }, { midi: 56, state: 'todo', tries: 0 }, { midi: 61, state: 'todo', tries: 0 },
       { midi: 77, state: 'todo', tries: 0 },
     ],
+    chord: null,
     level: 'none',
+    noisy: false,
     findings: [],
     devices: [],
     finished: false,
@@ -268,6 +272,85 @@ export function fixtures(tools) {
     }),
     heard: heard(-31),
   };
+
+  // Somebody is talking: two keys were heard, hardly over it, and strikes at the third were not to be told from it.
+  const lowHeard = { label: 'Low notes', text: 'Low notes come through.' };
+  const room = {
+    label: 'Room',
+    text: 'There is talking or other noise in the room. Keys and chords may need a second strike. A quieter room or the device '
+      + 'nearer the piano helps.',
+  };
+  all['soundcheck-noisy'] = {
+    model: model({
+      screen: 'soundcheck',
+      soundcheck: check({
+        keys: [
+          { midi: 44, state: 'done', tries: 0 }, { midi: 56, state: 'done', tries: 0 }, { midi: 61, state: 'now', tries: 0 },
+          { midi: 77, state: 'todo', tries: 0 },
+        ],
+        level: 'good',
+        noisy: true,
+        findings: [room, lowHeard],
+      }),
+    }),
+    heard: heard(-29, 55, 62, 67),
+  };
+
+  // The chord after the keys: asked for, one of its keys heard, struck whole with one that did not come through, and in talk.
+  const four = (lost = []) => [44, 56, 61, 77].map((midi) => ({
+    midi, state: lost.includes(midi) ? 'missed' : 'done', tries: lost.includes(midi) ? 3 : 0,
+  }));
+  const chord = (more) => ({
+    keys: [[32, 'L'], [44, 'L'], [68, 'R'], [72, 'R'], [75, 'R'], [80, 'R']].map(([midi, hand]) => ({ midi, hand })),
+    state: 'now', tries: 0, have: [], missing: [], building: false, lost: [],
+    ...more,
+  });
+  const asked = (more) => ({ keys: four(), level: 'good', findings: [lowHeard], ...more });
+  const page = (more, level, ...keys) => (
+    { model: model({ screen: 'soundcheck', soundcheck: check(more) }), heard: heard(level, ...keys) }
+  );
+  all['soundcheck-chord'] = page(asked({ chord: chord() }), -52, 77);
+  const some = { tries: 1, have: [68], missing: [32, 44, 72, 75, 80], building: true };
+  all['soundcheck-chord-building'] = page(asked({ chord: chord(some) }), -26, 68);
+  const most = { tries: 1, have: [44, 68, 72, 75, 80], missing: [32] };
+  all['soundcheck-chord-again'] = page(asked({ chord: chord(most) }), -22, 44, 68, 72, 75, 80);
+  all['soundcheck-chord-noisy'] = page(
+    asked({ keys: four([77]), chord: chord({ tries: 2 }), noisy: true, findings: [room, lowHeard] }), -24, 63, 68,
+  );
+  // One hand alone, two keys.
+  const pair = [60, 64].map((midi) => ({ midi, hand: 'R' }));
+  all['soundcheck-chord-two'] = {
+    ...page(asked({ keys: [60, 64, 67, 72].map((midi) => ({ midi, state: 'done', tries: 0 })), chord: chord({ keys: pair }) }), -40),
+  };
+
+  // How it ends: all of it through; one key of the left hand not; the whole left hand not, and one of the single keys; in Do Re Mi.
+  const over = (more, ...findings) => ({ keys: four(), level: 'good', finished: true, findings, ...more });
+  const chordFact = (text) => ({ label: 'Chord', text });
+  const tuned = { label: 'Tuning', text: 'In tune.' };
+  all['soundcheck-chord-through'] = page(
+    over({ chord: chord({ state: 'done', have: [32, 44, 68, 72, 75, 80] }) }, chordFact('The chord came through.'), tuned, lowHeard),
+    -31,
+  );
+  const softly = 'Play the left hand as firmly as the right, or move the device nearer the low keys.';
+  const gone = { state: 'missed', tries: 3, ...most, lost: [32] };
+  const lowest = `The left hand's low A${FLAT} did not come through. ${softly}`;
+  all['soundcheck-chord-lost'] = page(over({ chord: chord(gone) }, chordFact(lowest), tuned, lowHeard), -33);
+  const oneHand = 'The left hand did not come through. Play it as firmly as the right, or move the device nearer the low '
+    + 'keys. To play with one hand alone, choose it in the menu.';
+  all['soundcheck-chord-hand'] = page(
+    over({
+      keys: four([77]),
+      chord: chord({ state: 'missed', tries: 3, have: [68, 72, 75, 80], missing: [32, 44], lost: [32, 44] }),
+      level: 'quiet',
+      noisy: true,
+    }, { label: 'Level', text: 'The piano arrives quietly. Move the device closer if keys are missed.' }, room, chordFact(oneHand),
+    { label: 'Tuning', text: '18 cents flat. I have tuned my ear to it.' }, lowHeard),
+    -47,
+  );
+  const sungLowest = `The left hand's low La${FLAT} did not come through. ${softly}`;
+  const solfege = page(over({ chord: chord(gone) }, chordFact(sungLowest), lowHeard), -33);
+  solfege.model = model({ screen: 'soundcheck', settings: { names: 'solfege' }, soundcheck: solfege.model.soundcheck });
+  all['soundcheck-chord-solfege'] = solfege;
 
   // ---- trouble
 

@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { buildChart, targetFor, whereStruck } from '../chart.js';
+import { buildChart, inTurn, targetFor, whereStruck } from '../chart.js';
 import { createNoteMatcher } from '../matcher.js';
 import { createSession } from '../session.js';
 import { songBars, soundEnds } from '../song.js';
@@ -747,12 +747,16 @@ test('small notes that lead to a first beat go with it', () => {
         assert.deepEqual(said(chart), leading(count), what);
         assert.deepEqual(others(chart), others(smallBefore(0, ms, { bpm, isPlayed })), `${what}: and no others`);
       }
-      // Slower they are struck together with what they lead to, and are in its bar as well.
-      assert.deepEqual(said(smallBefore(1, ms, { bpm: bpm / 2.5, isPlayed })), [[4, 1]]);
+      // In a slow piece they are so close that several are struck together, and are in the bar of what they lead to as well.
+      for (const count of [1, 2, 3]) {
+        const slow = said(smallBefore(count, ms, { bpm: bpm / 2.5, isPlayed }));
+        assert.ok(slow.length <= count && slow.every(([bar]) => bar === 4), `${count} of ${ms} ms at ${bpm / 2.5} BPM: ${slow.join(' ')}`);
+      }
     }
   }
-  // At this tempo those of MuseScore are nearly as long as a 32nd.
+  // At this tempo those of MuseScore are nearly as long as a 32nd, and these are nearly sevenths of a beat.
   assert.deepEqual(said(smallBefore(1, 65, { bpm: 108 })), leading(1));
+  assert.deepEqual(said(smallBefore(3, 70, { bpm: 120 })), leading(3));
   // They need not end on the line: what they lead to may be ahead of it, or behind.
   for (const main of [-20, 20]) assert.deepEqual(said(smallBefore(1, 60, { main, isPlayed: true })).map(([bar]) => bar), [4, 4]);
   // In one hand or the other, and whichever is practised.
@@ -765,6 +769,70 @@ test('small notes that lead to a first beat go with it', () => {
     // Both hands may have them at once.
     const twice = [...more, [LINE - 48, 43, hand === 'R' ? 38 : 82, other]];
     assert.deepEqual(said(smallBefore(2, 50, { hand, more: twice })), leading(2), `${hand}, and one in the other hand`);
+  }
+});
+
+test('what a hand strikes one after the other in a step is told from a chord', () => {
+  const turns = (keys, late = 1) => (
+    inTurn(keys.map(([tick, dur, midi]) => ({ tick, dur, midi })), late).map((notes) => notes.map(({ midi }) => midi))
+  );
+  assert.deepEqual([turns([]), turns([[7, 20, 60]]), turns([[7, 20, 60], [7, 400, 64]])], [[], [[60]], [[60, 64]]]);
+  // Each is let go as the next comes, or a little later: by the time between the two, or by a share of that.
+  assert.deepEqual(turns([[0, 20, 60], [20, 15, 62], [40, 20, 64], [40, 400, 69]]), [[60], [62], [64, 69]]);
+  for (const [late, longest] of [[1, 40], [0.6, 32]]) {
+    assert.deepEqual(turns([[0, longest, 60], [20, 90, 62]], late), [[60], [62]]);
+    assert.deepEqual(turns([[0, longest + 1, 60], [20, 90, 62]], late), [[60, 62]]);
+  }
+  // A chord that is rolled stays one, also where a key in the middle of it is let go at once, and a small note before it is none of it.
+  assert.deepEqual(turns([[0, 400, 60], [20, 10, 64], [40, 360, 67]]), [[60, 64, 67]]);
+  assert.deepEqual(turns([[20, 400, 48], [40, 380, 55], [0, 18, 57], [60, 360, 64]]), [[57], [48, 55, 64]]);
+  // So does one that is so short that its last key comes as the others are let go.
+  for (const late of [1, 0.6]) {
+    assert.deepEqual(turns([[0, 85, 60], [40, 45, 64], [80, 90, 67]], late), [[60, 64, 67]]);
+    assert.deepEqual(turns([[0, 18, 57], [20, 85, 60], [60, 45, 64], [100, 90, 67]], late), [[57], [60, 64, 67]]);
+  }
+});
+
+test('small notes that lead to a rolled chord go with it', () => {
+  // The chord begins on the line, is rolled from there as quickly as MuseScore does it, and all its keys stay down.
+  const barsOf = (count, ms, bpm, off) => {
+    const ticks = (seconds) => Math.round((seconds * BEAT * bpm) / 60);
+    const tune = Array.from({ length: 11 }, (_, i) => [i * BEAT + off * [7, 11, 13, 9][i % 4], BEAT - 60, 48 + (i % 5), 'L']);
+    const small = Array.from({ length: count }, (_, i) => [LINE - ticks((ms / 1000) * (count - i)), ticks((0.9 * ms) / 1000), 58 + i, 'L']);
+    const chord = [0, 1, 2].map((i) => [LINE + ticks(i / 15), BAR - 40 - ticks(i / 15), 40 + 7 * i, 'L']);
+    const { steps } = buildChart(makeSong([...tune, ...small, ...chord], { tempo: [{ tick: 0, bpm }] }));
+    return steps.filter(({ tick }) => tick > LINE - BEAT / 2).map(({ bar }) => bar);
+  };
+  for (const off of [0, 1]) {
+    for (const [ms, bpm] of [[50, 60], [60, 60], [65, 60], [65, 72], [65, 96]]) {
+      for (const count of [1, 2, 3]) {
+        const bars = barsOf(count, ms, bpm, off);
+        const what = `${count} of ${ms} ms at ${bpm} BPM${off ? ', played' : ''}`;
+        assert.ok(bars.length <= count + 1 && bars.every((bar) => bar === 4), `${what}: ${bars}`);
+      }
+    }
+  }
+});
+
+test('a short value stays in its bar, also where it is let go for a chord that its hand rolls up to the bar line', () => {
+  // A sixteenth or a third of a beat up to the line, by its place: it has less time, as the chord begins before the line.
+  const barsOf = (value, ms, bpm, count, isBefore = true) => {
+    const by = Math.round((ms * BEAT * bpm) / 60000);
+    const from = isBefore ? LINE - (count - 1) * by : LINE;
+    const beats = Array.from({ length: 11 }, (_, i) => [i * BEAT, BEAT, 48 + (i % 5), 'L']);
+    const tune = [[LINE - BEAT, BEAT - value, 72, 'R'], [LINE - value, from - LINE + value, 74, 'R']];
+    const chord = Array.from({ length: count }, (_, i) => [from + i * by, LINE + BEAT - from - i * by, 60 + 5 * i, 'R']);
+    const { steps } = buildChart(makeSong([...beats, ...tune, ...chord], { tempo: [{ tick: 0, bpm }] }), { hands: 'right' });
+    return steps.map(({ bar }) => bar);
+  };
+  for (const [value, ms, bpm, count] of [
+    [BEAT / 4, 30, 120, 3], [BEAT / 4, 40, 96, 3], [BEAT / 4, 25, 132, 3], [BEAT / 4, 20, 120, 4], [BEAT / 3, 40, 144, 3],
+  ]) {
+    assert.deepEqual(barsOf(value, ms, bpm, count), [3, 3, 4], `${value} ticks, ${count} keys ${ms} ms apart, ${bpm} BPM`);
+  }
+  // Where the chord is rolled from the line on, a value ends with the first key of it, also one that is as long as MuseScore's small notes.
+  for (const [value, bpm] of [[BEAT / 8, 115], [BEAT / 6, 154], [BEAT / 4, 231]]) {
+    assert.deepEqual(barsOf(value, 40, bpm, 3, false), [3, 3, 4], `${value} ticks before a chord from the line on, ${bpm} BPM`);
   }
 });
 
@@ -811,13 +879,58 @@ test('a value is no small note, however short it is, and stays in its bar', () =
   const quick = (count) => Array.from({ length: count }, (_, i) => [LINE - 58 * (count - i) + 5, 45, 60 + i, 'R']);
   const played = (count) => bars(buildChart(makeSong([...warmUp(2), ...quick(count), [LINE + 9, BEAT, 72, 'R'], ...SECOND_BEAT])));
   assert.deepEqual([1, 3, 4, 5].map((count) => played(count).slice(-2)), [[4, 4], [4, 4], [3, 4], [3, 4]]);
-  // Nor is a short one before every other beat, which is a rhythm. Where there are few of them they are, and count before a line.
+  // Nor is a short one before every other beat, or every third, which is a rhythm. Where there are fewer of them they are, and count
+  // before a line: one for every four beats, and not one more.
   const isBefore = (beats) => Array.from({ length: 24 }, (_, i) => [
     [i * BEAT + 11 - (i % 3) * 9, BEAT - 90, 60, 'R'], ...(i < 23 && beats(i) ? [[(i + 1) * BEAT - 50, 40, 62, 'R']] : []),
   ]).flat();
   const overLine = (beats) => buildChart(makeSong(isBefore(beats))).steps
     .filter(({ bar, tick, notes: [{ midi }] }) => midi === 62 && tick < (bar - 1) * BAR).map(({ bar }) => bar);
-  assert.deepEqual([overLine((i) => i % 2 === 1), overLine((i) => i % 8 === 1), overLine((i) => i % 8 === 3)], [[], [], [2, 4, 6]]);
+  assert.deepEqual([overLine((i) => i % 2 === 1), overLine((i) => i % 3 === 2), overLine((i) => i % 8 === 1)], [[], [], []]);
+  assert.deepEqual([overLine((i) => i % 4 === 3), overLine((i) => i % 8 === 3)], [[2, 3, 4, 5, 6], [2, 4, 6]]);
+  assert.deepEqual([overLine((i) => i % 4 === 3 || i < 1), overLine((i) => i % 4 === 3 || i < 2)], [[2, 3, 4, 5, 6], []]);
+});
+
+test('the end of a tuplet before a bar line is no small notes, also where its first notes are tied or silent', () => {
+  // The bars of the last `count` notes, each so many ticks long, before the line of bar 4, and of what is on it. The note before them is
+  // held up to them, or ends a beat before the line. A pickup of a sixteenth puts every line beside the beats of the song.
+  const bars = (count, ticks, bpm, { pickup = 0, isTied = false } = {}) => {
+    const line = pickup + LINE;
+    const from = line - 2 * BEAT;
+    const places = Array.from({ length: count + 1 }, (_, i) => Math.round(line - (count - i) * ticks));
+    const { steps } = buildChart(makeSong([
+      ...Array.from({ length: 10 }, (_, i) => [pickup + i * BEAT, BEAT, 60 + (i % 3), 'R']),
+      [from, isTied ? places[0] - from : BEAT, 64, 'R'],
+      ...places.slice(0, count).map((tick, i) => [tick, places[i + 1] - tick, 65 + i, 'R']),
+      [line, BEAT, 72, 'R'], [line + BEAT, BEAT, 71, 'R'],
+    ], {
+      tempo: [{ tick: 0, bpm }],
+      timeSignatures: [...(pickup ? [{ tick: 0, num: 1, den: 16 }] : []), { tick: pickup, num: 4, den: 4 }],
+    }));
+    return steps.filter(({ tick }) => tick >= places[0] && tick <= line).map(({ bar }) => bar);
+  };
+  const values = (count) => [...Array(count).fill(3), 4];
+  const small = (count) => Array(count + 1).fill(4);
+  for (const pickup of [0, BEAT / 4]) {
+    const told = (what, bpm) => `${what} at ${bpm} BPM${pickup ? ', after a pickup' : ''}`;
+    for (const [part, bpm] of [[5, 140], [5, 160], [5, 220], [7, 100], [7, 130], [7, 160]]) {
+      for (const count of [3, 4]) {
+        for (const isTied of [true, false]) {
+          assert.deepEqual(bars(count, BEAT / part, bpm, { pickup, isTied }), values(count), told(`the last ${count} of ${part}`, bpm));
+        }
+      }
+      // Two that are as long as that are small notes more often.
+      assert.deepEqual(bars(2, BEAT / part, bpm, { pickup }), small(2), told(`the last 2 of ${part}`, bpm));
+    }
+    // So are more than two at the tempi where those of MuseScore are as long as that.
+    for (const bpm of [132, 184]) {
+      const ticks = (0.065 * bpm * BEAT) / 60;
+      for (const count of [3, 4]) assert.deepEqual(bars(count, ticks, bpm, { pickup }), small(count), told(`${count} of 65 ms`, bpm));
+    }
+    for (const bpm of [112, 130, 150]) {
+      for (const count of [1, 3]) assert.deepEqual(bars(count, BEAT / 6, bpm, { pickup }), values(count), told(`${count} of 6`, bpm));
+    }
+  }
 });
 
 test('what begins with a bar begins with its first beat, also where that is struck early', () => {
@@ -835,6 +948,44 @@ test('what begins with a bar begins with its first beat, also where that is stru
   assert.deepEqual([later.steps[0].section, later.steps[0].chord], [0, 'F'], 'and what is struck before that is in the part before');
 });
 
+test('a harmony that begins inside a bar is named over what is struck on its beat, also where that is a little early', () => {
+  // The line that `aroundLine` strikes around is the third beat of a bar here, as two beats come before bar 1.
+  const inBar = {
+    timeSignatures: [{ tick: 0, num: 2, den: 4 }, { tick: 2 * BEAT, num: 4, den: 4 }],
+    chords: [{ tick: 0, symbol: 'F' }, { tick: LINE, symbol: 'C' }],
+  };
+  const named = (keys, extra) => aroundLine(keys, { ...inBar, ...extra }).steps.map(({ chord }) => chord).join(' ');
+  // As early as a first beat may be: by a tenth of a beat and 20 ms, at any tempo.
+  for (const [bpm, limit] of [[60, 120], [90, 86.7], [120, 70], [180, 53.3]]) {
+    assert.equal(named([[limit - 2, 60, 'R']], { bpm }), 'C', `${limit - 2} ms before the beat at ${bpm} BPM`);
+    assert.equal(named([[limit + 2, 60, 'R']], { bpm }), 'F', `${limit + 2} ms before the beat at ${bpm} BPM`);
+  }
+  assert.deepEqual(aroundLine([[30, 60, 'R']], inBar).steps.map(({ bar, beat }) => [bar, round(beat)]), [[3, round(3 - 29 / BEAT)]],
+    'its place in the bar stays when it is struck');
+  // The hands are apart, and the one that is ahead is farther from the beat than the other: both are on it.
+  assert.equal(named([[45, 36, 'L'], [-20, 72, 'R']]), 'C C');
+  assert.equal(named([[60, 72, 'R'], [-5, 36, 'L']]), 'C C');
+  // The last of a run of sixteenths leads to the beat, whether that is early as well, to the tick, or late. So does a small note.
+  for (const beat of [15, 0, -40]) {
+    assert.equal(named([[310, 57, 'R', 100], [185, 59, 'R', 100], [60, 60, 'R', 40], [beat, 62, 'R']]), 'F F F C', `${beat} ms before it`);
+  }
+  assert.equal(named([[50, 71, 'R', 40], [-4, 72, 'R']]), 'F C');
+  // A chord that is rolled up to what the other hand strikes on the beat is there, and one that is over before it is not.
+  const rolled = (from) => [0, 1, 2, 3].map((i) => [from - 60 * i, 48 + 7 * i, 'L', 900]);
+  assert.equal(named([...rolled(180), [10, 84, 'R', 600]]), 'C');
+  assert.equal(named([...rolled(300), [-20, 84, 'R', 600]]), 'F C');
+  // A name for every beat, each struck up to 30 ms before it or behind it.
+  const off = [3, -12, 17, -29, 8, -21, 26, -7];
+  const beats = off.map((ticks, i) => [i * BEAT + ticks, BEAT - 40, 60 + i, 'R']);
+  const chords = [...'CDEFGABC'].map((symbol, i) => ({ tick: i * BEAT, symbol }));
+  assert.equal(buildChart(makeSong(beats, { chords })).steps.map((step) => step.chord).join(''), 'CDEFGABC');
+  // In a song that was written what is on the grid means what it says: a 32nd before the beat belongs before it, at any tempo. What is
+  // off it is as somebody has struck it.
+  const written = Array.from({ length: 32 }, (_, i) => [(BEAT / 4) * i, 90, 60 + (i % 12), 'R']);
+  const beside = (ticks, bpm) => named([], { before: written, after: [[LINE - ticks, 300, 60, 'R'], [LINE + BEAT, 300, 62, 'R']], bpm });
+  assert.deepEqual([beside(60, 120), beside(60, 300), beside(29, 120), beside(0, 120)], ['F', 'F', 'C', 'C']);
+});
+
 test('a key that is let go a little after the last bar line makes no bar of its own', () => {
   const bars = (dur) => buildChart(makeSong([[0, BEAT, 60, 'R'], [3 * BEAT, dur, 64, 'R']])).bars.length;
   assert.deepEqual([BEAT, BEAT + 1, BEAT + BEAT / 4, BEAT + BEAT / 4 + 1].map(bars), [1, 1, 1, 2]);
@@ -843,9 +994,18 @@ test('a key that is let go a little after the last bar line makes no bar of its 
   const last = (ms) => aroundLine([[ms, 60, 'R', 60]], { after: [] });
   assert.deepEqual([last(30).bars.length, ...placed(last(30))], [4, [4, 1]]);
   assert.deepEqual([last(80).bars.length, placed(last(80))[0][0]], [3, 3]);
-  // In a song that was written, one that is no more than a tick before the line is on it, as it is before any other.
-  const written = [0, 1, 2].map((ticks) => buildChart(makeSong([[0, BEAT, 60, 'R'], [BEAT, BEAT, 62, 'R'], [BAR - ticks, 10, 64, 'R']])));
-  assert.deepEqual(written.map(({ bars: { length }, steps }) => [length, steps[2].bar]), [[2, 2], [2, 2], [1, 1]]);
+  // In a song that was written as well, where a good part of it lies after the line. What is let go there, or hardly later, is a short
+  // value at the end of the bar.
+  const written = (early, dur) => {
+    const { bars: { length }, steps } = buildChart(makeSong([[0, BEAT, 60, 'R'], [BEAT, BEAT, 62, 'R'], [BAR - early, dur, 64, 'R']]));
+    return [length, steps[2].bar];
+  };
+  for (const early of [0, 1, 2, 20, 50]) assert.deepEqual(written(early, early + 20), [2, 2], `${early} ticks early`);
+  for (const value of [BEAT / 6, BEAT / 8, BEAT / 12, BEAT / 16]) {
+    for (const dur of [value, value + 1, 1.2 * value]) assert.deepEqual(written(value, dur), [1, 1], `${value} ticks, held for ${dur}`);
+  }
+  // One that is no more than a tick before the line is on it, however short.
+  assert.deepEqual([written(1, 1), written(2, 1)], [[2, 2], [1, 1]]);
 });
 
 test('a key that occurs twice in a step is one note of it', () => {
@@ -1581,21 +1741,27 @@ test('a song written by hand may leave out what it has no use for', () => {
   );
 });
 
-// The bar of each step, as its index in `bars`, the slow way. Where somebody `hasPlayed`, what is struck by a tenth of a beat and 20 ms
-// before a line, or less, is meant for the bar after it, unless each hand that strikes it is nearer to the line with its next strike.
-function barsSlowly({ tickToTime, timeToTick, song: { ppq } }, groups, bars, hasPlayed) {
+// Whether step i is meant for a beat after the one it begins in, the slow way, where somebody has played: what is struck by a tenth of a
+// beat and 20 ms before one, or less, is meant for it, unless each hand that strikes it is nearer to the beat with its next strike.
+function isEarlySlowly({ tickToTime, timeToTick, song: { ppq } }, groups, i, beat) {
   const placeOf = (group) => whereStruck(group, (tick) => tick, tickToTime).place;
+  const isNear = (tick) => timeToTick(tickToTime(tick) + 0.02) + ppq / 10 > beat;
+  const group = groups[i];
+  const last = group[group.length - 1].tick;
+  return isNear(last) && isNear(placeOf(group)) && ['L', 'R'].some((hand) => {
+    if (group.every((note) => note.hand !== hand)) return false;
+    const next = groups.slice(i + 1).find((other) => other.some((note) => note.hand === hand));
+    return last >= beat || !next || placeOf(next) - beat >= beat - placeOf(group);
+  });
+}
+
+// The bar of each step, as its index in `bars`, the slow way: with what is early for the first beat of the next one, where somebody
+// `hasPlayed`.
+function barsSlowly(chart, groups, bars, hasPlayed) {
   const found = [];
   groups.forEach((group, i) => {
     const bar = Math.max(found[i - 1] ?? 0, bars.findLastIndex(({ tick }) => tick <= group[0].tick));
-    const line = bars[bar + 1]?.tick ?? Infinity;
-    const isNear = (tick) => timeToTick(tickToTime(tick) + 0.02) + ppq / 10 > line;
-    const last = group[group.length - 1].tick;
-    const isNext = hasPlayed && isNear(last) && isNear(placeOf(group)) && ['L', 'R'].some((hand) => {
-      if (group.every((note) => note.hand !== hand)) return false;
-      const next = groups.slice(i + 1).find((other) => other.some((note) => note.hand === hand));
-      return last >= line || !next || placeOf(next) - line >= line - placeOf(group);
-    });
+    const isNext = hasPlayed && bar + 1 < bars.length && isEarlySlowly(chart, groups, i, bars[bar + 1].tick);
     found.push(isNext ? bar + 1 : bar);
   });
   return found;
@@ -1604,6 +1770,7 @@ function barsSlowly({ tickToTime, timeToTick, song: { ppq } }, groups, bars, has
 test('every step of a random song is what a slow reading of the song makes it', () => {
   let early = 0;
   let small = 0;
+  let ahead = 0;
   const random = rng(20240611);
   const whole = (below) => Math.floor(random() * below);
   const pick = (list) => list[whole(list.length)];
@@ -1651,7 +1818,8 @@ test('every step of a random song is what a slow reading of the song makes it', 
       assert.equal(chart.steps.length, groups.length, label);
       const bars = songBars(song);
       // Where the ticks are anywhere somebody has played. The other songs are loose or not, but each is one of the two all through.
-      const [plain, played] = [false, true].map((hasPlayed) => barsSlowly(chart, chart.together(selected), bars, hasPlayed));
+      const strikes = chart.together(selected);
+      const [plain, played] = [false, true].map((hasPlayed) => barsSlowly(chart, strikes, bars, hasPlayed));
       const isApart = (found) => (step, i) => step.bar !== chart.bars[found[i]].number;
       const isPlain = !dense && chart.steps.filter(isApart(plain)).length <= chart.steps.filter(isApart(played)).length;
       const barOf = isPlain ? plain : played;
@@ -1691,7 +1859,11 @@ test('every step of a random song is what a slow reading of the song makes it', 
         near(step.beat, 1 + ((at - bar.tick) * bar.den) / (4 * ppq), `${where}: beat`);
         const section = Math.max(0, song.sections.findLastIndex((entry) => entry.tick <= at));
         assert.equal(chart.sections[step.section].tick, song.sections[section].tick, `${where}: section`);
-        assert.equal(step.chord, song.chords.findLast((entry) => entry.tick <= at)?.symbol ?? null, `${where}: chord`);
+        // A harmony that begins inside a bar begins with what is struck on its beat, by the rule that a bar begins with its first beat.
+        const inForce = song.chords.findLast((entry) => entry.tick <= at)?.symbol ?? null;
+        const begun = song.chords.findLast((entry) => entry.tick <= at || (!isPlain && isEarlySlowly(chart, strikes, i, entry.tick)));
+        assert.equal(step.chord, begun?.symbol ?? null, `${where}: chord`);
+        if (step.chord !== inForce) ahead += 1;
         near(step.time, chart.tickToTime(tick), `${where}: time`);
       });
       chart.sections.forEach((section, i) => {
@@ -1701,6 +1873,7 @@ test('every step of a random song is what a slow reading of the song makes it', 
     }
   }
   assert.ok(early > 50 && small < early / 5, `${early} first beats are early, and ${small} small notes lead to one`);
+  assert.ok(ahead > 20, `${ahead} steps have the name of a harmony that begins a little later`);
 });
 
 test('a song without notes gives an empty chart that still works', () => {
@@ -1759,19 +1932,19 @@ test('a whole song charts as expected with both hands', () => {
 
 test('the steps of a whole song show the harmony that sounds at each', () => {
   const chart = buildChart(SONG);
-  // In bar 7 the bass comes down a step on every beat, D flat, C flat, B flat and A, each with a chord of its own.
+  // In bar 7 the bass comes down a step on every beat: D flat, a C flat that only leads on, B flat and A.
   assert.deepEqual(chart.steps.filter((step) => step.bar === 7).map((step) => [step.beat, step.chord]), [
-    [1, 'Db'], [1.25, 'Db'], [1.5, 'Db'], [1.75, 'Db'], [2, 'Db7'], [2.25, 'Db7'], [2.5, 'Db7'], [2.75, 'Db7'],
+    [1, 'Db'], [1.25, 'Db'], [1.5, 'Db'], [1.75, 'Db'], [2, 'Db'], [2.25, 'Db'], [2.5, 'Db'], [2.75, 'Db'],
     [3, 'Gb'], [3.25, 'Gb'], [3.5, 'Gb'], [3.75, 'Gb'], [4, 'Gbm'], [4.25, 'Gbm'], [4.5, 'Gbm'], [4.75, 'Gbm'],
   ]);
   // The end: the chord on the second degree, the one on the fifth, and home.
   assert.deepEqual(chart.steps.filter((step) => step.bar >= 74).map((step) => [step.bar, step.beat, keys(step), step.chord]), [
     [74, 1, [46, 58, 67, 73], 'Eb7'],
     [74, 1.5, [39, 51, 67, 73], 'Eb7'],
-    [74, 2, [44, 56, 66, 72, 77], 'Ab'],
-    [74, 2.25, [66, 72, 75], 'Ab'],
-    [74, 2.5, [48, 60], 'Ab'],
-    [74, 2.75, [65, 68, 73], 'Ab'],
+    [74, 2, [44, 56, 66, 72, 77], 'Ab7'],
+    [74, 2.25, [66, 72, 75], 'Ab7'],
+    [74, 2.5, [48, 60], 'Ab7'],
+    [74, 2.75, [65, 68, 73], 'Ab7'],
     [74, 3, [49, 61], 'Db'],
     [74, 3.5, [44, 56], 'Db'],
     [74, 4, [37, 49, 73, 77, 80, 85], 'Db'],
@@ -1899,9 +2072,9 @@ test('a whole song can be transposed', () => {
   const up = buildChart(SONG, { transpose: 2 });
   // The second note of the song leads to the third of the key: a D sharp in C, where it is mostly printed, and an F sharp here.
   assert.deepEqual(up.song.key, { tonic: 'Eb', mode: 'major', accidentals: -3, raised: [1, 3, 6] });
-  // From the second beat of bar 7: Db7 Gb Gbm Db Ab.
-  const after = up.song.chords.filter((chord) => chord.tick >= 480 + 6 * 1920 + 480);
-  assert.deepEqual(after.slice(0, 5).map((chord) => chord.symbol), ['Eb7', 'Ab', 'Abm', 'Eb', 'Bb']);
+  // From the third beat of bar 7: Gb Gbm Db Ab Db.
+  const after = up.song.chords.filter((chord) => chord.tick >= 480 + 6 * 1920 + 960);
+  assert.deepEqual(after.slice(0, 5).map((chord) => chord.symbol), ['Ab', 'Abm', 'Eb', 'Bb', 'Eb']);
   assert.deepEqual(keys(up.steps[0]), [34, 46, 70, 74, 77, 82]);
   assert.deepEqual(up.range, { low: 32, high: 93 });
   assert.equal(up.steps.length, 952);

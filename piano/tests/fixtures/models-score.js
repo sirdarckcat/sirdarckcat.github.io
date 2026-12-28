@@ -16,7 +16,7 @@ export const SCORE_FIXTURE_NAMES = Object.freeze([
   'first-step', 'due', 'building', 'hand-done', 'wrong', 'wrong-two', 'unsure', 'paused', 'ready', 'count-in', 'along', 'held-over',
   'listen', 'marks', 'turned', 'loop-start', 'loop-end', 'loop-long', 'stretch-end', 'section-done', 'rolled', 'two-voices', 'lowest',
   'song-end', 'finished', 'right-hand', 'left-hand', 'chord-names', 'solfege-chord-names',
-  'waltz', 'clefs', 'high', 'dense', 'metres', 'silence', 'signs', 'graces', 'held', 'dotted', 'swing',
+  'waltz', 'clefs', 'high', 'dense', 'metres', 'silence', 'signs', 'graces', 'held', 'dotted', 'swing', 'short',
 ]);
 
 const PPQ = 480;
@@ -30,7 +30,7 @@ function midiOf(name) {
 
 /**
  * What a hand plays, written down as text: 'C5:24 r:12 E5+G5:12' are keys and how long they last, in 24ths of a quarter, and `r`
- * where nothing is struck. Behind a `|` a second voice of the hand begins.
+ * where nothing is struck; what is struck short, C5:12', sounds for half of that. Behind a `|` a second voice of the hand begins.
  * @param {'L' | 'R'} hand
  * @param {string} lines
  * @returns {{ notes: Array<{ tick: number, dur: number, midi: number, hand: string, vel: number }>, endTick: number }}  at 480 ticks
@@ -42,8 +42,8 @@ export function notesOf(hand, lines) {
   for (const line of lines.split('|')) {
     let at = 0;
     for (const token of line.trim().split(/\s+/)) {
-      const [names, units] = token.split(':');
-      const [tick, dur] = [(at * PPQ) / 24, (Number(units) * PPQ) / 24];
+      const [, names, units, short] = /^(.+):([\d.]+)('?)$/.exec(token);
+      const [tick, dur] = [(at * PPQ) / 24, (Number(units) * PPQ) / (short ? 48 : 24)];
       if (names !== 'r') for (const name of names.split('+')) notes.push({ tick, dur, midi: midiOf(name), hand, vel: 80 });
       at += Number(units);
     }
@@ -151,6 +151,15 @@ export const PIECES = Object.freeze({
     R: `${times(6, 'Eb5:18 Ab5:6 Eb5:18 Ab5:6 Eb5:18 Ab5:6')} | ` +
       times(6, 'r:6 C5:6 G4:6 C5:6 G4:6 C5:6 G4:6 C5:6 G4:6 C5:6 G4:6 C5:6'),
     L: `${times(6, 'C4:18 Bb3:6 C4:48')} | ${times(6, 'r:6 F3:6 Ab3:6 F3:6 r:6 F3:6 Ab3:6 F3:6 r:6 F3:6 Ab3:6 F3:6')}`,
+  },
+  // Eighths that are struck short: beside signs and rests, chords with heads on both sides of the stem, leaps over ledger lines, triplets,
+  // and over a bass that is held.
+  short: {
+    key: [1, false],
+    R: times(3, "D5:12' r:12 G5:12' G#5:12' A5:12' r:12 C6:12' F#5:12' G5+A5:12' F5+A5:12' E5+G#5:12' D5+F#5:12' C5+Eb5:12' A#4+C#5:12' " +
+      "B4:12' G4:12' C4:12' C6:12' B3:12' D6:12' A5:12' D6:12' D4+E4:12' B3:12' G4:8' A4:8' B4:8' C5:8' D5:8' E5:8' D5:24 G5:12' r:12"),
+    L: `${times(3, `${times(4, "G2:12' B3+D4:12' D2:12' B3+D4:12'")} ${times(2, "C3:12' A3+C4:12' C2:12' A3+C#4:12'")} ` +
+      `${times(2, "r:12 A3+D4:12' r:12 A3+D4:12'")}`)} | ${times(3, 'r:288 D3:48 D2:48')}`,
   },
   // Eighths that swing, as somebody plays them.
   swing: {
@@ -320,7 +329,9 @@ export function fixtures(tools) {
 
   // ---- other pieces, each a few steps in
 
-  const steps = { waltz: 0, clefs: 30, high: 14, dense: 60, metres: 12, silence: 5, signs: 5, graces: 6, held: 2, dotted: 0, swing: 1 };
+  const steps = {
+    waltz: 0, clefs: 30, high: 14, dense: 60, metres: 12, silence: 5, signs: 5, graces: 6, held: 2, dotted: 0, swing: 1, short: 18,
+  };
   for (const [name, step] of Object.entries(steps)) {
     const piece = chartOf(PIECES[name]);
     all[name] = { model: model({ chart: piece, practice: practice(piece, { step, range: { from: 0, to: piece.steps.length - 1 } }) }) };

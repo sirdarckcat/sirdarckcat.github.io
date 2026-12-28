@@ -331,9 +331,13 @@ test('symbolIn with a key calls the root and the bass what noteName calls these 
 test('no chord of a song calls a key by another name than the flags do, however it is transposed', () => {
   // In the key a song is written in, and in nearly every other, the chord names are what the song has. The others:
   const others = new Map([
-    // A chord has flats in a key that has flats or no sign, but the keys just above the first and the fourth note of a major
-    // scale are sharps. The Entertainer has chords on both (D and Gdim7), and they fall on black keys in F major and C major.
-    [SONG, ['-8: Gb', '-1: Gbdim7', '-1: Db', '4: Gb', '11: Gbdim7', '11: Db']],
+    // A chord has flats in a key that has flats or no sign, and sharps in one that has sharps. But the keys just above the first and
+    // the fourth note of a major scale are sharps, and here so is the one just below the third, which The Entertainer raises. It has
+    // chords on all three (D7, Gdim7 and Edim7), and they fall on black keys in E flat, F, B flat and C major.
+    [SONG, [
+      '-10: Gbdim7', '-8: Gb7', '-8: Abdim7', '-3: Dbdim7', '-1: Gbdim7', '-1: Db7', '-1: Ebdim7',
+      '2: Gbdim7', '4: Gb7', '4: Abdim7', '9: Dbdim7', '11: Gbdim7', '11: Db7', '11: Ebdim7',
+    ]],
     // The chord on the fifth note of a minor scale over its third: by the chord a B sharp and an E sharp, everywhere else a C
     // and an F, in C sharp minor and F sharp minor.
     [IN_MINOR, ['-9: G#/B#', '-4: C#/E#', '3: G#/B#', '8: C#/E#']],
@@ -494,10 +498,20 @@ test('the fit of a chord says how well it explains weighted notes', () => {
   const seventh = (weight) => weighted([[0, 1], [4, 1], [7, 1], [10, weight]]);
   assert.ok(chordFit(seventh(0.3), 0, '') > chordFit(seventh(0.3), 0, '7'));
   assert.ok(chordFit(seventh(0.4), 0, '7') > chordFit(seventh(0.4), 0, ''));
+  // The third that is not the chord's own counts half as much again as another note that is not in it.
+  const withNote = (pc) => weighted([[0, 2], [7, 1], [pc, 1]]);
+  close(chordFit(withNote(2), 0, ''), 0.5, 1e-12, 'a D in C major');
+  close(chordFit(withNote(3), 0, ''), 0.375, 1e-12, 'an E flat in C major');
+  close(chordFit(withNote(2), 0, 'm'), 0.5, 1e-12, 'a D in C minor');
+  close(chordFit(withNote(4), 0, 'm'), 0.375, 1e-12, 'an E in C minor');
+  // B, D and F over D are B diminished, and a diminished seventh once an A flat is heard with them, however lightly.
+  const overD = (aFlat) => weighted([[11, 1], [2, 1], [5, 1], [8, aFlat]]);
+  assert.ok(chordFit(overD(0), 11, 'dim', 2) > chordFit(overD(0), 2, 'dim7', 2));
+  assert.ok(chordFit(overD(0.05), 2, 'dim7', 2) > chordFit(overD(0.05), 11, 'dim', 2));
 });
 
 test('chordFitter gives the fit of every chord at once', () => {
-  // The definition, plainly: what is explained, less what is not, less what the quality costs, and the bass.
+  // The definition, plainly: what is explained, less what is not, less what the quality costs, and the bass; and the other third.
   const costs = new Map(CHORD_QUALITIES.map((quality) => {
     const { root, pitchClasses } = parseChord(`C${quality}`);
     return [quality, 1 - chordFit(weighted(pitchClasses.map((pc) => [pc, 1])), root, quality)];
@@ -507,8 +521,10 @@ test('chordFitter gives the fit of every chord at once', () => {
   const plainly = (weights, root, quality, bass) => {
     const total = weights.reduce((sum, weight) => sum + weight, 0);
     if (total === 0) return 0;
-    const explained = parseChord(`C${quality}`).pitchClasses.reduce((sum, pc) => sum + weights[(root + pc) % 12], 0);
-    return (2 * explained) / total - 1 - costs.get(quality) + (bass === root ? 0.15 : 0);
+    const { intervals, pitchClasses } = parseChord(`C${quality}`);
+    const explained = pitchClasses.reduce((sum, pc) => sum + weights[(root + pc) % 12], 0);
+    const otherThird = weights[(root + (intervals.includes(3) ? 4 : 3)) % 12];
+    return (2 * explained - 0.5 * otherThird) / total - 1 - costs.get(quality) + (bass === root ? 0.15 : 0);
   };
   // A small seeded generator, so that a failing case can be run again.
   let seed = 20240607;

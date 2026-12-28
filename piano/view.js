@@ -12,7 +12,7 @@
 // - the place of every part: each part's root element is put at its rectangle of the Layout, and the Layout's
 //   sizes are set as custom properties for the CSS to read (no layout by media query anywhere);
 // - which screen shows, its name in the title of the document, and the focus of someone who works by keyboard, which
-//   goes with the place where Pause and the big button take turns;
+//   goes with the place where Pause and the big button take turns, and where the answers to an offer stand for a while;
 // - which of two parts shows the music, the strip or the sheet: the one the Layout has a place for. The other is hidden and
 //   handed nothing, and when it is wanted again it comes up where play is. What the sheet needs comes when the page already
 //   stands, and then the song has to be written down (score-load.js): until both are done the strip stands in for it, and
@@ -205,6 +205,7 @@ export function createView(root, { onAction }) {
   };
   const pauseButton = controlsEl.querySelector('.sg-pause');
   const mainButtonEl = controlsEl.querySelector('.sg-main');
+  const answerEl = controlsEl.querySelector('.sg-answer'); // the first of two, which come and go together
   // A part that fails must not take the rest of the screen with it: what it threw is reported once, and the
   // other parts are still drawn. A method a part does not have (frame, heard) is simply not called.
   const reported = new Set();
@@ -250,7 +251,9 @@ export function createView(root, { onAction }) {
   let press = null; // the last press of a finger or the mouse, until something else is used: { at, x, y, onKeys }
   let second = null; // a button another finger went down on while the first was still on the glass: { id, button }
   let change = null; // when other controls last came up under the fingers: { at, until, by } (changed)
-  let turn = null; // the same for the big button, which means now this and now that, and for Pause beside it
+  let turn = null; // the same for the big button, which means now this and now that, and for Pause beside it,
+  let turning = ''; // or for all but Menu where the answers to an offer have come or gone: which buttons that are
+  let unread = 0; // until when, after that, one that is pressed by keyboard was meant for what stood there before
   let meaning = ''; // what it says
   let lent = false; // it has the focus that was Pause's (passFocus)
   let noticeId = null;
@@ -426,9 +429,13 @@ export function createView(root, { onAction }) {
   }
 
   // Pressed, Pause gives its place to the big button, and gets it back when play goes on. The focus goes with the place:
-  // the same key pauses and goes on, as the same finger does. `focused`: what had it before the two were drawn.
+  // the same key pauses and goes on, as the same finger does. An offer takes it to its first answer, and leaves it to the big
+  // button. `focused`: what had it before they were drawn.
   function passFocus(focused) {
-    if (pauseButton.hidden) {
+    if (focused && focused.hidden && (!answerEl.hidden || focused.matches('.sg-answer'))) {
+      (answerEl.hidden ? mainButtonEl : answerEl).focus({ preventScroll: true });
+      lent = false;
+    } else if (pauseButton.hidden) {
       if (focused !== pauseButton) return;
       mainButtonEl.focus({ preventScroll: true });
       lent = true;
@@ -571,8 +578,14 @@ export function createView(root, { onAction }) {
     const lack = onPractice && !model.menu ? '' : lackOf(chart);
     const state = { model, layout, display, letters: screenKeys && lettersUsed ? letterRows() : null, lack };
     if (onPractice) {
-      const { label } = mainButton(model);
-      if (meaning && label !== meaning) turn = turned();
+      const { offer } = model.practice;
+      const label = offer || mainButton(model).label;
+      if (meaning && label !== meaning) {
+        const asked = offer || !answerEl.hidden;
+        turn = turned();
+        turning = asked ? '.sg-controls .btn:not(.sg-menu)' : '.sg-main, .sg-pause';
+        if (asked) unread = now() + SETTLE;
+      }
       meaning = label;
       const focused = byKeyboard ? doc.activeElement : null;
       call('sign', 'update', state);
@@ -754,7 +767,7 @@ export function createView(root, { onAction }) {
   // the same place is dropped, the second half of a double tap, and not a quick one elsewhere.
   const again = (one) => Math.hypot(press.x - one.by.x, press.y - one.by.y) <= SAME_PLACE;
   const late = (one) => Boolean(one) && (press.at < one.at || (press.at < one.until && (!one.by || again(one))));
-  const isLate = (target) => Boolean(press) && (late(change) || (late(turn) && Boolean(target.closest('.sg-main, .sg-pause'))));
+  const isLate = (target) => Boolean(press) && (late(change) || (late(turn) && Boolean(target.closest(turning))));
 
   function onPointerDown(event) {
     byKeyboard = false;
@@ -778,13 +791,16 @@ export function createView(root, { onAction }) {
   const byPointer = (event) => event.detail > 0 || Boolean(event.pointerType);
 
   // A click long after the last press is no finger's: it was made by the keyboard, or by a tool that clicks for the
-  // person. It is taken, and no finger was on its way to what stood there before it.
+  // person. It is taken, and no finger was on its way to what stood there before it. But an offer comes up by itself and has
+  // the focus of a button that somebody may be about to press by keyboard, and that one has its focus back when it goes.
   function onPress(event) {
     if (press && event.timeStamp - press.at > LONGEST_TAP) press = null;
-    if (!byPointer(event) || !isLate(event.target)) return;
+    const tapped = byPointer(event);
+    const early = tapped ? isLate(event.target) : byKeyboard && now() < unread && Boolean(event.target.closest(turning));
+    if (!early) return;
     event.preventDefault();
     event.stopPropagation();
-    releaseFocus();
+    if (tapped) releaseFocus();
   }
 
   // After a tap the thing tapped must not keep the focus: Space and the pedal's keys would go to it.

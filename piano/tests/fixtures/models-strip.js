@@ -124,8 +124,8 @@ export function fixtures(tools) {
     songTime: (both.steps[heard].time + both.steps[heard + 1].time) / 2,
   };
 
-  // Bar 1, beat 3: the harmony changes on the last beat, inside the bar, and gets a label of its own on the rail.
-  all['harmony-change'] = { model: model({ practice: practice(both, { step: stepIn(both, 1, 7) }) }) };
+  // Bar 1, the second half of beat 2: the harmony changes on beat 3, inside the bar, and gets a label of its own on the rail.
+  all['harmony-change'] = { model: model({ practice: practice(both, { step: stepIn(both, 1, 5) }) }) };
 
   // The step before a rolled chord: in bar 10 of this chart the left hand rolls the first one it has there, from the bottom.
   const rolled = rewritten({ L: [10, ROLLED_BAR] });

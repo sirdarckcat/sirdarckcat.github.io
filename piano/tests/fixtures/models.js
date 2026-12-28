@@ -65,6 +65,15 @@ const FILTERED =
   'Your browser is filtering the microphone for speech. Held notes may fade and be missed. Another browser or microphone may work better.';
 const FLAT = '\u266d';
 const SHARP = '\u266f';
+// The chord the controller asks for in this song after the four keys: its first step for both hands, before a strike at it.
+const CHECK_CHORD = Object.freeze({
+  keys: [[32, 'L'], [44, 'L'], [68, 'R'], [72, 'R'], [75, 'R'], [80, 'R']].map(([midi, hand]) => ({ midi, hand })),
+  tries: 0,
+  have: [],
+  missing: [],
+  building: false,
+  lost: [],
+});
 
 /**
  * A song, its charts and the builders of Models, for this file and for the owners' fixture files. The fixtures are written for
@@ -90,8 +99,8 @@ const SHARP = '\u266f';
  *     section); `played` ('hit': the status of every step of the stretch before `step`; 'pending' for none);
  *     `marks` ({ [step]: status | { status, offset, wrong, unclear } }: what differs); `verdict` (merged over
  *     { kind: 'waiting' while playing or counting in, else 'none' }); `lastAdvance` (the step before, when it was
- *     played); `message` (''); `countIn` (null); `autoAdvance` (3); `finished` (false: true puts the step past
- *     the end).
+ *     played); `offer` (''); `message` (''); `countIn` (null); `autoAdvance` (3); `finished` (false: true puts the
+ *     step past the end).
  *   - `input(source = 'mic', status = 'listening', more)`: Model.input.
  *   - `menu(chart, practice, overrides)`: a Menu with the chart's sections.
  *   - `summary(chart, practice, more)`: a SummaryView of the practice's stretch, counted from its results, with
@@ -162,7 +171,7 @@ export function fixtureTools(song) {
   }
 
   function practice(one, options) {
-    const { step, state = 'playing', played = 'hit', marks = {}, message = '', countIn = null, finished = false } = options;
+    const { step, state = 'playing', played = 'hit', marks = {}, offer = '', message = '', countIn = null, finished = false } = options;
     const { autoAdvance = SETTINGS.autoAdvance } = options;
     const section = one.sections[one.steps[Math.min(step, one.steps.length - 1)].section];
     const range = options.range || { from: section.firstStep, to: section.lastStep };
@@ -184,6 +193,7 @@ export function fixtureTools(song) {
         kind: moving && !finished ? 'waiting' : 'none', have: [], missing: [], wrong: [], tries: 0, of: autoAdvance, ...options.verdict,
       },
       lastAdvance: 'lastAdvance' in options ? options.lastAdvance : advanced,
+      offer,
       message,
     };
   }
@@ -506,7 +516,9 @@ export function fixtures(tools) {
           { midi: 44, state: 'done', tries: 0 }, { midi: 56, state: 'now', tries: 1 },
           { midi: 61, state: 'todo', tries: 0 }, { midi: 77, state: 'todo', tries: 0 },
         ],
+        chord: { ...CHECK_CHORD, state: 'todo' },
         level: 'good',
+        noisy: false,
         findings: [{ label: 'Low notes', text: 'Low notes come through.' }],
         devices: [],
         finished: false,
@@ -526,9 +538,12 @@ export function fixtures(tools) {
           { midi: 44, state: 'missed', tries: 3 }, { midi: 56, state: 'done', tries: 0 },
           { midi: 61, state: 'done', tries: 1 }, { midi: 77, state: 'done', tries: 0 },
         ],
+        chord: { ...CHECK_CHORD, state: 'done', have: CHECK_CHORD.keys.map((key) => key.midi) },
         level: 'quiet',
+        noisy: false,
         findings: [
           { label: 'Level', text: 'The piano arrives quietly. Move the device closer if keys are missed.' },
+          { label: 'Chord', text: 'The chord came through.' },
           { label: 'Tuning', text: '18 cents flat. I have tuned my ear to it.' },
           { label: 'Low notes', text: `Low A${FLAT} was not heard. Move the device nearer the low keys.` },
           { label: 'Microphone', text: FILTERED },

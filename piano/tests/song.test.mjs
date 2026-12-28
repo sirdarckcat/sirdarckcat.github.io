@@ -72,6 +72,10 @@ function rng(seed) {
 }
 
 const chord = (tick, dur, keys, hand = 'L') => keys.map((midi) => [tick, dur, midi, hand]);
+// Strikes one after another, `step` ticks apart and `dur` ticks long: each a key, a list of keys or null for a rest.
+const strikes = (tick, step, dur, list, hand = 'L') => (
+  list.flatMap((keys, i) => (keys === null ? [] : chord(tick + i * step, dur, [keys].flat(), hand)))
+);
 const labels = (song) => labelChords(song).map(({ tick, symbol }) => `${tick}:${symbol}`).join(' ');
 const hands = (song) => song.notes.map(({ midi, hand }) => `${hand}${midi}`).join(' ');
 
@@ -267,7 +271,7 @@ test('with two tracks the higher one is the right hand, whichever comes first', 
       { tick: 480, dur: 480, midi: 76, hand: 'R', vel: 80 },
     ],
     pedal: [],
-    chords: [],
+    chords: [{ tick: 0, symbol: 'C' }],
     lyrics: [],
     endTick: 2000,
   });
@@ -468,6 +472,48 @@ test('the name of the last part ends with the last bar of the chart', () => {
     assert.equal(song.sections.pop().label.replace(/.*\u2013/, ''), String(lastBarOf(song)), `round ${round}`);
   }
   assert.ok(named > 50, `${named} songs have parts`);
+});
+
+test('a short last chord that is struck a little before its bar has it in the name of the last part, as in the chart', () => {
+  const lastBars = (song) => {
+    const { bars, steps } = buildChart(song);
+    return [song.sections[1].label, bars[bars.length - 1].number, steps[steps.length - 1].bar];
+  };
+  // Eighths that are never quite on the beat, and after bar 16 a chord that is let go soon, struck so many ms early at the tempo of the
+  // second half, or at one that begins with it.
+  const played = (early, bpm, isNew) => {
+    const ticks = (ms) => Math.round((ms / 60000) * bpm * BEAT);
+    const tune = Array.from({ length: 16 * 8 }, (_, i) => [Math.max(0, (i * BEAT) / 2 + ticks(((7 * i) % 31) - 15)), 200, 60 + (i % 5)]);
+    const chord = [48, 64, 67].map((midi) => [16 * BAR - ticks(early), ticks(early) + 20, midi]);
+    const tempo = [{ tick: 0, bpm: 120 }, { tick: isNew ? chord[0][0] : 8 * BAR, bpm }];
+    return songFromMidi(parsedFile({ tracks: [{ notes: [...tune, ...chord] }], tempo, endTick: 17 * BAR }));
+  };
+  // A tenth of a beat and 20 ms are 120, 80, 60 and 48 ms at these tempos.
+  for (const [bpm, most] of [[60, 120], [100, 80], [150, 60], [214, 48]]) {
+    for (const isNew of [false, true]) {
+      const at = `at ${bpm} BPM${isNew ? ', from the chord on' : ''}`;
+      for (const early of [0, 5, 20, 40, most - 3]) {
+        assert.deepEqual(lastBars(played(early, bpm, isNew)), ['Bars 9\u201317', 17, 17], `${early} ms early ${at}`);
+      }
+      assert.deepEqual(lastBars(played(most + 3, bpm, isNew)), ['Bars 9\u201316', 16, 16], `${most + 3} ms early ${at}`);
+    }
+  }
+  // The last of some short values up to the line comes as near to it, and is no first beat: it is let go at the line, or a tick or a fifth
+  // of its length later, also where the other hand holds a chord on over it for some ticks.
+  const beats = Array.from({ length: 16 * 4 }, (_, i) => [i * BEAT, BEAT, 60]);
+  for (const parts of [6, 8, 12, 16, 24]) {
+    const value = BEAT / parts;
+    const run = Array.from({ length: parts - 1 }, (_, i) => [16 * BAR - BEAT + i * value, value, 72 + (i % 5)]);
+    for (const bpm of [60, 120, 240]) {
+      for (const [tail, over] of [[0, 0], [0, 1], [0, 10], [0, 100], [1, 0], [1, 1], [value / 5, 0], [value / 5, 100]]) {
+        const upper = [...beats, ...run, [16 * BAR - value, value + tail, 77]];
+        const tracks = [{ notes: upper }, { notes: [48, 52].map((midi) => [15 * BAR, BAR + over, midi]) }];
+        const song = songFromMidi(parsedFile({ tracks, tempo: [{ tick: 0, bpm }] }));
+        const at = `${parts} in the last beat at ${bpm} BPM, the last ${tail} and a chord ${over} ticks over`;
+        assert.deepEqual(lastBars(song), ['Bars 9\u201316', 16, 16], at);
+      }
+    }
+  }
 });
 
 test('music before the first marker is an intro unless it is a pickup', () => {
@@ -701,25 +747,19 @@ test('quick passing notes and long melody notes do not change the name of the ch
   assert.equal(labels(song), '0:C');
 });
 
-test('a key struck again and again is measured against the beat it began in, also where the beat changes', () => {
-  // The left hand holds C and G, and the third that makes a chord of them is only in the short
-  // notes of the right hand: named if they count as harmony, not named if they are passing notes.
-  const fifth = (tick) => [[tick, 4080, 36, 'L'], [tick, 4080, 43, 'L']];
-  const sixteenths = (tick, count) => Array.from({ length: count }, (_, i) => [tick + 120 * i, 120, 76, 'R']);
-  // A bar of 6/8, whose beat is an eighth note, and then 2/2, whose beat is a half note.
-  const quickening = { timeSignatures: [{ tick: 0, num: 6, den: 8 }, { tick: 1440, num: 2, den: 2 }] };
-  assert.equal(
-    labels(makeSong([...fifth(1200), ...sixteenths(1320, 1)], quickening)), '1200:C', 'one 16th note in a beat of an eighth note',
-  );
-  assert.equal(labels(makeSong([...fifth(1200), ...sixteenths(1440, 1)], quickening)), '', 'one 16th note in a beat of a half note');
-  assert.equal(labels(makeSong([...fifth(1200), ...sixteenths(1440, 2)], quickening)), '', 'two of them');
-  assert.equal(labels(makeSong([...fifth(1200), ...sixteenths(1440, 4)], quickening)), '1200:C', 'four of them: half the beat');
-  // Two that begin in the last eighth-note beat and end in the first half-note beat: half the beat they began in, and more.
-  assert.equal(labels(makeSong([...fifth(1200), ...sixteenths(1320, 2)], quickening)), '1200:C', 'two across the change');
-  // The other way round, two that begin in a half-note beat are a passing note, wherever they end.
-  const slowing = { timeSignatures: [{ tick: 0, num: 2, den: 2 }, { tick: 1920, num: 6, den: 8 }] };
-  assert.equal(labels(makeSong([...fifth(0), ...sixteenths(1800, 2)], slowing)), '', 'two across the change the other way');
-  assert.equal(labels(makeSong([...fifth(0), ...sixteenths(1920, 2)], slowing)), '0:C', 'two after it');
+test('a short note that is come to and left by step only passes, and any other says what it is', () => {
+  // The left hand holds C and G in C major. The E flat that makes C minor of them is only in short notes of the right hand.
+  const over = (tune, step, more = {}) => labels(makeSong([...chord(0, BAR, [36, 43]), ...strikes(BEAT, step, step, tune, 'R')], {
+    key: { tonic: 'C', mode: 'major', accidentals: 0 }, ...more,
+  }));
+  assert.equal(over([74, 75, 77], 120), '0:C', 'D, E flat, F in 16th notes');
+  assert.equal(over([75, 74, 75, 74, 75], 120), '0:Cm', 'E flat first and last, with D between');
+  assert.equal(over([75], 120), '0:Cm', 'E flat alone');
+  assert.equal(over([79, 75, 74, 72], 120), '0:Cm', 'come to by a leap');
+  assert.equal(over([74, 75, 79], 120), '0:Cm', 'left by a leap');
+  assert.equal(over([74, 75, 77], 240), '0:Cm', 'in eighth notes, half a beat each');
+  assert.equal(over([74, 75, 77], 240, { timeSignatures: [{ tick: 0, num: 2, den: 2 }] }), '0:C', 'where the beat is a half note');
+  assert.equal(over([74, 75, 77], 120, { timeSignatures: [{ tick: 0, num: 8, den: 8 }] }), '0:Cm', 'where the beat is an eighth note');
 });
 
 test('the right hand supplies the chord when the left hand plays only the bass', () => {
@@ -742,13 +782,145 @@ test('a held bass note that is not the root is written after a slash until the r
   assert.equal(labels(song), `0:C/E ${BAR}:C`);
 });
 
-test('the bottom note of a chord is not a slash bass, nor is a bass note that is not held', () => {
+test('the root takes the slash away down in the bass, and not up in the chord', () => {
+  // E and C major above it, and a bar later nothing but the chord.
+  const above = strikes(BEAT, BEAT, 240, [[55, 60, 64], [55, 60, 64], [55, 60, 64]]);
+  const then = (keys) => labels(makeSong([[0, BEAT, 40, 'L'], ...above, ...strikes(BAR, BEAT, 240, [keys, keys, keys, keys])]));
+  assert.equal(then([60, 64, 67]), '0:C/E', 'on the C in the middle of the keyboard');
+  assert.equal(then([48, 52, 55]), `0:C/E ${BAR}:C`, 'an octave lower');
+});
+
+test('the bottom note of a chord is not a slash bass, nor is a note that the chord follows within the beat', () => {
   const inversion = makeSong([...chord(0, BAR, [52, 55, 60])]); // E G C struck together
   assert.equal(labels(inversion), '0:C');
-  const short = makeSong([[0, 120, 40, 'L'], ...chord(BEAT, 3 * BEAT, [55, 60, 64])]);
-  assert.equal(labels(short), '0:C');
-  const octaves = makeSong([[0, BEAT, 28, 'L'], [0, BEAT, 40, 'L'], ...chord(BEAT, 3 * BEAT, [55, 60, 64])]);
-  assert.equal(labels(octaves), '0:C/E', 'octaves in the bass are a bass note');
+  const under = (bass, from) => labels(makeSong([...bass, ...chord(from, BAR - from, [55, 60, 64])]));
+  assert.equal(under([[0, 240, 40, 'L']], 240), '0:C', 'E, and the chord half a beat later');
+  assert.equal(under([[0, BEAT, 40, 'L']], BEAT), '0:C/E', 'a beat later');
+  assert.equal(under([[0, 120, 40, 'L']], BEAT), '0:C/E', 'let go at once it is the bass all the same, until the chord comes');
+  assert.equal(under([[0, BEAT, 28, 'L'], [0, BEAT, 40, 'L']], BEAT), '0:C/E', 'octaves in the bass are a bass note');
+});
+
+test('under a chord that goes on, a bass that moves by step or is held is written after a slash', () => {
+  // A bass note at the start of every bar, for a quarter note, and three chords of the right hand after it.
+  const [c, am, f] = [[60, 64, 67], [60, 64, 69], [60, 65, 69]];
+  const over = (basses, chords, bass = BEAT) => labels(makeSong(basses.flatMap((low, i) => [
+    [i * BAR, bass, low, 'L'], ...strikes(i * BAR + BEAT, BEAT, 240, [chords[i], chords[i], chords[i]], 'R'),
+  ])));
+  assert.equal(over([48, 47, 45], [c, c, am]), `0:C ${BAR}:C/B ${2 * BAR}:Am`, 'down by step from C to A');
+  assert.equal(over([48, 52, 53], [c, c, f]), `0:C ${BAR}:C/E ${2 * BAR}:F`, 'E leads up to F');
+  assert.equal(over([48, 48, 52, 52, 53], [c, c, c, c, f]), `0:C ${2 * BAR}:C/E ${4 * BAR}:F`, 'and so it does when it is struck twice');
+  assert.equal(over([48, 52, 48], [c, c, c]), '0:C', 'E on the way to and fro');
+  assert.equal(over([48, 52, 48], [c, c, c], BAR), `0:C ${BAR}:C/E ${2 * BAR}:C`, 'E held for the bar');
+  assert.equal(over([48, 50, 48], [c, c, c], BAR), `0:C ${BAR}:C/D ${2 * BAR}:C`, 'D held for the bar');
+  // B flat and A lead to D under D minor: a bass that is neither in the chord nor on the way down from its root.
+  const leading = makeSong([
+    ...chord(0, BAR, [50, 53, 57]),
+    [BAR, BEAT, 46, 'L'], [BAR + BEAT, BEAT, 45, 'L'], [BAR + 2 * BEAT, 2 * BEAT, 50, 'L'],
+    [BAR, BEAT, 74, 'R'], [BAR + BEAT, 240, 77, 'R'], [BAR + BEAT + 240, 240, 76, 'R'], [BAR + 2 * BEAT, 2 * BEAT, 74, 'R'],
+  ]);
+  assert.equal(labels(leading), '0:Dm');
+  // Down in octaves under a tune of long notes: C, then B in the middle of the bar, then A, over which D minor arrives before its own
+  // root does.
+  const down = makeSong([
+    ...chord(0, BAR, [48, 52, 55]),
+    ...chord(BAR, 1199, [36, 48]),
+    [BAR, 1199, 67, 'R'],
+    ...chord(BAR + 1200, 719, [35, 47]),
+    [BAR + 1200, 719, 65, 'R'],
+    ...chord(2 * BAR, 479, [33, 45]),
+    ...chord(2 * BAR + 480, 479, [33, 45]),
+    [2 * BAR, 959, 62, 'R'],
+    ...chord(2 * BAR + 960, 959, [38, 50]),
+    ...chord(2 * BAR + 960, 959, [62, 65, 69], 'R'),
+  ]);
+  assert.equal(labels(down), `0:C ${BAR + 2 * BEAT}:C/B ${2 * BAR}:Dm/A ${2 * BAR + 2 * BEAT}:Dm`);
+});
+
+test('G, B and D over C are the chord G/C, and Cmaj9 only when the E is played as well', () => {
+  const inC = { tonic: 'C', mode: 'major', accidentals: 0 };
+  // Bars of eighth notes on C with two chords above them, and the last one held.
+  const pedal = (...bars) => labels(makeSong([
+    ...bars.flatMap((keys, bar) => [
+      ...strikes(bar * BAR, 240, 240, Array(8).fill(36)), ...strikes(bar * BAR, 2 * BEAT, 2 * BEAT, [keys, keys], 'R'),
+    ]),
+    ...chord(bars.length * BAR, BAR, [36, 43, 52]),
+  ], { key: inC }));
+  assert.equal(pedal([64, 67, 72], [65, 69, 72], [62, 67, 71]), `0:C ${BAR}:F/C ${2 * BAR}:G/C ${3 * BAR}:C`);
+  assert.equal(pedal([65, 69, 72], [64, 71, 74, 79]), `0:F/C ${BAR}:Cmaj9 ${2 * BAR}:C`);
+  assert.equal(pedal([65, 69, 72], [62, 67, 71], [64, 71, 74, 79]), `0:F/C ${BAR}:Cmaj9 ${3 * BAR}:C`, 'in its second bar');
+  // With B flat it is the dominant of F, and named so with or without its third.
+  assert.equal(pedal([65, 69, 72], [62, 67, 70]), `0:F/C ${BAR}:C9 ${2 * BAR}:C`);
+  // With the C up in the chord the bass is the note below it.
+  const overB = [[0, BAR, 47, 'L'], ...chord(0, BAR, [60, 62, 67, 71], 'R'), ...chord(BAR, BAR, [36, 43, 52])];
+  assert.equal(labels(makeSong(overB, { key: inC })), `0:G/B ${BAR}:C`);
+});
+
+test('a bass that goes to and fro between the notes of a chord does not make it a slash chord', () => {
+  const [low, high] = [[64, 67], [60, 64]];
+  assert.equal(labels(makeSong(strikes(0, BEAT, 240, [48, low, 43, low, 48, low, 43, low]))), '0:C', 'root and fifth within the bar');
+  assert.equal(labels(makeSong(strikes(0, BEAT, 240, [48, low, 52, low, 48, low, 52, low]))), '0:C', 'root and third');
+  const waltz = strikes(0, BEAT, 240, [48, low, low, 43, low, low, 48, low, low, 43, high, high]);
+  assert.equal(labels(makeSong(waltz, { timeSignatures: [{ tick: 0, num: 3, den: 4 }] })), '0:C', 'a bar on the root, a bar on the fifth');
+  // It may begin with the third: E, and C in the middle of the bar. Coming from F, the E is part of a line and a bass of its own.
+  const fromThird = (before) => labels(makeSong([...chord(0, BAR, before), ...strikes(BAR, BEAT, 240, [40, [55, 60], 36, [55, 60]])]));
+  assert.equal(fromThird([45, 48, 52]), `0:Am ${BAR}:C`);
+  assert.equal(fromThird([41, 45, 48]), `0:F ${BAR}:C/E ${BAR + 2 * BEAT}:C`);
+});
+
+test('a shuffle is the chord of its bass: the sixth and the seventh that come and go above it are a tune', () => {
+  const inC = { tonic: 'C', mode: 'major', accidentals: 0 };
+  const toSixth = [7, 7, 9, 9, 7, 7, 9, 9]; // semitones above the bass, strike by strike
+  const toSeventh = [7, 7, 9, 9, 10, 10, 9, 9];
+  const blues = [[48, toSixth], [41, toSixth], [48, toSeventh], [43, toSixth]];
+  // `places` are the tick and the length of each strike within its bar.
+  const shuffle = (places, tune = []) => makeSong([
+    ...blues.flatMap(([bass, ups], bar) => ups.flatMap((up, i) => chord(bar * BAR + places[i][0], places[i][1], [bass, bass + up]))),
+    ...tune,
+  ], { key: inC });
+  const even = toSixth.map((_, i) => [i * 240, 220]);
+  const swung = toSixth.map((_, i) => [Math.floor(i / 2) * BEAT + (i % 2) * 320, i % 2 ? 150 : 300]);
+  const named = `0:C ${BAR}:F ${2 * BAR}:C ${3 * BAR}:G`;
+  assert.equal(labels(shuffle(even)), named);
+  assert.equal(labels(shuffle(swung)), named, 'in swung eighths');
+  const tune = strikes(0, BEAT, 440, [76, 79, 81, 79, 77, 81, 84, 81, 76, 79, 82, 79, 74, 79, 83, 79], 'R');
+  assert.equal(labels(shuffle(even, tune)), named, 'under a tune');
+  // In quarter notes, four strikes to the bar.
+  const slow = [48, 41].flatMap((bass, bar) => strikes(bar * BAR, BEAT, 440, [7, 9, 10, 9].map((up) => [bass, bass + up])));
+  assert.equal(labels(makeSong(slow, { key: inC })), `0:C ${BAR}:F`);
+  // A third that moves over its bass is no other chord either.
+  const thirds = strikes(0, 240, 220, [4, 4, 5, 5, 4, 4, 2, 2].map((up) => [48, 48 + up]));
+  assert.equal(labels(makeSong(thirds, { key: inC })), '0:C');
+  // Two strikes over one bass are two chords: the sixth, held for half a bar, and the fifth after it.
+  const twice = [...chord(0, 2 * BEAT, [48, 57]), ...chord(2 * BEAT, 2 * BEAT, [48, 55])];
+  assert.equal(labels(makeSong(twice, { key: inC })), `0:Am ${2 * BEAT}:C`);
+});
+
+test('a bass struck again and again, or broken into octaves, is one bass and has its slash', () => {
+  // A chord of the right hand to a bar, and eighth notes in the left hand under it: on C, B, A and G.
+  const [c, am] = [[64, 67, 72], [64, 69, 72]];
+  const over = (basses) => labels(makeSong([
+    ...basses.flatMap((keys, bar) => strikes(bar * BAR, 240, 200, [...keys, ...keys, ...keys, ...keys])),
+    ...[c, c, am, am].flatMap((keys, bar) => chord(bar * BAR, BAR, keys, 'R')),
+  ]));
+  const line = `0:C ${BAR}:C/B ${2 * BAR}:Am ${3 * BAR}:Am7/G`;
+  assert.equal(over([[48, 48], [47, 47], [45, 45], [43, 43]]), line, 'one key');
+  assert.equal(over([[36, 48], [35, 47], [33, 45], [31, 43]]), line, 'octaves, the lower note first');
+  assert.equal(over([[48, 36], [47, 35], [45, 33], [43, 31]]), line, 'the upper note first');
+});
+
+test('a note of the left hand above the chord of the right hand is no bass', () => {
+  // The right hand goes on with C major in quarter notes; the left hand has its bass for a bar and then crosses over to hold an E above.
+  const chords = strikes(0, BEAT, 440, Array.from({ length: 8 }, () => [64, 67, 72]), 'R');
+  assert.equal(labels(makeSong([...chord(0, BAR, [36, 48]), [BAR, BAR, 88, 'L'], ...chords])), '0:C');
+  const below = makeSong([...chord(0, BAR, [36, 48]), [BAR, BAR, 40, 'L'], ...chords]);
+  assert.equal(labels(below), `0:C ${BAR}:C/E`, 'the same note below it is');
+});
+
+test('of two readings of the same notes the bass decides, also when the right hand is alone', () => {
+  for (const hand of ['L', 'R']) {
+    assert.equal(labels(makeSong(chord(0, BAR, [60, 64, 67, 69], hand))), '0:C6', hand);
+    assert.equal(labels(makeSong(chord(0, BAR, [57, 60, 64, 67], hand))), '0:Am7', hand);
+  }
 });
 
 test('a bar with no accompaniment is N.C.', () => {
@@ -762,6 +934,13 @@ test('a bar with no accompaniment is N.C.', () => {
   // A rest in the middle of the song is no chord either; silence after the last chord is not labelled.
   const rest = makeSong([...chord(0, BAR, [48, 52, 55]), ...chord(2 * BAR, BAR, [48, 52, 55])], { endTick: 5 * BAR });
   assert.equal(labels(rest), `0:C ${BAR}:N.C. ${2 * BAR}:C`);
+  // The chord after it is taken for what it is, however short, and not for the one before it.
+  const ending = makeSong([
+    ...chord(0, BAR, [48, 52, 55, 58]),
+    ...[72, 74, 76, 77].map((midi, i) => [BAR + i * BEAT, BEAT, midi, 'R']),
+    ...chord(2 * BAR + 3 * BEAT, BEAT, [48, 52, 55]),
+  ]);
+  assert.equal(labels(ending), `0:C7 ${BAR}:N.C. ${2 * BAR + 3 * BEAT}:C`);
 });
 
 test('an accompaniment of sixteenths is heard as well where a program has written them short', () => {
@@ -817,42 +996,33 @@ test('a label ends where the bass leaves its chord in a passage too thin to name
   const ending = makeSong([...chord(0, BAR, [48, 52, 55]), ...chord(BAR, BAR, [38, 50])]);
   assert.equal(labels(ending), `0:C ${BAR}:N.C.`);
   const beforeSilence = makeSong([
-    ...chord(0, 7 * BEAT, [48, 52, 55]),
-    ...chord(7 * BEAT, BEAT, [35, 47]),
+    ...chord(0, BAR, [48, 52, 55]),
+    ...chord(BAR, BAR, [35, 47]),
     ...chord(4 * BAR, BAR, [45, 48, 52]),
   ]);
-  assert.equal(labels(beforeSilence), `0:C ${7 * BEAT}:N.C. ${4 * BAR}:Am`);
+  assert.equal(labels(beforeSilence), `0:C ${BAR}:N.C. ${4 * BAR}:Am`);
 });
 
-test('a label ends on the beat in which the bass note that leaves its chord is first heard', () => {
-  // Down in octaves under a tune of long notes: C, then B, struck half-way through the third beat, then A twice, over which D minor
-  // arrives before its own root does.
-  const down = makeSong([
-    ...chord(0, BAR, [48, 52, 55]),
-    ...chord(BAR, 1199, [36, 48]),
-    [BAR, 1199, 67, 'R'],
-    ...chord(BAR + 1200, 719, [35, 47]),
-    [BAR + 1200, 719, 65, 'R'],
-    ...chord(2 * BAR, 479, [33, 45]),
-    ...chord(2 * BAR + 480, 479, [33, 45]),
-    [2 * BAR, 959, 62, 'R'],
-    ...chord(2 * BAR + 960, 959, [38, 50]),
-    ...chord(2 * BAR + 960, 959, [62, 65, 69], 'R'),
-  ]);
-  // C stays while its own root is in the bass; nothing that sounds from the B on is in it.
-  assert.equal(labels(down), `0:C ${BAR + 2 * BEAT}:N.C. ${2 * BAR}:Dm/A ${2 * BAR + 2 * BEAT}:Dm`);
-  // The same when the passage is long enough to read as several chords on the way: octaves on E
-  // for most of a bar, and on F sharp from the last eighth note of it.
+test('a passage too thin to name ends the label with a bar that begins on a note outside the chord', () => {
+  // Octaves on E for most of a bar, and on F sharp from the last eighth note of it: C goes on to the end of the bar.
   const long = makeSong([
     ...chord(0, BAR, [48, 52, 55]),
     ...chord(BAR, 3 * BEAT + 240, [28, 40]),
     ...chord(BAR + 3 * BEAT + 240, BAR + 240, [30, 42]),
     ...chord(3 * BAR, BAR, [53, 57, 60]),
   ]);
-  assert.equal(labels(long), `0:C ${BAR + 3 * BEAT}:N.C. ${3 * BAR}:F`);
+  assert.equal(labels(long), `0:C ${2 * BAR}:N.C. ${3 * BAR}:F`);
   // A note struck under the end of a chord takes over where the chord stops, not before.
   const under = makeSong([...chord(0, BAR, [48, 52, 55]), ...chord(BAR - 240, BAR + 240, [26, 38]), ...chord(2 * BAR, BAR, [53, 57, 60])]);
   assert.equal(labels(under), `0:C ${BAR}:N.C. ${2 * BAR}:F`);
+  // D for half a bar, then C again: the bar begins outside the chord.
+  const held = makeSong([
+    ...chord(0, BAR, [48, 52, 55]),
+    ...chord(BAR, 2 * BEAT, [38, 50]),
+    ...chord(BAR + 2 * BEAT, 2 * BEAT, [36, 48]),
+    ...chord(2 * BAR, BAR, [43, 47, 50]),
+  ]);
+  assert.equal(labels(held), `0:C ${BAR}:N.C. ${2 * BAR}:G`);
 });
 
 // C major for a bar, then bare octaves in the bass: a beat on C, a beat on `second` and two beats
@@ -872,7 +1042,7 @@ const leadIn = (bass, length, next) => makeSong([
   ...chord(2 * BAR, BAR, next),
 ]);
 
-test('a passing note in the bass does not end the label', () => {
+test('bare octaves within a bar have no name of their own, wherever they lead', () => {
   // C, then a bass line in quarter notes: C, up to G, and down through F to E.
   // The F is on its way from one note of the chord to another.
   const passing = makeSong([
@@ -888,7 +1058,18 @@ test('a passing note in the bass does not end the label', () => {
   assert.equal(labels(bassLine(38, 40, [53, 57, 60])), `0:C ${2 * BAR}:F`, 'C, D, E');
   // It may lead into the next chord instead: under C the bass walks down through B to A minor.
   assert.equal(labels(leadIn(35, BEAT, [45, 48, 52])), `0:C ${2 * BAR}:Am`);
-  // Notes shorter than a beat are a run, not bass notes of their own, in the chord or out of it.
+  assert.equal(labels(leadIn(35, 2 * BEAT, [45, 48, 52])), `0:C ${2 * BAR}:Am`, 'and takes half a bar over it');
+  // By a leap it leads there as well.
+  assert.equal(labels(leadIn(35, BEAT, [41, 45, 48])), `0:C ${2 * BAR}:F`, 'B, then F');
+  assert.equal(labels(bassLine(38, 43, [53, 57, 60])), `0:C ${2 * BAR}:F`, 'D, then a fourth up to G');
+  assert.equal(labels(bassLine(38, 39, [53, 57, 60])), `0:C ${2 * BAR}:F`, 'D, then E flat, neither of them in C');
+  const half = [...chord(0, BAR, [48, 52, 55]), ...chord(BAR, 2 * BEAT, [30, 42]), ...chord(BAR + 2 * BEAT, 2 * BEAT, [41, 45, 48])];
+  assert.equal(labels(makeSong(half)), `0:C ${BAR + 2 * BEAT}:F`, 'F sharp for half a bar, then F');
+  // On another note of the chord they leave it as it is and put no slash to it, for a beat or for a bar.
+  const c = chord(0, BAR, [48, 52, 55]);
+  const onE = (dur) => labels(makeSong([...c, ...chord(BAR, dur, [40, 52]), ...chord(2 * BAR, BAR, [53, 57, 60])]));
+  assert.deepEqual([onE(BEAT), onE(BAR)], [`0:C ${2 * BAR}:F`, `0:C ${2 * BAR}:F`]);
+  // Notes shorter than a beat are a run, in the chord or out of it.
   const run = makeSong([
     ...chord(0, BAR, [48, 52, 55]),
     ...[36, 38, 40, 41, 43, 45, 47, 48].flatMap((midi, i) => chord(BAR + i * 240, 239, [midi, midi + 12])),
@@ -897,26 +1078,480 @@ test('a passing note in the bass does not end the label', () => {
   assert.equal(labels(run), `0:C ${2 * BAR}:F`);
 });
 
-test('a bass note that leaps away, leads nowhere or lingers is not a passing note', () => {
-  assert.equal(labels(bassLine(38, 43, [53, 57, 60])), `0:C ${BAR + BEAT}:N.C. ${2 * BAR}:F`, 'D, then a fourth up to G');
-  assert.equal(labels(bassLine(39, 43, [53, 57, 60])), `0:C ${BAR + BEAT}:N.C. ${2 * BAR}:F`, 'E flat, then a third up to G');
-  assert.equal(labels(bassLine(38, 39, [53, 57, 60])), `0:C ${BAR + BEAT}:N.C. ${2 * BAR}:F`, 'D, then E flat, which is not in C either');
-  assert.equal(labels(leadIn(35, BEAT, [41, 45, 48])), `0:C ${7 * BEAT}:N.C. ${2 * BAR}:F`, 'B, then a leap into F');
-  assert.equal(labels(leadIn(35, 2 * BEAT, [45, 48, 52])), `0:C ${6 * BEAT}:N.C. ${2 * BAR}:Am`, 'two beats of B before A minor');
-  // Held for two beats, a neighbour note is not one.
-  const held = makeSong([
-    ...chord(0, BAR, [48, 52, 55]),
-    ...chord(BAR, 2 * BEAT, [38, 50]),
-    ...chord(BAR + 2 * BEAT, 2 * BEAT, [36, 48]),
-    ...chord(2 * BAR, BAR, [43, 47, 50]),
+test('a bass that walks has the name of the chord it walks through', () => {
+  // A quarter note each, with the chord above every other one: up C E G A to F, and on from F by A, C and B to C.
+  const [c, f] = [[64, 67, 72], [65, 69, 72]];
+  const walking = makeSong([
+    ...strikes(0, BEAT, 440, [36, 40, 43, 45, 41, 45, 48, 47, 48]),
+    ...strikes(0, BEAT, 240, [null, c, null, c, null, f, null, f, c], 'R'),
   ]);
-  assert.equal(labels(held), `0:C ${BAR}:N.C. ${2 * BAR}:G`);
+  assert.equal(labels(walking), `0:C ${BAR}:F ${2 * BAR}:C`);
+  // Where it gets to the next chord in the middle of the bar, it is a bass again: A and C under A minor, D and F sharp under D7.
+  const half = makeSong([
+    ...strikes(0, BEAT, 440, [45, 48, 50, 42]),
+    ...strikes(0, BEAT, 240, [null, [60, 64, 69], null, [60, 66, 69]], 'R'),
+    ...chord(BAR, BAR, [43, 59, 62]),
+  ]);
+  assert.equal(labels(half), `0:Am ${2 * BEAT}:D7 ${BAR}:G`);
+  // The notes it passes on its way are no colour of the chord.
+  const under = (basses) => labels(makeSong([...strikes(0, BEAT, 440, basses), ...strikes(0, BEAT, 240, [c, c, c, c], 'R')]));
+  assert.equal(under([48, 47, 45, 43]), '0:C', 'down C B A G');
+  assert.equal(under([36, 38, 40, 38]), '0:C', 'up C D E and back');
+  assert.equal(under([48, 47, 48, 48]), '0:C', 'C B C');
+  const legato = [...strikes(0, BEAT, BEAT + 20, [48, 47, 45, 43]), ...strikes(0, BEAT, 240, [c, c, c, c], 'R')];
+  assert.equal(labels(makeSong(legato)), '0:C', 'each key let go a little after the next one is down');
 });
 
-test('a broken chord is a chord when the pedal lets its notes ring together', () => {
-  const eighths = [36, 43, 52, 43, 48, 43, 52, 43].map((midi, i) => [i * 240, 239, midi, 'L']);
-  assert.equal(labels(makeSong(eighths, { pedal: [{ down: 2, up: BAR - 2 }], endTick: BAR })), '0:C');
-  assert.equal(labels(makeSong(eighths, { endTick: BAR })), '', 'without the pedal no two of its notes sound together');
+test('a note that is held over its neighbour is a note of the chord and does not only lead on', () => {
+  // F G B D, one after another: all of them held they are G7, and let go in turn a G to which the F leads.
+  const upwards = (dur) => labels(makeSong([
+    ...chord(0, BAR, [48, 52, 55]), ...[53, 55, 59, 62].map((midi, i) => [BAR + i * 240, dur ?? BAR - i * 240, midi, 'L']),
+  ]));
+  assert.equal(upwards(), `0:C ${BAR}:G7/F`);
+  assert.equal(upwards(240), `0:C ${BAR}:G`);
+});
+
+test('under chords a bass says on the first beat what the chord is, however soon it walks on', () => {
+  const inC = { tonic: 'C', mode: 'major', accidentals: 0 };
+  const [C, F, G7, Dm] = [[48, 52, 55], [41, 45, 48], [43, 47, 50, 53], [50, 53, 57]];
+  // Between two chords, a bar in which the left hand walks in quarter notes with the right hand above it.
+  const between = (before, walk, above, after) => labels(makeSong([
+    ...chord(0, BAR, before), ...walk, ...strikes(BAR, BEAT, BEAT, above, 'R'), ...chord(2 * BAR, BAR, after),
+  ], { key: inC }));
+  const quarters = (...keys) => strikes(BAR, BEAT, BEAT, keys);
+  assert.equal(between(C, quarters(45, 43, 41, 40), Array(4).fill([60, 64]), Dm), `0:C ${BAR}:Am ${2 * BAR}:Dm`);
+  assert.equal(between(F, quarters(50, 48, 47, 45), [null, [65, 69], null, [65, 69]], G7), `0:F ${BAR}:Dm ${2 * BAR}:G7`, 'after-beats');
+  const toDm = [null, [55, 60, 64], [55, 61, 64], [55, 61, 64]];
+  assert.equal(between(C, quarters(45, 43, 45, 49), toDm, Dm), `0:C ${BAR}:Am7 ${BAR + 2 * BEAT}:A7 ${2 * BAR}:Dm`);
+  for (const off of [-25, 25]) {
+    const played = [[BAR + off, BEAT - off, 45, 'L'], ...strikes(BAR + BEAT, BEAT, BEAT, [43, 41, 40])];
+    assert.equal(between(C, played, Array(4).fill([60, 64]), Dm), `0:C ${BAR}:Am ${2 * BAR}:Dm`, `${off} ticks off the beat`);
+  }
+  // From there on it only leads to the next chord: B and A are no part of C major.
+  assert.equal(between(G7, quarters(48, 47, 45, 43), Array(4).fill([64, 67]), F), `0:G7 ${BAR}:C ${2 * BAR}:F`);
+  // So does a bass that comes after the first beat.
+  const late = [[BAR + 240, 240, 47, 'L'], ...strikes(BAR + BEAT, BEAT, BEAT, [48, 52, 55])];
+  assert.equal(between(G7, late, Array(4).fill([64, 67]), C), `0:G7 ${BAR}:C`);
+  // Under a tune alone it is a second voice, and its first note may lead on like any other: G7 goes on over B, C, D and F.
+  const inTwoVoices = labels(makeSong([
+    ...chord(0, BAR, [55, 59]), ...chord(0, BAR, [74, 77], 'R'),
+    ...quarters(59, 60, 62, 65), ...strikes(BAR, BEAT, BEAT, [91, 88, 86, 83], 'R'),
+    ...chord(2 * BAR, BAR, [64, 67, 72]),
+  ], { key: inC }));
+  assert.equal(inTwoVoices, `0:G7 ${BAR}:G7/B ${2 * BAR}:C`);
+});
+
+test('in 6/8 and 9/8 a chord changes with the beat of three eighth notes rather than inside it', () => {
+  // What each hand plays one after another: [how many of the notes that the metre counts, the keys].
+  const inMetre = (num, den, left, right) => {
+    const inTurn = (list, hand) => {
+      let tick = 0;
+      return list.flatMap(([length, keys]) => {
+        const dur = (length * 4 * BEAT) / den;
+        tick += dur;
+        return chord(tick - dur, dur, [keys].flat(), hand);
+      });
+    };
+    return labels(makeSong([...inTurn(left, 'L'), ...inTurn(right, 'R')], {
+      key: { tonic: 'C', mode: 'major', accidentals: 0 }, timeSignatures: [{ tick: 0, num, den }],
+    }));
+  };
+  // A march: C, and G7 over D and G. D and F come first, but there is no D minor for two eighth notes.
+  const [overC, overG7] = [[52, 55], [53, 59]];
+  const march = [[2, 36], [1, overC], [2, 31], [1, overC], [2, 38], [1, overG7], [2, 31], [1, overG7], [6, [36, 43]]];
+  assert.equal(inMetre(6, 8, march, [[2, 76], [1, 79], [3, 79], [2, 77], [1, 79], [2, 83], [1, 77], [6, 76]]), '0:C 1440:G7 2880:C');
+  // A jig, with one chord to a beat: D minor, F, D minor.
+  const jig = [...[38, 53, 45, 41, 45, 48, 38, 53, 45].map((key) => [1, key]), [9, [36, 43]]];
+  const slip = [[1, 69], [2, 77], [1, 69], [2, 77], [2, 69], [1, 69], [9, 76]];
+  assert.equal(inMetre(9, 8, jig, slip), '0:Dm 720:F 1440:Dm 2160:C');
+  // Three times two eighth notes are three chords all the same.
+  const pairs = [[2, [41, 45]], [2, [36, 52]], [2, [43, 47]], [6, [36, 43]]];
+  assert.equal(inMetre(6, 8, pairs, [[2, 69], [2, 76], [2, 79], [6, 76]]), '0:F 480:C 960:G 1440:C');
+  // In 6/4 and in 3/8 no beat is inside another one, and a bass with a tune above it is enough for a chord.
+  const inSix = [[1, 76], [1, 72], [1, 77], [1, 69], [1, 77], [1, 69], [6, 76]];
+  assert.equal(inMetre(6, 4, [[2, 45], [4, 41], [6, [36, 43]]], inSix), '0:Am 960:F 2880:C');
+  assert.equal(inMetre(3, 8, [[1, 43], [1, 43], [1, 45], [3, [36, 43]]], [[1, 79], [1, 74], [1, 76], [3, 76]]), '0:G 480:Am 720:C');
+});
+
+test('octaves on a note outside the key with a chord struck on them have a chord of their own', () => {
+  const octave = (key) => [key, key + 12];
+  // Two bars of 3/4, each a bass, its chord and what the left hand has on the third beat, under the right hand.
+  const waltz = (key, first, second) => labels(makeSong([first, second].flatMap(([left, right], bar) => [
+    ...strikes(bar * 3 * BEAT, BEAT, BEAT, left),
+    ...right.flatMap(([beat, beats, keys]) => chord((3 * bar + beat) * BEAT, beats * BEAT, keys, 'R')),
+  ]), { key, timeSignatures: [{ tick: 0, num: 3, den: 4 }] }));
+  const inG = { tonic: 'G', mode: 'major', accidentals: 1 };
+  const d7 = [[octave(38), [54, 57], octave(39)], [[0, 2, [60, 66, 69]], [2, 1, [60, 66, 69]]]];
+  const em = [[octave(40), [55, 59], [55, 59]], [[0, 3, [59, 64, 67]]]];
+  assert.equal(waltz(inG, d7, em), '0:D7 960:D#dim7 1440:Em');
+  // Octaves of the key, or with less than a chord on them, only lead on: B from C to A, C sharp from C to D.
+  const inC = { tonic: 'C', mode: 'major', accidentals: 0 };
+  const am = [[octave(33), [57, 60, 64], [57, 60, 64]], [[0, 3, [72, 76]]]];
+  const dm = [[octave(38), [57, 62, 65], [57, 62, 65]], [[0, 3, [77]]]];
+  const fromC = (key, above) => [[octave(36), [55, 60, 64], octave(key)], [[0, 2, [72, 76]], [2, 1, above]]];
+  assert.equal(waltz(inC, fromC(35, [67, 72, 76]), am), '0:C 1440:Am', 'in the key');
+  assert.equal(waltz(inC, fromC(37, [79]), dm), '0:C 1440:Dm', 'under a tune');
+  const g7 = [[octave(31), [53, 59, 62], octave(32)], [[0, 2, [74, 77]], [2, 1, [74, 77]]]];
+  assert.equal(waltz(inC, g7, am), '0:G7 1440:Am', 'under two notes');
+  // A single note there is a bass that walks to the root of the next chord.
+  const walk = makeSong([
+    ...strikes(0, BEAT, BEAT, [43, 47, 50, 44]), ...strikes(0, BEAT, BEAT, Array(4).fill([59, 62, 65]), 'R'),
+    [BAR, BAR, 45, 'L'], ...chord(BAR, BAR, [57, 60, 64], 'R'),
+  ], { key: inC });
+  assert.equal(labels(walk), `0:G7 ${BAR}:Am`);
+});
+
+test('a bass and the chord after it are one harmony, held, let go at once or joined by the pedal', () => {
+  const lead = chord(0, BAR, [48, 52, 55]);
+  const seventh = [43, [59, 62, 65], 43, [59, 62, 65]]; // G, and B D F above it, twice
+  assert.equal(labels(makeSong([...lead, ...strikes(BAR, BEAT, BEAT, seventh)])), `0:C ${BAR}:G7`, 'held');
+  assert.equal(labels(makeSong([...lead, ...strikes(BAR, BEAT, 60, seventh)])), `0:C ${BAR}:G7`, 'let go at once');
+  for (const down of [BAR + 4, 0]) {
+    const pedal = [{ down, up: 2 * BAR }];
+    assert.equal(labels(makeSong([...lead, ...strikes(BAR, BEAT, 60, seventh)], { pedal })), `0:C ${BAR}:G7`, `pedal down at ${down}`);
+  }
+  // A waltz, and a march of eighth notes in 2/4, where the chord changes from beat to beat.
+  const waltz = strikes(0, BEAT, 240, [48, [64, 67], [64, 67], 43, [65, 71], [65, 71]]);
+  assert.equal(labels(makeSong(waltz, { timeSignatures: [{ tick: 0, num: 3, den: 4 }] })), `0:C ${3 * BEAT}:G7`);
+  const march = strikes(0, 240, 120, [48, [64, 67], 43, [62, 65, 71], 48, [64, 67], 48, [64, 67]]);
+  assert.equal(labels(makeSong(march, { timeSignatures: [{ tick: 0, num: 2, den: 4 }] })), `0:C ${BEAT}:G7 ${2 * BEAT}:C`);
+  // A bass that is higher than the one before it, but lower than the chord between them.
+  assert.equal(labels(makeSong(strikes(0, BEAT, 240, [36, [52, 55], 43, [53, 59]]))), `0:C ${2 * BEAT}:G7`);
+  // The bass in the left hand and the chords after it in the right.
+  const between = makeSong([
+    ...strikes(0, BAR, 240, [48, 45, 41, 43]),
+    ...[[64, 67, 72], [64, 69, 72], [65, 69, 72], [65, 71, 74]].flatMap((keys, bar) => (
+      strikes(bar * BAR, 240, 120, [null, null, null, keys, null, null, keys, null], 'R')
+    )),
+  ]);
+  assert.equal(labels(between), `0:C ${BAR}:Am ${2 * BAR}:F ${3 * BAR}:G7`);
+});
+
+test('a bass that the right hand has answered ends with the next note of the left hand, higher or lower', () => {
+  const answered = (basses, answers) => labels(makeSong([
+    ...strikes(0, 2 * BEAT, 440, basses), ...strikes(BEAT, 2 * BEAT, 200, answers, 'R'),
+  ]));
+  assert.equal(answered([36, 41], [[60, 64, 67], [60, 65, 69]]), `0:C ${2 * BEAT}:F`);
+  // The top note of the answer goes on like the others: here it is the seventh.
+  assert.equal(answered([36, 43], [[60, 64, 67], [59, 62, 65]]), `0:C ${2 * BEAT}:G7`);
+  // Thirds that run along with the left hand are a tune and no answer. So F and C, F and A above it stay a broken chord.
+  const tune = [[74, 77], [76, 79], [74, 77], [72, 76], [74, 77], [76, 79], [77, 81], [76, 79]];
+  assert.equal(labels(makeSong([...strikes(0, BEAT, 440, [41, 48, 53, 57]), ...strikes(0, 240, 220, tune, 'R')])), '0:F');
+});
+
+test('a bass goes on under what the left hand strikes above it, but not under the bass of the next chord', () => {
+  const key = { tonic: 'C', mode: 'major', accidentals: 0 };
+  const c = [60, 64, 67];
+  const g = [67, 71, 74];
+  const over = (left, right = []) => labels(makeSong([...left, ...strikes(0, 2 * BEAT, 2 * BEAT, right, 'R')], { key }));
+  const cThenG = `0:C ${2 * BEAT}:G`;
+  // C and G in half notes. The notes of both chords together are Cmaj9, and nobody would write that for the second half.
+  const halves = strikes(0, 2 * BEAT, 2 * BEAT, [36, 43]);
+  assert.equal(over(halves, [c, g]), cThenG, 'a chord on each');
+  assert.equal(over(halves, [c, c]), '0:C', 'the same chord on each');
+  assert.equal(over(halves, [[64, 72], [71, 79]]), cThenG, 'a sixth on each');
+  // Up to the G from a chord, and from a broken one.
+  assert.equal(over(strikes(0, BEAT, BEAT, [36, [40, 43, 48], 43, [47, 50, 55]])), cThenG);
+  assert.equal(over(strikes(0, 240, 240, [36, 40, 43, 40, 43, 47, 50, 47]), [c, g]), cThenG);
+  // A chord on every beat of 3/4, over single notes that go up.
+  const everyBeat = [...strikes(0, BEAT, BEAT, [36, 41, 43]), ...strikes(0, BEAT, BEAT, [c, [60, 65, 69], g], 'R')];
+  assert.equal(labels(makeSong(everyBeat, { key, timeSignatures: [{ tick: 0, num: 3, den: 4 }] })), `0:C ${BEAT}:F ${2 * BEAT}:G`);
+  // Octaves are basses wherever they are.
+  const octaves = strikes(0, 2 * BEAT, 2 * BEAT, [[36, 48], [43, 55]]);
+  assert.equal(over([...octaves, ...strikes(0, 240, 240, [72, 76, 79, 76, 79, 83, 86, 83], 'R')]), cThenG);
+  // The chord may come with the second note of a bass that walks through it: A, then C, E and G over A, C, E and G.
+  assert.equal(over([...strikes(0, BEAT, BEAT, [45, 48, 52, 55]), ...chord(BEAT, 3 * BEAT, c, 'R')]), '0:Am7');
+});
+
+test('what is struck is not heard beyond the next bass or the bar line', () => {
+  const early = makeSong([
+    ...strikes(0, 2 * BEAT, 440, [43, 36]),
+    ...chord(240, 200, [59, 62, 65], 'R'),
+    ...chord(3 * BEAT, 240, [64, 67, 72], 'R'),
+  ]);
+  assert.equal(labels(early), `0:G7 ${2 * BEAT}:C`, 'a chord over G, and none yet over the C after it');
+  // The left hand stops, and the right hand goes on alone.
+  const alone = (left, keys) => labels(makeSong([...left, ...strikes(BAR, BEAT, 240, [keys, keys, keys, keys], 'R')]));
+  assert.equal(alone(chord(0, 240, [48, 52, 55]), [65, 69, 72]), `0:C ${BAR}:F`);
+  assert.equal(alone(strikes(0, BEAT, 240, [36, [52, 55], [52, 55], [52, 55]]), [62, 65, 69]), `0:C ${BAR}:Dm`);
+  const c = [60, 64, 67];
+  const answered = [[0, 200, 36, 'L'], ...strikes(BEAT, BEAT, 200, [c, c, c], 'R')];
+  assert.equal(alone([...answered, [BAR + 2 * BEAT, 200, 38, 'L']], [62, 65, 69]), `0:C ${BAR}:Dm`, 'and the next bass is late');
+  // Nor do a bass and what is above it go on over the bar line: the A is a bass of its own, and the chord after it A minor seventh.
+  const low = [48, 52, 55];
+  const higher = [[0, BAR, 36, 'L'], ...chord(0, BAR, [64, 67, 72], 'R'), ...strikes(BAR, BEAT, 200, [45, low, low, low])];
+  assert.equal(labels(makeSong(higher)), `0:C ${BAR}:Am7`);
+});
+
+test('a broken chord is one harmony, however its notes are spread', () => {
+  const eighths = [36, 43, 52, 43, 48, 43, 52, 43];
+  assert.equal(labels(makeSong(strikes(0, 240, 239, eighths))), '0:C');
+  assert.equal(labels(makeSong(strikes(0, 240, 60, eighths))), '0:C', 'let go at once');
+  assert.equal(labels(makeSong(strikes(0, 240, 239, eighths), { pedal: [{ down: 2, up: BAR - 2 }] })), '0:C', 'with the pedal');
+  // Alberti basses, two to a bar. The F between two Gs is no passing note, but the seventh of G7.
+  const alberti = [[48, 55, 52, 55], [48, 57, 53, 57], [50, 55, 53, 55], [48, 55, 52, 55]];
+  assert.equal(labels(makeSong(alberti.flatMap((keys, bar) => strikes(bar * BAR, 240, 200, [...keys, ...keys])))),
+    `0:C ${BAR}:F ${2 * BAR}:G7 ${3 * BAR}:C`);
+  // Up and down over a bar: C, A minor, F, G.
+  const arpeggios = [[36, 16], [33, 15], [29, 16], [31, 16]].flatMap(([low, third], bar) => (
+    strikes(bar * BAR, 240, 200, [0, 7, 12, third, 19, third, 12, 7].map((up) => low + up))
+  ));
+  assert.equal(labels(makeSong(arpeggios)), `0:C ${BAR}:Am ${2 * BAR}:F ${3 * BAR}:G`);
+  // From the top down no two notes of it are heard together: that it has all three is enough.
+  const down = (notes) => labels(makeSong([...chord(0, BAR, [41, 45, 48]), ...notes, ...chord(2 * BAR, BAR, [41, 45, 48])]));
+  assert.equal(down(strikes(BAR, 240, 220, [60, 55, 52, 48, 43, 40, 36, 36])), `0:F ${BAR}:C ${2 * BAR}:F`);
+  assert.equal(down(strikes(BAR, BEAT, 440, [55, 52, 48, 43])), `0:F ${BAR}:C ${2 * BAR}:F`, 'from the fifth');
+  // Two notes of it are, when the pedal joins them.
+  assert.equal(labels(makeSong(strikes(0, 2 * BEAT, BEAT, [52, 36]), { pedal: [{ down: 10, up: BAR }] })), '0:C', 'E, and C below it');
+  // Tenths, the lower note first and gone before the upper one comes; the fifth is nowhere.
+  const tenths = [36, 41, 43].flatMap((low, bar) => strikes(bar * BAR, 2 * BEAT, BEAT, [low, low + 16]));
+  assert.equal(labels(makeSong(tenths)), `0:C ${BAR}:F ${2 * BAR}:G`);
+});
+
+test('a chord that the right hand breaks is the harmony over its bass', () => {
+  const inC = { tonic: 'C', mode: 'major', accidentals: 0 };
+  // A bass to every bar, and the right hand going round the notes of a chord above it: `times` over, `step` ticks from note to note.
+  const over = (bars, times, step, extra) => labels(makeSong(bars.flatMap(([bass, ...keys], bar) => [
+    [bar * BAR, BAR - 60, bass, 'L'], ...strikes(bar * BAR, step, step, Array(times).fill(keys).flat(), 'R'),
+  ]), { key: inC, ...extra }));
+  assert.equal(over([[45, 64, 69, 73, 69]], 4, 120), '0:A', '16th notes');
+  const triads = [[48, 67, 72, 76], [48, 69, 74, 77], [47, 67, 74, 79], [45, 69, 72, 76]];
+  assert.equal(over(triads, 4, 160), `0:C ${BAR}:Dm7/C ${2 * BAR}:G/B ${3 * BAR}:Am`, 'triplets, as in a prelude');
+  const sevenths = [[48, 64, 67, 71, 72], [50, 65, 69, 72, 74], [43, 65, 67, 71, 74], [48, 64, 67, 72, 76]];
+  assert.equal(over(sevenths, 2, 240), `0:Cmaj7 ${BAR}:Dm7 ${2 * BAR}:G7 ${3 * BAR}:C`, 'eighth notes, the root a step from the seventh');
+  const inThree = { timeSignatures: [{ tick: 0, num: 3, den: 4 }] };
+  const waltz = makeSong([[41, 57, 60, 65], [43, 59, 62, 65]].flatMap(([bass, a, b, c], bar) => [
+    [bar * 3 * BEAT, 3 * BEAT, bass, 'L'], ...strikes(bar * 3 * BEAT, 240, 240, [a, b, c, a, b, c], 'R'),
+  ]), { key: inC, ...inThree });
+  assert.equal(labels(waltz), `0:F ${3 * BEAT}:G7`, 'six notes, a bar of 3/4');
+  // The note that comes last counts as well: the second F of G B G F D G F.
+  const last = makeSong([...chord(0, 3 * BEAT, [43, 50]), ...strikes(0, 120, 120, [67, 71, 67, 65, 62, 67, 65], 'R')], { key: inC });
+  assert.equal(labels(last), '0:G7');
+  // It is accompaniment, also in bars in which the left hand rests, and ends with its bar: there is nothing of F in G.
+  const alone = [[69, 72, 77, 72], [69, 72, 77, 72], [67, 71, 74, 71], [67, 71, 74, 71]].flat();
+  const between = makeSong([
+    ...chord(0, BAR, [48, 52, 55]), ...strikes(BAR, 240, 240, alone, 'R'), ...chord(3 * BAR, BAR, [48, 52, 55]),
+  ], { key: inC });
+  assert.equal(labels(between), `0:C ${BAR}:F ${2 * BAR}:G ${3 * BAR}:C`, 'the right hand alone');
+});
+
+test('a tune that runs, turns or goes to and fro is no broken chord', () => {
+  const inC = { tonic: 'C', mode: 'major', accidentals: 0 };
+  const over = (keys, tune, step = 240, extra = {}) => labels(makeSong([
+    ...chord(0, 1440, keys), ...strikes(0, step, step, tune, 'R'),
+  ], { key: inC, ...extra }));
+  const again = (times, ...keys) => Array(times).fill(keys).flat();
+  assert.equal(over([48, 52, 55], [69, 72, 69, 65, 69]), '0:C', 'five notes');
+  assert.equal(over([48, 53, 57], [69, 64, 65, 69, 71, 74, 69, 64], 160), '0:F', 'an E that comes back after seven notes');
+  const goesOn = [...chord(0, BAR, [48, 52, 55]), ...chord(BAR, BAR, [41, 48]), ...strikes(3 * BEAT, 160, 160, again(2, 76, 72, 67), 'R')];
+  assert.equal(labels(makeSong(goesOn, { key: inC })), `0:C ${BAR}:F`, 'three notes before the bar line and three after it');
+  assert.equal(over([48, 53, 57], again(4, 74, 69)), '0:F', 'two notes to and fro');
+  assert.equal(over([50, 53, 57], [72, 72, 76, 76, 79, 79, 76, 76]), '0:Dm', 'every key twice');
+  assert.equal(over([48, 52, 55], again(4, 72, 74, 72, 71), 120), '0:C', 'a turn round C');
+  assert.equal(over([45, 52], [72, 71, 69, 67, 69, 71, 72, 74]), '0:Am', 'a run down and up');
+  // What a run passes on the way out of the chord, or leaves behind, is no part of it: B and A after C E G twice, D and A before B and G.
+  assert.equal(over([48], [64, 67, 72, 64, 67, 72, 71, 69, 67, 65, 64, 62], 160), '0:C', 'and on by step');
+  assert.equal(over([43], [74, 69, 74, 69, 71, 67, 71, 67]), '0:G', 'a step on');
+  // In a jig the tune itself goes round the notes of a chord, one to a beat.
+  assert.equal(over([43, 50], [72, 76, 79, 76, 72, 76], 240, { timeSignatures: [{ tick: 0, num: 6, den: 8 }] }), '0:G', 'a jig');
+  // The Entertainer begins with a run down through the octaves in which no note comes back: no chord, and none before the first one.
+  const run = [74, 76, 72, 69, 71, 67].map((key) => [key, key + 12]);
+  const opening = makeSong([...strikes(0, 120, 120, run, 'R'), ...chord(BAR, BAR, [48, 52, 55])], { key: inC });
+  assert.equal(labels(opening), `${BAR}:C`);
+});
+
+test('a bare line is no broken chord', () => {
+  // Between two bars of C, a bar of eighth notes in the left hand from D on, alone or with the right hand in unison above it.
+  const between = (keys, doubled = true, step = 240) => labels(makeSong([
+    ...chord(0, BAR, [48, 52, 55]),
+    ...strikes(BAR, step, step, keys),
+    ...(doubled ? strikes(BAR, step, step, keys.map((key) => key + 24), 'R') : []),
+    ...chord(2 * BAR, BAR, [48, 52, 55]),
+  ]));
+  const scale = [38, 40, 41, 43, 45, 47, 48, 50];
+  assert.equal(between(scale), `0:C ${BAR}:N.C. ${2 * BAR}:C`, 'a scale in both hands');
+  assert.equal(between(scale, false), `0:C ${BAR}:N.C. ${2 * BAR}:C`, 'in the left hand alone');
+  const leaps = [38, 41, 45, 41, 38, 41, 45, 41];
+  assert.equal(between(leaps), `0:C ${BAR}:N.C. ${2 * BAR}:C`, 'both hands in unison, whatever they play');
+  assert.equal(between(leaps, false), `0:C ${BAR}:Dm ${2 * BAR}:C`, 'the left hand alone through the notes of D minor');
+  const partly = makeSong([
+    ...chord(0, BAR, [48, 52, 55]),
+    ...strikes(BAR, 240, 240, scale),
+    ...strikes(BAR, 240, 240, [62, 64, 65], 'R'),
+    ...chord(2 * BAR, BAR, [48, 52, 55]),
+  ]);
+  assert.equal(labels(partly), `0:C ${BAR}:N.C. ${2 * BAR}:C`, 'both hands for three notes, and the left hand on alone');
+  // An Alberti bass on G7 goes by steps as well, but not only by steps and thirds. Two notes may be the outline of a chord.
+  assert.equal(between([47, 55, 53, 55, 47, 55, 53, 55], false), `0:C ${BAR}:G7 ${2 * BAR}:C`);
+  assert.equal(between([43, 47], true, 2 * BEAT), `0:C ${BAR}:G ${2 * BAR}:C`);
+});
+
+test('a chord without its third has the third of the key', () => {
+  const fifths = (keys, key) => labels(makeSong(keys.flatMap((low, bar) => chord(bar * BAR, BAR, [low, low + 7])), { key }));
+  const inC = { tonic: 'C', mode: 'major', accidentals: 0 };
+  assert.equal(fifths([48, 45, 50, 53, 43], inC), `0:C ${BAR}:Am ${2 * BAR}:Dm ${3 * BAR}:F ${4 * BAR}:G`);
+  const inA = { tonic: 'A', mode: 'minor', accidentals: 0 };
+  assert.equal(fifths([45, 50, 52, 48], inA), `0:Am ${BAR}:Dm ${2 * BAR}:E ${3 * BAR}:C`, 'the dominant of a minor key is major');
+  assert.equal(fifths([45], null), '0:A', 'key not known');
+  const late = makeSong([...chord(2 * BEAT, 2 * BEAT, [45, 52]), ...chord(BAR, BAR, [50, 53, 57])], { key: inA });
+  assert.equal(labels(late), `${2 * BEAT}:Am ${BAR}:Dm`, 'a song that begins in the middle of a bar');
+  // A third that is there says more than the key, were it only a short note of the melody off the beat.
+  const lightly = makeSong([...chord(0, BAR, [48, 55]), [BEAT + 240, 240, 75, 'R']], { key: inC });
+  assert.equal(labels(lightly), '0:Cm');
+  const after = [...chord(0, BAR, [41, 45, 48]), ...lightly.notes.map(({ tick, dur, midi, hand }) => [BAR + tick, dur, midi, hand])];
+  assert.equal(labels(makeSong(after, { key: inC })), `0:F ${BAR}:Cm`, 'after a bar in which there was none');
+  const minor = makeSong([...chord(0, 2 * BEAT, [41, 57, 60]), ...chord(2 * BEAT, 2 * BEAT, [41, 56, 60])], { key: inC });
+  assert.equal(labels(minor), `0:F ${2 * BEAT}:Fm`);
+  // The third of the key may be heard in another chord of the bar, as the C of F is after a bare fifth on A: that is A minor all the same.
+  const onAThenF = [...chord(0, 2 * BEAT, [45, 52]), ...chord(2 * BEAT, 2 * BEAT, [41, 48])];
+  const beside = (tune) => labels(makeSong([...onAThenF, ...tune], { key: inC }));
+  assert.equal(beside([[0, BEAT, 76, 'R'], [BEAT, BEAT, 81, 'R'], [2 * BEAT, 2 * BEAT, 77, 'R']]), `0:Am ${2 * BEAT}:F`);
+  const withCSharp = [[0, BEAT, 76, 'R'], [BEAT, BEAT, 73, 'R'], [2 * BEAT, 2 * BEAT, 77, 'R']];
+  assert.equal(beside(withCSharp), `0:A ${2 * BEAT}:F`, 'with a C sharp in the tune');
+});
+
+test('a chord begins where its root is: two notes of C major are not the A minor that follows them', () => {
+  const inC = { tonic: 'C', mode: 'major', accidentals: 0 };
+  // A bass note for half a bar and a third of the right hand over it: C and E over C, then over A. F and A over F, then over D.
+  const thirds = (basses, third) => labels(makeSong(
+    basses.flatMap((low, i) => [[i * 2 * BEAT, 2 * BEAT, low, 'L'], ...chord(i * 2 * BEAT, 2 * BEAT, third, 'R')]), { key: inC },
+  ));
+  assert.equal(thirds([48, 45], [72, 76]), `0:C ${2 * BEAT}:Am`);
+  assert.equal(thirds([41, 50], [65, 69]), `0:F ${2 * BEAT}:Dm`);
+  // The close of a phrase in a hymn: G7, then C without its fifth, and A minor to begin the next phrase.
+  const close = makeSong([
+    ...chord(0, 2 * BEAT, [43, 53]), ...chord(0, 2 * BEAT, [62, 71], 'R'),
+    ...chord(2 * BEAT, 2 * BEAT, [48, 52]), ...chord(2 * BEAT, 2 * BEAT, [60, 72], 'R'),
+    ...chord(BAR, BAR, [45, 52]), ...chord(BAR, BAR, [60, 69], 'R'),
+  ], { key: inC });
+  assert.equal(labels(close), `0:G7 ${2 * BEAT}:C ${BAR}:Am`);
+  // The first chord of a song is taken up like any other, also after a bar of rest.
+  const late = makeSong([
+    [BAR, 2 * BEAT, 48, 'L'], ...chord(BAR, 2 * BEAT, [72, 76], 'R'),
+    [BAR + 2 * BEAT, 2 * BEAT, 45, 'L'], ...chord(BAR + 2 * BEAT, 2 * BEAT, [72, 76], 'R'),
+  ], { key: inC });
+  assert.equal(labels(late), `${BAR}:C ${BAR + 2 * BEAT}:Am`);
+  // In a stride the bass is struck alone and the third comes after it: C and A minor, F and D minor.
+  const stride = makeSong(strikes(0, BEAT, 440, [36, [52, 55], 33, [48, 52], 41, [53, 57], 38, [53, 57]]), { key: inC });
+  assert.equal(labels(stride), `0:C ${2 * BEAT}:Am ${BAR}:F ${BAR + 2 * BEAT}:Dm`);
+  // The root may come with the chord after the bass: E alone, then G and C, is C from the E on.
+  const inverted = makeSong(strikes(0, BEAT, 440, [40, [55, 60], 33, [52, 57, 60], 41, [53, 57, 60], 43, [55, 59, 62]]), { key: inC });
+  assert.equal(labels(inverted), `0:C/E ${2 * BEAT}:Am ${BAR}:F ${BAR + 2 * BEAT}:G`);
+});
+
+test('a chord that the left hand breaks from its third or its fifth is that chord from the first note on', () => {
+  const key = { tonic: 'C', mode: 'major', accidentals: 0 };
+  // Two bars of 2/4 in eighth notes. The second chord goes up from its third, twice, then is an Alberti bass from its fifth,
+  // then goes down from its fifth.
+  const timeSignatures = [{ tick: 0, num: 2, den: 4 }];
+  const inTwo = (list, tune = []) => labels(makeSong([...strikes(0, 240, 200, list), ...tune], { key, timeSignatures }));
+  assert.equal(inTwo([48, 52, 55, 52, 53, 57, 62, 57]), `0:C ${2 * BEAT}:Dm`);
+  assert.equal(inTwo([45, 48, 52, 48, 52, 55, 60, 55]), `0:Am ${2 * BEAT}:C`);
+  assert.equal(inTwo([45, 52, 48, 52, 48, 57, 53, 57]), `0:Am ${2 * BEAT}:F`);
+  assert.equal(inTwo([57, 60, 64, 60, 60, 57, 53, 57]), `0:Am ${2 * BEAT}:F`);
+  assert.equal(inTwo([36, 52, 55, 52, 52, 60, 57, 60]), `0:C ${2 * BEAT}:Am`, 'the second chord more than an octave above the first bass');
+  assert.equal(inTwo([45, 60, 52, 60, 55, 64, 72, 64]), `0:Am ${2 * BEAT}:C`, 'a wide one, which comes back from the top');
+  // Thirds in the right hand on every other note of it do not make that note a bass.
+  const thirds = strikes(0, BEAT, BEAT, [[72, 76], [76, 79], [71, 74], [71, 74]], 'R');
+  assert.equal(inTwo([48, 52, 55, 52, 47, 50, 55, 50], thirds), `0:C ${2 * BEAT}:G`);
+  // In quarter notes a figure is known by the notes that come back.
+  const inFour = (step, list) => labels(makeSong(strikes(0, step, step - 40, list), { key }));
+  assert.equal(inFour(BEAT, [45, 52, 48, 52, 48, 57, 53, 57]), `0:Am ${BAR}:F`);
+  const twoInABar = [43, 50, 47, 50, 48, 55, 52, 55, 38, 41, 43, 47];
+  assert.equal(inFour(BEAT, twoInABar), `0:G ${BAR}:C ${2 * BAR}:Dm ${2 * BAR + 2 * BEAT}:G`, 'D and F, then G and B');
+});
+
+test('the last note of a broken chord is no bass for the chord that begins on the next beat', () => {
+  const inHalves = (list, { step = 240, metre: [num, den] = [4, 4], right = [] } = {}) => (
+    labels(makeSong([...strikes(0, step, step - 20, list), ...right], { timeSignatures: [{ tick: 0, num, den }] }))
+  );
+  // C, E, G, E and then, higher, G, B, D, B: the hand goes down to that second E and up from it, as it does from a bass.
+  const half = 2 * BEAT;
+  const cAndG = [48, 52, 55, 52, 55, 59, 62, 59];
+  const over = strikes(0, BEAT, 440, [[64, 67, 72], [64, 67, 72], [62, 67, 71], [62, 67, 71]], 'R');
+  assert.equal(inHalves(cAndG), `0:C ${half}:G`);
+  assert.equal(inHalves(cAndG, { right: over }), `0:C ${half}:G`, 'under chords');
+  assert.equal(inHalves([53, 57, 60, 57, 60, 64, 67, 64]), `0:F ${half}:C`);
+  assert.equal(inHalves([57, 60, 64, 60, 64, 67, 71, 67]), `0:Am ${half}:Em`);
+  assert.equal(inHalves([48, 60, 55, 52, 55, 67, 62, 59]), `0:C ${half}:G`, 'down from the octave');
+  assert.equal(inHalves([48, 52, 55, 52, 48, 52, 55, 52, 55, 59, 62, 59, 55, 59, 62, 59], { step: 120 }), `0:C ${half}:G`, 'sixteenths');
+  // Six notes to a chord, in triplets and in eighths: in 12/8 the beat is three of them long, and so it is in 6/8.
+  const sixEach = [48, 52, 55, 60, 55, 52, 55, 59, 62, 67, 62, 59];
+  assert.equal(inHalves(sixEach, { step: 160 }), `0:C ${half}:G`, 'triplets');
+  assert.equal(inHalves(sixEach, { metre: [12, 8] }), `0:C ${6 * 240}:G`, '12/8');
+  assert.equal(inHalves([48, 55, 52, 55, 62, 59], { metre: [6, 8] }), `0:C ${3 * 240}:G`, '6/8');
+  // Played, the second chord a little after the beat.
+  const late = strikes(0, 240, 220, cAndG).map(([tick, ...note]) => [tick < half ? tick : tick + 40, ...note]);
+  assert.equal(labels(makeSong(late)), `0:C ${half}:G`, 'late');
+  // Up to that beat it is a bass: the C in B flat, G, C, G, which are half a bar of 2/2 here.
+  assert.equal(inHalves([46, 55, 48, 55, 45, 53, 48, 53], { metre: [2, 2] }), `0:C7 ${half}:F`);
+  // One that is lower than all before it in the bar is a bass that comes early, and one on a beat a bass as any other. And one that the
+  // hand goes up to, after two notes struck together, belongs with what it goes on to from there.
+  assert.equal(inHalves([48, 52, 55, 41, 57, 60, 57, 60]), `0:C ${half}:F`);
+  assert.equal(inHalves([36, [48, 52], 43, null, 47, 50, 47, 50]), `0:C ${half}:G`);
+  assert.equal(inHalves([[55, 58], 63, 67, 70, 67, 65], { metre: [3, 4] }), '0:Eb');
+});
+
+test('the next chord begins where the left hand gets to its bass', () => {
+  const key = { tonic: 'C', mode: 'major', accidentals: 0 };
+  const cThenA = `0:C ${2 * BEAT}:Am`;
+  const said = (left, right = [], num = 4) => labels(makeSong([...left, ...right], { key, timeSignatures: [{ tick: 0, num, den: 4 }] }));
+  // After a chord, after three notes of a chord one by one, or down from more than an octave above the bass before.
+  assert.equal(said(strikes(0, 240, 200, [48, [52, 60], 48, [52, 60], 45, [48, 52], 45, [48, 52]])), cThenA);
+  assert.equal(said(strikes(0, BEAT, 440, [48, [52, 60], 45, [48, 52]])), cThenA);
+  assert.equal(said(strikes(0, 2 * BEAT, 900, [[48, 52], [45, 48]])), cThenA);
+  assert.equal(said(strikes(0, 240, 200, [33, 36, 33, 40, 41, 45, 41, 48])), `0:Am ${2 * BEAT}:F`);
+  const right = (step, list) => strikes(0, step, step, list, 'R');
+  assert.equal(said(strikes(0, BEAT, 440, [33, 48, 41, 57]), right(BEAT, [72, 69, 65, 69])), `0:Am ${2 * BEAT}:F`);
+  // A bass that goes up in half notes is no broken chord, nor is one that is struck again and again, alone or in octaves.
+  assert.equal(said(strikes(0, 2 * BEAT, 900, [36, 45]), right(240, [72, 76, 79, 76, 81, 84, 88, 84])), cThenA);
+  assert.equal(said(strikes(0, 240, 200, [36, 36, 36, 36, 45, 45, 45, 45]), right(2 * BEAT, [[64, 72], [64, 72]])), cThenA);
+  assert.equal(said(strikes(0, 240, 200, [36, 48, 36, 48, 33, 45, 33, 45]), right(BEAT, [76, 72, 76, 72])), cThenA);
+  // Each with a chord of the right hand on it, two notes are two basses. And after one with a chord the hand comes down to the next.
+  assert.equal(said(strikes(0, BEAT, 440, [36, 41]), right(BEAT, [[60, 64], [65, 69]]), 2), `0:C ${BEAT}:F`);
+  assert.equal(said(strikes(0, 240, 200, [48, 52, 45, 48]), right(240, [null, [60, 64, 67], null, [57, 60, 64]]), 2), `0:C ${BEAT}:Am`);
+});
+
+test('the keynote alone is the chord of the key, and any other note alone is none', () => {
+  const last = (keys, key) => labels(makeSong([
+    ...chord(0, BAR, [48, 52, 55]), ...chord(BAR, BAR, [43, 47, 50, 53]), ...chord(2 * BAR, BAR, keys),
+  ], { key }));
+  const inC = { tonic: 'C', mode: 'major', accidentals: 0 };
+  assert.equal(last([36, 48], inC), `0:C ${BAR}:G7 ${2 * BAR}:C`);
+  assert.equal(last([36, 48], { tonic: 'C', mode: 'minor', accidentals: -3 }), `0:C ${BAR}:G7 ${2 * BAR}:Cm`);
+  assert.equal(last([40, 52], inC), `0:C ${BAR}:G7 ${2 * BAR}:N.C.`, 'E in C major');
+  const fifth = makeSong([...chord(0, BAR, [41, 45, 48]), ...chord(BAR, BAR, [31, 43])], { key: inC });
+  assert.equal(labels(fifth), `0:F ${BAR}:G`, 'the fifth above it, as at a half close');
+  assert.equal(last([36, 48], null), `0:C ${BAR}:G7 ${2 * BAR}:N.C.`, 'key not known');
+  // It is alone in its bar also when the player is an eighth of a beat early with the chord after it.
+  const early = makeSong([
+    ...chord(0, BAR, [43, 47, 50, 53]), ...chord(BAR, BAR, [36, 48]), ...chord(2 * BAR - 60, BAR, [43, 47, 50, 53]),
+  ], { key: inC });
+  assert.equal(labels(early), `0:G7 ${BAR}:C ${2 * BAR}:G7`);
+  const late = makeSong([...chord(0, BAR + 60, [50, 53, 57]), ...chord(BAR, BAR, [36, 48])], { key: inC });
+  assert.equal(labels(late), `0:Dm ${BAR}:C`, 'or late with letting go of the chord before it');
+});
+
+test('a chord of the right hand under a held note of the melody is harmony up to its top', () => {
+  // E is held over short chords of E, G and B flat: the B flat is the seventh of C7, not a note of the tune.
+  const seventh = [64, 67, 70];
+  const held = makeSong([...chord(0, BAR, [36, 43]), [0, BAR, 76, 'R'], ...strikes(BEAT, BEAT, 120, [seventh, seventh, seventh], 'R')]);
+  assert.equal(labels(held), '0:C7');
+});
+
+test('a strike that comes a little early belongs to the beat it is meant for', () => {
+  // Chords a 64th note before their bar lines, as in a performance.
+  const early = [[48, 52, 55], [53, 57, 60], [55, 59, 62]].flatMap((keys, bar) => chord(Math.max(0, bar * BAR - 30), BAR - 60, keys));
+  assert.equal(labels(makeSong(early)), `0:C ${BAR}:F ${2 * BAR}:G`);
+  // So does a bass with its chord after it.
+  const stride = [[48, [64, 67]], [41, [57, 60]]].flatMap(([low, high], bar) => [
+    [Math.max(0, bar * BAR - 30), 200, low, 'L'], ...strikes(bar * BAR + BEAT, BEAT, 200, [high, null, high]),
+  ]);
+  assert.equal(labels(makeSong(stride)), `0:C ${BAR}:F`);
+  // Where the song ends before that beat, there is no such beat, and no label comes after the end.
+  const last = makeSong([...chord(0, 3 * BEAT - 60, [48, 52, 55]), ...chord(3 * BEAT - 20, 10, [53, 57, 60])]);
+  assert.equal(last.endTick, 3 * BEAT - 10);
+  assert.equal(labels(last), '0:C');
 });
 
 test('a pedal that comes up just after the bar line does not carry the old bass into the new chord', () => {
@@ -1127,7 +1762,7 @@ test('what a file is made into has not changed: notes, hands, sections, key and 
   }
   assert.ok(chords > 4000 && split > 100, `${chords} chords, ${split} files split between the hands`);
   assert.equal(
-    hash.digest('hex'), 'ac67bf60762e90148fb7a8a0bebca167af0e103d02e937545cdf65d95dd35521', 'the songs made of 400 random files',
+    hash.digest('hex'), '2c39aa1b0152c89b891447581b2420b238a438fc4193927ec24157707fbeaa36', 'the songs made of 400 random files',
   );
 });
 
@@ -1139,6 +1774,18 @@ test('a song without notes has no chords, and labelling leaves the song alone', 
   assert.equal(JSON.stringify(song), before);
 });
 
+// The labels of a song, and what they cost. That is processor time rather than the clock: a busy
+// machine must not fail a test.
+function timedLabels(song) {
+  const used = () => {
+    const { user, system } = process.cpuUsage();
+    return (user + system) / 1000;
+  };
+  const start = used();
+  const labels = labelChords(song);
+  return { labels, ms: used() - start };
+}
+
 test('labelling a long, dense song stays quick', { timeout: 60000 }, () => {
   const notes = [];
   for (let beat = 0; beat < 8000; beat++) {
@@ -1147,16 +1794,22 @@ test('labelling a long, dense song stays quick', { timeout: 60000 }, () => {
     for (let i = 0; i < 4; i++) notes.push([beat * BEAT + i * 120, 4 * BAR, 72 + ((beat + i) % 17), 'R']); // long overlapping notes
   }
   const song = makeSong(notes, { pedal: [{ down: 0, up: 8000 * BEAT }] });
-  // Processor time rather than the clock: a busy machine must not fail this.
-  const used = () => {
-    const { user, system } = process.cpuUsage();
-    return (user + system) / 1000;
+  const { labels, ms } = timedLabels(song);
+  assert.ok(labels.length > 1000, `${labels.length} labels`);
+  assert.ok(ms < 5000, `took ${ms.toFixed(0)} ms of processor time`);
+});
+
+test('bars as long as a file can have them take about as long to label as others', { timeout: 60000 }, () => {
+  // The right hand leaps to and fro between two keys, then between two others, and so on. Each key
+  // comes back once and then not for long, and no other is ever a step away.
+  const notes = Array.from({ length: 50000 }, (_, i) => [i * 31, 20, 21 + 6 * (Math.floor(i / 4) % 15) + 3 * (i % 2), 'R']);
+  const msInBarsOf = (num, den) => {
+    const song = makeSong(notes, { timeSignatures: [{ tick: 0, num, den }] });
+    return Math.min(timedLabels(song).ms, timedLabels(song).ms, timedLabels(song).ms);
   };
-  const start = used();
-  const found = labelChords(song);
-  const elapsed = used() - start;
-  assert.ok(found.length > 1000, `${found.length} labels`);
-  assert.ok(elapsed < 5000, `took ${elapsed.toFixed(0)} ms of processor time`);
+  const short = msInBarsOf(4, 4);
+  const long = msInBarsOf(255, 1);
+  assert.ok(long < 2 * short + 50, `${long.toFixed(0)} ms of processor time for bars of 255/1, ${short.toFixed(0)} for bars of 4/4`);
 });
 
 // --------------------------------------------------- encode and decode
@@ -1659,16 +2312,15 @@ test('a whole song has the ten sections its file marks', () => {
 test('the chord labels of a whole song are the harmony of its score', () => {
   // Every strain as the score has it, a chord to a beat: there it is in C and two of its bars are one here, where it is in D flat. It is
   // played from each of the bars named before it, and has the same names every time. A dot is a beat about which nothing is said: the
-  // score has another chord there than the label, most often one that is over within the beat, or one that lets its root go before the
-  // rest of it is struck, and so has no label of its own.
+  // score has another chord there than the label, as a rule one that lasts no longer than a beat.
   const strains = [
-    // In the seventh bar the bass comes down from D flat by C flat and B flat to A, with a chord on every step.
-    [[1, 9, 33], '. . . Db | Db Ab7 Db Db | Db . . Db | Eb7 Eb7 Ab9 Ab9 | . Db7 . Db | Db Ab7 Db Db | Db Db7 Gb Gbm | Db Ab Db .'],
-    [[17, 25], 'Db Db Db Db | Gb . Db Db | Db Db Db Db | Ab Eb7 Ab7 Ab7 | Db Db Db Db | Gb . . Db7 | Gb Gdim7 Db Db | Eb7 Ab7 Db Db'],
-    [[41, 49], 'Gb Gb B B | Ebm Ebm Abm Abm | Abm Abm . . | . . Bbm . | Gb Gb B B | Ebm Ebm Abm Abm | Abm Abm . . | Gb . Gb Gb'],
-    [[57], 'Gb Gdim7 Db Db | Eb7 . . .'],
-    [[59, 67], 'Ebm Ebm Ebm Ebm | Db Db Db Db | Ab7 Ab7 Ab7 Ab7 | Dbdim Dbdim Db Db'],
-    [[63, 71], 'Ebm Ebm Ebm Ebm | Db Db Db Db | . . Db Db | . . Db Db'],
+    // In the fourth bar the bass walks up from A flat to C, in the seventh down from D flat to A.
+    [[1, 9, 33], '. . Gb Db | Db Ab7 Db Db | Db . Gb . | Eb7 Eb7 Ab7 Ab7 | . Db7 Gb Db | Db Ab7 Db Db | Db . Gb Gbm | Db Ab Db Db'],
+    [[17, 25], 'Db Db Db Db | Gb . Db Db | Db Db Db Db | Ab Eb7 Ab Ab | Db Db Db Db | Gb . . Db7 | Gb Gdim7 Db Db | Eb7 Ab7 Db Db'],
+    [[41, 49], 'Gb Gb B B | Ebm Ebm Abm Abm | Abm Abm . . | F7 F7 Bbm . | Gb Gb B B | Ebm Ebm Abm Abm | Abm Abm . D7 | Gb . Gb Gb'],
+    [[57], 'Gb Gdim7 Db Db | Eb7 Ab7 Db Db'],
+    [[59, 67], 'Ebm Ebm Ebm Ebm | Db Db Db Db | Ab7 Ab7 Ab7 Ab7 | Edim7 Edim7 Db Db'],
+    [[63, 71], 'Ebm Ebm Ebm Ebm | Db Db Db Db | . . Db Db | Eb7 Ab7 Db Db'],
   ];
   const song = wholeSong();
   assert.deepEqual(song.chords[0], { tick: 0, symbol: 'Ab' }, 'the pickup');
@@ -1684,7 +2336,7 @@ test('the chord labels of a whole song are the harmony of its score', () => {
       said += bars.flat().filter((symbol) => symbol !== '.').length;
     }
   }
-  assert.equal(said, 239, 'beats of the 296 after the pickup');
+  assert.equal(said, 258, 'beats of the 296 after the pickup');
   song.chords.forEach(({ tick, symbol }, i) => {
     assert.ok(tick % 480 === 0, 'every label is on a beat');
     assert.ok(/^[A-G]b?(m|dim|maj)?[79]?$/.test(symbol), `plain symbols in a flat key: ${symbol}`);

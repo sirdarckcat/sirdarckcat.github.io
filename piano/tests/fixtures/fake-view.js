@@ -26,7 +26,9 @@ const MODEL_KEYS = [
   'screen', 'theme', 'song', 'chart', 'settings', 'input', 'start', 'practice', 'soundcheck', 'summary', 'trouble', 'opening', 'menu',
   'notice',
 ];
-const PRACTICE_KEYS = ['revision', 'step', 'results', 'range', 'section', 'state', 'countIn', 'verdict', 'lastAdvance', 'message'];
+const PRACTICE_KEYS = [
+  'revision', 'step', 'results', 'range', 'section', 'state', 'countIn', 'verdict', 'lastAdvance', 'offer', 'message',
+];
 const SUMMARY_KEYS = [
   'title', 'input', 'steps', 'confirmed', 'unconfirmed', 'moved', 'missed', 'early', 'late', 'wrong', 'timed', 'bars', 'spots', 'next',
   'best',
@@ -46,6 +48,8 @@ const isWarning = (w) => isObject(w) && isText(w.code) && isFilled(w.message);
 const isOffset = (value) => value === null || Number.isFinite(value);
 const isResult = (r) => isObject(r) && RESULTS.includes(r.status) && isOffset(r.offset) && isCount(r.wrong) && isCount(r.unclear);
 const isCheckKey = (key) => isObject(key) && isKey(key.midi) && KEY_STATES.includes(key.state) && isCount(key.tries);
+const CHORD_KEYS = ['keys', 'state', 'tries', 'have', 'missing', 'building', 'lost'];
+const isChordKey = (key) => isObject(key) && isKey(key.midi) && (key.hand === 'R' || key.hand === 'L');
 const isFinding = (f) => isObject(f) && isFilled(f.label) && isFilled(f.text) && !f.text.includes('!');
 const isDevice = (d) => isObject(d) && isText(d.id) && isText(d.label) && isFlag(d.selected);
 const isBar = (bar) => isObject(bar) && Number.isInteger(bar.bar) && isText(bar.label) && Array.isArray(bar.steps);
@@ -210,19 +214,36 @@ export function checkModel(model) {
     const ended = isObject(last) && isCount(last.step) && last.step < count && RESULTS.includes(last.status) && last.status !== 'pending';
     need(last === null || ended, 'practice.lastAdvance must be { step, status } or null');
     worded(practice.message, 'practice.message');
+    need(['', 'right', 'left'].includes(practice.offer), `practice.offer "${String(practice.offer)}"`);
+    const offerable = practice.state === 'playing' && isObject(settings) && settings.mode === 'follow' && settings.hands === 'both';
+    need(!practice.offer || offerable, 'one hand alone is offered only while follow waits for both');
+    need(!practice.offer || isFilled(practice.message), 'practice.message must ask what practice.offer offers');
   }
 
   const check = model.soundcheck;
-  const checkKeys = ['keys', 'level', 'findings', 'devices', 'finished'];
+  const checkKeys = ['keys', 'chord', 'level', 'noisy', 'findings', 'devices', 'finished'];
   if (check !== null && need(sameKeys(check, checkKeys), `soundcheck must have ${checkKeys.join(', ')}`)) {
     const list = listOf(check.keys);
     need(list.length >= 1 && list.length <= 4, 'the sound check asks for one to four keys');
     if (need(Array.isArray(check.keys) && list.every(isCheckKey), 'soundcheck.keys must be { midi, state, tries }')) {
-      const over = list.every((key) => key.state === 'done' || key.state === 'missed');
+      const asked = [...list, ...(isObject(check.chord) ? [check.chord] : [])];
+      const over = asked.every((one) => one.state === 'done' || one.state === 'missed');
       need(list.every((key, i) => i === 0 || key.midi > list[i - 1].midi), 'soundcheck.keys must go from low to high');
-      need(list.filter((key) => key.state === 'now').length <= 1, 'one key at a time is asked for');
-      need(check.finished === over, 'soundcheck.finished must say whether every key is done or missed');
+      need(asked.filter((one) => one.state === 'now').length <= 1, 'one key at a time is asked for, and the chord after them');
+      need(check.finished === over, 'soundcheck.finished must say whether every key and the chord are done or missed');
     }
+    const { chord } = check;
+    if (chord !== null && need(sameKeys(chord, CHORD_KEYS), `soundcheck.chord must have ${CHORD_KEYS.join(', ')}`)) {
+      const midis = listOf(chord.keys).map((key) => key && key.midi);
+      need(midis.length >= 2 && chord.keys.every(isChordKey), 'soundcheck.chord.keys must be two or more { midi, hand }');
+      need(midis.every((midi, i) => i === 0 || midi > midis[i - 1]), 'soundcheck.chord.keys must go from low to high');
+      need(KEY_STATES.includes(chord.state) && isCount(chord.tries) && isFlag(chord.building), 'soundcheck.chord: state, tries, building');
+      const isPart = (part) => Array.isArray(part) && part.every((midi) => midis.includes(midi));
+      for (const part of ['have', 'missing', 'lost']) need(isPart(chord[part]), `soundcheck.chord.${part} must be keys of it`);
+      const split = [...listOf(chord.have), ...listOf(chord.missing)].sort((a, b) => a - b).join();
+      need(!listOf(chord.missing).length || split === midis.join(), 'a key of the chord is there or missing');
+    }
+    need(isFlag(check.noisy), 'soundcheck.noisy must be true or false');
     need(LEVELS.includes(check.level), `soundcheck.level "${String(check.level)}"`);
     need(Array.isArray(check.findings) && check.findings.every(isFinding), 'soundcheck.findings must be { label, text }');
     if (need(Array.isArray(check.devices) && check.devices.every(isDevice), 'soundcheck.devices must be { id, label, selected }')) {

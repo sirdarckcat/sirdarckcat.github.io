@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { darkNotice, emptyBarsNotice, emptyHandNotice, openedNotice, roundNotice, silentNotice } from '../words.js';
+import { darkNotice, emptyBarsNotice, emptyHandNotice, oneHandNotice, openedNotice, roundNotice, silentNotice } from '../words.js';
 import { chromium } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
@@ -530,6 +530,60 @@ test('play that stops by itself does not take a tap on "I played it", or on Paus
   });
 });
 
+test('an offer comes and goes under the finger: what was meant for the buttons before does not answer it, nor the other way', async () => {
+  for (const size of [[360, 640], [844, 390]]) {
+    await on('follow-chord', { size }, async (page) => {
+      const result = await page.evaluate(() => {
+        const { hand, go } = window;
+        const offered = { offer: 'right', message: 'Practise one hand? I hear only one.' };
+        const out = {};
+        go('practice');
+        const [back, pause, played] = ['.sg-back', '.sg-pause', '.sg-main'].map((selector) => hand.middle(selector));
+        go('practice', offered);
+        const [yes, no] = ['.sg-answer', '.sg-answer ~ .sg-answer'].map((selector) => hand.middle(selector));
+        // A strike brings it, or takes it away, and `gap` ms later a finger comes down that was on its way.
+        const after = (before, now, point, gap) => {
+          go('practice', before);
+          hand.wait(5000);
+          hand.tap(...hand.middle('.sg-menu'));
+          go('practice', before);
+          hand.wait(5000);
+          hand.sent();
+          go('practice', now);
+          hand.wait(gap);
+          hand.tap(...point);
+          return hand.sent().join(' ');
+        };
+        out.comes = [pause, played].map((point) => [100, 390, 410].map((gap) => after({}, offered, point, gap)));
+        out.goes = [yes, no].map((point) => [100, 390].map((gap) => after(offered, {}, point, gap)));
+        out.menu = [after({}, offered, hand.middle('.sg-menu'), 20), after(offered, {}, hand.middle('.sg-menu'), 20)];
+        out.back = after({}, offered, back, 100);
+        // The no brings back "I played it" at once, which the second half of a double tap does not press.
+        out.twice = [90, 340, 400].map((gap) => {
+          go('practice', offered);
+          hand.wait(5000);
+          hand.sent();
+          hand.tap(...no);
+          go('practice');
+          hand.wait(gap - 30);
+          hand.tap(...no);
+          return hand.sent().join(' ');
+        });
+        // What a tool presses for the person was chosen on what stands there: neither a finger nor the focus was on its way.
+        hand.wait(5000);
+        go('practice', offered);
+        document.querySelector('.sg-answer').click();
+        out.tool = hand.sent().join(' ');
+        return out;
+      });
+      assert.deepEqual(result, {
+        comes: [['', '', 'set'], ['', '', 'both-hands']], goes: [['', ''], ['', '']], menu: ['menu open', 'menu open'], back: '',
+        twice: ['both-hands', 'both-hands', 'both-hands main'], tool: 'set',
+      }, size.join('x'));
+    });
+  }
+});
+
 test('nothing but a change of screen holds back a key of the piano, and a click that no pointer made is always taken', async () => {
   await on('screen-keys', {}, async (page) => {
     const result = await page.evaluate(() => {
@@ -779,11 +833,11 @@ test('on a page a passing notice is whole where the band has room for it, and it
 test('over a sheet a passing notice keeps to the place line, for what stands under it is read; over the strip it is whole', async () => {
   const notices = [
     roundNotice({ pass: 1, confirmed: 68, steps: 71 }), roundNotice({ pass: 12, confirmed: 148, steps: 162 }), darkNotice(),
-    silentNotice(), emptyHandNotice('right'), emptyBarsNotice('right', 11, 12),
+    silentNotice(), emptyHandNotice('right'), emptyBarsNotice('right', 11, 12), oneHandNotice('right'),
   ];
   // px of the type on a phone 360 px wide. The one of a round is read with the hands on the keys: it is as large as whatever
   // else is read there.
-  const least = [25, 24, 25, 24, 22, 20];
+  const least = [25, 24, 25, 24, 22, 20, 25];
   const sizes = [[320, 568], [360, 640], [390, 664], [390, 844], [430, 932], [640, 360], [844, 390], [768, 1024], [1440, 900]];
   await onMusic('along', {}, async (page) => {
     await page.evaluate(() => window.score.set('staff'));
@@ -955,6 +1009,52 @@ test('by keyboard alone: the key that pauses is the key that goes on, for the fo
     await page.keyboard.press('Space');
     assert.deepEqual([await at(), ...await sent(page)], ['paused: BODY', 'pause']);
   });
+});
+
+test('by keyboard alone: an offer has the focus of the buttons it stands for, and leaves it to the big one', async () => {
+  const offered = { offer: 'left', message: 'Practise one hand? I hear only one.' };
+  for (const [size, first] of [[[390, 844], 'Back'], [[844, 390], 'Pause']]) {
+    await on('follow-chord', { touch: false, size }, async (page) => {
+      const at = () => page.evaluate(() => document.activeElement.getAttribute('aria-label') || document.activeElement.tagName);
+      const go = (options) => page.evaluate((more) => window.go('practice', more), options);
+      const press = async (key) => {
+        await page.keyboard.press(key);
+        return at();
+      };
+      const wait = (ms) => page.evaluate((time) => window.hand.wait(time), ms);
+      const actions = async () => (await sent(page)).filter((action) => !action.startsWith('menu'));
+      while (await press('Tab') !== first);
+      await go(offered);
+      assert.equal(await at(), 'Left hand', `${size.join('x')}: ${first} has made room for it`);
+      // It comes by itself. What is pressed right after was meant for that one, and the focus stays where it is.
+      await page.keyboard.press('Enter');
+      await wait(390);
+      await page.keyboard.press('Space');
+      assert.deepEqual([await at(), ...await actions()], ['Left hand']);
+      await wait(20);
+      assert.equal(await press('Tab'), 'Both hands');
+      assert.equal(await press('Shift+Tab'), 'Left hand');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Space');
+      assert.deepEqual(await actions(), ['set', 'both-hands']);
+      await go({});
+      assert.equal(await at(), 'I played it');
+      await page.keyboard.press('Enter');
+      await wait(410);
+      assert.deepEqual(await actions(), [], 'nor does an answer that comes too late press that');
+      await page.keyboard.press('Enter');
+      assert.deepEqual(await actions(), ['main']);
+      await go({ step: 11 });
+      assert.equal(await at(), 'I played it', 'and there it stays');
+      // Whoever is at the menu button stays there.
+      while (await press('Tab') !== 'Menu');
+      await go(offered);
+      assert.equal(await at(), 'Menu');
+      await go({});
+      assert.equal(await at(), 'Menu');
+    });
+  }
 });
 
 test('other names for the notes: everything has them with one render, and the scroll, the focus and the open menu stay', async () => {

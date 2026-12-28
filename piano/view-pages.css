@@ -838,6 +838,16 @@
   margin-top: 10px;
 }
 
+/* What the room is like, where a low window has no other place in sight: beside the button that skips the check. */
+.part-pages .pg-foot .sc-note {
+  flex: 1 1 0;
+  margin-right: 20px;
+}
+
+.part-pages .pg-foot .sc-note + .pg-row {
+  flex: none;
+}
+
 /* What the check found: a heading and a word on one line, until there are facts. These stand right under it, however high the
    microphones beside them are: so much is reckoned for them (view-pages.js foundHeight). */
 .part-pages .sc-report {

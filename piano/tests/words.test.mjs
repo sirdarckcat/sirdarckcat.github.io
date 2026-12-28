@@ -10,11 +10,12 @@ import { describe, test } from 'node:test';
 import { buildChart } from '../chart.js';
 import { keyFromSignature, noteName } from '../theory.js';
 import {
-  addedLine, askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, cleanTitle, darkLine, darkNotice,
-  deafLine, emptyBarsNotice, emptyHandNotice, importErrorLine, INPUT_ABOUT, keyLabel, keyTitle, levelFinding, listOf,
-  lowNotesFinding, midiTrouble, missedLine, movedOnLine, namesFor, noKeyboardWarning, noLyricsLine, openedNotice, placeTitle,
-  refusedLine, roundNotice, silentNotice, spotText, stateLine, storageLine, titleFromFileName, transposedFinding, tuningFinding,
-  tuningLine, unopenedNotice, unsavedNotice, unsureLine, waitingLine, wrongLine,
+  addedLine, askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, checkedLine, checkNote, chordAsk,
+  chordFinding, cleanTitle, darkLine, darkNotice, deafLine, emptyBarsNotice, emptyHandNotice, importErrorLine, INPUT_ABOUT,
+  keyLabel, keyTitle, levelFinding, listOf, lowNotesFinding, midiTrouble, missedLine, movedOnLine, namesFor, noiseLine,
+  noKeyboardWarning, noLyricsLine, oneHandLine, oneHandNotice, openedNotice, placeTitle, refusedLine, repeatLine, roomFinding, roundNotice,
+  silentNotice, spotText, stateLine, storageLine, titleFromFileName, transposedFinding, tuningFinding, tuningLine, unopenedNotice,
+  unsavedNotice, unsureLine, waitingLine, wrongLine,
 } from '../words.js';
 import { SONG_FILE, songFrom } from './fixtures/song.js';
 
@@ -202,12 +203,28 @@ describe('the one line of the sign', () => {
     assert.equal(unsureLine({ missing: [64, 67], keys: chord, naming: DO_RE_MI }), 'Mi and Sol not heard. Again?');
   });
 
+  test('unsure for the second time without the same key: what to do about that one', () => {
+    const still = (missing, keys = chord, naming = {}) => unsureLine({ missing, keys, still: true, naming });
+    assert.equal(still([64]), 'E not heard. More firmly?');
+    assert.equal(still([46], [46, 49, 53, 70]), `Low B${FLAT} not heard. More firmly?`);
+    assert.equal(still([72], chord, DO_RE_MI), 'High Do not heard. More firmly?');
+    assert.equal(still([64, 67]), 'E and G not heard. Again?', 'several keys are a hand, or a chord too soft: the advice is for one');
+    assert.equal(still([]), 'Not sure that was it. Again?');
+  });
+
+  test('in a loud room: the reason, and that it is worth another try', () => {
+    assert.equal(noiseLine(), 'Noise in the room. I could not hear that one. Again?');
+  });
+
   test('moved on, back, and the states in which nothing is judged', () => {
     assert.equal(movedOnLine('skipped', true), 'Marked as played.');
     assert.equal(movedOnLine('unconfirmed', true), 'Marked as played.');
     assert.equal(movedOnLine('unconfirmed', false), 'Moved on. I could not be sure of that one.');
     assert.equal(movedOnLine('hit', false), '', 'a step that was heard is not talked about');
     assert.equal(movedOnLine('miss', false), '');
+    assert.equal(repeatLine('hit'), 'That one is done. Here is the next.');
+    for (const status of ['unconfirmed', 'skipped']) assert.equal(repeatLine(status), 'Moved on from that one. Here is the next.');
+    assert.equal(oneHandLine(), 'Practise one hand? I hear only one.');
     assert.equal(backLine(7), 'Back to bar 7.');
     assert.equal(backLine(0), 'Back to the pickup.');
     assert.equal(stateLine('follow', 'paused'), 'Paused. Nothing is counted.');
@@ -295,7 +312,7 @@ describe('the one line of the sign', () => {
             check(buildingLine({ have: keys.slice(0, have), missing: keys.slice(have), keys, naming }), naming, what);
           }
           for (const missing of [[], [keys[0]], [keys[keys.length - 1]], keys.slice(0, 2), keys.slice(0, 3), keys]) {
-            check(unsureLine({ missing, keys, naming }), naming, what);
+            for (const still of [false, true]) check(unsureLine({ missing, keys, still, naming }), naming, what);
           }
           for (const off of [-13, -12, -2, -1, 1, 2, 12, 14]) check(wrongLine({ wrong: [keys[0] + off], keys, naming }), naming, what);
           check(wrongLine({ wrong: [keys[0] + 1, keys[0] + 3], keys, naming }), naming, what);
@@ -310,6 +327,9 @@ describe('the one line of the sign', () => {
     }
     check(movedOnLine('skipped', true), plain, 'moved');
     check(movedOnLine('unconfirmed', false), plain, 'moved');
+    for (const status of ['hit', 'unconfirmed', 'skipped']) check(repeatLine(status), plain, 'once more');
+    check(oneHandLine(), plain, 'one hand');
+    check(noiseLine(), plain, 'a loud room');
     for (const steps of [2, 3, 8, 12]) check(caughtUpLine(steps), plain, 'caught up');
     for (const input of ['mic', 'midi']) check(askingLine(input), plain, 'asking');
     for (const code of ['no-midi-keyboard', 'no-sound', 'interrupted', 'recovering']) check(deafLine(code), plain, code);
@@ -363,6 +383,8 @@ describe('the summary, the song map and the notices', () => {
       [silentNotice(), 'This browser gives no sound. The rest works.', 'No sound in this browser.'],
       [emptyHandNotice('left'), 'This song has no left hand. Showing both.', 'No left hand in this song.'],
       [emptyHandNotice('right'), 'This song has no right hand. Showing both.', 'No right hand in this song.'],
+      [oneHandNotice('right'), 'Right hand only. For both hands again: in the menu.', 'Both hands: in the menu.'],
+      [oneHandNotice('left'), 'Left hand only. For both hands again: in the menu.', 'Both hands: in the menu.'],
       [emptyBarsNotice('left', 11, 11), 'Bar 11: no left hand. Looping the section.', 'Bar 11: no left hand.'],
       [emptyBarsNotice('right', 0, 2), 'Pickup to bar 2: no right hand. Looping the section.', 'Pickup to bar 2: no right hand.'],
       [darkNotice(), 'The screen may go dark.', 'The screen may go dark.'],
@@ -412,6 +434,105 @@ describe('the sound check and the tuning', () => {
     assert.equal(levelFinding('loud'), 'The piano arrives very loud. Move the device a little away.');
     assert.equal(levelFinding('good'), 'The piano arrives at a good level.');
     assert.equal(levelFinding('none'), '');
+  });
+
+  test('the room, when it is over and while the check runs', () => {
+    assert.equal(
+      roomFinding(),
+      'There is talking or other noise in the room. Keys and chords may need a second strike. '
+        + 'A quieter room or the device nearer the piano helps.',
+    );
+    assert.equal(checkNote({ noisy: false, chord: false }), 'One key at a time. A lamp lights under every key the app hears.');
+    assert.equal(checkNote({ noisy: false, chord: true }), 'A lamp lights under every key the app hears.');
+    const loud = (what) => `Noise in the room. A ${what} may need a second strike, or a quieter moment.`;
+    assert.equal(checkNote({ noisy: true, chord: false }), loud('key'));
+    assert.equal(checkNote({ noisy: true, chord: true }), loud('chord'));
+  });
+
+  const hands = (left, right) => [...left.map((midi) => ({ midi, hand: 'L' })), ...right.map((midi) => ({ midi, hand: 'R' }))];
+
+  test('the chord: what to strike, and after a strike what practice would say of it', () => {
+    const waiting = { have: [], missing: [], building: false, tries: 0 };
+    const ask = (keys, more) => chordAsk({ keys, ...waiting, ...more });
+    const six = hands([32, 44], [68, 72, 75, 80]);
+    assert.equal(ask(six), 'Now a chord: all six keys at once, both hands.');
+    assert.equal(ask(hands([44], [68])), 'Now a chord: both keys at once, both hands.');
+    assert.equal(ask(hands([], [60, 64])), 'Now a chord: both keys at once.');
+    assert.equal(ask(hands([44, 48, 51], [])), 'Now a chord: all three keys at once.');
+    assert.equal(ask(six, { tries: 1, building: true, have: [68], missing: [32, 44, 72, 75, 80] }), 'One of six keys so far.');
+    assert.equal(ask(six, { tries: 1, building: true, have: [32, 44, 68, 72, 75], missing: [80] }), `One more: high A${FLAT}.`);
+    assert.equal(ask(six, { tries: 1, have: [44, 68, 72, 75, 80], missing: [32] }), `Low A${FLAT} not heard. Again?`);
+    assert.equal(ask(six, { tries: 2 }), 'Not sure that was it. Again?');
+    const named = { tries: 1, have: [44, 68, 72, 75, 80], missing: [32], naming: DO_RE_MI };
+    assert.equal(ask(six, named), `Low La${FLAT} not heard. Again?`);
+  });
+
+  test('how the check ended: the keys, the chord, and which were not heard', () => {
+    const [low, high] = [`A${FLAT}`, 'F'];
+    assert.equal(checkedLine({ keys: 4, lost: [], chord: null }), '4 of 4 keys heard.');
+    assert.equal(checkedLine({ keys: 1, lost: [], chord: null }), '1 of 1 key heard.');
+    assert.equal(checkedLine({ keys: 4, lost: [low, high], chord: null }), `2 of 4 keys heard. Not heard: A${FLAT} and F.`);
+    assert.equal(checkedLine({ keys: 4, lost: [], chord: 'done' }), '4 of 4 keys and the chord heard.');
+    assert.equal(checkedLine({ keys: 4, lost: [low], chord: 'done' }), `3 of 4 keys and the chord heard. Not heard: A${FLAT}.`);
+    // Keys one at a time came through and this did not: that is what somebody has to know before the song begins.
+    assert.equal(checkedLine({ keys: 4, lost: [], chord: 'missed' }), '4 of 4 keys heard, but not this chord.');
+    assert.equal(checkedLine({ keys: 4, lost: [low], chord: 'missed' }), `3 of 4 keys heard. Not heard: A${FLAT} and the chord.`);
+    // Nothing at all: a list of everything says no more than that.
+    assert.equal(checkedLine({ keys: 2, lost: [low, high], chord: null }), '0 of 2 keys heard.');
+  });
+
+  test('the chord: what came through, or which keys did not and what helps', () => {
+    const six = hands([32, 44], [68, 72, 75, 80]);
+    const said = (keys, lost, naming) => chordFinding({ keys, state: 'missed', lost, ...(naming && { naming }) });
+    for (const keys of [six, hands([44], [68])]) assert.equal(chordFinding({ keys, state: 'done', lost: [] }), 'The chord came through.');
+    for (const state of ['todo', 'now']) assert.equal(chordFinding({ keys: six, state, lost: [] }), '');
+    assert.equal(
+      said(six, [32]),
+      `The left hand's low A${FLAT} did not come through. Play the left hand as firmly as the right, or move the `
+        + 'device nearer the low keys.',
+    );
+    assert.equal(
+      said(six, [72, 80], DO_RE_MI),
+      `The right hand's Do and high La${FLAT} did not come through. Play the right hand as firmly as the left, or `
+        + 'move the device nearer the high keys.',
+    );
+    const alone = 'To play with one hand alone, choose it in the menu.';
+    assert.equal(
+      said(six, [32, 44]),
+      `The left hand did not come through. Play it as firmly as the right, or move the device nearer the low keys. ${alone}`,
+    );
+    assert.equal(
+      said(six, [68, 72, 75, 80]),
+      `The right hand did not come through. Play it as firmly as the left, or move the device nearer the high keys. ${alone}`,
+    );
+    // Keys of both hands, or of the one hand that plays: no hand is the weaker one.
+    const every = 'did not come through. Strike every key as firmly as the others, or move the device nearer.';
+    assert.equal(said(six, [32, 80]), `Low A${FLAT} and high A${FLAT} ${every}`);
+    assert.equal(said(hands([], [60, 64, 67]), [64]), `E ${every}`);
+    assert.equal(said(hands([], [60, 64, 67, 72]), [60]), `Low C ${every}`);
+    assert.equal(said(six, [32, 44, 68, 72]), `Four of six keys ${every}`);
+    // Every key was there once, or none ever: which one is the trouble cannot be said.
+    for (const lost of [[], six.map((key) => key.midi)]) {
+      assert.equal(said(six, lost), 'The chord did not come through as a whole. Strike all its keys at once, and hold them a moment.');
+    }
+    // Every chord of the song, whichever of its keys are lost: sentences, and names of the kind that was chosen.
+    const texts = new Set();
+    for (const names of ['letters', 'solfege']) for (const which of ['both', 'left', 'right']) {
+      const chart = buildChart(SONG, { hands: which });
+      const naming = { key: chart.song.key, names };
+      for (const { notes } of chart.steps.filter((step) => step.notes.length > 1)) {
+        const midis = notes.map((note) => note.midi);
+        for (const lost of [[midis[0]], midis.slice(-1), midis.slice(0, 2), midis.slice(1), midis.slice(0, -1)]) {
+          const text = chordFinding({ keys: notes, state: 'missed', lost, naming });
+          texts.add(text);
+          assert.match(text, /^[A-Z][^!]*\.$/, text);
+          assert.doesNotMatch(text, /undefined|null|NaN|\[object/, text);
+          assert.doesNotMatch(text, names === 'letters' ? /\b(Do|Re|Mi|Fa|Sol|La|Si)\b/ : /\b[A-G]\b/, text);
+          assert.ok(text.length <= 190, text);
+        }
+      }
+    }
+    assert.ok(texts.size > 100, `${texts.size}`);
   });
 
   test('trouble with a MIDI keyboard is worded like the microphone\'s, and the warning says what to do', () => {

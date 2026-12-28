@@ -36,8 +36,9 @@ import { GLYPHS, UNITS, WEIGHTS } from './music-glyphs.js';
  * belongs to the note at its left end. The number of a tuplet, with its bracket, is over when all of the tuplet is.
  * @typedef {object} Item
  * @property {'glyph' | 'line' | 'shape'} kind
- * @property {'head' | 'stem' | 'flag' | 'beam' | 'sign' | 'dot' | 'rest' | 'ledger' | 'tie' | 'roll' | 'clef' | 'key' | 'metre' | 'tuplet'
- *   | 'octave'} role
+ * @property {'head' | 'stem' | 'flag' | 'beam' | 'sign' | 'dot' | 'staccato' | 'rest' | 'ledger' | 'tie' | 'roll' | 'clef' | 'key'
+ *   | 'metre' | 'tuplet' | 'octave'} role  a `dot` stands beside a note or a rest and makes it longer, a `staccato` is the dot over or
+ *   under what is struck short
  * @property {number} step
  * @property {number | null} midi
  * @property {number | null} at
@@ -71,8 +72,9 @@ import { GLYPHS, UNITS, WEIGHTS } from './music-glyphs.js';
  * @property {number} at
  * @property {number} x  the middle of the heads on the usual side of their stems
  * @property {number} step  the step struck there, -1 where none is
- * @property {Partial<Record<Hand, Box>>} boxes  how far that which is struck there reaches on each staff: its heads with their signs, dots
- *   and the wavy line of a rolled chord, but not stems, flags, beams and ledger lines. A staff where nothing is struck has none
+ * @property {Partial<Record<Hand, Box>>} boxes  how far that which is struck there reaches on each staff: its heads with their signs, the
+ *   dots beside them and the wavy line of a rolled chord, but not stems, flags, beams, ledger lines and what stands over or under all of
+ *   that. A staff where nothing is struck has none
  */
 
 /**
@@ -142,10 +144,12 @@ const BEAMED_LEAST = 2.5;
 const BEAM_CLEAR = 1.3; // from the middle of a head to the innermost beam
 
 // The white between things, in spaces. Between two columns it is the larger of the two that belong to what meets.
-const CLEAR = { head: 0.3, sign: 0.28, dot: 0.3, flag: 0.25, ledger: 0.2, stem: 0.25, rest: 0.45, roll: 0.3 };
+const CLEAR = { head: 0.3, sign: 0.28, dot: 0.3, staccato: 0.3, flag: 0.25, ledger: 0.2, stem: 0.25, rest: 0.45, roll: 0.3 };
 const CLEAR_MOST = Math.max(...Object.values(CLEAR));
-const AFTER_BAR = { head: 1, sign: 0.6, dot: 0.6, flag: 0.6, ledger: 0.4, stem: 0.6, rest: 0.9, roll: 0.55 }; // from the bar line
-const BEFORE_BAR = { head: 0.65, sign: 0.5, dot: 0.5, flag: 0.4, ledger: 0.3, stem: 0.5, rest: 0.65, roll: 0.5 }; // to the next one
+const TIGHT = 0.4; // so much of it is left where a bar is as narrow as it may be
+// From the bar line, and to the next one.
+const AFTER_BAR = { head: 1, sign: 0.6, dot: 0.6, staccato: 0.6, flag: 0.6, ledger: 0.4, stem: 0.6, rest: 0.9, roll: 0.55 };
+const BEFORE_BAR = { head: 0.65, sign: 0.5, dot: 0.5, staccato: 0.5, flag: 0.4, ledger: 0.3, stem: 0.5, rest: 0.65, roll: 0.5 };
 const ABOVE = 0.15; // so much between them up and down, and two things do not meet at all
 const ABOVE_SMALL_BEAM = 0.4; // the same for a stem that carries the beam of grace notes: that begins or ends with it
 const HEAD_PITCH = 1.8; // two notes of one staff never stand closer, whatever they are: even notes stay even
@@ -156,6 +160,8 @@ const SIGN_TO_SIGN = 0.18;
 const SIGN_TO_LEDGER = 0.12;
 const DOT_TO_HEAD = 0.3;
 const DOT_TO_DOT = 0.2;
+const STACCATO_TO_HEAD = 1; // from the middle of the dot to that of the head under or over it
+const STACCATO_TO_STEM = 0.6; // or to the end of the stem, or the edge of the beam there
 const LEDGER_LEAST = 0.15; // how far a ledger line goes beyond the head where notes stand close
 
 // A note that is followed after an eighth gets 1 x the factor of the bar in room, one of twice the length 1.4 times
@@ -167,6 +173,7 @@ const END = 0.5; // the last note is followed by no head, so it needs so much le
 
 const roomOf = (units) => (units / 12) ** GROWTH;
 const round = (value) => Math.round(value * 1000) / 1000;
+const sumOf = (list) => list.reduce((sum, value) => sum + value, 0);
 
 // ------------------------------------------------------------------------------------- the four questions
 
@@ -176,13 +183,14 @@ const round = (value) => Math.round(value * 1000) / 1000;
  *   for it is kept)
  * @param {Hand[]} [hands]  the staves that are shown: both, or one
  * @param {Beside} [beside]  its neighbours, as for engraveBar: a change of metre or clef takes room too
- * @returns {{ least: number, liked: number }} in spaces: at `least` nothing touches and it still reads well, `liked`
- *   is what print would give it
+ * @returns {{ tight: number, least: number, liked: number }} in spaces: at `least` it reads well, and `liked` is what print would
+ *   give it. In less than `tight` its signs come too near to the heads before them, and before long stand on them
  */
 export function barNeeds(measure, hands = HANDS, beside = {}) {
-  const { least, liked, notice } = columnsOf(measure, hands, beside);
+  const { bare, ink, least, liked, notice } = columnsOf(measure, hands, beside);
   const more = notice?.width ?? 0;
-  return { least: round(least + more), liked: round(liked + more) };
+  const tight = sumOf(ink) + TIGHT * (sumOf(bare) - sumOf(ink));
+  return { tight: round(tight + more), least: round(least + more), liked: round(liked + more) };
 }
 
 /**
@@ -202,8 +210,8 @@ export function barReach(measure, beside = {}) {
  *
  * Both staves share the columns. Longer notes get more room than short ones, though less than in proportion, and
  * the bar fills the width it is given; a pickup only takes what its music asks for, and stands at the right end, while its
- * metre stays at the left one, beside the key. In a width below barNeeds().least the columns are pushed together, and things may
- * touch.
+ * metre stays at the left one, beside the key. In a width below barNeeds().least first the longer notes give up what they have more
+ * than the short ones, and then the white between all things gives way, everywhere the same share of it.
  *
  * Bar lines and staff lines are not among the items. The bar line on either side may be as thick as WEIGHTS.bar, half of
  * it on this bar.
@@ -518,6 +526,7 @@ function layStaff(staff, { start, length, den }) {
   }
   const natural = beams.length ? naturalPlaces(places) : null;
   for (const beam of beams) fitBeam(beam, natural, places, alone ? [] : rests);
+  for (const chord of chords) if (chord.event.short) addStaccato(chord, alone);
   for (const silence of silences) {
     moveTogether(silence, (rest) => {
       if (!alone) stepBack(rest); // the beams may have made a stem longer
@@ -873,6 +882,26 @@ function addDots(place, heads, alone) {
       chord.right = Math.max(chord.right, left + DOT_WIDTH * chord.size);
     }
   }
+}
+
+// What is struck short has a dot at the head its stem starts from, on the side away from that. Between two voices there is no room
+// for it: there it stands on the outer side, which is that of the stem, at the end of it.
+function addStaccato({ event, place, up, far, stemX, stem }, alone) {
+  const down = alone ? up : !up;
+  const x = (alone ? 0 : stemX) - DOT_WIDTH / 2;
+  const from = alone ? far : down ? stem.b : stem.t;
+  const y = offLines(from + (down ? 1 : -1) * (alone ? STACCATO_TO_HEAD : STACCATO_TO_STEM), down);
+  place.inks.push(glyph('staccato', 'augmentationDot', x, y, 1, event));
+  take(place, 'staccato', boxOf('augmentationDot', x, y));
+}
+
+// The first height from y on, downward or upward, that is on no line: the middle of a space, in the staff and where ledger lines lead
+// to it, and any height once the staff is behind.
+function offLines(y, down) {
+  const way = down ? 1 : -1;
+  const past = way * (y - MIDDLE);
+  const halfStaff = BOTTOM - MIDDLE;
+  return past >= halfStaff + 0.5 ? y : MIDDLE + way * (Math.ceil(past - 0.5) + 0.5);
 }
 
 // Where the flag of a chord hangs: its glyph's origin.
@@ -1311,8 +1340,12 @@ function layTuplet({ num, voice, events }, chords, places, alone) {
     // Over the middle of the beam, or farther out where it is only a part of it and may stand over the high end.
     const rise = Math.abs(beam.y2 - beam.y1);
     edge = (beam.y1 + beam.y2) / 2 + out * (BEAM / 2 + rise * (beam.chords.length === own.length ? 0.16 : 0.5));
-  } else {
-    for (const { boxes } of there) for (const { t, b } of boxes) edge = up ? Math.min(edge, t) : Math.max(edge, b);
+  }
+  for (const { boxes } of there) {
+    for (const { kind, t, b } of boxes) {
+      if (whole && kind !== 'staccato') continue; // the dots of two voices stand at their beams too
+      edge = up ? Math.min(edge, t) : Math.max(edge, b);
+    }
   }
   const height = (375 / UNITS) * TUPLET_SIZE;
   const y = edge + out * (whole ? 0.3 : 0.35) + (up ? 0 : height); // the figures stand on it
@@ -1351,7 +1384,8 @@ const spacings = new WeakMap(); // measure -> what columnsOf made of it, by the 
  *
  * Gap i is the room before column i, and the last one that before the bar line. It comes to max(gaps[i], factor x pulls[i]) - offs[i]:
  * the room the note at its left asks for, or what is needed for nothing to touch, less what something small (grace notes, the
- * end of the bar) takes of that room. `lead` is what the bar writes before its first note, `tail` what it writes behind its last one
+ * end of the bar) takes of that room. `bare` is what is left of each where the factor is 0, and `ink` how much of that is no white.
+ * `lead` is what the bar writes before its first note, `tail` what it writes behind its last one
  * and `notice` what it writes behind its bar line, { items, width } or null; the x of a tail and of a notice count from the bar line,
  * and `least` and `liked` are for what stands before it.
  */
@@ -1364,7 +1398,9 @@ function columnsOf(measure, hands, { previous = null, next = null, last = false 
   if (!kept) spacings.set(measure, (kept = new Map()));
   let spaced = kept.get(key);
   if (!spaced) {
-    spaced = spaceOut(measure, hands, newMetre ? leadOf(measure, hands) : null, clefs.length ? tailOf(next, clefs) : null);
+    const ends = [newMetre ? leadOf(measure, hands) : null, clefs.length ? tailOf(next, clefs) : null];
+    spaced = spaceOut(measure, hands, ...ends);
+    spaced.ink = spaceOut(measure, hands, ...ends, 0).bare;
     spaced.notice = metre ? noticeOf(metre) : null;
     kept.set(key, spaced);
   }
@@ -1415,7 +1451,8 @@ function metreAt([num, den], x) {
   return { items, right: x + most };
 }
 
-function spaceOut(measure, hands, lead, tail) {
+// `white`: how much of the white between things is reckoned with, 0 for what the ink alone takes.
+function spaceOut(measure, hands, lead, tail, white = 1) {
   const layouts = hands.map((hand) => staffOf(measure, hand));
   const columns = mergedColumns(hands, layouts);
   if (!columns.length || columns[columns.length - 1].grace) columns.push({ at: measure.start, grace: false, places: {} });
@@ -1437,10 +1474,10 @@ function spaceOut(measure, hands, lead, tail) {
     for (const i of own[h]) {
       const place = columns[i].places[hand];
       for (const { kind, l, r } of place.boxes) {
-        before[i] = Math.max(before[i], from + share * AFTER_BAR[kind] - l);
-        after[i] = Math.max(after[i], (behind || BEFORE_BAR[kind]) + r);
+        before[i] = Math.max(before[i], from + white * share * AFTER_BAR[kind] - l);
+        after[i] = Math.max(after[i], (behind || white * BEFORE_BAR[kind]) + r);
       }
-      if (last === i - 1 && last >= 0) gaps[i] = Math.max(gaps[i], rod(columns[last].places[hand], place));
+      if (last === i - 1 && last >= 0) gaps[i] = Math.max(gaps[i], rod(columns[last].places[hand], place, white));
       last = i;
     }
     for (const { from: tied, to } of layouts[h].ties) {
@@ -1484,7 +1521,7 @@ function spaceOut(measure, hands, lead, tail) {
         let room = 0;
         for (let c = a; c <= i; c++) room += gaps[c] - offs[c];
         // Most things do not reach as far as the next but one.
-        if (a < i && other.r - place.l + CLEAR_MOST > room) part(a, i, rod(other, place));
+        if (a < i && other.r - place.l + CLEAR_MOST > room) part(a, i, rod(other, place, white));
       }
       if (i < count - 1) part(i + 1, count, after[i]);
     });
@@ -1502,6 +1539,7 @@ function spaceOut(measure, hands, lead, tail) {
     gaps,
     pulls,
     offs,
+    bare: gaps.map((gap, i) => gap - offs[i]),
     lead,
     tail,
     least: Math.max(total(FACTOR_LEAST), still ? from + 5 : 0),
@@ -1592,16 +1630,16 @@ function graceColumns(at, hands, lists) {
 }
 
 // How far the middle of place `b` has to be behind that of place `a`, before it in the same staff, so that nothing of them
-// touches and it is plain what belongs to which.
-function rod(a, b) {
+// touches and it is plain what belongs to which; with less `white` than all of it they only do not lie on each other.
+function rod(a, b, white = 1) {
   let need = 0;
-  if (a.chords.length && b.chords.length) need = a.grace || b.grace ? GRACE_PITCH : HEAD_PITCH;
+  if (a.chords.length && b.chords.length) need = HEAD_WIDTH + white * ((a.grace || b.grace ? GRACE_PITCH : HEAD_PITCH) - HEAD_WIDTH);
   for (let i = 0; i < a.boxes.length; i++) {
     const p = a.boxes[i];
     for (let k = 0; k < b.boxes.length; k++) {
       const q = b.boxes[k];
       // A sign may lean over the head before it when that is low enough, but not as far as its middle.
-      if (levels(p, q, Math.max(p.above, q.above))) need = Math.max(need, p.r - q.l + Math.max(p.clear, q.clear));
+      if (levels(p, q, Math.max(p.above, q.above))) need = Math.max(need, p.r - q.l + white * Math.max(p.clear, q.clear));
       else if (q.kind === 'sign') need = Math.max(need, 0.1 - q.l);
     }
   }
@@ -1631,22 +1669,30 @@ function factorFor(gaps, pulls, from, to, total) {
 }
 
 // Where the columns stand in a given width.
-function spread({ gaps, pulls, offs, liked, least, lead }, width, pickup) {
+function spread(spaced, width, pickup) {
+  const { liked, least, lead } = spaced;
   const left = pickup ? Math.max(0, width - liked) : 0;
   const room = width - left;
   // A little of the slack goes between the bar line and the first note.
   const pad = Math.min(0.5, Math.max(0, (room - least) * 0.06));
-  const own = pad ? [gaps[0] + pad, ...gaps.slice(1)] : gaps;
-  const factor = factorFor(own, pulls, 0, own.length - 1, offs.reduce((sum, off) => sum + off, room));
+  const own = sharedOut(spaced, room - pad);
   const xs = [];
-  let x = 0;
-  for (let i = 0; i < own.length; i++) {
-    x += Math.max(own[i], factor * pulls[i]) - offs[i];
-    if (i < own.length - 1) xs.push(x);
-  }
+  let x = pad;
+  for (const gap of own) xs.push((x += gap));
   const from = lead ? lead.width : 0;
   const squeeze = x > room + 1e-6 ? Math.max(0, room - from) / (x - from) : 1; // more than there is room for
-  return { left, xs: xs.map((at) => left + from + (at - from) * squeeze) };
+  return { left, xs: xs.slice(0, -1).map((at) => left + from + (at - from) * squeeze) };
+}
+
+// The gaps of a bar in the room there is for all of them. Where that is not enough for the white in them, that gives way, and the
+// same share of it in every gap: what stands close stays as clear of what is beside it as the others. In less than their ink they are
+// what that takes.
+function sharedOut({ gaps, pulls, offs, bare, ink }, room) {
+  const white = sumOf(bare) - sumOf(ink);
+  const share = (room - sumOf(ink)) / white;
+  if (share < 1) return ink.map((own, i) => own + Math.max(0, share) * (bare[i] - own));
+  const factor = factorFor(gaps, pulls, 0, gaps.length - 1, room + sumOf(offs));
+  return gaps.map((gap, i) => Math.max(gap, factor * pulls[i]) - offs[i]);
 }
 
 // ------------------------------------------------------------------------------------- drawing

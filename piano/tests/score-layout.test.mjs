@@ -387,9 +387,13 @@ test('planLine: bars that are turned one by one stand on one staff, all of them,
       return space !== sheet.space || facts.hands.some((hand) => Math.abs(tops[hand] - usual[hand]) > TINY);
     });
   };
+  // One bar among many: here it is full of signs, so that little of its width is white and can give way.
+  const among = (bar, others) => `${`${others} `.repeat(20)}${bar}${` ${others}`.repeat(20)}`;
+  const runs = 'C5:12 D5:12 E5:6 F5:6 G5:6 A5:6 G5:12 E5:12 D5:6 E5:6 F5:6 G5:6';
+  const signs = { key: [0, false], R: among("C#5+D#5+F#5:12' C5+D5+F5:12' ".repeat(4).trim(), runs), L: 'C3:96 '.repeat(41).trim() };
   let [sheets, lowered] = [0, 0];
-  for (const hands of HANDS) {
-    const facts = scoreFacts(song.chart(hands));
+  for (const [piece, chart] of [...HANDS.map((hands) => [hands, song.chart(hands)]), ['signs', chartOf(signs)]]) {
+    const facts = scoreFacts(chart);
     for (let h = 180; h <= 480; h += 23) {
       for (let w = 480 + ((h * 7) % 90); w < 1500; w += 170) {
         for (const chordNames of [false, true]) {
@@ -397,7 +401,7 @@ test('planLine: bars that are turned one by one stand on one staff, all of them,
           if (!layout || layout.unit !== 'bar') continue;
           for (const grain of [1, 1 / 2, 1 / 3]) {
             const sheet = sheetFor(facts, layout, grain);
-            const where = `${hands}, ${w}x${h}, ${1 / grain} px to one`;
+            const where = `${piece}, ${w}x${h}, ${1 / grain} px to one`;
             assert.deepEqual(aside(facts, sheet), [], `${where}: ${sheet.cols} bars at ${sheet.space} px`);
             sheets += 1;
             if (sheet.space < layout.space - grain / 2 - TINY) lowered += 1;
@@ -409,7 +413,6 @@ test('planLine: bars that are turned one by one stand on one staff, all of them,
   assert.ok(sheets > 200 && lowered > 0, `${sheets} sheets, ${lowered} of them with the lower number of px`);
 
   // Only for a bar that would make all the others a good deal smaller there is no room on it, and then that one alone stands aside.
-  const among = (bar, others) => `${`${others} `.repeat(20)}${bar}${` ${others}`.repeat(20)}`;
   const deep = scoreFacts(chartOf({ key: [0, false], R: among('C5:96', 'C5:96'), L: among('C1+G1:96', 'C3+G3:96') }));
   const [low, high] = [200, 330].map((h) => sheetFor(deep, scoreFor(900, h, deep, { like: 10 }), 1 / 2));
   const made = [low.unit, aside(deep, low), high.unit, aside(deep, high)];
@@ -455,7 +458,7 @@ test('planLine: the pickup shares a line with as many full bars as the others ha
       const cols = sheet.unit === 'bar' ? 1 : sheet.cols;
       const { bars, space } = planLine(facts, sheet, { from: 0, to: cols });
       const needs = bars.map(({ index, beside }) => barNeeds(measures[index], facts.hands, beside));
-      const least = bars.reduce((sum, { lead, tail }, i) => sum + lead + needs[i].least / 1.15 + tail, 0);
+      const least = bars.reduce((sum, { lead, tail }, i) => sum + lead + Math.max(needs[i].tight, needs[i].least / 1.15) + tail, 0);
       const room = (cols * sheet.cellW) / sheet.space;
       assert.equal(sheet.pickup, least <= room, `${name}, ${hands}: they need ${least} of ${room} spaces`);
       if (!sheet.pickup) continue;
@@ -527,13 +530,60 @@ test('planLine: no bar is pressed together while the row it stands in has room l
   assert.ok(alone > 10, `${alone} rows had room left`);
 });
 
+const boxOf = ({ name, x, y, size }) => {
+  const [l, t, r, b] = GLYPHS[name].box.map((value) => (value * size) / UNITS);
+  return { l: x + l, t: y + t, r: x + r, b: y + b };
+};
+
+test('planLine: no sign comes near the head before it or the dot of that, on whatever sheet and however full of them a bar is', (t) => {
+  // Eighths with signs before each of them, in a few bars of a song that has hardly any: the size of the notes goes by the others.
+  // The first of them shares its place with the pickup.
+  const plain = ['C5+E5:12 r:12 D5+F5:24 E5+G5:24 F5+A5:24', 'C3:12 G3:12 C3:12 G3:12 C3:12 G3:12 C3:12 G3:12'];
+  const three = "C#5+D#5+F#5:12' C5+D5+F5:12' ".repeat(4).trim();
+  const full = [
+    [three, 'C3:48 G2:48'],
+    [
+      'r:12 Bb4+Db5:12 B4+D5:12 Bb4+C#5:12 A4+C5:12 Ab4+B4:12 G4+Bb4:12 F#4+A4:12',
+      'r:12 Eb3+Gb3:12 r:12 E3+G3:12 r:12 Eb3+Gb3:12 r:12 D3+F3:12',
+    ],
+    ['C#5+E5:12 D5+F#5:12 Eb5+G5:12 E5+G#5:12 F#5+Bb5:12 F5+A5:12 E5+C#5:12 Eb5+C5:12', "C3+E3:12' C#3+F3:12' D3+F#3:12' Eb3+G3:12' E3:48"],
+  ];
+  const [R, L] = [0, 1].map((hand) => `G4:24 ${Array.from({ length: 48 }, (_, i) => (i % 16 ? plain : full[i / 16])[hand]).join(' ')}`);
+  const rooms = [...ROOMS, ['a laptop with its keys', 1366, 404, 12.5], ['a tablet on its side with its keys', 1024, 308, 10]];
+  const told = [];
+  for (const hands of HANDS) {
+    const facts = scoreFacts(chartOf({ key: [0, false], metres: [[1, 4], [4, 4]], R, L }, hands));
+    for (const [name, w, h, like] of rooms) {
+      for (const grain of [1, 1 / 2, 1 / 3]) {
+        const sheet = sheetFor(facts, scoreFor(w, h, facts, { like }), grain);
+        const least = Math.min(...linesOf(facts, sheet).map((line) => nearestSign(facts, planLine(facts, sheet, line))));
+        assert.ok(least > 0.1, `${name}, ${hands}, ${1 / grain} px to one, ${sheet.rows} x ${sheet.cols}: ${least} of a space`);
+        told.push(least);
+      }
+    }
+  }
+  t.diagnostic(`${told.length} sheets, ${Math.min(...told).toFixed(2)} of a space at the least`);
+});
+
+// How near a sign comes to a head before it, or to the dot over that, in spaces.
+function nearestSign({ hands, notation: { measures } }, { bars, space }) {
+  let least = Infinity;
+  for (const { index, w, lead, tail, beside } of bars) {
+    const { staves } = engraveBar(measures[index], { width: w / space - lead - tail, hands, ...beside });
+    for (const hand of hands) {
+      const boxes = (wanted) => staves[hand].items.filter(({ role }) => role === wanted).map((item) => ({ at: item.at, ...boxOf(item) }));
+      const before = [...boxes('head'), ...boxes('staccato')];
+      for (const sign of boxes('sign')) {
+        for (const ink of before) if (ink.at < sign.at && ink.b > sign.t && ink.t < sign.b) least = Math.min(least, sign.l - ink.r);
+      }
+    }
+  }
+  return least;
+}
+
 test('loopSheet: every bar of the song looped by itself has the room it needs, signs and all, and nothing in it touches', () => {
   // The rooms in which bars are turned one by one, for one hand as well.
   const rooms = [[667, 275], [701, 314], [740, 260], [932, 330], [1280, 474], [1366, 520], [1536, 610], [522, 172]];
-  const boxOf = ({ name, x, y, size }) => {
-    const [l, t, r, b] = GLYPHS[name].box.map((value) => (value * size) / UNITS);
-    return { l: x + l, t: y + t, r: x + r, b: y + b };
-  };
   const meet = (one, other) => Math.min(one.r, other.r) - Math.max(one.l, other.l) > 0.1
     && Math.min(one.b, other.b) - Math.max(one.t, other.t) > 0.1;
   let looped = 0;
@@ -588,6 +638,12 @@ test('loopSheet: the bars behind a loop fill what it leaves, and a sheet that ne
     if (row.cols > 1) faint += 1;
     assert.equal(space, wide.space, `bar ${bar}: nothing is drawn smaller for the bars nobody plays`);
     assert.ok(Math.abs(head + bars.reduce((sum, one) => sum + one.w, 0) - w) < 0.01, `bar ${bar}: the row is full`);
+    // There are only as many as leave the loop the room it likes, with the signs at its ends.
+    const asks = bars.reduce((sum, { index, lead, tail, beside }) => {
+      const { liked, least } = barNeeds(facts.notation.measures[index], facts.hands, beside);
+      return sum + lead + tail + (index > bar ? least : liked);
+    }, 0);
+    assert.ok(row.cols === 1 || asks * space <= w - head, `bar ${bar}: ${row.cols} bars ask for ${asks * space} of ${w - head} px`);
   }
   assert.ok(faint > 0.9 * loops, `${faint} times of ${loops} there is room for a bar behind it`);
   const rows = sheetFor(facts, scoreFor(390, 595, facts, { like: 10 }), 1);
@@ -610,31 +666,32 @@ test('loopSheet: in a loop that goes round the bars with the signs have room eno
         for (let first = 0; sheet.unit === 'bar' && first < length; first++) {
           const last = first + sheet.cols + (first === 0 && sheet.pickup ? 1 : 0);
           if (last >= length) break;
-          // The cells of the loop, and the share of what it needs that the tighter one of its ends has.
+          // The cells of the loop, and how much the tighter of its ends has of the least it can do with, in notes as large as the others'.
           const cellsOn = (one) => {
             const plans = [];
             for (let bar = first; bar <= last; bar = plans.at(-1).bars.at(-1).index + 1) {
               const line = { from: bar, to: bar === 0 && one.pickup ? 1 : bar };
               plans.push(planLine(facts, one, line, { repeat: { from: first, to: last }, end: last, cell: 1 }));
             }
-            const shareOf = ({ space }, { index, w: wide, lead, tail, beside }) => (
-              (wide / space - lead - tail) / barNeeds(measures[index], hands, beside).least
-            );
-            return { plans, share: Math.min(...[plans[0], plans.at(-1)].flatMap((plan) => plan.bars.map((bar) => shareOf(plan, bar)))) };
+            const shareOf = ({ index, w: wide, lead, tail, beside }) => {
+              const { tight, least } = barNeeds(measures[index], hands, beside);
+              return (wide / one.space - lead - tail) / Math.max(tight, least / 1.15);
+            };
+            return { plans, share: Math.min(...[plans[0], plans.at(-1)].flatMap((plan) => plan.bars.map(shareOf))) };
           };
           const round = loopSheet(facts, sheet, { first, last });
           const loop = `${hands.join('')} at ${w}x${h}, ${1 / grain} px to one, bars ${first} to ${last}`;
           const where = `${loop}: ${round.cols} of ${round.space} px`;
           const { plans, share } = cellsOn(round);
           const usual = usualTops(facts, round);
-          assert.ok(share >= 1 / 1.15 - TINY, `${where}, and an end has ${share} of what it needs`);
+          assert.ok(share >= 1 - TINY, `${where}, and an end has ${share} of what it needs`);
           for (const { space, tops, bars } of plans) {
             const isLevel = hands.every((hand) => Math.abs(tops[hand] - usual[hand]) < TINY);
             assert.ok(space === round.space && isLevel, `${where}, but bar ${bars[0].index} of ${space} px at ${JSON.stringify(tops)}`);
           }
           seen.loops += 1;
           if (round === sheet) continue;
-          assert.ok(cellsOn(sheet).share < 1 / 1.15, `${where}, and nothing asked for that`);
+          assert.ok(cellsOn(sheet).share < 1, `${where}, and nothing asked for that`);
           assert.ok(Math.abs(round.space / grain - Math.round(round.space / grain)) < TINY && Number.isInteger(round.cellW), where);
           const isFewer = round.cols < sheet.cols;
           const least = isFewer || sheet.cols < 3 ? 1 / 1.15 : 0.9; // two bars stay two

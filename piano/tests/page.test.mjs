@@ -67,6 +67,37 @@ function writeClicks(file) {
   fs.writeFileSync(file, wav);
 }
 
+// The stub engine at a piano of which no key under D4 reaches the microphone. Every other click is a strike of all that is asked
+// for, and the rest is what is heard of it, which like the real engine it says a quarter of a second later.
+const LOWEST_HEARD = 62;
+const HALF_DEAF_ENGINE = `import { createEngine as createStub } from './tests/fixtures/stub-engine.js';
+export function createEngine(options) {
+  const engine = createStub(options);
+  let target = null;
+  let clicks = 0;
+  let answer = null; // what is still to be said
+  const setTarget = (next) => engine.setTarget((target = next));
+  const heard = (event) => {
+    if (event.type === 'hear' && answer && event.time >= answer.time + 0.25) {
+      const late = { ...answer, time: event.time };
+      answer = null;
+      return [event, late];
+    }
+    if (event.type !== 'match') return [event];
+    const have = target.notes.filter((midi) => midi >= ${LOWEST_HEARD});
+    const missing = target.notes.filter((midi) => midi < ${LOWEST_HEARD});
+    clicks += 1;
+    if (clicks % 2 === 0 && !missing.length) {
+      target = target.then.length ? { ...target.then[0], then: target.then.slice(1) } : null;
+      return [event];
+    }
+    engine.setTarget(target);
+    if (clicks % 2 === 0 && have.length) answer = { type: 'progress', id: event.id, time: event.time, have, missing };
+    return [];
+  };
+  return { ...engine, setTarget, process: (samples) => engine.process(samples).flatMap(heard) };
+}`;
+
 before(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'piano-page-'));
   const root = path.join(tmp, 'site');
@@ -123,7 +154,7 @@ async function keepSong(context) {
  * @param {string} [options.at]  what is opened, from the root of the site
  * @param {boolean} [options.bare]  nobody has opened a song in this browser yet
  * @param {Function} [options.init]  run in the page before anything of its own
- * @param {boolean} [options.stub]  the stub engine in place of engine.js
+ * @param {boolean | string} [options.stub]  the stub engine in place of engine.js, or the text of another
  * @param {RegExp} [options.expected]  lines of the console that belong to what is tested
  * @param {(hand: object) => Promise<void>} body  `hand` is what handOn returns
  */
@@ -148,7 +179,8 @@ async function withPage({ size, scheme = 'light', locale = 'en-GB', at = 'piano/
     if (!bare) await keepSong(context);
     if (init) await context.addInitScript(init);
     const stubFile = path.join(PIANO, 'tests/fixtures/stub-engine.js');
-    if (stub) await context.route('**/piano/engine.js', (route) => route.fulfill({ path: stubFile }));
+    const engine = typeof stub === 'string' ? { contentType: 'text/javascript', body: stub } : { path: stubFile };
+    if (stub) await context.route('**/piano/engine.js', (route) => route.fulfill(engine));
     await page.goto(`${site.url}/${at}`);
     const frame = page.frames()[page.frames().length - 1];
     const hand = await handOn(page, frame, context);
@@ -188,6 +220,7 @@ async function handOn(page, frame, context) {
       word: text('.sg-word'),
       message: text('.sg-msg'),
       button: [...document.querySelectorAll('.sg-main .lbl')].filter(seen).map((el) => el.textContent.trim()).join(' '), // a line each
+      answers: [...document.querySelectorAll('.sg-answer')].filter(seen).map((el) => el.getAttribute('aria-label') || el.innerText),
       count: text('.sg-count .lbl'),
       notice: document.querySelector('.view-notice.on') ? text('.view-notice') : '',
       strike: keys('.k.s-strike'),
@@ -306,9 +339,12 @@ function findFaults(least) {
     check('the message', line, { text: line });
     if (line.scrollWidth > line.clientWidth) faults.push(`the message is cut: ${line.textContent}`);
   }
+  const answers = [...document.querySelectorAll('.sg-answer')].filter(seen);
+  for (const el of answers) check('an answer', el, { tall: least.BUTTON, wide: least.BUTTON });
   for (const [name, selector] of [['back', '.sg-back'], ['pause', '.sg-pause'], ['the big button', '.sg-main'], ['menu', '.sg-menu']]) {
     const el = document.querySelector(selector);
-    if (name === 'pause' && !seen(el)) continue; // only Follow has one beside the big button
+    // Only Follow has a pause button beside the big one, and while the page asks something the answers stand in their place.
+    if (!seen(el) && (name === 'pause' || (name !== 'menu' && answers.length))) continue;
     check(name, el, { tall: least.BUTTON, wide: least.BUTTON });
   }
   all.remove();
@@ -717,6 +753,47 @@ describe('the page', () => {
     }
   });
 
+  test('a hand that is not heard: the page moves on from its chords, and offers the other one alone', LIMIT, async (t) => {
+    const init = () => {
+      if (localStorage.getItem('piano-follow:v1:checked') === null) localStorage.setItem('piano-follow:v1:checked', 'true');
+      window.said = []; // the lines of the sign, each once
+      const read = () => {
+        const line = document.querySelector('.sg-msg')?.textContent.replace(/\s+/g, ' ').trim();
+        if (line && line !== window.said.at(-1)) window.said.push(line);
+      };
+      new MutationObserver(read).observe(document, { subtree: true, childList: true, characterData: true });
+    };
+    await withPage({ size: PHONE, stub: HALF_DEAF_ENGINE, init }, async ({ page, look, tap, until, settled, faults }) => {
+      await tap('main');
+      for (let again = 0; ; again++) { // as in the test of the microphone
+        await until(() => ['practice', 'trouble'].includes(document.querySelector('#app').dataset.screen));
+        if ((await look()).screen === 'practice') break;
+        assert.ok(again < 3, `no sound from the fake microphone: ${await page.locator('.part-pages').innerText()}`);
+        t.diagnostic(`no audio from the fake microphone yet: "Try again" (${again + 1})`);
+        await tap('main');
+      }
+      // Six keys, of which the two of the left hand are not heard, and then three with two more of them.
+      await until(() => document.querySelector('.sg-answer')?.getClientRects().length > 0);
+      let now = await look();
+      const said = await page.evaluate(() => window.said);
+      assert.equal(said.filter((line) => line === 'Moved on. I could not be sure of that one.').length, 2, said.join(' | '));
+      assert.ok(said.includes('Two keys not heard. Again?'), said.join(' | '));
+      assert.deepEqual([now.bar, now.flags], ['Bar 1', ['Right hand: F, heard', 'Left hand: D flat, not heard']], 'the third chord');
+      assert.match(now.message, /^Practise one hand\?/);
+      assert.deepEqual([now.answers, now.button], [['Right hand', 'Both hands'], '']);
+      assert.deepEqual(await faults(), []);
+      await settled();
+      await page.locator('.sg-answer').first().tap();
+      await until(() => document.querySelector('.sg-main').getClientRects().length > 0);
+      // From there on only the keys of that hand are asked for, and each is heard.
+      now = await look();
+      assert.deepEqual([now.answers, now.button], [[], 'I played it']);
+      assert.ok(now.strike.every((midi) => midi >= LOWEST_HEARD) && ['Bar 1', 'Bar 2'].includes(now.bar), JSON.stringify(now));
+      assert.equal(await page.evaluate((key) => JSON.parse(localStorage.getItem(`${key}settings`)).hands, STORE), 'right');
+      await until(() => document.querySelector('.sg-bar').textContent.trim() === 'Bar 2');
+    });
+  });
+
   test('at a desk: the letter rows play, Space pauses, the arrows turn, Tab stays in the menu', LIMIT, async () => {
     await withPage({ size: DESK, scheme: 'dark' }, async ({ page, look, click, faults }) => {
       await click('[data-id="way-keys"]');
@@ -1015,7 +1092,7 @@ describe('the page', () => {
         await tap('main');
       }
       assert.equal((await look()).heading, 'Sound check');
-      await until(() => /4 of 4 keys heard/i.test(document.querySelector('.part-pages').innerText));
+      await until(() => /4 of 4 keys and the chord heard/i.test(document.querySelector('.part-pages').innerText));
       // What it found comes into view by itself: whoever plays has no hand free to scroll.
       await until(() => {
         const box = (part) => document.querySelector(`.part-pages ${part}`).getBoundingClientRect();
@@ -1023,7 +1100,8 @@ describe('the page', () => {
       });
       await tap('main');
       await screen('practice');
-      assert.equal((await look()).word.replace(/^Hears.*/, 'Listening'), 'Listening');
+      // (The first click may have been a match already: then the sign shows ticks for a moment, and no word.)
+      assert.match((await look()).word, /^(Listening|Hears.*|)$/);
       await until(() => document.querySelector('.sg-bar').textContent.trim() === 'Bar 1');
       await until(() => document.querySelectorAll('.part-strip .st-mark, .sg-last[aria-label]').length > 0);
 

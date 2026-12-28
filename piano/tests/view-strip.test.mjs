@@ -656,8 +656,8 @@ test('railLabels: every bar is numbered, every section lettered, every change of
       while (told >= 0 && !labels[told].chord) told -= 1;
       if (step.chord) assert.equal(told >= 0 ? labels[told].chord : '', step.chord, `${hands}: the harmony over step ${index}`);
     });
-    // Counted in the MIDI file: 75 bars, 82 changes of harmony that are not at a bar line, ten parts.
-    if (hands === 'both') assert.deepEqual([labels.length, inside.length, lettered.length], [157, 82, 10]);
+    // Counted in the MIDI file: 75 bars, 90 changes of harmony that are not at a bar line, ten parts.
+    if (hands === 'both') assert.deepEqual([labels.length, inside.length, lettered.length], [165, 90, 10]);
   }
 });
 

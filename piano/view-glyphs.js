@@ -192,6 +192,10 @@ export const ICONS = Object.freeze({
   songs:
     'M7.4 4.8 22 2v14.8h-2.6V7.4L10 9.2v9.6H7.4z|M2 18.8a4 3.4 0 1 0 8 0 4 3.4 0 1 0-8 0z|M14 16.8a4 3.4 0 1 0 8 0 4 3.4 0 1 0-8 0z',
   close: 'M4.2 2 12 9.8 19.8 2 22 4.2 14.2 12 22 19.8 19.8 22 12 14.2 4.2 22 2 19.8 9.8 12 2 4.2z',
+  // The hands, by the marks their keys have in the part: a square for the left one, a disc for the right one.
+  left: 'M4 4h16v16H4z',
+  right: 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z',
+  both: 'M1 7.4h9.2v9.2H1z|M17.8 6.8a5.2 5.2 0 1 0 0 10.4 5.2 5.2 0 1 0 0-10.4z',
 });
 
 /**

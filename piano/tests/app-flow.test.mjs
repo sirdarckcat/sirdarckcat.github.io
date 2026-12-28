@@ -483,15 +483,18 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       await page.waitForFunction(() => T.view.last.soundcheck && T.view.last.soundcheck.finished, null, WAIT);
       model = await look(page);
       assert.deepEqual(model.soundcheck.keys.map((key) => key.state), ['done', 'done', 'done', 'done']);
+      assert.deepEqual([model.soundcheck.chord.keys.length, model.soundcheck.chord.state], [6, 'done'], 'and the chord it begins with');
       assert.equal(model.soundcheck.level, 'good', 'clicks at half of full scale arrive at a good level');
       assert.ok(
         await page.evaluate(() => T.view.heard.length > 10 && T.view.heard.every((heard) => heard.level <= 0)),
         'what is heard reaches the view',
       );
 
-      // Start playing: from here every click is a match for the step the app waits at.
-      await page.evaluate(() => T.view.send({ type: 'soundcheck-done' }));
-      model = await look(page);
+      // Start playing: from here every click is a match for the step the app waits at. (Looked at before one can come.)
+      model = await page.evaluate(() => {
+        T.view.send({ type: 'soundcheck-done' });
+        return T.look();
+      });
       assert.deepEqual([model.screen, model.practice.state, model.practice.step], ['practice', 'playing', 0]);
       await page.waitForFunction(() => T.view.last.practice.step >= 4, null, WAIT);
       model = await look(page);

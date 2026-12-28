@@ -60,8 +60,8 @@ const PART_BARS = 8; // of a song without sections of its own: as long as a phra
  * whatever the file holds. songFromMidi, encodeSong and decodeSong refuse what is beyond them
  * (but for the words: a MIDI file with more makes a song without any).
  * - `notes` (50000): the notes of both hands. An hour of busy piano playing has about 40000. The
- *   worst file that could be made up with this many takes most of a second to turn into a song
- *   and its chart, and about 200 MB (see songFromMidi), which is why the ceiling is not higher.
+ *   worst file that could be made up with this many takes about a second to turn into a song and
+ *   its chart, and about 200 MB (see songFromMidi), which is why the ceiling is not higher.
  * - `beats` (50000): the length, in beats of its time signatures. Seven hours at 120 BPM. Every
  *   time signature starts a bar, so a song has no more time signatures than beats either.
  * - `struckTogether` (64): notes struck within a 64th note (`ppq / 16` ticks) of one another,
@@ -129,14 +129,19 @@ function beatTicks(ppq, den) {
 /**
  * Up to where the bars of a song are counted: up to its last strike, and as far as a key is held on from there. A key that is let go less
  * than a quarter of a beat after a bar line does not make a bar of its own, and the rest at the end of a file makes none. What is struck
- * a tick before a line, or a millisecond, is on it (nearGrid in chart.js), and has its bar.
- * @param {Array<{ tick: number, dur: number }>} notes  sorted by tick, at least one
- * @param {number} ppq
+ * a tick before a line, or a millisecond, is on it (nearGrid in chart.js), and has its bar. So has what somebody strikes a little earlier,
+ * by up to a tenth of a beat and 20 ms (`reach` in chart.js), if more than a fifth of that itself lies after the line. The last of some
+ * short values comes as near to a line, but is let go there or hardly later, whatever else is held on.
+ * @param {{ notes: Array<{ tick: number, dur: number }>, ppq: number, tempo: Array<{ tick: number, bpm: number }> }} song  `notes` and
+ *   `tempo` sorted by tick, at least one of each
  * @returns {number} the `endTick` for songBars, not always a whole number
  */
-export function endOfPlaying(notes, ppq) {
-  const lastEnd = notes.reduce((end, { tick, dur }) => Math.max(end, tick + dur), 0);
-  return Math.max(notes[notes.length - 1].tick + Math.floor(ppq / 400) + 1, lastEnd - ppq / 4);
+export function endOfPlaying({ notes, ppq, tempo }) {
+  const last = notes[notes.length - 1].tick;
+  const { bpm } = tempo[Math.max(0, countWhile(tempo, (mark) => mark.tick <= last) - 1)];
+  const early = ppq / 10 + (0.02 * bpm * ppq) / 60;
+  const upTo = (end, { tick, dur }) => Math.max(end, tick + Math.min(0.8 * dur, early), tick + dur - ppq / 4);
+  return notes.reduce(upTo, last + Math.floor(ppq / 400) + 1);
 }
 
 /**
@@ -214,11 +219,11 @@ export function countWhile(items, test) {
  * side by side are found several times as fast as objects that each have to be fetched.
  * @param {ArrayLike<number>} values  ascending, typically a Float64Array
  * @param {number} limit
+ * @param {number} [low]  what the answer is known to be at the least, and
+ * @param {number} [high]  at the most
  * @returns {number} 0 to values.length
  */
-export function countUpTo(values, limit) {
-  let low = 0;
-  let high = values.length;
+export function countUpTo(values, limit, low = 0, high = values.length) {
   while (low < high) {
     const middle = (low + high) >> 1;
     if (values[middle] <= limit) low = middle + 1;
@@ -481,16 +486,16 @@ const tempoOutOfRange = (bpm) =>
  * with a tempo, a time signature and a press of the pedal on every beat; or every key of the
  * piano ringing at every one of 50000 steps), on one core of a 2.1 GHz server that had other
  * work to do, in processor time: a file is refused within an eighth of a second, or converted
- * in 0.3 to 0.55 s. parseMidi before it takes up to 0.2 s for two megabytes (0.15 s for these
- * files), and buildChart after it 0.1 to 0.35 s. That is 0.55 to 0.95 s for the three together,
+ * in 0.3 to 0.6 s. parseMidi before it takes up to 0.2 s for two megabytes (0.15 s for these
+ * files), and buildChart after it 0.1 to 0.35 s. That is 0.65 to 1.05 s for the three together,
  * the more the busier the machine was. By the clock it was up to half as much again with as
  * many jobs on the machine as it has cores, and two to three times as much with three times as
- * many. The process (Node) grew to between 175 and 220 MB, of which 40 MB were there before a
+ * many. The process (Node) grew to between 170 and 220 MB, of which 40 MB were there before a
  * file was read; what the song and its chart hold once everything else has been collected is
  * 65 to 77 MB of it. In Chromium on the same machine, which had more jobs than cores then, the
  * three took 0.7 to 1.5 s by the clock, and the process of the page grew from the 93 MB of an
  * empty page to between 230 and 250 MB, 35 to 40 MB of it for the song and its chart.
- * An hour of dense piano music (49000 notes) took 0.25 to 0.4 s for the three and 125 MB (in
+ * An hour of dense piano music (49000 notes) took 0.3 to 0.5 s for the three and 130 MB (in
  * Chromium 0.6 to 0.8 s by the clock and 160 MB). The ceilings are what keeps it there, and
  * lower ones would refuse real pieces. The cost goes by the notes and by the keys that ring at
  * each of them (a chart lists them step by step). The same notes over 20000 beats took up to a
@@ -719,7 +724,7 @@ function markedSections(marked, firstNoteTick, ppq, endTick) {
 // The parts of a song that names no sections: eight bars each, as a pianist would count them, so
 // that a pickup goes with the first. The last takes what is less than half a part along.
 function partsOf(song) {
-  const bars = songBars({ ...song, endTick: endOfPlaying(song.notes, song.ppq) }).filter((bar) => bar.number > 0);
+  const bars = songBars({ ...song, endTick: endOfPlaying(song) }).filter((bar) => bar.number > 0);
   const lastStrike = song.notes[song.notes.length - 1].tick;
   const played = countWhile(bars, (bar) => bar.tick <= lastStrike);
   let size = PART_BARS;
@@ -827,64 +832,135 @@ function correlation(a, b) {
 
 // ------------------------------------------------------------------------------ chord labels
 
-// Chord labelling works beat by beat. Each beat gets a weight for every pitch class sounding in
-// it, each candidate chord a score for how well it explains those weights (chordFitter), and a
+// Chord labelling works beat by beat. Each beat gets a weight for every pitch class heard in it,
+// each candidate chord a score for how well it explains those weights (chordFitter), and a
 // best-path search picks one chord per beat, paying a price for every change so that a chord
 // needs real evidence to appear and a stray note cannot dislodge one.
 //
-// Weights, per note and per beat it sounds for. The left hand carries the harmony, so it counts
-// in full while its keys are down, and for a quarter while only the pedal keeps a note ringing:
-// by then it is fading, and the pedalling in MIDI files is too loose to set against notes that
-// are struck. In a right-hand chord the top note is the melody and the notes under it are
-// harmony, which count for half. A melody note counts for a quarter, half of that when it is
-// struck off the beat, and not at all when it is a single note over in less than half a beat:
-// that is a passing note, unless the same key is being repeated.
+// The ear puts together what is not struck together: a bass note and the chord after it, the notes
+// of a broken chord. So what is struck is heard until something takes its place, even when its keys
+// are let go before, but not beyond the bar line, where the harmony is most likely to change:
+//   - what the left hand strikes, until it strikes again;
+//   - a bass note under what the hand strikes above it, until the next bass or the next chord (see
+//     findFigures);
+//   - a chord of the right hand, until its next chord or the next bass. Its top note ends with its
+//     key, as any note of the melody does, unless the chord answers a bass (see markAnswers).
+// The pedal adds no weight to that: in MIDI files it is often held over more than one harmony.
+//
+// Weights, per note and per beat it is heard for. The left hand carries the harmony and counts in
+// full, the bass under what is struck above it for half. In the right hand the top note is the
+// melody and the notes under it are harmony. In a chord of three notes or more the top one belongs
+// to the chord as well, and of two notes the lower one may be a second voice of the melody: these
+// two count for half. So do, or a little more, the notes of a chord that the right hand breaks (see
+// brokenChords), which are melody and harmony at once. Any other melody note counts for a quarter,
+// half of that when it is struck off the beat, and not at all when it only passes: a single note
+// that is come to by step and left by step within less than half a beat.
+//
+// These numbers and the ones below come from trying where the chords are known: in folk tunes under
+// eighteen kinds of accompaniment, and in rags. With one of them somewhat larger or smaller nothing
+// to speak of changes, or the ones lose what the others gain.
 const LEFT_WEIGHT = 1;
-const PEDAL_WEIGHT = 0.25;
-const RIGHT_CHORD_WEIGHT = 0.5;
+const BASS_BELOW_WEIGHT = 0.5;
+const RIGHT_CHORD_WEIGHT = 0.75;
+const CHORD_OR_MELODY_WEIGHT = 0.5;
+const BROKEN_CHORD_WEIGHT = 0.6;
 const MELODY_WEIGHT = 0.25;
 const OFF_BEAT = 0.5;
-const PASSING_BEATS = 0.45; // "less than half a beat", with room for notes written a tick short
-// A note has to sound for this share of a beat to be the beat's bass or to count as harmony being
-// there at all: the pedal coming up a tick after the bar line does not carry the old bass over.
-// It is a quarter of the beat, with room for sixteenths that a program has written a tenth short.
+const PASSING_BEATS = 0.45; // "less than half a beat", with room for a note that comes a tick early
+// A chord that the right hand breaks is a run of this many notes at least, a bar of 3/4 in eighth
+// notes: shorter ones are turns of a tune. They follow each other by half a beat, with room for one
+// that comes late; in 6/8 a run of eighth notes is the tune itself, as in a jig. A note of the
+// chord comes back within this many strikes: a broken seventh chord has four notes to go round.
+const BROKEN_CHORD_RUN = 6;
+const BROKEN_CHORD_BEATS = 0.6;
+const BROKEN_CHORD_ROUND = 4;
+// A single note of the left hand that moves on by step within a quarter note, with room for a tick
+// more, leads to the next one and counts no more than melody (see isPassing). One that takes longer
+// has stayed.
+const PASSING_BASS_QUARTERS = 1.1;
+// A chord that the left hand breaks goes up in quarter notes or shorter ones (see isAbove). In any other
+// order it takes eighth notes or shorter ones to be heard as one, or notes that come back (see isOverBass).
+// Both numbers have room for a note that comes late.
+const RISING_QUARTERS = 1.1;
+const FIGURE_QUARTERS = 0.6;
+// A bass struck this often in a bar with one note above it that moves by step is a shuffle (see
+// shuffleStrikes): four strikes are half a bar of eighths. Twice over one bass is a suspension
+// that resolves, and both of those are chords.
+const SHUFFLE_RUN = 4;
+// A note has to sound for this share of a beat to be the beat's bass, to be heard in its bar or,
+// when it is held over from the beat before, to count as harmony being there at all: the pedal
+// coming up a tick after the bar line does not carry the old bass over, and a note struck a tick
+// before it is not heard in the old bar. It is a quarter of the beat, with room for sixteenths that
+// a program has written a tenth short.
 const AUDIBLE_SHARE = 0.225;
 // The price of changing chord, in the units of the weights above (a left-hand triad held for a
-// beat weighs 3). Harmony moves on bar lines more readily than inside the bar.
+// beat weighs 3). Harmony moves on bar lines more readily than inside the bar, and least of all
+// inside the beat of three eighth notes that is felt in 6/8, 9/8 and 12/8. Were that dearer still,
+// a bar of 6/8 with three chords of two eighth notes would lose its chords.
 const CHANGE_ON_DOWNBEAT = 0.75;
 const CHANGE_MID_BAR = 1;
 const CHANGE_ELSEWHERE = 1.25;
-const HELD_BEATS = 0.9; // a bass note is "held" from one beat up, again allowing for a tick short
-// A held bass note that is not in the chord is a passing note if it is over after a beat, with room
-// for one that runs into the next; held longer than that, it is the bass of some other harmony.
-const PASSING_BASS_BEATS = 1.1;
-// Every quality except the bare fifth: two notes are not enough to put a name on the harmony.
+const CHANGE_IN_BEAT = 1.5;
+// A chord begins where its root is. Two notes of it are also two notes of the chord a third below,
+// C and E of A minor, and with nothing against it the chord that follows would be named from where
+// its first notes are. So a chord taken up on a beat that has not got its root costs this much
+// more (see rootsPerBeat). With less than 0.6 an A minor still takes the C and E before it in
+// places; up to 0.8 nothing to speak of changes, and from 1 on other chords are lost.
+const CHANGE_WITHOUT_ROOT = 0.6;
+// In a bar with neither third above a root, a chord on it is taken to have the third of the key.
+// That is worth as much in a beat as a left-hand note heard for a twentieth of it: enough to tell
+// major from minor, and too little to outweigh a note that is there.
+const THIRD_OF_KEY = 0.05;
+// The third of the key may be in the bar as a note of another chord, the C of F after a bare fifth
+// on A. Then major and minor fit that fifth alike, and the chord whose third nobody plays in the
+// bar loses a fifth of the above: it decides between two chords that are level, and nothing else.
+const THIRD_UNHEARD = 0.01;
+const HELD = 0.9; // of the beat or the bar a note is "held" for, again with room for one that is short
+// Every quality except the bare fifth, which is named as a triad with the third of the key.
 const LABEL_QUALITIES = CHORD_QUALITIES.filter((quality) => quality !== '5');
 const LABEL_TONES = LABEL_QUALITIES.map((quality) => parseChord(`C${quality}`).intervals);
+// The states of the search are the chords there are to choose from: 12 * (index into
+// LABEL_QUALITIES) + root, so the simplest reading comes first and wins ties.
 const STATES = LABEL_QUALITIES.length * 12;
-// The fit of every chord at once (theory.js): fits[state] for the state 12 * quality + root.
+// The third of every state, or what it has in its place, as a bit of a 12-bit mask of pitch classes.
+const THIRD_BITS = Uint16Array.from({ length: STATES }, (_, state) => 1 << ((state + LABEL_TONES[Math.floor(state / 12)][1]) % 12));
+// The fit of every chord at once (theory.js): fits[state].
 const fitChords = chordFitter(LABEL_QUALITIES);
+// The third of the chord on each note of a key, by its distance from the tonic, both in semitones;
+// 0 for a note that is not in the scale. The dominant of a minor key has the leading note in it.
+const THIRDS_IN_KEY = { major: [4, 0, 3, 0, 3, 4, 0, 4, 0, 3, 0, 3], minor: [3, 0, 3, 4, 0, 3, 0, 4, 4, 0, 4, 3] };
 const NO_CHORD = 'N.C.';
+const ANY_NOTE = 0xfff; // all twelve pitch classes, as a 12-bit mask
+const FIFTH = 7; // semitones
+const OCTAVE = 12;
 
 /**
- * Labels the harmony of a song from the notes that sound: at most one chord change per beat,
- * each label on a beat.
+ * Labels the harmony of a song the way a lead sheet does: at most one chord change per beat, each
+ * label on a beat.
  *
- * The left hand, the bass and long notes weigh most, and quick passing notes in the right hand
- * are ignored. The simplest symbol that explains the notes is used: a seventh or a suspension
- * has to carry real weight before it is named. A chord is only named if its root, its third (or
- * suspension) and one more of its notes sound together at some point. A slash bass is written
- * when the chord arrives over a bass note of its own (a single note or octaves in the left hand,
- * not the bottom of a chord, held for a beat or more) that is not the root, and the slash goes
- * again when the root arrives in the bass.
+ * What is struck one after another within a bar is put together as the ear does it. A bass and the
+ * chord after it, a broken chord or a tenth are one harmony, whether the keys are held, let go at
+ * once or joined by the pedal. The left hand, the bass and long notes weigh most, and passing notes
+ * are all but ignored. The simplest symbol that explains the notes is used: a seventh or a
+ * suspension has to carry real weight before it is named, and G, B and D over C are G/C rather than
+ * a Cmaj9 without its third. A chord is only named if two notes of its triad are heard at the same
+ * moment somewhere, or all three struck one after another within a bar; a third that is missing is
+ * taken from the key.
  *
- * A passage too thin to name, such as bare octaves, keeps the label before it for as long as its
- * bass stays with that chord. A bass note of its own that is not a note of the chord ends the
- * label: 'N.C.' is written on the first beat of the passage that the note is heard in. The
- * exception is a passing note, one that lasts about a beat and from which the bass steps on to a
- * note of the chord, or of the chord that comes next when it leads into that. A whole bar in
- * which the left hand is silent and the right hand plays no chord of three different notes is
- * 'N.C.' as well.
+ * A slash bass is written when the chord arrives over a bass note of its own (a single note or
+ * octaves in the left hand, not the bottom of a chord, with nothing struck after it for a beat or
+ * more) that is not the root. The slash goes again when the root arrives in the bass. Such a note
+ * is meant when it is held for the rest of its bar or part of a line that moves by step. One that
+ * is not has no slash if the root follows within the bar. While the chord goes on and is heard over
+ * another such note at the start of a bar, that is written only if it is meant, and either a note
+ * of the chord or on the way down from its root (C, C/B, Am). So a bass that goes to and fro
+ * between the notes of the chord does not make a slash chord.
+ *
+ * A passage too thin to name, such as bare octaves or a run that both hands play in unison, keeps
+ * the label before it until a whole bar of it begins on a bass note that is not in that chord.
+ * That bar is 'N.C.', or, when nothing but the keynote or the fifth above it is heard in it, the
+ * chord of the key on that note. A whole bar in which the left hand is silent and the right hand
+ * neither plays nor breaks a chord of three different notes is 'N.C.' as well.
  *
  * @param {Song} song  only ppq, timeSignatures, key, notes, pedal and endTick are used
  * @returns {Array<{ tick: number, symbol: string }>} sorted by tick, one entry per change of
@@ -896,53 +972,56 @@ export function labelChords(song) {
   const evidence = gatherEvidence(beats, harmonicVoices(song, beats));
   const first = evidence.total.findIndex((total) => total > 0);
   if (first < 0) return [];
-  const silent = silentBars(beats, evidence.support);
-  const path = bestPath(beats, evidence, silent);
-  const symbolOf = (root, quality, bass = null) => chordSymbol(root, quality, { bass, key: song.key });
+  markSilentBars(beats, evidence.support);
+  const path = bestPath(beats, evidence, song.key, first);
+  // `heard` are the notes of the bars the chord is in.
+  const symbolOf = (state, bass = null, heard = ANY_NOTE) => {
+    const root = state % 12;
+    const quality = LABEL_QUALITIES[Math.floor(state / 12)];
+    // C, G, B and D are G over C, as long as nobody plays the E of Cmaj9.
+    if (quality === 'maj9' && !(heard & THIRD_BITS[state])) return symbolOf((root + FIFTH) % 12, bass ?? root);
+    // A major seventh or a ninth that is the bass is no colour of the chord, and the slash says it: C/B, C/D.
+    const added = quality === 'maj7' || quality === 'add9' ? tonesOf(state)[3] : -1;
+    return chordSymbol(root, bass !== null && pitchClass(bass) === added ? '' : quality, { bass, key: song.key });
+  };
 
   const labels = [];
-  const put = (tick, symbol) => {
-    if (labels.length === 0 || labels[labels.length - 1].symbol !== symbol) labels.push({ tick, symbol });
+  const put = (i, symbol) => {
+    if (labels.length === 0 || labels[labels.length - 1].symbol !== symbol) labels.push({ tick: beats[i].tick, symbol });
   };
   // A passage too thin to name may run through several chords of the path. It is judged as a
   // whole, from the beat `thinFrom` up to the beat `until`, when the walk below gets to what
-  // follows it: `tonesAfter` are the pitch classes of the chord named there, if one is.
+  // follows it.
   let thinFrom = -1;
-  const closeThinPassage = (until, tonesAfter = []) => {
-    const before = thinFrom >= 0 && labels.length > 0 ? parseChord(labels[labels.length - 1].symbol) : null;
-    // 'N.C.' has no root: with no chord in force there is nothing for the bass to leave.
-    const left = before && before.root !== null ? bassLeaves(evidence.bass, beats, thinFrom, until, before.pitchClasses, tonesAfter) : -1;
-    if (left >= 0) put(beats[left].tick, NO_CHORD);
+  const closeThinPassage = (until) => {
+    for (let i = thinFrom; i >= 0 && i < until && labels.length > 0; i = beats[i].bar.to) {
+      const { bar } = beats[i];
+      const bass = evidence.bass[i];
+      const before = parseChord(labels[labels.length - 1].symbol);
+      const leaves = i === bar.from && bar.to <= until && bass && !before.pitchClasses.includes(pitchClass(bass.midi));
+      // 'N.C.' has no root: with no chord in force there is nothing for the bass to leave.
+      if (leaves && before.root !== null) put(i, isKeynoteAlone(bar, path[i] % 12, song.key) ? symbolOf(path[i]) : NO_CHORD);
+    }
     thinFrom = -1;
   };
   for (let start = first; start < beats.length; ) {
+    const { texture } = beats[start].bar;
     let end = start + 1;
-    if (silent[start]) {
-      while (end < beats.length && silent[end]) end++;
+    while (end < beats.length && beats[end].bar.texture === texture && path[end] === path[start]) end++;
+    if (texture === 'silence') {
       closeThinPassage(start);
-      put(beats[start].tick, NO_CHORD);
-    } else {
-      while (end < beats.length && !silent[end] && path[end] === path[start]) end++;
-      const quality = LABEL_QUALITIES[Math.floor(path[start] / 12)];
-      const root = path[start] % 12;
-      if (soundsTogether(evidence, start, end, root, quality)) {
-        // The chord is written where it is first played, not on a beat of melody before it.
-        let at = start;
-        while (at < end && !evidence.support[at]) at++;
-        if (at === end) at = start;
-        let slash = slashBass(evidence.bass, beats[at], at, root);
-        const symbol = symbolOf(root, quality, slash);
-        closeThinPassage(start, parseChord(symbol).pitchClasses);
-        put(beats[at].tick, symbol);
-        for (let i = at + 1; i < end && slash !== null; i++) {
-          if (rootArrives(evidence.bass, beats[i], i, root, slash)) {
-            slash = null;
-            put(beats[i].tick, symbolOf(root, quality));
-          }
-        }
-      } else if (thinFrom < 0) {
-        thinFrom = start;
-      }
+      put(start, NO_CHORD);
+    } else if (texture === 'chords' && isHeard(evidence, beats, start, end, path[start])) {
+      // The chord is written where it is first played, not on a beat of melody before it.
+      let at = start;
+      while (at < end && !evidence.support[at]) at++;
+      if (at === end) at = start;
+      closeThinPassage(start);
+      let heard = 0;
+      for (let i = at; i < end; i = beats[i].bar.to) heard |= beats[i].bar.heard;
+      for (const { beat, bass } of slashBasses(evidence, beats, at, end, path[start])) put(beat, symbolOf(path[start], bass, heard));
+    } else if (thinFrom < 0) {
+      thinFrom = start;
     }
     start = end;
   }
@@ -950,21 +1029,47 @@ export function labelChords(song) {
   return labels;
 }
 
-// Index of the beat a tick falls in; the last beat for a tick beyond the end of the grid.
-const beatIndex = (beats, tick) => countUpTo(beats.ticks, tick) - 1;
+// The pitch classes of the chord of a state: its root, third (or suspension) and fifth first.
+const tonesOf = (state) => LABEL_TONES[Math.floor(state / 12)].map((interval) => (state + interval) % 12);
 
-// One entry per beat of the song: where it starts and ends, and what a chord change costs there.
-// The list also has `ticks`, `ends` and `lengths`, the same as plain numbers side by side: the
-// beat of every note is looked up in them several times over, and a note held for the whole of a
-// long song is weighed against every beat of it.
+// Whether two keys are a semitone or a whole tone apart.
+const isStep = (a, b) => a !== b && Math.abs(a - b) <= 2;
+
+// Index of the beat a tick falls in; the last beat for a tick beyond the end of the grid. It is one
+// of the beats that begin in the same cell as the tick or the last one that begins before that.
+function beatIndex({ ticks, cells, cellTicks }, tick) {
+  const cell = Math.min(Math.floor(tick / cellTicks), cells.length - 2);
+  return countUpTo(ticks, tick, cells[cell], cells[cell + 1]) - 1;
+}
+
+// One entry per beat of the song, up to the last one that begins before the song ends: where it
+// starts and ends, what a chord change costs there, the index of the beat that is felt there, its
+// `pulse` (in 6/8, 9/8 and 12/8 the first of three, else the beat itself), and its `bar`. That has
+// the indexes of its beats, `from` the first up to `to`, and of the one in the `middle` (-1 when
+// there is none), the tick it ends at, and what is found out about it later: whether the right hand
+// `hasChords` in it (markAnswers), the pitch classes `heard` in it, as a 12-bit mask
+// (gatherEvidence), and its `texture`, which is 'chords' unless the bar tells nothing about the
+// harmony: one bare 'line' (markBareLines) or 'silence' (markSilentBars).
+// The list also has `ticks`, `ends` and `lengths`, the same as plain numbers side by side: a note
+// held for the whole of a long song is weighed against every beat of it. And as the beat of every
+// note is looked up several times over, it has a table of where to look (see beatIndex): the song is
+// cut into as many cells as it has beats, each `cellTicks` long, and `cells` says how many beats
+// begin before each cell, and in its last entry how many there are.
 function beatGrid(song) {
   const beats = [];
-  for (const bar of songBars(song)) {
-    const length = beatTicks(song.ppq, bar.den);
-    const half = bar.num >= 4 && bar.num % 2 === 0 ? bar.num / 2 : -1;
-    for (let i = 0, tick = bar.tick; tick < bar.end; i++, tick += length) {
-      const change = i === 0 ? CHANGE_ON_DOWNBEAT : i === half ? CHANGE_MID_BAR : CHANGE_ELSEWHERE;
-      beats.push({ tick, end: Math.min(tick + length, bar.end), length, downbeat: i === 0, change });
+  const songEnd = Math.max(song.endTick, 1); // as in songBars
+  for (const { tick: barStart, end: barEnd, num, den } of songBars(song)) {
+    const length = beatTicks(song.ppq, den);
+    const from = beats.length;
+    const bar = { from, to: from, middle: num % 2 === 0 ? from + num / 2 : -1, end: barEnd, hasChords: false, heard: 0, texture: 'chords' };
+    const isInThrees = den >= 8 && num > 3 && num % 3 === 0;
+    for (let tick = barStart; tick < Math.min(barEnd, songEnd); tick += length, bar.to++) {
+      const pulse = isInThrees ? bar.to - ((bar.to - from) % 3) : bar.to;
+      let change = CHANGE_ELSEWHERE;
+      if (bar.to === from) change = CHANGE_ON_DOWNBEAT;
+      else if (bar.to === bar.middle) change = CHANGE_MID_BAR;
+      else if (bar.to !== pulse) change = CHANGE_IN_BEAT;
+      beats.push({ tick, end: Math.min(tick + length, barEnd), length, change, pulse, bar });
     }
   }
   beats.ticks = new Float64Array(beats.length);
@@ -975,121 +1080,490 @@ function beatGrid(song) {
     beats.ends[i] = beats[i].end;
     beats.lengths[i] = beats[i].length;
   }
+  beats.cellTicks = songEnd / beats.length;
+  beats.cells = new Int32Array(beats.length + 1).fill(beats.length);
+  for (let i = 0, cell = 0; i < beats.length; i++) {
+    while (cell <= Math.floor(beats.ticks[i] / beats.cellTicks)) beats.cells[cell++] = i;
+  }
   return beats;
 }
 
-// The notes that say something about the harmony, each with the span it sounds for and its
-// weight: { all: [ { start, end, midi, weight, support, alone } ], leftKeys, rightChords }.
-// `support` marks what counts as accompaniment (see silentBars). `leftKeys` and `rightChords` are
-// the subsets a bass note can come from; in `leftKeys`, `alone` marks a note struck on its own or
-// in octaves rather than as part of a chord. The other voices have it only so that all of them are
-// objects of one kind, which the loops over all of them are faster for. Within each of these lists
-// no key sounds twice at once.
+// The notes that say something about the harmony, as voices (see voiceOf): `all` of them, and the
+// ones a bass note can come from, which are the left hand's `basses` and the right hand's `chords`,
+// without the melody.
 function harmonicVoices(song, beats) {
-  const spread = song.ppq / 16;
-  // The notes of one hand, each with the tick its key comes up at and the tick it rings until,
-  // which are the same without the pedal.
-  const played = (hand, pedal) => {
-    const notes = song.notes.filter((note) => note.hand === hand);
-    const ends = soundEnds(notes, pedal);
-    return notes.map(({ tick, dur, midi }, i) => ({ tick, midi, released: Math.min(tick + dur, ends[i]), ringsUntil: ends[i] }));
-  };
-  const pitchClasses = (group) => (group.length === 1 ? 1 : new Set(group.map((note) => pitchClass(note.midi))).size);
-
-  const leftKeys = [];
-  const pedalled = [];
-  for (const group of struckTogether(played('L', song.pedal), spread)) {
-    const alone = pitchClasses(group) === 1;
-    for (const { tick, midi, released, ringsUntil } of group) {
-      leftKeys.push({ start: tick, end: released, midi, weight: LEFT_WEIGHT, support: true, alone });
-      if (ringsUntil <= released) continue;
-      pedalled.push({ start: released, end: ringsUntil, midi, weight: PEDAL_WEIGHT, support: true, alone: false });
-    }
-  }
-  // The same note ringing on in several octaves is one note of the harmony, not several.
-  const ringing = [];
-  for (const voice of pedalled.sort((a, b) => pitchClass(a.midi) - pitchClass(b.midi) || a.start - b.start)) {
-    const last = ringing[ringing.length - 1];
-    if (last && pitchClass(last.midi) === pitchClass(voice.midi) && voice.start <= last.end) last.end = Math.max(last.end, voice.end);
-    else ringing.push(voice);
-  }
-
-  const rightChords = [];
-  const melody = [];
-  const voice = ({ tick, midi, released }, weight, support) => ({ start: tick, end: released, midi, weight, support, alone: false });
-  // A run of single right-hand notes on one key: the first `runSize` entries of `run`, and the
-  // length of the beat its first note is in. It is only harmony if it lasts: one short note is a
-  // passing note, the same key struck again and again is being insisted on.
-  const run = [];
-  let runSize = 0;
-  let runBeatLength = 0;
-  const endRun = () => {
-    let length = 0;
-    for (let i = 0; i < runSize; i++) length = length + run[i].end - run[i].start;
-    if (runSize > 0 && length >= PASSING_BEATS * runBeatLength) {
-      for (let i = 0; i < runSize; i++) melody.push(run[i]);
-    }
-    runSize = 0;
-  };
+  const left = strikesOf(song, 'L', song.pedal, beats);
   // The right hand is taken as written, without the pedal: a melody smeared over the bar says
   // nothing about the harmony.
-  for (const group of struckTogether(played('R', []), spread)) {
-    let top = group[0];
-    for (const note of group) {
-      if (note.midi > top.midi) top = note;
-    }
-    const beat = beats[beatIndex(beats, group[0].tick)];
-    const stress = group[0].tick - beat.tick <= spread ? 1 : OFF_BEAT;
-    const size = pitchClasses(group);
-    if (size > 1) {
-      for (const note of group) {
-        if (note === top) melody.push(voice(note, MELODY_WEIGHT * stress, size >= 3));
-        else rightChords.push(voice(note, RIGHT_CHORD_WEIGHT, size >= 3));
-      }
-    } else {
-      // One key, possibly doubled in octaves, which adds nothing to the harmony.
-      const last = runSize > 0 ? run[runSize - 1] : null;
-      if (last && (last.midi !== top.midi || top.tick - last.end > song.ppq)) endRun();
-      if (runSize === 0) runBeatLength = beat.length;
-      run[runSize++] = voice(top, MELODY_WEIGHT * stress, false);
-    }
-  }
-  endRun();
-  return { all: [...leftKeys, ...ringing, ...rightChords, ...melody], leftKeys, rightChords };
+  const right = strikesOf(song, 'R', [], beats);
+  markBareLines(left, right, song.ppq / 16);
+  markAnswers(left, right, song.ppq / 16);
+  markOwnChords(left, right, song.key, song.ppq / 16);
+  const bassTicks = findFigures(left, beats, song.ppq);
+  const basses = leftVoices(left, song.ppq);
+  const { chords, melody } = rightVoices(right, bassTicks, beats, song.ppq);
+  return { all: [...basses, ...chords, ...melody], basses, chords, overBass: chordsOverBass(left, right, beats, song.ppq) };
 }
 
-// What sounds in each beat:
+// For each beat, the pitch classes of its bass and of the chords over it from that beat on, as a
+// 12-bit mask: what the left hand strikes, together or one after the other, and what the right hand
+// answers a bass with, in the beats of the bar before the next one that has a bass of its own.
+function chordsOverBass(left, right, beats, ppq) {
+  const chords = new Uint16Array(beats.length + 1);
+  const hasBass = new Uint8Array(beats.length + 1);
+  let bass = null;
+  let since = 0; // what is struck from that bass on
+  left.forEach((strike, k) => {
+    if (!isOverBass(bass, since, strike, left[k - 1], left[k + 1], ppq)) {
+      hasBass[strike.beat] = 1;
+      bass = strike;
+      since = 0;
+    }
+    const struck = maskOf(strike);
+    since |= struck;
+    chords[strike.beat] |= struck;
+  });
+  for (const strike of right) {
+    if (strike.isAnswer) chords[strike.beat] |= maskOf(strike);
+  }
+  for (let i = beats.length - 2; i >= 0; i--) {
+    if (i + 1 < beats[i].bar.to && !hasBass[i + 1]) chords[i] |= chords[i + 1];
+  }
+  return chords;
+}
+
+// Whether a strike of the left hand goes on with what the hand plays over `bass`, the last strike
+// that did not. A chord does when it is struck above that bass. Of single notes, those do
+//   - that have been struck `since` that bass;
+//   - that the hand goes up to soon, as it breaks a chord;
+//   - that follow another single note at once, for a chord may be broken in any order;
+//   - that are above the bass and lead back to a note struck since.
+// But once three notes of a chord have been struck, or the bass alone again and again, any other
+// note is the next bass. So is one that the hand comes down to from more than an octave above the
+// bass, and one with a chord of the right hand on it, unless the hand goes up to it from one without.
+function isOverBass(bass, since, strike, before, next, ppq) {
+  const { tick, size, low, bar, figureEnd, isWithChord } = strike;
+  if (size > 1) return figureEnd === 0;
+  if (!bass || bass.bar !== bar) return false;
+  const isSaid = hasThree(since) || (before !== bass && since === 1 << pitchClass(bass.low));
+  const quarters = (tick - before.tick) / ppq;
+  const goesUp = !isSaid && figureEnd === 0 && quarters <= RISING_QUARTERS;
+  if (isWithChord) return goesUp && !before.isWithChord;
+  const isAgain = (note) => Boolean(note) && (since & (1 << pitchClass(note.low))) > 0;
+  if (goesUp || isAgain(strike)) return true;
+  const isNext = before.size === 1 && quarters <= FIGURE_QUARTERS;
+  return !isSaid && before.low <= bass.low + OCTAVE && (isNext || (low > bass.low && isAgain(next)));
+}
+
+// Whether a mask of pitch classes has three of them or more.
+function hasThree(mask) {
+  const others = mask & (mask - 1);
+  return (others & (others - 1)) > 0;
+}
+
+// One note of the harmony: the span it is heard for and its weight. What counts as accompaniment
+// (see markSilentBars) also has the beat it is struck in, `struckIn`, which is -1 for the rest, and
+// the tick it sounds until by its key or the pedal, `soundsUntil`. The last two are for a note that
+// the left hand strikes on its own or in octaves rather than as part of a chord (see leftVoices):
+// the tick up to which the hand strikes nothing else, `aloneUntil`, and whether it is a bass that
+// `isMeant`, held for the rest of its bar or part of a line. All voices are objects of one kind,
+// for which the loops over all of them are faster.
+const voiceOf = (start, end, midi, weight, struckIn = -1, soundsUntil = end) => (
+  { start, end, midi, weight, struckIn, soundsUntil, aloneUntil: start, isMeant: false });
+
+// The strikes of one hand: the `notes` struck together, each with the tick its key is let go at and
+// the tick it rings until, which are the same without the pedal; how many pitch classes they are
+// (`size`), and the lowest and the highest key (`low`, `high`); the beat and the bar they belong to.
+// A strike that comes no more than a 64th note before a beat is meant for it. The rest is for
+// markAnswers (`isWithChord`, `hasNewChord`, `isAnswer`, `isAnswered`), markOwnChords (`hasOwnChord`) and
+// findFigures (`figureEnd`, which stays 0 for a strike that is no bass, and `inLine`).
+function strikesOf(song, hand, pedal, beats) {
+  const spread = song.ppq / 16;
+  const notes = song.notes.filter((note) => note.hand === hand);
+  const ends = soundEnds(notes, pedal);
+  const played = notes.map(({ tick, dur, midi }, i) => ({ tick, midi, released: Math.min(tick + dur, ends[i]), ringsUntil: ends[i] }));
+  return struckTogether(played, spread).map((group) => {
+    const { tick } = group[0];
+    const keys = group.map((note) => note.midi);
+    const size = keys.length === 1 ? 1 : new Set(keys.map(pitchClass)).size;
+    const beat = beatIndex(beats, tick + spread);
+    return {
+      tick, notes: group, size, low: Math.min(...keys), high: Math.max(...keys), beat, isOnBeat: tick <= beats[beat].tick + spread,
+      bar: beats[beat].bar, isWithChord: false, hasNewChord: false, isAnswer: false, isAnswered: false, hasOwnChord: false,
+      figureEnd: 0, inLine: false,
+    };
+  });
+}
+
+// Marks the bars that are one bare line: more than two notes of the left hand, one at a time, to
+// which the right hand adds nothing but the same notes in other octaves. It doubles all of them,
+// or some or none while they run on, by steps for the most part and by nothing wider than a third.
+// A broken chord has wider gaps, and two notes may be the outline of one.
+function markBareLines(left, right, spread) {
+  let l = 0;
+  let r = 0;
+  while (l < left.length) {
+    const { bar } = left[l];
+    const line = [];
+    while (l < left.length && left[l].bar === bar) line.push(left[l++]);
+    while (r < right.length && right[r].beat < bar.from) r++;
+    const above = [];
+    while (r < right.length && right[r].bar === bar) above.push(right[r++]);
+    if (line.length <= 2 || line.some((strike) => strike.size > 1)) continue;
+    let i = 0; // the strike of the line that one of the right hand may double
+    const isDouble = ({ tick, size, low }) => {
+      while (i < line.length - 1 && line[i].tick < tick - spread) i++;
+      return size === 1 && isSameNote(low, line[i].low) && Math.abs(line[i].tick - tick) <= spread;
+    };
+    if (!above.every(isDouble)) continue;
+    const moves = line.slice(1).map((strike, before) => Math.abs(strike.low - line[before].low));
+    const runsOn = moves.every((move) => move <= 4) && 2 * moves.filter((move) => move === 1 || move === 2).length >= moves.length;
+    if (above.length === line.length || runsOn) bar.texture = 'line';
+  }
+}
+
+// The pitch classes of a strike, as a 12-bit mask.
+const maskOf = ({ notes }) => notes.reduce((mask, { midi }) => mask | (1 << pitchClass(midi)), 0);
+
+// Marks the chords of the right hand that answer a bass, and that bass: a single note of the left
+// hand that is struck without a chord, and the chords after it in its bar before the next one.
+// Marks what the left hand strikes with a chord of the right one, whether that is a new one, of three
+// notes and not the one the right hand had before, and the bars that have such chords.
+function markAnswers(left, right, spread) {
+  const chords = right.filter((strike) => strike.size > 1);
+  for (const { bar } of chords) bar.hasChords = true;
+  let c = 0;
+  left.forEach((bass, k) => {
+    const next = k + 1 < left.length ? left[k + 1].tick - spread : Infinity;
+    while (c < chords.length && chords[c].tick < bass.tick - spread) c++;
+    bass.isWithChord = c < chords.length && chords[c].tick <= bass.tick + spread;
+    bass.hasNewChord = bass.isWithChord && chords[c].size > 2 && (c === 0 || maskOf(chords[c]) !== maskOf(chords[c - 1]));
+    const isAlone = bass.size === 1 && !bass.isWithChord;
+    for (; c < chords.length && chords[c].tick < next; c++) {
+      if (isAlone && chords[c].bar === bass.bar) bass.isAnswered = chords[c].isAnswer = true;
+    }
+  });
+}
+
+// Marks the octaves of the left hand that have a chord of their own, though the bass goes on from
+// them by step: those on a note that is not in the key, with a chord of three notes struck on them,
+// like the C sharp of C7, C#dim7, D minor. A single note there is how a bass that walks gets to the
+// next chord, and octaves in the key walk under a chord that goes on.
+function markOwnChords(left, right, key, spread) {
+  if (!key) return;
+  const tonic = parseChord(key.tonic).root;
+  const chords = right.filter((strike) => strike.size > 2);
+  let c = 0;
+  for (const strike of left) {
+    while (c < chords.length && chords[c].tick < strike.tick - spread) c++;
+    const isUnderChord = c < chords.length && chords[c].tick <= strike.tick + spread;
+    const isInKey = THIRDS_IN_KEY[key.mode][pitchClass(strike.low - tonic)] > 0;
+    strike.hasOwnChord = isUnderChord && !isInKey && strike.size === 1 && strike.notes.length > 1;
+  }
+}
+
+// Whether two keys are the same note, in whatever octaves.
+const isSameNote = (a, b) => pitchClass(a - b) === 0;
+
+// Finds the figures of the left hand, each a bass and what the hand strikes above it, within a bar,
+// up to the next bass (see isAbove). The strike of the bass is told where its figure ends,
+// `figureEnd`, and whether it moves by step to the next bass that is another note or from the last
+// one, `inLine`. Returns the ticks of the basses.
+// A note that the hand comes down to is a bass, and what goes up from it is its figure. But between
+// two beats, and no lower than the hand has been in the bar, it is the last note of a chord that the
+// hand breaks, like the second E of C, E, G, E. What the hand strikes in the next beat may be another
+// chord, and may lie above it, like G, B, D: that is no longer its figure.
+function findFigures(strikes, beats, ppq) {
+  const basses = [];
+  let endsChord = false; // whether the last bass is such a note
+  let lowest = Infinity; // of the keys struck before this one in the bar
+  strikes.forEach((strike, k) => {
+    const { tick, low, beat, bar, isOnBeat } = strike;
+    const { pulse } = beats[beat];
+    const before = strikes[k - 1];
+    const bass = basses[basses.length - 1];
+    lowest = before && before.bar === bar ? Math.min(lowest, before.low) : Infinity;
+    const isBass = !bass || !isAbove(bass, strike, before, ppq);
+    if (bass && (isBass || (endsChord && pulse > beats[bass.beat].pulse))) bass.figureEnd = Math.min(bass.figureEnd, tick);
+    if (!isBass) return;
+    endsChord = !(isOnBeat && beat === pulse) && lowest <= low && low < before.low;
+    strike.figureEnd = bar.end;
+    basses.push(strike);
+  });
+  for (const order of [basses, [...basses].reverse()]) {
+    let last = null;
+    let other = null;
+    for (const bass of order) {
+      if (last !== null && !isSameNote(last.low, bass.low)) other = last;
+      if (other !== null && isStep(other.low, bass.low)) bass.inLine = true;
+      last = bass;
+    }
+  }
+  return Float64Array.from(basses, (bass) => bass.tick);
+}
+
+// Whether a strike of the left hand is played above the bass of the figure before it. A single note
+// is when the hand goes up to it from another one. But it is the next bass when it is struck in
+// octaves, and when the harmony may move on with it:
+//   - when the right hand has answered the note before it;
+//   - when it has a chord of the right hand on it and comes later than the notes of a broken chord;
+//   - when that is a new chord, and the note before had one too or it is the middle of the bar;
+//   - in the middle of the bar also when it is a step on from the note before: there a bass that
+//     walks gets to the next chord.
+function isAbove(bass, strike, before, ppq) {
+  const { tick, bar, beat, low, size, notes, isWithChord, hasNewChord } = strike;
+  if (bass.size > 1 || bar !== bass.bar || low <= bass.low + 2) return false;
+  if (size > 1) return true;
+  if (before.size > 1 || low <= before.low || notes.length > 1 || before.isAnswered) return false;
+  const isMiddle = beat === bar.middle;
+  const isLate = tick - before.tick > RISING_QUARTERS * ppq;
+  return !((isWithChord && isLate) || (hasNewChord && (before.isWithChord || isMiddle)) || (isMiddle && isStep(before.low, low)));
+}
+
+// The voices of the left hand: every strike until the next one, and the basses under them.
+function leftVoices(strikes, ppq) {
+  const sameUntil = sameNoteUntil(strikes);
+  const inShuffle = shuffleStrikes(strikes);
+  const voices = [];
+  let lowest = Infinity; // of the keys struck before this one in the bar
+  strikes.forEach((strike, k) => {
+    const { tick, size, low, beat, bar, figureEnd, inLine } = strike;
+    const before = strikes[k - 1];
+    const next = strikes[k + 1];
+    lowest = before && before.bar === bar ? Math.min(lowest, before.low) : Infinity;
+    const until = Math.min(next ? next.tick : Infinity, bar.end);
+    // G, F and G again over a lower note are no passing F, but the seventh of a broken chord.
+    const isSeventh = next && lowest < low && low < next.low && before.low === next.low;
+    const weight = next && !isSeventh && isPassing(strike, next, ppq) ? MELODY_WEIGHT : LEFT_WEIGHT;
+    for (const { midi, released, ringsUntil } of onePerPitchClass(strike)) {
+      const end = Math.max(released, until);
+      // In a shuffle the bass is the harmony, with the fifth above it. What else moves over it is a tune.
+      const isTune = inShuffle[k] && midi !== low && pitchClass(midi - low) !== FIFTH;
+      const voice = voiceOf(tick, end, midi, isTune ? MELODY_WEIGHT : weight, beat, ringsUntil);
+      if (size === 1) {
+        voice.aloneUntil = Math.max(end, sameUntil[k]);
+        voice.isMeant = inLine || released - tick >= HELD * (bar.end - tick);
+      }
+      voices.push(voice);
+      if (size === 1 && figureEnd > end) voices.push(voiceOf(end, figureEnd, midi, BASS_BELOW_WEIGHT));
+    }
+  });
+  return voices;
+}
+
+// For each strike of the left hand, the tick up to which the hand goes on with that one note and no
+// other: a bass that is struck again and again, or broken into octaves, is one bass all the while.
+// It ends with the bar.
+function sameNoteUntil(strikes) {
+  const until = new Float64Array(strikes.length);
+  for (let k = strikes.length - 1; k >= 0; k--) {
+    const { bar, size, low } = strikes[k];
+    const next = strikes[k + 1];
+    const saysItAgain = next && next.bar === bar && size === 1 && next.size === 1 && isSameNote(next.low, low);
+    until[k] = saysItAgain ? until[k + 1] : Math.min(next ? next.tick : Infinity, bar.end);
+  }
+  return until;
+}
+
+// Marks the strikes of the left hand that are part of a shuffle, with 1: one bass struck SHUFFLE_RUN
+// times or more within a bar, each time with one note above it that stays or goes on by step, as
+// G, A and B flat over C.
+function shuffleStrikes(strikes) {
+  const inShuffle = new Uint8Array(strikes.length);
+  const goesOn = (before, strike) => strike.bar === before.bar && strike.low === before.low && before.size === 2 && strike.size === 2
+    && Math.abs(strike.high - before.high) <= 2;
+  for (let from = 0, to; from < strikes.length; from = to) {
+    let moves = 0;
+    for (to = from + 1; to < strikes.length && goesOn(strikes[to - 1], strikes[to]); to++) {
+      if (strikes[to].high !== strikes[to - 1].high) moves++;
+    }
+    if (to - from >= SHUFFLE_RUN && moves > 0) inShuffle.fill(1, from, to);
+  }
+  return inShuffle;
+}
+
+// The same note struck in several octaves is one note of the harmony, not several: the lowest of
+// them, for as long as any of them sounds.
+function onePerPitchClass({ notes, size }) {
+  if (notes.length === size) return notes;
+  const found = [];
+  for (const { midi, released, ringsUntil } of notes) {
+    const same = found.find((note) => isSameNote(note.midi, midi));
+    if (same) {
+      same.midi = Math.min(same.midi, midi);
+      same.released = Math.max(same.released, released);
+      same.ringsUntil = Math.max(same.ringsUntil, ringsUntil);
+    } else {
+      found.push({ midi, released, ringsUntil });
+    }
+  }
+  return found;
+}
+
+// Whether a strike of the left hand only leads to the next one: a single note that soon goes on by
+// step to another, and is not held over it. Under chords the first note of a bar does not: there a
+// bass says what the chord is before it walks on. Nor does one with a chord of its own.
+function isPassing(strike, next, ppq) {
+  const { bar, beat, isOnBeat, hasOwnChord } = strike;
+  if (hasOwnChord || (bar.hasChords && isOnBeat && beat === bar.from)) return false;
+  return strike.size === 1 && next.size === 1 && isStep(strike.low, next.low)
+    && next.tick - strike.tick <= PASSING_BASS_QUARTERS * ppq
+    && strike.notes.every((note) => note.released <= next.tick + ppq / 16);
+}
+
+// The voices of the right hand: its `chords` without their top notes, and the `melody`. `bassTicks`
+// says where the left hand strikes a bass.
+function rightVoices(strikes, bassTicks, beats, ppq) {
+  const spread = ppq / 16;
+  const chords = [];
+  const melody = [];
+  const brokenUntil = brokenChords(strikes, bassTicks, beats, spread);
+  const nextBass = nextOf(bassTicks);
+  const nextChord = nextOf(strikes.filter((strike) => strike.size > 1).map((strike) => strike.tick));
+  let tune = null; // the note of the melody that is down, or was the last one down
+  strikes.forEach((strike, k) => {
+    const { tick, notes, size, beat, bar, isOnBeat, isAnswer } = strike;
+    let top = notes[0];
+    for (const note of notes) {
+      if (note.midi > top.midi) top = note;
+    }
+    // Under a note of the melody that is still held, a chord is harmony up to its top.
+    if (tune === null || tune.midi <= top.midi || tune.released <= tick + spread) tune = top;
+    const stress = isOnBeat ? 1 : OFF_BEAT;
+    if (size > 1) {
+      const until = Math.min(nextChord(tick), nextBass(tick + spread), bar.end);
+      const isFull = size >= 3;
+      const struckIn = isFull ? beat : -1;
+      const melodyWeight = isFull ? CHORD_OR_MELODY_WEIGHT : MELODY_WEIGHT * stress;
+      const chordWeight = isFull ? RIGHT_CHORD_WEIGHT : CHORD_OR_MELODY_WEIGHT;
+      for (const note of notes) {
+        const { midi, released } = note;
+        const goesOn = Math.max(released, until);
+        if (note === tune) melody.push(voiceOf(tick, isAnswer ? goesOn : released, midi, melodyWeight, struckIn, released));
+        else chords.push(voiceOf(tick, goesOn, midi, chordWeight, struckIn, released));
+      }
+    } else if (brokenUntil[k] > 0) {
+      chords.push(voiceOf(tick, Math.max(top.released, brokenUntil[k]), top.midi, BROKEN_CHORD_WEIGHT, beat, top.released));
+    } else if (!onlyPasses(strikes[k - 1], strike, strikes[k + 1], beats)) {
+      // One key, possibly doubled in octaves, which adds nothing to the harmony.
+      melody.push(voiceOf(tick, top.released, top.midi, MELODY_WEIGHT * stress));
+    }
+  });
+  return { chords, melody };
+}
+
+// Whether a single note of the right hand is a passing note: come to by step and soon left by step.
+function onlyPasses(before, { tick, high, beat }, next, beats) {
+  return Boolean(before && next) && isStep(before.high, high) && isStep(high, next.high)
+    && next.tick - tick < PASSING_BEATS * beats[beat].length;
+}
+
+// Finds the chords that the right hand breaks. For every strike of it that is a note of one, this is
+// the tick up to which it is heard, and 0 for the rest. Such a chord is a run of single notes in
+// quick succession within a bar that goes round the same few notes, on three keys at the least. Its
+// notes are those that come back. Each is heard until it does, and the last time until a note a step
+// away takes its place, the next bass comes or the bar ends.
+function brokenChords(strikes, bassTicks, beats, spread) {
+  const heardUntil = new Float64Array(strikes.length);
+  const nextBass = nextOf(bassTicks);
+  const nextStep = nextSteps(strikes);
+  // Whether strike k goes on with the run from strike `from` on. The same key once more does not, nor
+  // does the second of two steps on end, as in a scale or a trill.
+  const goesOn = (from, k) => {
+    const before = strikes[k - 1];
+    const { tick, size, low, bar } = strikes[k];
+    return size === 1 && before.size === 1 && bar === before.bar && low !== before.low
+      && tick - before.tick <= BROKEN_CHORD_BEATS * beats[before.beat].length
+      && !(k - 2 >= from && isStep(strikes[k - 2].low, before.low) && isStep(before.low, low));
+  };
+  // The first of the strikes from `at` up to `end` with a key that passes the test.
+  const find = (at, end, test) => {
+    for (let k = at; k < end; k++) {
+      if (test(strikes[k].low)) return strikes[k];
+    }
+    return undefined;
+  };
+  for (let from = 0, to; from < strikes.length; from = to) {
+    to = from + 1;
+    while (to < strikes.length && goesOn(from, to)) to++;
+    if (to - from < BROKEN_CHORD_RUN) continue;
+    const [one, two] = [strikes[from].low, strikes[from + 1].low];
+    if (!find(from, to, (key) => key !== one && key !== two)) continue;
+    for (let k = from; k < to; k++) {
+      const { tick, low, bar } = strikes[k];
+      const isSame = (key) => isSameNote(key, low);
+      const again = find(k + 1, Math.min(k + 1 + BROKEN_CHORD_ROUND, to), isSame);
+      if (!again && !find(Math.max(from, k - BROKEN_CHORD_ROUND), k, isSame)) continue;
+      heardUntil[k] = Math.min(again ? again.tick : nextStep[k], nextBass(tick + spread), bar.end);
+    }
+  }
+  return heardUntil;
+}
+
+// For each of the strikes, the tick at which the next one a step away from it comes, by their lowest
+// keys, or Infinity. A bar may be as long as the song, and one walk from its end finds them all.
+function nextSteps(strikes) {
+  const steps = new Float64Array(strikes.length);
+  const nextOfKey = new Float64Array(PIANO_HIGH + 3).fill(Infinity); // with room for a step above the highest key
+  for (let k = strikes.length - 1; k >= 0; k--) {
+    const { tick, low } = strikes[k];
+    steps[k] = Math.min(nextOfKey[low - 2], nextOfKey[low - 1], nextOfKey[low + 1], nextOfKey[low + 2]);
+    nextOfKey[low] = tick;
+  }
+  return steps;
+}
+
+// A function that says which of `ticks` is the first one after a tick, or Infinity where there is
+// none. They are in ascending order, and so are the ticks it is asked for.
+function nextOf(ticks) {
+  let i = 0;
+  return (tick) => {
+    while (i < ticks.length && ticks[i] <= tick) i++;
+    return i < ticks.length ? ticks[i] : Infinity;
+  };
+}
+
+// What is heard in each beat:
 //   weights    12 numbers per beat, one per pitch class, and `total` their sum
 //   support    1 for a beat with accompaniment in it
-//   bass       the lowest left-hand key that is down in each beat (see lowestPerBeat)
-//   bassClass  the pitch class of that note, or failing that of the lowest note of a right-hand
-//              chord; -1 for a beat with neither
-//   together   the sets of pitch classes that sound at the same moment (see togetherPerBeat)
+//   bass       the lowest voice of the left hand, or null (see lowestPerBeat)
+//   chordBass  the lowest note of a chord of the right hand, or null
+//   bassClass  the pitch class of `bass`, or failing that of `chordBass`; -1 for a beat with neither
+//   struck     the set of pitch classes that the accompaniment strikes in it, as a 12-bit mask
+//   roots      the set of pitch classes on which a chord can begin in it (see rootsPerBeat)
+//   together   the sets of pitch classes that are heard at the same moment (see togetherPerBeat)
+// What is heard in a bar is left with the bar.
 function gatherEvidence(beats, voices) {
   const count = beats.length;
   const gridEnd = beats[count - 1].end;
   const weights = new Float64Array(12 * count);
   const whole = new Float64Array(12 * (count + 1)); // difference array for the beats a note covers whole
+  const heard = new Uint16Array(count); // the pitch classes heard for an audible share of each beat, as 12-bit masks
   const supportChange = new Int32Array(count + 1);
+  const struck = new Uint16Array(count);
 
-  for (const voice of voices.all) {
-    if (voice.start >= gridEnd) continue;
-    const pc = pitchClass(voice.midi);
-    const from = beatIndex(beats, voice.start);
-    const to = beatIndex(beats, voice.end - 1);
-    weights[12 * from + pc] += (voice.weight * ticksIn(voice, beats[from])) / beats[from].length;
-    if (to !== from) weights[12 * to + pc] += (voice.weight * ticksIn(voice, beats[to])) / beats[to].length;
-    if (to > from + 1) {
-      whole[12 * (from + 1) + pc] += voice.weight;
-      whole[12 * to + pc] -= voice.weight;
+  for (const { start, end, midi, weight, struckIn, soundsUntil } of voices.all) {
+    if (start >= gridEnd) continue;
+    const pc = pitchClass(midi);
+    const from = beatIndex(beats, start);
+    const to = beatIndex(beats, end - 1);
+    weights[12 * from + pc] += (weight * ticksIn(start, end, beats[from])) / beats[from].length;
+    if (isAudible(start, end, beats[from])) heard[from] |= 1 << pc;
+    if (to !== from) {
+      weights[12 * to + pc] += (weight * ticksIn(start, end, beats[to])) / beats[to].length;
+      if (isAudible(start, end, beats[to])) heard[to] |= 1 << pc;
     }
-    if (voice.support) {
-      const firstHeard = isAudible(voice, beats[from]) ? from : from + 1;
-      const lastHeard = isAudible(voice, beats[to]) ? to : to - 1;
-      if (firstHeard <= lastHeard) {
-        supportChange[firstHeard]++;
-        supportChange[lastHeard + 1]--;
-      }
+    if (to > from + 1) {
+      whole[12 * (from + 1) + pc] += weight;
+      whole[12 * to + pc] -= weight;
+    }
+    if (struckIn >= 0) {
+      // What is struck in a beat is there in it, however short it is.
+      const last = soundsUntil === end ? to : beatIndex(beats, soundsUntil - 1);
+      const lastHeard = isAudible(start, soundsUntil, beats[last]) ? last : last - 1;
+      struck[struckIn] |= 1 << pc;
+      supportChange[struckIn]++;
+      supportChange[Math.max(struckIn, lastHeard) + 1]--;
     }
   }
 
@@ -1106,32 +1580,44 @@ function gatherEvidence(beats, voices) {
       const weight = weights[12 * i + pc] + running[pc];
       weights[12 * i + pc] = weight > 1e-9 ? weight : 0;
       total[i] += weights[12 * i + pc];
+      if (running[pc] > 1e-9) heard[i] |= 1 << pc;
     }
+    beats[i].bar.heard |= heard[i];
   }
-  const bass = lowestPerBeat(beats, voices.leftKeys);
-  const chordBass = lowestPerBeat(beats, voices.rightChords);
+  const bass = lowestPerBeat(beats, voices.basses);
+  const chordBass = lowestPerBeat(beats, voices.chords);
   const bassClass = new Int8Array(count);
   for (let i = 0; i < count; i++) {
-    const lowest = bass.midi[i] >= 0 ? bass.midi[i] : chordBass.midi[i];
-    bassClass[i] = lowest >= 0 ? pitchClass(lowest) : -1;
+    const lowest = bass[i] ?? chordBass[i];
+    bassClass[i] = lowest ? pitchClass(lowest.midi) : -1;
   }
-  return { weights, total, support, bass, bassClass, together: togetherPerBeat(beats, voices.all) };
+  const roots = rootsPerBeat(heard, struck, voices.overBass);
+  return { weights, total, support, bass, chordBass, bassClass, struck, roots, together: togetherPerBeat(beats, voices.all) };
 }
 
-// How many ticks of a beat a voice sounds for, and whether that is enough of it to be heard.
-const ticksIn = (voice, beat) => Math.min(voice.end, beat.end) - Math.max(voice.start, beat.tick);
-const isAudible = (voice, beat) => ticksIn(voice, beat) >= AUDIBLE_SHARE * beat.length;
+// For each beat, the notes that are there for a chord to begin on as its root: what is heard in the
+// beat or struck in it by the accompaniment, and what the chords over its bass bring later on. A
+// bass and the chord after it are one harmony, and the root may be in either: E alone, then G and
+// C above it, is C major from the E on. One note with nothing over it says nothing about where a
+// chord begins, and any chord may begin on it.
+function rootsPerBeat(heard, struck, overBass) {
+  return heard.map((mask, i) => {
+    const there = mask | struck[i] | overBass[i];
+    return there & (there - 1) ? there : ANY_NOTE;
+  });
+}
 
-// For each beat, the lowest of `voices` that sounds for an audible share of it: its `midi` (-1
-// when there is none), the `start` and `end` of that note, and whether it was struck `alone`.
+// How many ticks of a beat lie between `start` and `end`, and whether that is enough of it to be
+// heard.
+const ticksIn = (start, end, beat) => Math.min(end, beat.end) - Math.max(start, beat.tick);
+const isAudible = (start, end, beat) => ticksIn(start, end, beat) >= AUDIBLE_SHARE * beat.length;
+
+// For each beat, the lowest of `voices` that is heard for an audible share of it, or null.
 // The voices are gone through from the lowest key up, each taking the beats that are still free,
 // and a beat that is taken is stepped over from then on. So the work goes by the number of
 // voices and of beats, however long the notes are and however many of them sound at once.
 function lowestPerBeat(beats, voices) {
-  const midi = new Int16Array(beats.length).fill(-1);
-  const start = new Float64Array(beats.length);
-  const end = new Float64Array(beats.length);
-  const alone = new Uint8Array(beats.length);
+  const lowest = new Array(beats.length).fill(null);
   const { ticks, ends, lengths } = beats;
   // Where to look on from beat i for a free one: i itself while it is free, else some beat after
   // it with none free in between. A beat that a new time signature cuts so short that nothing is
@@ -1145,37 +1631,35 @@ function lowestPerBeat(beats, voices) {
     }
     return i;
   };
-  for (const voice of voices.slice().sort((a, b) => a.midi - b.midi)) {
+  const ofKey = Array.from({ length: PIANO_HIGH + 1 }, () => []);
+  for (const voice of voices) ofKey[voice.midi].push(voice);
+  for (const voice of ofKey.flat()) {
     const last = beatIndex(beats, voice.end - 1);
     for (let i = nextFree(beatIndex(beats, voice.start)); i <= last; i = nextFree(i + 1)) {
-      // isAudible(voice, beats[i]), from the numbers of the beat.
+      // isAudible(voice.start, voice.end, beats[i]), from the numbers of the beat.
       const audible = Math.min(voice.end, ends[i]) - Math.max(voice.start, ticks[i]) >= AUDIBLE_SHARE * lengths[i];
       if (!audible) continue;
-      midi[i] = voice.midi;
-      start[i] = voice.start;
-      end[i] = voice.end;
-      alone[i] = voice.alone ? 1 : 0;
+      lowest[i] = voice;
       onwards[i] = i + 1;
     }
   }
-  return { midi, start, end, alone };
+  return lowest;
 }
 
-// For each beat, every set of pitch classes that sounds at one moment in it, as 12-bit masks:
-// `masks` holds them beat after beat, those of beat i from `from[i]` up to `from[i + 1]`.
+// For each beat, every set of pitch classes that is heard at one moment in it, as 12-bit masks:
+// `masks` holds them beat after beat, those of beat i from `from[i]` up to `from[i + 1]`. Here the
+// pedal does join what it keeps ringing, as in an arpeggio that comes down.
 function togetherPerBeat(beats, voices) {
   // Where each voice starts and ends, as one number each: 32 times the tick, plus 16 for a start,
   // plus the pitch class. In ascending order that is by tick, and at one tick the ends before the
   // starts: a note that stops as another starts does not sound with it.
   const events = new Float64Array(2 * voices.length);
   let count = 0;
-  for (const { start, end, midi } of voices) {
-    if (end > start) {
-      events[count++] = 32 * start + 16 + pitchClass(midi);
-      events[count++] = 32 * end + pitchClass(midi);
-    }
+  for (const { start, end, soundsUntil, midi } of voices) {
+    events[count++] = 32 * start + 16 + pitchClass(midi);
+    events[count++] = 32 * Math.max(end, soundsUntil) + pitchClass(midi);
   }
-  events.subarray(0, count).sort();
+  events.sort();
   const { ticks, ends } = beats;
   const masks = new Uint16Array(count / 2 + beats.length);
   const from = new Int32Array(beats.length + 1);
@@ -1205,26 +1689,25 @@ function togetherPerBeat(beats, voices) {
   return { masks, from };
 }
 
-// Marks the beats of every bar that has no accompaniment at all, between the first and the last
-// beat of the song that has some: those bars are 'N.C.'.
-function silentBars(beats, support) {
-  const silent = new Uint8Array(beats.length);
+// Marks the bars that have no accompaniment at all, between the first and the last beat of the song
+// that has some: those bars are 'N.C.'.
+function markSilentBars(beats, support) {
   const firstSupport = support.indexOf(1);
   const lastSupport = support.lastIndexOf(1);
-  for (let start = 0; start < beats.length; ) {
-    let end = start + 1;
-    while (end < beats.length && !beats[end].downbeat) end++;
-    if (start > firstSupport && end <= lastSupport && !support.subarray(start, end).includes(1)) silent.fill(1, start, end);
-    start = end;
+  for (let i = 0; i < beats.length; i = beats[i].bar.to) {
+    const { bar } = beats[i];
+    if (i > firstSupport && bar.to <= lastSupport && !support.subarray(i, bar.to).includes(1)) bar.texture = 'silence';
   }
-  return silent;
 }
 
-// The best chord for every beat: the path through (beat, chord) that maximises the summed fit
-// minus the price of the changes. A state is 12 * (index into LABEL_QUALITIES) + root, so the
-// simplest reading comes first and wins ties.
-function bestPath(beats, evidence, silent) {
+// The best chord for every beat from the beat `first` on, the first one in which anything sounds:
+// the path through (beat, chord) that maximises the summed fit minus the price of the changes.
+function bestPath(beats, evidence, key, first) {
+  const { weights, bassClass, roots } = evidence;
   const count = beats.length;
+  const { withKey, againstKey } = statesByKey(key);
+  const byKey = new Float64Array(STATES); // what every chord gains or loses by the key in each beat of the bar
+  const none = new Float64Array(STATES);
   // To get to a state the path either stays in it or changes from the best state of the beat
   // before, so one bit per state and one state per beat are enough to trace the path back.
   const rowBytes = Math.ceil(STATES / 8);
@@ -1233,27 +1716,39 @@ function bestPath(beats, evidence, silent) {
   let score = new Float64Array(STATES);
   let next = new Float64Array(STATES);
   const fits = new Float64Array(STATES);
+  const changedTo = new Float64Array(12); // the score a path has that changes to a chord on each root
   // The best state so far: the first of those with the highest score.
   let best = 0;
-  for (let i = 0; i < count; i++) {
+  for (let i = first; i < count; i++) {
+    const { bar, change } = beats[i];
+    const hasChords = bar.texture === 'chords';
     changedFrom[i] = best;
-    // After a bar of nothing the harmony starts afresh.
-    const changed = score[best] - (i > 0 && silent[i - 1] && !silent[i] ? 0 : beats[i].change);
-    const total = silent[i] ? 0 : evidence.total[i];
+    // After a bar without harmony it starts afresh.
+    const changed = score[best] - (hasChords && i > 0 && beats[i - 1].bar.texture !== 'chords' ? 0 : change);
+    for (let root = 0; root < 12; root++) changedTo[root] = changed - (roots[i] & (1 << root) ? 0 : CHANGE_WITHOUT_ROOT);
+    const total = hasChords ? evidence.total[i] : 0;
+    if (i === first || i === bar.from) {
+      for (const state of withKey) byKey[state] = bar.heard & ((1 << ((state + 3) % 12)) | (1 << ((state + 4) % 12))) ? 0 : THIRD_OF_KEY;
+      for (const state of againstKey) byKey[state] = bar.heard & THIRD_BITS[state] ? 0 : -THIRD_UNHEARD;
+    }
     // A beat in which nothing sounds fits every chord equally: not at all.
-    if (total > 0) fitChords(evidence.weights, evidence.bassClass[i] < 0 ? null : evidence.bassClass[i], fits, 12 * i);
+    if (total > 0) fitChords(weights, bassClass[i] < 0 ? null : bassClass[i], fits, 12 * i);
     else fits.fill(0);
+    const more = total > 0 ? byKey : none;
     const row = i * rowBytes;
     let highest = -Infinity;
     best = 0;
-    for (let state = 0; state < STATES; state++) {
-      const stay = score[state] >= changed;
-      if (stay) stayed[row + (state >> 3)] |= 1 << (state & 7);
-      const reached = (stay ? score[state] : changed) + total * fits[state];
-      next[state] = reached;
-      if (reached > highest) {
-        highest = reached;
-        best = state;
+    for (let state = 0; state < STATES; ) {
+      for (let root = 0; root < 12; root++, state++) {
+        // The first chord of all is taken up like any other.
+        const stay = i > first && score[state] >= changedTo[root];
+        if (stay) stayed[row + (state >> 3)] |= 1 << (state & 7);
+        const reached = (stay ? score[state] : changedTo[root]) + total * fits[state] + more[state];
+        next[state] = reached;
+        if (reached > highest) {
+          highest = reached;
+          best = state;
+        }
       }
     }
     const done = score;
@@ -1268,69 +1763,76 @@ function bestPath(beats, evidence, silent) {
   return path;
 }
 
-// Whether, somewhere in the beats [start, end), the chord's root, its third (or suspension) and
-// one more of its notes sound at the same moment. Three notes make a chord; a bass line that
-// passes its notes one after another does not.
-function soundsTogether({ together }, start, end, root, quality) {
-  const tones = LABEL_TONES[LABEL_QUALITIES.indexOf(quality)].map((interval) => 1 << ((root + interval) % 12));
-  const core = tones[0] | tones[1];
-  for (let m = together.from[start]; m < together.from[end]; m++) {
-    const mask = together.masks[m];
-    if ((mask & core) === core && tones.filter((tone) => mask & tone).length >= 3) return true;
+// The states whose chords have the third of the key above their root, `withKey`, and those on a
+// note of the key that have the other third, `againstKey`: in C major A minor and A major.
+function statesByKey(key) {
+  const withKey = [];
+  const againstKey = [];
+  const tonic = key ? parseChord(key.tonic).root : 0;
+  for (let state = 0; key && state < STATES; state++) {
+    const third = LABEL_TONES[Math.floor(state / 12)][1];
+    const ofKey = THIRDS_IN_KEY[key.mode][pitchClass(state - tonic)];
+    if (third === ofKey) withKey.push(state);
+    else if (ofKey > 0 && (third === 3 || third === 4)) againstKey.push(state);
+  }
+  return { withKey, againstKey };
+}
+
+// Whether the triad of a chord, its root, its third (or suspension) and its fifth, is heard
+// somewhere in the beats [start, end): two notes of it at the same moment, or all three struck
+// within a bar, as in a chord that is broken from the top down. A line that passes two of them one
+// after another does not make a chord.
+function isHeard({ struck, together: { masks, from } }, beats, start, end, state) {
+  const triad = tonesOf(state).slice(0, 3).reduce((mask, pc) => mask | (1 << pc), 0);
+  let inBar = 0;
+  for (let i = start; i < end; i++) {
+    inBar = (i === beats[i].bar.from ? 0 : inBar) | (struck[i] & triad);
+    if (inBar === triad) return true;
+    for (let m = from[i]; m < from[i + 1]; m++) {
+      const heard = masks[m] & triad;
+      if (heard & (heard - 1)) return true; // more than one bit
+    }
   }
   return false;
 }
 
-// The bass note of beat i (a MIDI number) if it is a bass note in its own right, or null: the
-// lowest key down in the left hand, struck alone or in octaves rather than as the bottom of a
-// chord, and held.
-function ownBass(bass, beat, i) {
-  const held = bass.end[i] - bass.start[i] >= HELD_BEATS * beat.length;
-  return bass.midi[i] >= 0 && bass.alone[i] && held ? bass.midi[i] : null;
+// Whether nothing is heard in a bar but `root`, and that is the keynote or the fifth above it, as in
+// the last bar of many a tune.
+function isKeynoteAlone(bar, root, key) {
+  return Boolean(key) && bar.heard === 1 << root && [0, 7].includes(pitchClass(root - parseChord(key.tonic).root));
 }
 
-// The bass note (a MIDI number) to write after a slash for a chord first played in beat i, or
-// null: a bass note in its own right that is not the root.
-function slashBass(bass, beat, i, root) {
-  const midi = ownBass(bass, beat, i);
-  return midi !== null && pitchClass(midi) !== root ? midi : null;
-}
-
-// Where the bass leaves a chord in the beats [start, end) of a passage too thin to name: the
-// index of the first beat in which a bass note in its own right that is not one of the chord's
-// `tones` (pitch classes) is heard, or -1 when the bass stays with the chord. A passing note does
-// not count: one that is over after a beat, with the bass going on by step to a note of the
-// harmony it arrives in. That is the same chord inside the passage, and from its end on the
-// chord that follows, whose pitch classes are `tonesAfter`.
-function bassLeaves(bass, beats, start, end, tones, tonesAfter) {
-  for (let i = start; i < end; i++) {
-    const midi = ownBass(bass, beats[i], i);
-    if (midi === null || tones.includes(pitchClass(midi))) continue;
-    const note = { start: bass.start[i], end: bass.end[i] };
-    // What the bass goes on to: the bass note of the first beat that has another one, if any.
-    let next = i + 1;
-    while (next < beats.length && bass.midi[next] === midi && bass.start[next] === note.start) next++;
-    const after = next < beats.length ? bass.midi[next] : -1;
-    const brief = note.end - note.start <= PASSING_BASS_BEATS * beats[i].length;
-    const arrivesIn = next < end ? tones : tonesAfter;
-    if (brief && after >= 0 && arrivesIn.includes(pitchClass(after)) && isStep(midi, after)) continue;
-    // Struck late in a beat, a note is heard before the first beat in which it is the lowest.
-    let heard = i;
-    while (heard > start && isAudible(note, beats[heard - 1])) heard--;
-    return heard;
+// The bass notes to write after the slash of a chord that is named in the beats [at, end), as
+// [{ beat, bass }] from `at` on, with null where there is none to write.
+function slashBasses(evidence, beats, at, end, state) {
+  const { bass: basses, chordBass } = evidence;
+  const root = state % 12;
+  const tones = tonesOf(state);
+  // Whether the bass of beat i is a bass note in its own right: struck alone or in octaves rather
+  // than as the bottom of a chord, and held, or followed by nothing but the same note, for a beat.
+  // With the hands crossed, a note of the left one may lie above the chord, and that is no bass.
+  const isOwn = (i) => basses[i] !== null && basses[i].aloneUntil - basses[i].start >= HELD * beats[i].length
+    && (chordBass[i] === null || chordBass[i].midi > basses[i].midi);
+  const found = [{ beat: at, bass: isOwn(at) && pitchClass(basses[at].midi) !== root ? basses[at].midi : null }];
+  for (let i = at + 1; i < end; i++) {
+    const last = found[found.length - 1];
+    const { bass } = last;
+    if (basses[i] === null || basses[i].struckIn !== i) continue;
+    const { midi, isMeant } = basses[i];
+    if (pitchClass(midi) === root) {
+      // The root takes over the bass when it is down where the bass is rather than up in the chord:
+      // no more than an octave above the note it replaces. A note that is not meant is no bass of
+      // its own if the root comes within the bar.
+      if (bass === null || midi > bass + 12) continue;
+      if (beats[last.beat].bar === beats[i].bar && !basses[last.beat].isMeant) last.bass = null;
+      else found.push({ beat: i, bass: null });
+    } else if (i === beats[i].bar.from && isOwn(i) && isMeant && midi !== bass) {
+      // Under a chord that goes on, a bass is one of its notes or on the way down from its root.
+      const belongs = tones.includes(pitchClass(midi)) || [1, 2].includes(pitchClass(root - midi));
+      if (belongs && isHeard(evidence, beats, i, Math.min(beats[i].bar.to, end), state)) found.push({ beat: i, bass: midi });
+    }
   }
-  return -1;
-}
-
-// Whether two notes are a semitone or a whole tone apart, in whatever octaves.
-const isStep = (a, b) => [1, 2, 10, 11].includes(pitchClass(a - b));
-
-// Whether the root of a chord written over the bass note `slash` takes over the bass in beat i:
-// struck in the beat, the lowest note sounding, and down where the bass is rather than up in the
-// chord (no more than an octave above the note it replaces).
-function rootArrives(bass, beat, i, root, slash) {
-  const midi = bass.midi[i];
-  return midi >= 0 && pitchClass(midi) === root && bass.start[i] >= beat.tick && midi <= slash + 12;
+  return found;
 }
 
 // -------------------------------------------------------------------------------- file format

@@ -225,10 +225,17 @@ async function installSheet({ w, h, like }) {
         const path = paths.find((one) => one.isPointInFill(point(hand, x, y)));
         return path ? path.closest('.sc-n').getAttribute('class').replace('sc-n', '').trim() || 'black' : null;
       };
+      // In spaces: what lies between the points a line or an outline goes through.
+      const rimOf = (item) => {
+        const pairs = item.kind === 'shape' ? item.d.match(/-?[\d.]+ -?[\d.]+/g).map((pair) => pair.split(' ').map(Number))
+          : [[item.x1, item.y1], [item.x2, item.y2]];
+        const [xs, ys] = [0, 1].map((k) => pairs.map((pair) => pair[k]));
+        return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      };
       const items = facts.hands.flatMap((hand) => staves[hand].items.map((item) => {
-        const [l, t, r, b] = item.kind === 'glyph' ? GLYPHS[item.name].box.map((v) => (v * item.size) / UNITS)
-          : [Math.min(item.x1, item.x2), Math.min(item.y1, item.y2), Math.max(item.x1, item.x2), Math.max(item.y1, item.y2)];
-        const [x, y] = item.kind === 'glyph' ? [item.x, item.y] : [0, 0];
+        const isGlyph = item.kind === 'glyph';
+        const [l, t, r, b] = isGlyph ? GLYPHS[item.name].box.map((v) => (v * item.size) / UNITS) : rimOf(item);
+        const [x, y] = isGlyph ? [item.x, item.y] : [0, 0];
         const px = (v) => at.l + planned.x + (lead + x + v) * plan.space;
         const py = (v) => at.t + plan.tops[hand] + (y + v) * plan.space;
         return { ...item, hand, box: { l: px(l), t: py(t), r: px(r), b: py(b) } };
@@ -1356,6 +1363,101 @@ test('the block ends before the ink of the next step, and stays in the sheet wit
   }
 });
 
+// RUNS IN THE PAGE. The dots of what is struck short, step by step: with its head on the block, in the ink of that and with some of its
+// colour round it, or at the end of a stem out on the sheet, and everywhere in the look of the head it belongs to.
+async function lookAtShort({ steps, range }) {
+  const { show, idle, written, root, boxOf } = window.sheet;
+  const wrong = [];
+  const seen = { on: 0, out: 0, black: 0, done: 0, dim: 0 };
+  for (const step of steps) {
+    show({ piece: 'short', practice: { step, range } });
+    await idle();
+    const { page, facts, rules: { grid: { space } } } = window.sheet;
+    const bars = page.lines.flatMap((line) => (line ? Array.from({ length: line.to - line.from + 1 }, (_, i) => line.from + i) : []));
+    for (const bar of bars) {
+      const { items, look } = written(bar);
+      for (const dot of items.filter(({ role }) => role === 'staccato')) {
+        const head = items.find((one) => one.role === 'head' && one.hand === dot.hand && one.step === dot.step && one.at === dot.at);
+        const what = `step ${step}: the dot of step ${dot.step}, ${dot.hand}`;
+        const { l, t, r, b } = dot.box;
+        if (dot.step !== step) {
+          const is = look(dot);
+          if (is !== look(head)) wrong.push(`${what} is ${is}, its head ${look(head)}`);
+          seen[is] += 1;
+          continue;
+        }
+        const el = root.querySelector(`.sc-due.hand-${dot.hand}`);
+        const block = boxOf(el);
+        if (t > block.b || b < block.t) {
+          const far = Math.min(...items.filter((one) => one.role === 'head' && one.hand === dot.hand && one.step === step)
+            .map(({ box }) => Math.abs((box.t + box.b - t - b) / 2)));
+          if (far < 2 * space || look(dot) !== 'black') wrong.push(`${what} is ${far / space} spaces from its head, and off the block`);
+          seen.out += 1;
+          continue;
+        }
+        const white = Math.min(l - block.l, t - block.t, block.r - r, block.b - b);
+        if (white < 0.25 * space) wrong.push(`${what} is ${white} px from the edge of the block`);
+        const drawn = [...el.querySelectorAll('path:not(.sc-staff)')].find((path) => (
+          path.isPointInFill(new DOMPoint((l + r) / 2, (t + b) / 2).matrixTransform(path.getScreenCTM().inverse()))
+        ));
+        if (!drawn || getComputedStyle(drawn).fill !== getComputedStyle(el.querySelector('.sc-key')).fill) wrong.push(`${what} is lost`);
+        seen.on += 1;
+      }
+    }
+    if (!bars.includes(facts.barOf[step])) wrong.push(`step ${step} is not in sight`);
+  }
+  return { wrong: wrong.slice(0, 5), seen };
+}
+
+test('the dot of what is struck short is on the block with its note, and as grey or as faint as that before and behind it', async (t) => {
+  const steps = Array.from({ length: 36 }, (_, i) => i); // four bars
+  for (const [room, theme] of [[UNDER, 'light'], [LAPTOP, 'dark']]) {
+    const { context, page, problems } = await openSheet(room, { theme });
+    try {
+      const { wrong, seen } = await page.evaluate(lookAtShort, { steps, range: { from: 0, to: 35 } });
+      assert.deepEqual([wrong, problems], [[], []], `${room.w}x${room.h}`);
+      assert.ok(seen.on > 40 && seen.out === 4 && Math.min(seen.black, seen.done, seen.dim) > 50, JSON.stringify(seen));
+      t.diagnostic(`${room.w}x${room.h}: ${JSON.stringify(seen)}`);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test('the mark of a step gives way to the dot of a note that reaches up to it, and to what is written there as well', async (t) => {
+  for (const [w, h] of [[701, 300], [390, 310]]) { // the marks in a band of their own, and beside the number of the one bar in sight
+    const { context, page } = await openSheet({ w, h, like: 10 });
+    try {
+      const seen = await page.evaluate(async () => {
+        const { show, idle, written, root, boxOf } = window.sheet;
+        const met = (a, b, white) => a.l < b.r + white && b.l < a.r + white && a.t < b.b + white && b.t < a.b + white;
+        const wrong = [];
+        const moved = [];
+        for (const [bar, step] of [7, 15, 23, 35].entries()) { // the last one of each bar
+          const marks = Object.fromEntries(Array.from({ length: step }, (_, i) => [i, i % 2 ? 'skipped' : 'unconfirmed']));
+          show({ piece: 'short', practice: { step, marks } });
+          await idle();
+          const dots = written(bar).items.filter(({ role }) => role === 'staccato').map(({ box }) => box);
+          const said = [...root.querySelectorAll('.sc-line.on .sc-lab')].map(boxOf);
+          for (const el of root.querySelectorAll('.sc-line.on .sc-m')) {
+            const mark = boxOf(el.querySelector('path'));
+            if (dots.some((dot) => met(mark, dot, 1))) wrong.push(`a mark at ${mark.x} covers a dot in bar ${bar}`);
+            if (!el.style.marginTop) continue;
+            if (mark.t < 0 || said.some((label) => met(mark, label, 0))) wrong.push(`a mark at ${mark.x} covers what is written`);
+            moved.push(Math.round(boxOf(el).w));
+          }
+        }
+        return { wrong, moved };
+      });
+      assert.deepEqual(seen.wrong, [], `${w}x${h}`);
+      assert.ok(seen.moved.length, `${w}x${h}: none had to`);
+      t.diagnostic(`${w}x${h}: ${seen.moved.length} marks gave way, ${Math.min(...seen.moved)} px and larger`);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
 // RUNS IN THE PAGE. What of the steps to come reaches under the blocks of a step or their lines: every place of it that has ink there must
 // be drawn on top of them, as it is on the sheet; and of what is due nothing may be lost for that.
 async function lookAhead({ hands = 'both', piece, steps, settings = {}, practice = {} }) {
@@ -1445,7 +1547,7 @@ test('what comes next can be read where it reaches into the block that is due: i
 // how often it stands at its 'usual' height, 'raised' or not at all ('bare'), and what is wrong with that. By the clock (`parts` of the way
 // to the next step) the line has left the block, or is about to.
 async function walkHead({ steps, parts, ...shown }) {
-  const { show, idle, root, boxOf } = window.sheet;
+  const { show, idle, written, root, boxOf } = window.sheet;
   const seen = { usual: 0, raised: 0, bare: 0 };
   const wrong = [];
   const chart = window.sheet.chartOf(shown.piece, shown.hands ?? 'both');
@@ -1467,7 +1569,9 @@ async function walkHead({ steps, parts, ...shown }) {
       const blocks = [...root.querySelectorAll('.sc-due:not([hidden])')].map(boxOf)
         .map(({ l, t: top, r, b }) => ({ l: l - 2, t: top - 2, r: r + 2, b: b + 2 })); // with their lines
       const said = [...root.querySelectorAll('.sc-line.on :is(.lbl, .sc-no.on, .sc-let)')].map(boxOf);
-      const high = Math.min(...blocks.map((block) => block.t)); // the block it stands on
+      const octaves = written(window.sheet.facts.barOf[step]).items.filter(({ role }) => role === 'octave').map(({ box }) => box);
+      const over = octaves.filter(({ l, r }) => l < x + 7 && r > x - 7);
+      const high = Math.min(...[...blocks, ...over].map((one) => one.t)); // the block it stands on, or the sign of an octave
       const kind = getComputedStyle(line, '::before').display === 'none' ? 'bare' : t < usual ? 'raised' : 'usual';
       seen[kind] += 1;
       const fail = (what) => wrong.push(`step ${step}, ${part ?? 'due'}, ${kind}, ${usual - t} px up: ${what}`);
@@ -1475,6 +1579,7 @@ async function walkHead({ steps, parts, ...shown }) {
         if (high - 9 >= edge && !said.some(meets(x, high - 9))) fail('it has room on the block');
       } else {
         if (blocks.some(meets(x, t - 4))) fail('the block covers a part of it');
+        if (octaves.some(meets(x, t - 4))) fail('it covers a part of an 8va');
         if (kind === 'raised' && (said.some(meets(x, t - 4)) || t - 4 < edge)) fail('something is written there');
         if (kind === 'raised' && Math.abs(high - t - 5) > 1) fail('it does not stand on the block');
       }
@@ -1498,6 +1603,7 @@ test('the line that says where play is keeps its whole head over a block that re
     ['the song, one bar in a row', UNDER, { steps: stepsOf(tools, 'both', 24, 24) }, ['usual', 'raised']],
     ['under the names of the chords', LAPTOP, { settings: { chordNames: true }, ...bars('both', 2, 3) }, ['usual', 'raised']],
     ['by the clock', LAPTOP, { parts: [0, 0.2, 0.5, 0.9], ...bars('both', 3) }, ['usual', 'raised']],
+    ['under an 8va', { ...BESIDE, h: 290 }, { piece: 'high', steps: Array.from({ length: 24 }, (_, i) => i) }, ['usual', 'raised']],
   ]) {
     const { context, page, problems } = await openSheet(room);
     try {

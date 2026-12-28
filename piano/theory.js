@@ -40,7 +40,9 @@ const NO_CHORD = 'N.C.';
 // anything fancier that fits equally well. `cost` is what a quality has to earn before it is
 // preferred to a simpler one: at 0.2, a seventh chord is only named when the seventh itself
 // carries more than a tenth of everything that sounds (see chordFitter). Sixths cost more than
-// sevenths because the same notes usually read better as the seventh chord a third below.
+// sevenths because the same notes usually read better as the seventh chord a third below. The
+// diminished seventh costs just more than the diminished triad and ROOT_IN_BASS come to together:
+// B, D and F over D are Bdim, and Ddim7 only where an A flat is heard with them.
 const QUALITIES = [
   { suffix: '', intervals: [0, 4, 7], cost: 0 },
   { suffix: 'm', intervals: [0, 3, 7], cost: 0 },
@@ -53,9 +55,9 @@ const QUALITIES = [
   { suffix: '5', intervals: [0, 7], cost: 0.2 },
   { suffix: 'm7b5', intervals: [0, 3, 6, 10], cost: 0.25 },
   { suffix: 'aug', intervals: [0, 4, 8], cost: 0.25 },
+  { suffix: 'dim7', intervals: [0, 3, 6, 9], cost: 0.26 },
   { suffix: '6', intervals: [0, 4, 7, 9], cost: 0.3 },
   { suffix: 'm6', intervals: [0, 3, 7, 9], cost: 0.3 },
-  { suffix: 'dim7', intervals: [0, 3, 6, 9], cost: 0.3 },
   { suffix: 'add9', intervals: [0, 4, 7, 14], cost: 0.3 },
   { suffix: '7sus4', intervals: [0, 5, 7, 10], cost: 0.35 },
   { suffix: '9', intervals: [0, 4, 7, 10, 14], cost: 0.4 },
@@ -65,6 +67,7 @@ const QUALITIES = [
 const QUALITY_BY_SUFFIX = new Map(QUALITIES.map((quality) => [quality.suffix, quality]));
 
 const UNEXPLAINED = 1; // a sounding note the chord does not contain counts against it as much as one it does counts for it
+const OTHER_THIRD = 0.5; // the third that would make a major chord minor, or a minor one major, counts by this much more against it
 const ROOT_IN_BASS = 0.15; // bonus for the reading whose root is the bass: C6 over C rather than Am7 over C
 
 /**
@@ -77,7 +80,7 @@ export const NOTE_NAMES = Object.freeze(['letters', 'solfege']);
 /**
  * Every chord quality this module can name, as the suffix that follows the root in a symbol,
  * simplest first: '' (major), 'm', 'dim', '7', 'm7', 'maj7', 'sus4', 'sus2', '5', 'm7b5', 'aug',
- * '6', 'm6', 'dim7', 'add9', '7sus4', '9', 'm9', 'maj9'.
+ * 'dim7', '6', 'm6', 'add9', '7sus4', '9', 'm9', 'maj9'.
  * @type {ReadonlyArray<string>}
  */
 export const CHORD_QUALITIES = Object.freeze(QUALITIES.map((quality) => quality.suffix));
@@ -261,6 +264,9 @@ export function symbolIn(symbol, names, key) {
  * falls below 0 when more weight is unexplained than explained. A chord tone that is absent costs
  * nothing: the weights are a moment of a longer passage, in which a chord need not be all there
  * at once.
+ *
+ * Major or minor is the first thing the name of a chord says. So one of the other notes counts
+ * half as much again: the major third for a chord with the minor one, the minor third for the rest.
  * @param {ReadonlyArray<string>} qualities  each one of CHORD_QUALITIES
  * @returns {(weights: ArrayLike<number>, bass: number | null, fits: Float64Array | number[], offset?: number) => void}
  *   a function that reads 12 non-negative weights, one per pitch class, from `weights[offset]` on
@@ -284,6 +290,7 @@ export function chordFitter(qualities) {
   const tones = new Int8Array(size * templates.length).fill(absent);
   templates.forEach((template, q) => tones.set(template.intervals.map((interval) => interval % 12), size * q));
   const costs = Float64Array.from(templates, (template) => template.cost);
+  const otherThirds = Int8Array.from(templates, (template) => (template.intervals.includes(3) ? 4 : 3));
   // The weights twice over, so that the tones of any root are read without wrapping round, and
   // then twelve zeros for the tone that is never there.
   const twice = new Float64Array(36);
@@ -299,7 +306,6 @@ export function chordFitter(qualities) {
       for (let at = 12 * templates.length - 1; at >= 0; at--) fits[at] = 0;
       return;
     }
-    const bassRoot = typeof bass === 'number' ? bass : -1;
     for (let q = 0, at = 0; q < templates.length; q++) {
       const first = size * q;
       const a = tones[first];
@@ -308,14 +314,17 @@ export function chordFitter(qualities) {
       const d = tones[first + 3];
       const e = tones[first + 4];
       const cost = costs[q];
+      const other = otherThirds[q];
       for (let root = 0; root < 12; root++) {
         // The order of the terms is part of the result: in another one a sum may come out different
         // in its last bit, and a tie between two chords would fall the other way.
         let explained = 0 + twice[root + a] + twice[root + b] + twice[root + c] + twice[root + d] + twice[root + e];
         for (let i = first + 5; i < first + size; i++) explained += twice[root + tones[i]];
         const share = explained / total;
-        fits[at++] = share - UNEXPLAINED * (1 - share) - cost + (bassRoot === root ? ROOT_IN_BASS : 0);
+        const clash = (OTHER_THIRD * twice[root + other]) / total;
+        fits[at++] = share - UNEXPLAINED * (1 - share) - clash - cost;
       }
+      if (typeof bass === 'number') fits[12 * q + bass] += ROOT_IN_BASS;
     }
   };
 }

@@ -8,8 +8,8 @@
  *   of these names. The sign fills them and sets data attributes and classes on them; their inline style is the view's.
  *   `roots.count` lies where the listening sign is, and the view shows it only while play is counted in.
  * - `onAction(action)` is all that leaves it: `{ type: 'back' }`, `{ type: 'pause' }`, `{ type: 'main' }` and
- *   `{ type: 'menu', open: true }` from the controls, `{ type: 'section', index }` from the song map and
- *   `{ type: 'seek', step }` from the bars.
+ *   `{ type: 'menu', open: true }` from the controls, or while one hand is offered `{ type: 'set', key: 'hands', value }` and
+ *   `{ type: 'both-hands' }`, `{ type: 'section', index }` from the song map and `{ type: 'seek', step }` from the bars.
  * - `update(state)` shows a state: `state.model` is the Model (./model.js), of which the sign reads `practice`,
  *   `settings` and `input`; `state.layout` the Layout (view-layout.js) and `state.display` the Display (view-data.js),
  *   the same objects for as long as nothing in them changes.
@@ -36,6 +36,9 @@
  * - 'I played it' is an outline, the way out, for as long as nothing is wrong or in doubt, and a block of ink, the way
  *   on, when something is. A tap on the big button is never lost: one that comes while the input is still starting
  *   counts as soon as it listens, so the button looks then as it always does.
+ * - One hand alone is offered (`practice.offer`) in the line of message, and the two answers take the place of Back, Pause and
+ *   the big button, or in a column of the last two: they are as large as that one. The no lies where 'I played it' was. Menu
+ *   stays where it is.
  * - While play runs, sections and bars narrower than a finger take no taps: a hand that brushes the edge of the screen
  *   does not lose the place.
  *
@@ -44,7 +47,7 @@
  * filled (barCells), which sections lie behind (mapStates), how many segments of the meter a level lights (meterLit,
  * lampScale), which names follow 'Hears' (heardNames), where the sentences of a message end (sentences) and how many of
  * them its lines hold (sentencesFit), and how each line is set out in the width it has (placePlan, cellsPlan, signMetrics,
- * wordRowPlan, countPlan, fitButtonLabel, buttonPlan, buttonPlans).
+ * wordRowPlan, countPlan, fitButtonLabel, buttonPlan, buttonPlans, answerSeats).
  *
  * The widths of the labels are not known before the browser has set them (the label face differs from device to
  * device), so they are measured, and with them every character a sentence is written in: once for a layout and a chart,
@@ -90,6 +93,7 @@ const BUTTON_ICON_SMALL = 22; // where the mark and the label do not fit a butto
 const BUTTON_GAP_SMALL = 8;
 const BUTTON_CLEAR = 10; // px kept clear inside the edge of a button: the focus ring is drawn there
 const BUTTON_LINE = 1.04; // the height of a line of its label, in em, as in view-sign.css
+const ANSWERS_APART = 14; // px between two buttons of which only one is meant
 const LARGER = 1.1; // letters a tenth larger are worth a second line, and the mark beside it
 const SQUEEZE_MOST = 0.85; // a label is never drawn narrower than this share of its width
 const BEAT_LEAST = 16; // the square of a beat in the count-in
@@ -767,6 +771,23 @@ export function buttonPlans(button, labels) {
   return plans.map((plan) => (plan.label ? even(plan) : plan));
 }
 
+/**
+ * Where the two answers go while one hand alone is offered: side by side from Back to the end of the big button, or in a
+ * column one over the other from Pause to the end of it. The second, which changes nothing, is where 'I played it' was.
+ * @param {{ direction: 'row' | 'column', back: import('./view-layout.js').Rect, whole: import('./view-layout.js').Rect }} controls
+ *   `layout.controls`
+ * @returns {[import('./view-layout.js').Rect, import('./view-layout.js').Rect]}
+ */
+export function answerSeats({ direction, back, whole }) {
+  if (direction === 'column') {
+    const h = Math.floor((whole.h - ANSWERS_APART) / 2);
+    return [{ ...whole, h }, { ...whole, y: whole.y + whole.h - h, h }];
+  }
+  const end = whole.x + whole.w;
+  const w = Math.floor((end - back.x - ANSWERS_APART) / 2);
+  return [{ ...back, w }, { ...back, x: end - w, w }];
+}
+
 // ---------------------------------------------------------------- the part
 
 // The labels of the big button, each with the ways it can be broken into lines.
@@ -776,6 +797,12 @@ const BUTTON_LABELS = Object.freeze({
   Play: [['Play']],
   Pause: [['Pause']],
   Continue: [['Continue']],
+});
+// The same of the answers while one hand is offered, by the hands they stand for, which are named as in the menu.
+const ANSWER_LABELS = Object.freeze({
+  right: [['Right hand'], ['Right', 'hand']],
+  left: [['Left hand'], ['Left', 'hand']],
+  both: [['Both hands'], ['Both', 'hands']],
 });
 // The tempo as wide as it gets, with two figures and with three.
 const TEMPO_WIDEST = ['88%', '888%'];
@@ -867,10 +894,11 @@ export function createSign(roots, { onAction }) {
 
   // ---- the controls
   const controls = group('sg-controls', roots.controls, 'Practice controls');
+  let offered = ''; // the hand that `yes` stands for
   const button = (cls, action) => {
     const node = el('button', `btn ${cls}`, controls);
     node.type = 'button';
-    node.addEventListener('click', () => onAction(action));
+    node.addEventListener('click', () => onAction(typeof action === 'function' ? action() : action));
     return node;
   };
   const back = button('sg-back', { type: 'back' });
@@ -878,7 +906,9 @@ export function createSign(roots, { onAction }) {
   const pause = button('sg-pause', { type: 'pause' });
   pause.setAttribute('aria-label', 'Pause');
   pause.hidden = true;
-  const main = button('sg-main', { type: 'main' });
+  const main = button('sg-main sg-big', { type: 'main' });
+  const yes = button('sg-answer sg-big', () => ({ type: 'set', key: 'hands', value: offered }));
+  const no = button('sg-answer sg-big', { type: 'both-hands' });
   const menu = button('sg-menu', { type: 'menu', open: true });
   menu.setAttribute('aria-label', 'Menu');
   menu.setAttribute('aria-haspopup', 'dialog');
@@ -911,7 +941,7 @@ export function createSign(roots, { onAction }) {
   let charWide = 24; // a character never met
   let wordWidths = new Map(); // state word -> px at the sign's label size
   let liveWidths = []; // the widest names three keys of this chart can have, drawn at the chips' size, the widest first
-  let mainPlans = new Map(); // label of the big button -> how it is set (buttonPlans), and its lines
+  let bigPlans = new Map(); // label of a big button -> how it is set (buttonPlans), and its lines
   let mapNodes = []; // the buttons of the song map
   let mapFor = ''; // the sections they were made for, and how they are drawn
   let mapShown = [];
@@ -1032,6 +1062,7 @@ export function createSign(roots, { onAction }) {
     const words = [...SIGN_WORDS, ...TEMPO_WIDEST];
     for (const text of words) items.push({ text, size: signAt.label });
     for (const text of Object.values(BUTTON_LABELS).flat(2)) items.push({ text, size: buttonSize });
+    for (const text of Object.values(ANSWER_LABELS).flat(2)) items.push({ text, size: buttonSize });
     for (const char of TEXT_CHARS) items.push({ text: char, size: signAt.text, face: 'txt' });
     const widths = widthsOf(items);
     charWidths = new Map([...TEXT_CHARS].map((char, i) => [char, widths[items.length - TEXT_CHARS.length + i]]));
@@ -1164,7 +1195,10 @@ export function createSign(roots, { onAction }) {
     const stacked = controlsAt.direction === 'column';
     roots.controls.dataset.dir = controlsAt.direction;
     const pauseAt = controlsAt.pause || controlsAt.whole; // where the Layout has no place for it, it never shows
-    const placed = [[back, controlsAt.back], [pause, pauseAt], [main, controlsAt.main], [menu, controlsAt.menu]];
+    const [yesAt, noAt] = answerSeats(controlsAt);
+    const placed = [
+      [back, controlsAt.back], [pause, pauseAt], [main, controlsAt.main], [yes, yesAt], [no, noAt], [menu, controlsAt.menu],
+    ];
     for (const [node, rect] of placed) seat(node, rect);
     // The Tab key goes through them as the eye does: along the row, or down the column (where Menu stands above
     // the big button).
@@ -1180,8 +1214,14 @@ export function createSign(roots, { onAction }) {
       plans[at] = buttonPlan({ ...buttonAt(controlsAt.main), breaks: breaks[at] });
     }
     // `em`: how wide the label is for its size, to close up the room a narrowed label leaves at its ends.
-    const em = (i) => Math.max(...breaks[i][plans[i].broken]) / buttonSize;
-    mainPlans = new Map(labels.map(([text, ways], i) => [text, { ...plans[i], lines: ways[plans[i].broken], em: em(i) }]));
+    const planned = (how, ways, wide) => ({ ...how, lines: ways[how.broken], em: Math.max(...wide[how.broken]) / buttonSize });
+    bigPlans = new Map(labels.map(([text, ways], i) => [text, planned(plans[i], ways, breaks[i])]));
+    // The two answers are set alike, whichever hand is offered: as the widest of their labels has to be, line by line.
+    const answers = Object.values(ANSWER_LABELS);
+    const wide = answers.map((ways) => ways.map((lines) => take(lines.length)));
+    const widest = answers[0].map((lines, way) => lines.map((_, line) => Math.max(...wide.map((one) => one[way][line]))));
+    const alike = buttonPlan({ ...buttonAt(yesAt), breaks: widest });
+    answers.forEach((ways, i) => bigPlans.set(ways[0][0], planned(alike, ways, wide[i])));
     // The words beside the marks of the small buttons: of all of them or of none, and in one size.
     const small = [[back, 'back', 'Back', widths[3], controlsAt.back], [menu, 'menu', 'Menu', widths[5], controlsAt.menu]];
     if (controlsAt.pause) small.push([pause, 'pause', 'Pause', widths[4], controlsAt.pause]);
@@ -1542,28 +1582,44 @@ export function createSign(roots, { onAction }) {
   }
 
   function drawControls(model) {
+    const { offer } = model.practice;
     const facts = mainButton(model);
-    const key = `${facts.key}|${facts.solid}`;
+    const key = `${offer}|${facts.key}|${facts.solid}`;
     if (key === mainKey) return;
     mainKey = key;
-    const beside = facts.pause && layout.controls.pause !== null;
+    const beside = !offer && facts.pause && layout.controls.pause !== null;
     pause.hidden = !beside;
+    main.hidden = Boolean(offer);
+    back.hidden = Boolean(offer) && layout.controls.direction === 'row';
+    yes.hidden = !offer;
+    no.hidden = !offer;
+    if (offer) {
+      offered = offer;
+      letter(yes, { label: ANSWER_LABELS[offer][0][0], icon: offer, solid: true });
+      letter(no, { label: ANSWER_LABELS.both[0][0], icon: 'both', solid: false });
+      return;
+    }
     seat(main, beside ? layout.controls.main : layout.controls.whole);
-    const how = mainPlans.get(facts.label);
-    const stacked = layout.controls.direction === 'column';
-    main.classList.toggle('out', !facts.solid);
-    main.classList.toggle('stack', stacked);
-    main.classList.toggle('tight', how.icon === BUTTON_ICON_SMALL);
     main.dataset.does = facts.key;
-    main.setAttribute('aria-label', facts.label);
-    let inside = how.icon ? iconSvg(facts.icon) : '';
+    letter(main, facts);
+  }
+
+  // Letters a big button: a block of ink or an outline, with its mark and its label as they were planned for it.
+  function letter(node, { label, icon, solid }) {
+    const how = bigPlans.get(label);
+    const stacked = layout.controls.direction === 'column';
+    node.classList.toggle('out', !solid);
+    node.classList.toggle('stack', stacked);
+    node.classList.toggle('tight', how.icon === BUTTON_ICON_SMALL);
+    node.setAttribute('aria-label', label);
+    let inside = how.icon ? iconSvg(icon) : '';
     if (how.label) {
       const slack = stacked ? 0 : ((1 - how.label.squeeze) * how.em * how.label.size) / 2;
       const style = `--bfs:${px(how.label.size)};--bsq:${how.label.squeeze};--bpull:${px(-slack)}`;
       const lines = how.lines.map((text) => `<span><span class="lbl">${text}</span></span>`).join('');
       inside += `<span class="sg-words" aria-hidden="true" style="${style}">${lines}</span>`;
     }
-    main.innerHTML = inside;
+    node.innerHTML = inside;
   }
 
   function drawCount(practice) {

@@ -15,6 +15,8 @@ const SHARP = '\u266f';
 const NUMBER_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
 // Under this many cents from A = 440 nobody would call a piano out of tune, and the measurement is no finer.
 const IN_TUNE_CENTS = 5;
+// What is heard besides the piano, said the same way under the sign and in the sound check, wherever there is only a line for it.
+const NOISE = 'Noise in the room.';
 const MAX_SENTENCE = 240; // characters of a module's own message that are shown before it is cut
 const CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g; // they stand between words as blanks and line breaks do
 // The languages whose speakers learn the notes as Do Re Mi, each by the first part of its code. Two are here a second time,
@@ -179,16 +181,29 @@ export function wrongLine({ wrong, keys, naming = {} }) {
  * @param {object} facts
  * @param {number[]} facts.missing  the keys of the step the source says it has not heard; empty when it did not say
  * @param {number[]} facts.keys  the keys of the step
+ * @param {boolean} [facts.still=false]  whether the try before was one without the same single key
  * @param {Naming} [facts.naming]
- * @returns {string} 'Low B\u266d not heard. Again?', or 'Not sure that was it. Again?' when nothing is known
+ * @returns {string} 'Low B\u266d not heard. Again?', the second time 'Low B\u266d not heard. More firmly?', or 'Not
+ *   sure that was it. Again?' when nothing is known
  */
-export function unsureLine({ missing, keys, naming = {} }) {
+export function unsureLine({ missing, keys, still = false, naming = {} }) {
   const gone = Array.isArray(missing) ? missing : [];
   if (gone.length === 0 || gone.length === keys.length) return 'Not sure that was it. Again?';
-  if (gone.length === 1) return `${capital(placedLabel(gone[0], keys, naming))} not heard. Again?`;
+  if (gone.length === 1) {
+    return `${capital(placedLabel(gone[0], keys, naming))} not heard. ${still ? 'More firmly?' : 'Again?'}`;
+  }
   const twin = (midi) => keys.some((other) => other !== midi && pitchClass(other) === pitchClass(midi));
   const named = gone.length === 2 && !gone.some(twin) ? listOf(gone.map((midi) => keyLabel(midi, naming))) : '';
   return `${named || `${capital(numberWord(gone.length))} keys`} not heard. Again?`;
+}
+
+/**
+ * The line of the sign after a strike that hardly stood out of a loud room, in place of 'Not sure that was it. Again?', when
+ * it is not the first at the step.
+ * @returns {string}
+ */
+export function noiseLine() {
+  return `${NOISE} I could not hear that one. Again?`;
 }
 
 /**
@@ -200,6 +215,34 @@ export function unsureLine({ missing, keys, naming = {} }) {
 export function movedOnLine(status, byPlayer) {
   if (byPlayer) return 'Marked as played.';
   return status === 'unconfirmed' ? 'Moved on. I could not be sure of that one.' : '';
+}
+
+/**
+ * The line of the sign when the step before was struck once more: the page is on the next one already.
+ * @param {'hit' | 'skipped' | 'unconfirmed'} status  how that step ended
+ * @returns {string}
+ */
+export function repeatLine(status) {
+  return `${status === 'hit' ? 'That one is done.' : 'Moved on from that one.'} Here is the next.`;
+}
+
+/**
+ * The line of the sign that offers one hand alone to somebody of whom only that one is heard where both are asked for. The two
+ * buttons that come with it are the answers, and one of them names the hand. The question comes first: a phone has room for one
+ * sentence, and with the name of the hand in it that would be cut short.
+ * @returns {string}
+ */
+export function oneHandLine() {
+  return 'Practise one hand? I hear only one.';
+}
+
+/**
+ * The passing notice once that was taken: it holds for every song from then on, and the buttons that asked are gone.
+ * @param {'right' | 'left'} hands
+ * @returns {NoticeWords} 'Right hand only. For both hands again: in the menu.', 'Both hands: in the menu.'
+ */
+export function oneHandNotice(hands) {
+  return { text: `${capital(hands)} hand only. For both hands again: in the menu.`, short: 'Both hands: in the menu.' };
 }
 
 /**
@@ -428,6 +471,100 @@ export function levelFinding(zone) {
   if (zone === 'quiet') return 'The piano arrives quietly. Move the device closer if keys are missed.';
   if (zone === 'loud') return 'The piano arrives very loud. Move the device a little away.';
   return zone === 'good' ? 'The piano arrives at a good level.' : '';
+}
+
+/**
+ * What the sound check says when the keys hardly stood out of what else is to be heard in the room.
+ * @returns {string}
+ */
+export function roomFinding() {
+  return 'There is talking or other noise in the room. Keys and chords may need a second strike. '
+    + 'A quieter room or the device nearer the piano helps.';
+}
+
+/**
+ * What stands under the level while the sound check runs: what to do, and once the room makes itself heard, that.
+ * @param {object} facts
+ * @param {boolean} facts.noisy  whether noise costs strikes
+ * @param {boolean} facts.chord  whether it is the chord that is asked for
+ * @returns {string}
+ */
+export function checkNote({ noisy, chord }) {
+  if (noisy) return `${NOISE} A ${chord ? 'chord' : 'key'} may need a second strike, or a quieter moment.`;
+  return `${chord ? '' : 'One key at a time. '}A lamp lights under every key the app hears.`;
+}
+
+/**
+ * What the sound check says while it asks for the chord: what to strike, and after a strike that was not all of it the same as
+ * practice would.
+ * @param {object} facts
+ * @param {Array<{ midi: number, hand: 'R' | 'L' }>} facts.keys  the keys of the chord, from low to high
+ * @param {number[]} facts.have  those that count so far
+ * @param {number[]} facts.missing  those not heard yet; empty when that is not known
+ * @param {boolean} facts.building  whether the last strike was one key more: it is found key by key
+ * @param {number} facts.tries  strikes it has cost
+ * @param {Naming} [facts.naming]
+ * @returns {string} 'Now a chord: all six keys at once, both hands.', 'One more: low A\u266d.' while it is found key by key,
+ *   'Low A\u266d not heard. Again?' after a strike at the whole of it. The first of them is the longest
+ */
+export function chordAsk({ keys, have, missing, building, tries, naming = {} }) {
+  const midis = keys.map((key) => key.midi);
+  if (building) return buildingLine({ have, missing, keys: midis, naming });
+  if (tries > 0) return unsureLine({ missing, keys: midis, naming });
+  const all = keys.length === 2 ? 'both keys' : `all ${numberWord(keys.length)} keys`;
+  return `Now a chord: ${all} at once${new Set(keys.map((key) => key.hand)).size > 1 ? ', both hands' : ''}.`;
+}
+
+/**
+ * How the sound check ended.
+ * @param {object} facts
+ * @param {number} facts.keys  how many keys it asked for
+ * @param {string[]} facts.lost  the names of those that were not heard
+ * @param {'done' | 'missed' | null} facts.chord  how the chord went; null when none was asked for
+ * @returns {string} '4 of 4 keys and the chord heard.', '4 of 4 keys heard, but not this chord.', '3 of 4 keys heard. Not heard:
+ *   A\u266d and the chord.'
+ */
+export function checkedLine({ keys, lost, chord }) {
+  const count = `${keys - lost.length} of ${plural(keys, 'key', 'keys')}`;
+  if (chord === 'missed' && !lost.length) return `${count} heard, but not this chord.`;
+  const which = lost.length === keys ? [] : [...lost, ...(chord === 'missed' ? ['the chord'] : [])];
+  return `${count}${chord === 'done' ? ' and the chord' : ''} heard.${which.length ? ` Not heard: ${listOf(which)}.` : ''}`;
+}
+
+/**
+ * What the sound check found of the chord it asked for.
+ * @param {object} facts
+ * @param {Array<{ midi: number, hand: 'R' | 'L' }>} facts.keys  its keys, from low to high
+ * @param {'done' | 'missed' | 'now' | 'todo'} facts.state  how it went
+ * @param {number[]} facts.lost  the keys that came through at none of its strikes; empty when that is not known
+ * @param {Naming} [facts.naming]
+ * @returns {string} 'The chord came through.', 'The left hand\'s low A\u266d did not come through. Play the left hand as firmly
+ *   as the right, or move the device nearer the low keys.' or '' while it is not over
+ */
+export function chordFinding({ keys, state, lost, naming = {} }) {
+  if (state === 'done') return 'The chord came through.'; // no number: a key may be taken as heard that was not struck
+  if (state !== 'missed') return '';
+  const gone = keys.filter((key) => lost.includes(key.midi));
+  if (!gone.length || gone.length === keys.length) {
+    return 'The chord did not come through as a whole. Strike all its keys at once, and hold them a moment.';
+  }
+  const lead = (what) => `${what} did not come through.`;
+  const named = (among) => (gone.length > 3
+    ? `${numberWord(gone.length)} of ${numberWord(among.length)} keys`
+    : listOf(gone.map((key) => placedLabel(key.midi, among.map(({ midi }) => midi), naming))));
+  const { hand } = gone[0];
+  const same = keys.filter((key) => key.hand === hand);
+  // One hand's keys are lost and the other's are not: the two are not equally loud, or only one was played.
+  if (same.length === keys.length || gone.some((key) => key.hand !== hand)) {
+    return `${lead(capital(named(keys)))} Strike every key as firmly as the others, or move the device nearer.`;
+  }
+  const [side, other, end] = hand === 'L' ? ['left', 'right', 'low'] : ['right', 'left', 'high'];
+  if (gone.length === same.length) {
+    return `${lead(`The ${side} hand`)} Play it as firmly as the ${other}, or move the device nearer the ${end} keys. `
+      + 'To play with one hand alone, choose it in the menu.';
+  }
+  return `${lead(`The ${side} hand's ${named(same)}`)} Play the ${side} hand as firmly as the ${other}, or move the device `
+    + `nearer the ${end} keys.`;
 }
 
 /**

@@ -47,9 +47,9 @@ function noteOf(text) {
   };
 }
 
-// A voice: 'up: 4C5+E5 8D5( 8E5) {3:2 8C5( 8r 8D5) } g8F5 4E5!'. A value, dots, notes; ( and ) around what shares a beam (a
-// grace note between them has no part in it), {3:2 and } around a tuplet, g before a grace note, ! behind a rolled chord, r a
-// rest, x a rest that is not seen.
+// A voice: 'up: 4C5+E5 8D5( 8E5) {3:2 8C5( 8r 8D5) } g8F5 8E5' 4E5!'. A value, dots, notes; ( and ) around what shares a beam (a
+// grace note between them has no part in it), {3:2 and } around a tuplet, g before a grace note, ' behind what is struck short,
+// ! behind a rolled chord, r a rest, x a rest that is not seen.
 let tuplets = 0;
 function voiceOf(text, start, full) {
   const [, stems = 'free', rest] = /^(?:(up|down|free):)?(.*)$/s.exec(text.trim());
@@ -63,13 +63,13 @@ function voiceOf(text, start, full) {
     if (group) tuplet = { num: Number(group[1]), den: Number(group[2]), id: ++tuplets };
     if (token === '}') tuplet = null;
     if (group || token === '}') continue;
-    const m = /^(g?)(\d+)(\.*)([^()!]+)(!?)([()]?)$/.exec(token);
+    const m = /^(g?)(\d+)(\.*)([^()'!]+)('?)(!?)([()]?)$/.exec(token);
     assert.ok(m, `no event: ${token}`);
-    const [value, dots, grace] = [Number(m[2]), m[3].length, m[1] === 'g'];
+    const [value, dots, grace, bracket] = [Number(m[2]), m[3].length, m[1] === 'g', m[7]];
     const silent = m[4] === 'r' || m[4] === 'x';
     let length = grace ? 0 : (96 / value) * [1, 1.5, 1.75][dots] * (tuplet ? tuplet.den / tuplet.num : 1);
     if (silent && value === 1 && !dots && at === start) length = full - start; // the rest of a whole bar
-    if (m[6] === '(') {
+    if (bracket === '(') {
       beam++;
       open = grace;
     }
@@ -82,12 +82,13 @@ function voiceOf(text, start, full) {
       tuplet,
       notes: silent ? [] : m[4].split('+').map(noteOf).sort((a, b) => a.line - b.line || a.midi - b.midi),
       beam: open === grace && !silent ? beam : -1,
-      rolled: m[5] === '!',
+      rolled: m[6] === '!',
+      short: m[5] === '\'',
       grace,
       hidden: m[4] === 'x',
       step: -1,
     });
-    if (m[6] === ')') open = null;
+    if (bracket === ')') open = null;
     at += length;
   }
   near(at, full, 0.01, `the length of ${text}`);
@@ -225,6 +226,42 @@ const CASES = {
     bar('4/4', { R: ['4C5 2.D5~+F5~'], L: ['4C3 2.G2~+B2~+F3~'] }),
     bar('4/4', { R: ['1~D5+~F5'], L: ['1~G2+~B2+~F3'] }),
   ],
+  // Struck short: heads on lines, in spaces, on ledger lines and beyond them, on either side of the staff and of their stems.
+  shorts: [
+    bar('4/4', {
+      R: ['8F5\'( 8E5\' 8D5\' 8C5\') 8B4\'( 8A4\' 8G4\' 8F4\')'],
+      L: ['8G2\'( 8A2\' 8B2\' 8C3\') 8D3\' 8r 8E3\' 8r'],
+    }),
+    bar('4/4', {
+      R: ['8G5\'( 8A5\' 8B5\' 8C6\') 8E4\'( 8D4\' 8C4\' 8B3\')'],
+      L: ['8C4+E4\'( 8D4+F4\') 8B1\'( 8C2\') 8E2\' 8r 8C4\' 8r'],
+    }),
+    bar('4/4', {
+      R: ['8C4\'( 8D6\') 8B3\'( 8E6\') 8A3\'( 8F6\') 8C6\'( 8G3\')'],
+      L: ['8E4\'( 8C2\') 8F4\'( 8A1\') 8G4\'( 8D2\') 8E2\'( 8D4\')'],
+    }),
+    bar('4/4', {
+      R: ['8C5+D5\'( 8D5+E5\' 8F4+G4\' 8E4+F4+A4\') 8_Db5+=D5\' 8r 8A4+B4+C5\'! 8r'],
+      L: ['8_Bb2\'( 8=B2\' 8_Db3\' 8^F#2\') 8_Eb3+_Gb3+_Bb3\'( 8_Ab2+_Ab3\' 8?=G2\' 8_Fb3\')'],
+    }),
+    bar('4/4', {
+      R: ['16C5\'( 16D5\' 16E5\' 16F5\') 16D4( 8E4\' 16F4) 16r 8_Gb4\' 16_Ab4 16G5\'( 16r 8_Ab5\')'],
+      L: ['{3:2 8C3\'( 8E3\' 8G3\') } {3:2 4C3 8_Gb3\' } {3:2 16C3\'( 16D3\' 16E3\' 16F3\' 16G3\' 16A3\') } {3:2 8E3\' 8r 8_Db3\' }'],
+    }),
+    // Two voices, where the dots stand at the ends of the stems.
+    bar('4/4', {
+      R: ['g8D5 8C5\'( 8E5\' g8_Gb5 8F5\' 8D5\') g16A4( g16B4) 8C5\' g8E4 8F4\' 4A4'],
+      L: ['up: 2G3~ 2~G3', 'down: 8C3\'( 8_Db3\' 8E3\' 8C3\') 8F2\' 8r 8_Gb2\' 8r'],
+    }),
+    bar('4/4', {
+      R: ['up: 8E5\'( 8G5\' 8C6\' 8E6\') 8D4\' 8r 8_Bb5\' 8r', 'down: 8C5\'( 8B4\' 8A4\' 8G4\') 4F3 8A3\' 8D5\''],
+      L: [
+        'up: {3:2 8C4\'( 8D4\' 8_Eb4\') } {3:2 8B3\' 8r 8D4\' } 8D3\'( 8E4\') 16F4\'( 16r 8C4\')',
+        'down: 4C3 {3:2 8G2\'( 8F2\' 8E2\') } 2D2',
+      ],
+    }),
+    bar('4/4', { R: ['8C7\'( 8E7\' 8G7\' 8B6\') 2C7'], L: ['8C1\'( 8G1\') 4C1 8E1\' 8r 8A0\' 8r'] }, { octave: { R: 1, L: -1 } }),
+  ],
   ledgers: [
     bar('4/4', {
       R: ['16A5( 16C6 16E6 16C6) 16F6( 16E6 16D6 16C6) 8A3( 8C4 8E4 8G4)'],
@@ -342,6 +379,7 @@ function randomVoice(random, stems, { length, beat, low, high, ties }) {
         notes: mark === 'r' ? [] : notesOf(mark === 'g' ? 1 : 3),
         beam: mark || value < 8 ? -1 : beam,
         rolled: false,
+        short: false,
         grace: mark === 'g',
         hidden: false,
         step: -1,
@@ -394,7 +432,21 @@ function randomBar(seed, { octave = {}, newMetre = false } = {}) {
     }
   }
   countSteps(staves, random() < 0.2);
+  shorten(staves, rng(seed + 0.5e9));
   return { number: seed, tick: 0, num, den, length, start: 0, newMetre, staves };
+}
+
+// Some voices are struck short: all of their notes that may have a dot, or some of them.
+function shorten(staves, random) {
+  for (const hand of HANDS) {
+    for (const { events } of staves[hand].voices) {
+      const share = [0, 0, 0.5, 1][Math.floor(random() * 4)];
+      for (const event of events) {
+        const isTied = event.notes.some(({ tieFrom, tieTo }) => tieFrom || tieTo);
+        event.short = event.kind === 'chord' && event.value >= 8 && !event.dots && !event.grace && !isTied && random() < share;
+      }
+    }
+  }
 }
 
 // The last notes of a bar held on into the next one: a voice of the one staff takes over what a voice of the other ended with, where
@@ -412,7 +464,8 @@ function holdOn(before, after, random) {
   if (!isClear(before, from, ({ at }) => at >= last.at) || !isClear(after, to, ({ at }) => at === 0)) return;
   first.notes = last.notes.map((note) => ({ ...note, sign: null, courtesy: false, tieFrom: true, tieTo: false }));
   for (const note of last.notes) note.tieTo = true;
-  Object.assign(first, { step: -1, rolled: false });
+  last.short = false;
+  Object.assign(first, { step: -1, rolled: false, short: false });
 }
 
 // Five bars that follow one another, with ties over their lines, an 8va over some of them and an 8vb under some.
@@ -498,8 +551,9 @@ function columnOf({ columns }, item) {
 
 // ------------------------------------------------------------ the geometry
 
-const ROLES = ['head', 'stem', 'flag', 'beam', 'sign', 'dot', 'rest', 'ledger', 'tie', 'roll', 'clef', 'key', 'metre', 'tuplet', 'octave'];
-const SOLID = ['head', 'stem', 'flag', 'sign', 'dot', 'rest', 'ledger', 'roll'];
+const ROLES = ['head', 'stem', 'flag', 'beam', 'sign', 'dot', 'staccato', 'rest', 'ledger', 'tie', 'roll', 'clef', 'key', 'metre', 'tuplet',
+  'octave'];
+const SOLID = ['head', 'stem', 'flag', 'sign', 'dot', 'staccato', 'rest', 'ledger', 'roll'];
 
 // So much stays white between two things of one column, at least: [these, those, how much].
 const APART = [
@@ -507,13 +561,14 @@ const APART = [
   [['sign'], ['ledger', 'stem', 'flag', 'dot', 'roll'], 0.05],
   [['dot'], ['head', 'flag', 'stem', 'rest'], 0.08],
   [['dot'], ['dot'], 0.05],
+  [['staccato'], SOLID, 0.2],
   [['rest'], ['head', 'stem', 'sign', 'flag'], 0.12],
   [['roll'], ['head', 'sign', 'stem', 'ledger'], 0.08],
 ];
 
 // Everything that is wrong with an engraved bar, in words; nothing when all is well. It looks at the items alone; the
-// measure only says what should be there.
-function problems(measure, engraved, { hands = HANDS, reach = null } = {}) {
+// measure only says what should be there. `share`: how much of the white between two columns is asked for.
+function problems(measure, engraved, { hands = HANDS, reach = null, share = 1 } = {}) {
   const found = new Set();
   engraved.columns.forEach(({ at, x, step }, i, all) => {
     const last = all[i - 1];
@@ -530,9 +585,10 @@ function problems(measure, engraved, { hands = HANDS, reach = null } = {}) {
       return { item, column: columnOf(engraved, item), boxes, all: around(boxes) };
     });
     lookAtItems(items, say);
-    lookAtColumns(solid, say);
+    lookAtColumns(solid, share, say);
     lookAtHeads(solid, say);
     lookAtStems(measure.staves[hand], solid, items, say);
+    lookAtShort(measure.staves[hand], items, say);
     lookAtLedgers(solid, say);
     lookAtTies(items, say);
     lookAtRests(measure.staves[hand], items, say);
@@ -559,12 +615,12 @@ function lookAtItems(items, say) {
   }
 }
 
-function lookAtColumns(solid, say) {
+function lookAtColumns(solid, share, say) {
   for (const { item, column } of solid) if (column < 0) say(`${item.role} at ${item.at} has no column`);
   solid.forEach((p, i) => {
     for (const q of solid.slice(i + 1)) {
       if (p.column === q.column || !touch(p.all, q.all, 0.2)) continue;
-      const least = p.item.role === 'stem' || q.item.role === 'stem' ? 0.1 : 0.15;
+      const least = share * (p.item.role === 'stem' || q.item.role === 'stem' ? 0.1 : 0.15);
       for (const a of p.boxes) {
         for (const b of q.boxes) {
           const white = Math.max(a.l - b.r, b.l - a.r);
@@ -671,15 +727,51 @@ function lookAtStems(staff, solid, items, say) {
   for (const { l, r, top, thick } of beams) {
     const white = (box, x) => Math.max(top(x) - box.b, box.t - top(x) - thick);
     for (const { item, boxes } of solid) {
-      if (!['head', 'sign', 'rest', 'dot'].includes(item.role)) continue;
-      // Where either is a small one there is less white between them too.
-      const least = item.role === 'head' ? 0.5 * Math.min(item.size, thick / WEIGHTS.beam) : 0.08;
+      if (!['head', 'sign', 'rest', 'dot', 'staccato'].includes(item.role)) continue;
+      // Where either is a small one there is less white between them too. A dot over the middle of a slanted beam may be nearer in one
+      // width than in another.
+      const least = item.role === 'head' ? 0.5 * Math.min(item.size, thick / WEIGHTS.beam) : item.role === 'staccato' ? 0.15 : 0.08;
       for (const box of boxes) {
         if (box.r < l || box.l > r) continue;
         const places = item.role === 'head' ? [Math.min(Math.max((box.l + box.r) / 2, l), r)] : [Math.max(box.l, l), Math.min(box.r, r)];
         for (const x of places) if (white(box, x) < least) say(`a beam is ${white(box, x).toFixed(2)} from the ${item.role} at ${item.at}`);
       }
     }
+  }
+}
+
+// What is struck short has a dot and nothing else has. It is as large as any dot and stands on no line: where there is one voice, over or
+// under the head its stem starts from and away from that; where there are two, at the end of the stem, which is the outer side of either.
+function lookAtShort(staff, items, say) {
+  const dots = items.filter(({ role }) => role === 'staccato');
+  const heads = items.filter(({ role, size }) => role === 'head' && size === 1);
+  const voices = staff.voices.filter(({ events }) => events.some(({ kind, hidden }) => kind === 'chord' || !hidden));
+  const alone = voices.length < 2;
+  const shorts = voices.flatMap(({ stems, events }) => events.filter(({ short }) => short).map((event) => ({ stems, event })));
+  if (dots.length !== shorts.length) say(`${dots.length} dots for ${shorts.length} chords that are struck short`);
+  for (const { stems, event } of shorts) {
+    const own = (item) => item.at === event.at && item.step === event.step && item.end === event.at + event.length;
+    const stem = items.find((item) => (
+      item.role === 'stem' && item.w === WEIGHTS.stem && own(item) && (alone || (item.y2 < item.y1) === (stems === 'up'))
+    ));
+    const up = stem.y2 < stem.y1;
+    const head = heads.find((one) => startsAt(stem, one));
+    const [x, y, out] = alone ? [middleOf(head), head.y, up ? 1 : -1] : [stem.x1, stem.y2, up ? -1 : 1];
+    const stands = (dot) => {
+      const away = out * (dot.y - y);
+      return own(dot) && Math.abs(middleOf(dot) - x) < 0.01 && away >= (alone ? 1 : 0.5) && away <= (alone ? 1.5 : 1.75);
+    };
+    if (dots.filter(stands).length !== 1) say(`no dot belongs to the chord at ${event.at} that is struck short`);
+  }
+  const lines = items.filter(({ role }) => role === 'ledger');
+  for (const dot of dots) {
+    const what = `the dot of what is struck short at ${dot.at}`;
+    const { l, r, b, t } = boxOf(dot);
+    if (Math.abs(r - l - 0.4) > 0.001 || Math.abs(b - t - 0.4) > 0.001) say(`${what} is ${(r - l).toFixed(2)} wide`);
+    const isOn = (line) => Math.abs(line - dot.y) < 0.45;
+    if ([0, 1, 2, 3, 4].some(isOn)) say(`${what} stands on a line`);
+    if (lines.some(({ x1, x2, y1 }) => x1 < r && x2 > l && isOn(y1))) say(`${what} stands on a ledger line`);
+    if (items.some((item) => item.role === 'tuplet' && touch(boxOf(item), boxOf(dot), 0.15))) say(`${what} meets a tuplet`);
   }
 }
 
@@ -713,7 +805,7 @@ function awayFrom(points, x, y) {
 }
 
 function lookAtTies(items, say) {
-  const dots = items.filter(({ role }) => role === 'dot').map((item) => ({ item, box: boxOf(item) }));
+  const dots = items.filter(({ role }) => role === 'dot' || role === 'staccato').map((item) => ({ item, box: boxOf(item) }));
   const heads = items.filter(({ role }) => role === 'head').map((item) => ({ item, box: boxOf(item) }));
   const flags = items.filter(({ role, kind }) => role === 'flag' && kind === 'glyph').map((item) => ({ item, boxes: inkOf(item) }));
   for (const tie of items.filter(({ role }) => role === 'tie')) {
@@ -1024,7 +1116,7 @@ test('nothing touches in bars nobody wrote', () => {
 });
 
 test('the geometry finds what is wrong', () => {
-  const measure = bar('4/4', { R: ['16C6( 16_Eb5 16E5 16F5) 4.C5 8r 4F4'], L: ['4C3 4D3~ 4~D3 4_Eb3+G3'] });
+  const measure = bar('4/4', { R: ['16C6( 16_Eb5 16E5 16F5) 4.C5 8r 8F4\' 8r'], L: ['4C3 4D3~ 4~D3 4_Eb3+G3'] });
   const { liked } = barNeeds(measure);
   const engraved = engraveBar(measure, { width: liked });
   assert.deepEqual(problems(measure, engraved, { reach: barReach(measure) }), []);
@@ -1047,6 +1139,11 @@ test('the geometry finds what is wrong', () => {
   }, /two heads at 72 lie on each other/);
   spoil((_, item) => (item('dot', 24).y = 1), /dot at 24 stands on a line/);
   spoil((_, item) => (item('dot', 24).x -= 0.3), /dot and head meet at 24/);
+  spoil((_, item) => (item('staccato', 72).y -= 0.5), /struck short at 72 stands on a line/);
+  spoil((_, item) => (item('staccato', 72).y -= 3), /no dot belongs to the chord at 72/);
+  spoil((_, item) => (item('staccato', 72).x += 0.1), /no dot belongs to the chord at 72/);
+  spoil((_, item) => (item('staccato', 72).size = 0.8), /struck short at 72 is 0.32 wide/);
+  spoil(({ staves }, item) => staves.R.items.splice(staves.R.items.indexOf(item('staccato', 72)), 1), /0 dots for 1 chords/);
   spoil((_, item) => (item('beam', 0).d = 'M3 0L6 0L6 .5L3 .5Z'), /a beam is .* from the head at/);
   spoil((_, item) => (item('tie', 24, 'L').d = 'M8 2C9 2 12 2 14 2L14 2.1C12 2.1 9 2.1 8 2.1Z'), /tie at 24 runs into the head/);
   spoil(({ staves }) => staves.R.items.splice(staves.R.items.findIndex(({ role }) => role === 'ledger'), 1), /0 ledger lines at -1/);
@@ -1171,6 +1268,46 @@ test('dots stand in the spaces: over the line of their note, under it in the low
   const two = at(engrave(bar('4/4', { R: ['4..C5 16C5 2r'] })), 'dot', 0);
   assert.equal(two.length, 2);
   assert.ok(two[1].x > two[0].x + 0.5 && two[1].y === two[0].y);
+});
+
+test('what is struck short has its dot at the head, away from the stem, in the first space that is free', () => {
+  // How far from the head its dot stands, over it (-) or under it.
+  const dotOf = (notes, hand = 'R') => {
+    const engraved = engrave(bar('4/4', { [hand]: [`8${notes}' 8r 4r 2r`] }));
+    const [stem] = at(engraved, 'stem', 0, hand);
+    const head = at(engraved, 'head', 0, hand).find((one) => startsAt(stem, one));
+    const [dot] = at(engraved, 'staccato', 0, hand);
+    near(middleOf(dot), middleOf(head), 0.002, `${notes}: over or under the middle of the head`);
+    return dot.y - head.y;
+  };
+  // In a space the next one, on a line half a space more.
+  for (const [note, away] of [['C5', -1], ['D5', -1.5], ['B4', -1.5], ['A4', 1], ['G4', 1.5]]) assert.equal(dotOf(note), away, note);
+  // Where the staff ends there is no line to keep off.
+  for (const [note, away] of [['E5', -1], ['F5', -1], ['G5', -1], ['A5', -1], ['E6', -1], ['F4', 1], ['E4', 1], ['C4', 1], ['G3', 1]]) {
+    assert.equal(dotOf(note), away, note);
+  }
+  assert.deepEqual([dotOf('F3', 'L'), dotOf('G2', 'L')], [-1.5, 1]);
+  // Of a chord it is at the head the stem starts from, also where that has another one beside it.
+  assert.deepEqual([dotOf('C5+E5+G5'), dotOf('E4+G4+C5'), dotOf('F4+G4'), dotOf('C5+D5')], [-1, 1, 1, -1.5]);
+  // Under a beam the stem may point the other way, and the dot stands between the note and the staff: there are ledger lines too.
+  const leaps = engrave(bar('4/4', { R: ["8C4'( 8D6') 8B3'( 8E6') 8A3'( 8F6') 8C6'( 8G3')"] }));
+  const dots = [0, 24, 48, 72].map((place) => at(leaps, 'staccato', place)[0].y);
+  assert.deepEqual(dots, [3.5, 4.5, 4.5, -0.5]);
+});
+
+test('with two voices the dots stand on the outer side, at the ends of the stems, and the number of a triplet beyond them', () => {
+  const measure = bar('4/4', { R: ["up: 8E5' 8r {3:2 8G5'( 8A5' 8B5') } 8D4' 8r 4E5", "down: 8C5'( 8A4') 4B4 4F3 8C5' 8r"] });
+  const engraved = engrave(measure);
+  for (const [place, up] of [[0, true], [0, false], [12, false], [24, true], [40, true], [48, true], [72, false]]) {
+    const stem = at(engraved, 'stem', place).find((one) => upward(one) === up);
+    const dot = at(engraved, 'staccato', place).find(({ y }) => y < 2 === up);
+    near(middleOf(dot), stem.x1, 0.002, `at ${place} in the middle of its stem`);
+    const beyond = up ? stem.y2 - dot.y : dot.y - stem.y2;
+    assert.ok(beyond > 0.59 && beyond < 1.6, `at ${place} ${beyond} from its end`);
+  }
+  assert.equal(at(engraved, 'staccato', 48)[0].y, -0.5, 'where the stem ends in the staff it stands in a space');
+  const [number] = at(engraved, 'tuplet', 24);
+  assert.ok(boxOf(number).b < Math.min(...[24, 32, 40].map((place) => boxOf(at(engraved, 'staccato', place)[0]).t)) - 0.2);
 });
 
 test('rests stand in the middle; with two voices each on the side of its own', () => {
@@ -1451,6 +1588,46 @@ test('the width that is given is filled, and in too small a one things only move
       engraved.columns.forEach((column, i, all) => assert.ok(!i || column.x > all[i - 1].x));
       last = x;
     }
+  }
+});
+
+test('in less room than it needs a bar gives up its white, everywhere the same share of it, and nothing touches', () => {
+  // Signs before every chord, and before every other note of a run.
+  const signs = [
+    bar('4/4', {
+      R: ['8^G5+=B5\'( 8_Gb5+_Bb5\') 8=G5+=B5\'( 8^F#5+_Bb5\') 8=F5+=A5\'( 8_Eb5+_Ab5\') 8=E5+=G5\'( 8^D#5+^F#5\')'],
+      L: ['8r 8_Eb3+_Gb3\' 8r 8=E3+=G3\' 8r 8_Eb3+_Gb3\' 8r 8=D3+=F3\''],
+    }),
+    bar('4/4', { R: ['16F4( 16^F#4 16G4 16^G#4) 16A4( 16^A#4 16B4 16C5) 16^C#5( 16D5 16^D#5 16E5) 16=D5( 16=C5 16B4 16=A4)'] }),
+  ];
+  for (const list of [signs, ...Object.values(CASES)]) {
+    list.forEach((measure, i) => {
+      const beside = { previous: list[i - 1] ?? null, next: list[i + 1] ?? null };
+      for (const hands of Object.values(CHOICES)) {
+        const { tight, least } = barNeeds(measure, hands, beside);
+        assert.ok(tight > 0 && tight <= least, `${tight} of ${least}`);
+        for (const width of [tight, (tight + least) / 2]) {
+          const engraved = engraveBar(measure, { width, hands, ...beside });
+          assert.deepEqual(problems(measure, engraved, { hands, share: 0.5 }), [], `bar ${i + 1}, ${hands.join('')}, ${width} of ${least}`);
+        }
+      }
+    });
+  }
+  // From each head of the run to the next one or to its sign.
+  const whites = (width) => {
+    const inks = signs[1].staves.R.voices[0].events.map(({ at: place }) => {
+      const engraved = engraveBar(signs[1], { width, hands: ['R'] });
+      return around([...at(engraved, 'head', place), ...at(engraved, 'sign', place)].map(boxOf));
+    });
+    return inks.slice(1).map(({ l }, i) => l - inks[i].r);
+  };
+  const { tight, least } = barNeeds(signs[1], ['R']);
+  const all = whites(least);
+  assert.ok(Math.max(...all) > 2 * Math.min(...all), 'there is less before a sign than before a head');
+  for (const width of [tight, (tight + least) / 2]) {
+    const shares = whites(width).map((white, i) => white / all[i]);
+    assert.ok(Math.max(...shares) < 1 && Math.min(...shares) > 0.35, `${width} of ${least}: ${shares}`);
+    near(Math.min(...shares), Math.max(...shares), 0.02, `the shares in ${width} of ${least}`);
   }
 });
 

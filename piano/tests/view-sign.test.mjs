@@ -21,8 +21,8 @@ import { buildDisplay, chartFacts } from '../view-data.js';
 import { ICONS, STATUS_ICON } from '../view-glyphs.js';
 import { layoutFor, MIN_TEXT } from '../view-layout.js';
 import {
-  barCells, buttonPlan, buttonPlans, cellsPlan, countPlan, fitButtonLabel, heardNames, lampScale, mainButton, mapStates, meterLit,
-  placePlan, sentences, sentencesFit, signFacts, signMetrics, signWord, SIGN_WORDS, WARNING_LINES, wordRowPlan,
+  answerSeats, barCells, buttonPlan, buttonPlans, cellsPlan, countPlan, fitButtonLabel, heardNames, lampScale, mainButton, mapStates,
+  meterLit, placePlan, sentences, sentencesFit, signFacts, signMetrics, signWord, SIGN_WORDS, WARNING_LINES, wordRowPlan,
 } from '../view-sign.js';
 import { ACCENTED, cutAway } from './fixtures/cut-away.js';
 import { checkModel } from './fixtures/fake-view.js';
@@ -55,7 +55,8 @@ const PRACTICE = ['follow-chord', 'follow-melody', 'building', 'wrong', 'unsure'
   'solfege-no-chord-names'];
 
 // What every fixture must show: the state word (`said`: what play-along says for a second in its place), what the big
-// button does, and whether it is a block of ink (the way on) or an outline (the way out).
+// button does, and whether it is a block of ink (the way on) or an outline (the way out); `offer`: the hand of which a button
+// takes its place, with one for both.
 const say = (word, does, more = {}) => ({ word, said: '', does, solid: !does.startsWith('played'), ...more });
 const EXPECTED = {
   'follow-chord': say('Listening', 'played'),
@@ -100,8 +101,13 @@ const EXPECTED = {
   'sign:unsure-2': say('Not sure', 'played-unsure', { solid: true }),
   'sign:unsure-never': say('Not sure', 'played-unsure', { solid: true }),
   'sign:unsure-5': say('Not sure', 'played-unsure', { solid: true }),
+  'sign:unsure-firmly': say('Not sure', 'played-unsure', { solid: true }),
+  'sign:unsure-room': say('Not sure', 'played-unsure', { solid: true }),
   'sign:follow-unsure-ring': say('Listening', 'played-unsure'),
   'sign:moved-unconfirmed': say('Listening', 'played'),
+  'sign:taken-again': say('Listening', 'played'),
+  'sign:offer-right': say('Not sure', 'played-unsure', { solid: true, offer: 'Right hand' }),
+  'sign:offer-left': say('Not sure', 'played-unsure', { solid: true, offer: 'Left hand' }),
   'sign:along-missed': say('Listening', 'pause', { said: 'Not heard' }),
   'sign:along-missed-midi': say('MIDI keyboard', 'pause', { said: 'Missed' }),
   'sign:along-early': say('Listening', 'pause', { said: 'Early' }),
@@ -157,7 +163,7 @@ const practiceOf = (more = {}) => ({
   revision: 1, step: 10, results: both.steps.map(() => ({ status: 'pending', offset: null, wrong: 0, unclear: 0 })),
   range: { from: 0, to: 105 }, section: 0,
   state: 'playing', countIn: null, verdict: { kind: 'waiting', have: [], missing: [], wrong: [], tries: 0, of: 3 }, lastAdvance: null,
-  message: '', ...more,
+  offer: '', message: '', ...more,
 });
 const modelOf = ({ practice = {}, settings = {}, input = {} } = {}) => ({
   practice: practiceOf(practice),
@@ -1017,6 +1023,23 @@ test('fitButtonLabel, buttonPlan and buttonPlans: a label is made smaller, then 
   assert.deepEqual(mixed.map((plan) => plan.label && plan.label.size), [25, null]);
 });
 
+test('answerSeats: the two answers to an offer are alike, well apart, and the no lies where "I played it" was', () => {
+  for (const [w, h] of [...SIZES, ...MORE_SIZES, [568, 320], [1280, 720]]) {
+    const { controls } = layoutFor(w, h, { ...chartFacts(both), pause: true });
+    const { back, main, whole, direction } = controls;
+    const [yes, no] = answerSeats(controls);
+    const where = `${w}x${h}: ${JSON.stringify([yes, no])}`;
+    assert.deepEqual([yes.w, yes.h], [no.w, no.h], where);
+    assert.ok(yes.w >= 64 && yes.h >= 64, where);
+    assert.ok(Math.max(no.x - (yes.x + yes.w), no.y - (yes.y + yes.h)) >= 14, where);
+    // In a column Back stays where it is, and they have the room of Pause and the big button; in a row they need its place too.
+    const from = direction === 'column' ? whole : back;
+    assert.deepEqual([yes.x, yes.y, no.x + no.w, no.y + no.h], [from.x, from.y, whole.x + whole.w, whole.y + whole.h], where);
+    const [x, y] = [main.x + main.w / 2, main.y + main.h / 2];
+    assert.ok(x >= no.x && x <= no.x + no.w && y >= no.y && y <= no.y + no.h, `${where}: the middle of the big button, ${x},${y}`);
+  }
+});
+
 // ============================================================================ the files themselves
 
 test('the module keeps to what a part may do, and its style sheet to its own blocks', () => {
@@ -1103,8 +1126,9 @@ async function openFixture(width, height, theme, fixture = 'follow-chord') {
 
 /**
  * Runs in the page: shows every fixture in turn and looks at what the sign drew. Returns the problems found (one
- * sentence each) and a few numbers. It knows nothing of view-sign.js: what must be on show is worked out here
- * from the Model and the Display, and from the expectations it is handed. `score`: how the part is shown above it.
+ * sentence each) and a few numbers. It knows nothing of view-sign.js but where the answers to an offer go: what must be on show
+ * is worked out here from the Model and the Display, and from the expectations it is handed. `score`: how the part is shown
+ * above it.
  */
 async function auditInPage({ names, expected, labels, lines, score }) {
   const problems = [];
@@ -1118,6 +1142,7 @@ async function auditInPage({ names, expected, labels, lines, score }) {
   const base = (await import('./fixtures/models.js')).fixtures(window.fixture.tools);
   const { buildDisplay } = await import('../view-data.js');
   const { iconSvg } = await import('../view-glyphs.js');
+  const { answerSeats } = await import('../view-sign.js');
   const theme = document.documentElement.dataset.theme || 'auto';
   const music = score === 'staff' ? await import('../score-load.js') : null;
   if (music) await music.loadScore();
@@ -1417,9 +1442,14 @@ async function auditInPage({ names, expected, labels, lines, score }) {
       if (contrast < 3) say(`the ring of the lamp has a contrast of ${contrast.toFixed(2)}`);
     }
     const mainButton = q('.sg-main', roots.controls);
-    const mainFill = fillOf(mainButton);
-    const filled = Boolean(mainFill) && ratio(mainFill, behind(mainButton)) >= 3;
-    if (filled !== want.solid) say(`the big button is ${filled ? 'a block' : 'an outline'}`);
+    const [yes, no] = all('.sg-answer', roots.controls);
+    const blocks = [[mainButton, want.solid, 'the big button'], [yes, true, 'the yes to an offer'], [no, false, 'the no to an offer']];
+    for (const [button, solid, what] of blocks) {
+      if (!shown(button)) continue;
+      const fill = fillOf(button);
+      const filled = Boolean(fill) && ratio(fill, behind(button)) >= 3;
+      if (filled !== solid) say(`${what} is ${filled ? 'a block' : 'an outline'}`);
+    }
     if (counting) {
       const block = q('.sg-count', roots.count);
       const under = behind(block);
@@ -1742,6 +1772,7 @@ async function auditInPage({ names, expected, labels, lines, score }) {
     if (told.length && hushed(told[0]) !== repeats) say('the message says the state word again, or hides what does not');
     const read = told.slice(repeats ? 1 : 0);
     if (read.length && !shown(read[0])) say('the message has no sentence on show');
+    if (read.length && read[0].scrollWidth > read[0].clientWidth) say('the first sentence of the message is cut');
     const leaves = (line, list) => {
       const first = list.findIndex(hushed);
       if (first < 0) return;
@@ -1765,19 +1796,26 @@ async function auditInPage({ names, expected, labels, lines, score }) {
     }
 
     // ---- the controls: real buttons at the Layout's rectangles, 64 px or more. While Follow is on, Pause is one of its own
-    // beside the big one; in every other state that has the room of both.
+    // beside the big one; in every other state that has the room of both, and the two answers to an offer have it too.
     const follow = model.settings.mode === 'follow';
     if ((layout.controls.pause !== null) !== follow) say(`the Layout has ${follow ? 'no' : 'a'} place for Pause`);
-    const offered = follow && practice.state === 'playing';
+    const asked = Boolean(want.offer);
+    const offered = follow && practice.state === 'playing' && !asked;
     const pauseButton = q('.sg-pause', roots.controls);
+    const backButton = q('.sg-back', roots.controls);
     if (shown(pauseButton) !== offered) say(`Pause is ${offered ? 'not ' : ''}on show beside the big button`);
+    if (shown(mainButton) === asked) say(`the big button is ${asked ? '' : 'not '}on show`);
+    if (shown(yes) !== asked || shown(no) !== asked) say(`the answers to an offer are ${asked ? 'not ' : ''}on show`);
+    if (shown(backButton) !== (!asked || layout.controls.direction === 'column')) say('Back shows, or does not, beside the answers');
     const buttons = {
-      back: q('.sg-back', roots.controls), ...(offered && shown(pauseButton) ? { pause: pauseButton } : {}), main: mainButton,
-      menu: q('.sg-menu', roots.controls),
+      ...(shown(backButton) ? { back: backButton } : {}), ...(offered && shown(pauseButton) ? { pause: pauseButton } : {}),
+      ...(asked ? { yes, no } : { main: mainButton }), menu: q('.sg-menu', roots.controls),
     };
+    const [yesAt, noAt] = answerSeats(layout.controls);
+    const seats = { ...layout.controls, ...(offered ? {} : { main: layout.controls.whole }), yes: yesAt, no: noAt };
     for (const [which, button] of Object.entries(buttons)) {
       const rect = rectOf(button);
-      const at = layout.controls[which === 'main' && !offered ? 'whole' : which];
+      const at = seats[which];
       if (
         Math.abs(rect.left - at.x) > 0.6 || Math.abs(rect.top - at.y) > 0.6 || Math.abs(rect.width - at.w) > 0.6
         || Math.abs(rect.height - at.h) > 0.6
@@ -1790,11 +1828,11 @@ async function auditInPage({ names, expected, labels, lines, score }) {
       if (!hit || !button.contains(hit)) say(`the ${which} button is covered`);
       if (!button.querySelector('svg.ic') && !text(button)) say(`the ${which} button shows nothing`);
     }
-    if (buttons.back.getAttribute('aria-label') !== 'Back' || buttons.menu.getAttribute('aria-label') !== 'Menu') {
+    if (backButton.getAttribute('aria-label') !== 'Back' || buttons.menu.getAttribute('aria-label') !== 'Menu') {
       say('Back or Menu has lost its name');
     }
     // The small ones carry their word where the Layout has room for it, all of them in one size, or none does.
-    const small = Object.entries(buttons).filter(([which]) => which !== 'main');
+    const small = Object.entries(buttons).filter(([which]) => ['back', 'pause', 'menu'].includes(which));
     for (const [which, button] of small) {
       const word = `${which[0].toUpperCase()}${which.slice(1)}`;
       if (text(button) !== (layout.controls.captions ? word : '')) say(`the ${which} button reads "${text(button)}"`);
@@ -1825,25 +1863,26 @@ async function auditInPage({ names, expected, labels, lines, score }) {
         }
       }
     }
-    if (buttons.main.getAttribute('aria-label') !== labels[want.does]) {
-      say(`the big button is named "${buttons.main.getAttribute('aria-label')}", not "${labels[want.does]}"`);
+    const letters = (value) => value.replace(/\s+/g, '').toLowerCase();
+    const big = asked ? [[yes, want.offer], [no, 'Both hands']] : [[mainButton, labels[want.does]]];
+    for (const [button, label] of big) {
+      if (button.getAttribute('aria-label') !== label) say(`a big button is named "${button.getAttribute('aria-label')}", not "${label}"`);
+      // A tap on it is never lost, not even while the input is still starting: it must not look, or be said to be, out of order.
+      if (button.getAttribute('aria-disabled') === 'true' || getComputedStyle(button).borderTopStyle !== 'solid') {
+        say(`"${label}" looks as if it did nothing`);
+      }
+      const words = q('.sg-words', button);
+      if (!words && (offered ? layout.width >= 360 : asked && (layout.controls.direction === 'row' || layout.height >= 360))) {
+        say(`"${label}" is only a mark`);
+      }
+      if (words && letters(text(words)) !== letters(label)) say(`"${label}" reads "${text(words)}"`);
+      if (!shown(backButton)) continue;
+      const backRect = rectOf(backButton);
+      const rect = rectOf(button);
+      const gap = Math.max(rect.left - backRect.right, backRect.left - rect.right, rect.top - backRect.bottom, backRect.top - rect.bottom);
+      if (gap < (follow ? 12 : 16)) say(`only ${gap} px between Back and "${label}"`);
     }
-    if (buttons.main.dataset.does !== want.does) say(`the big button does "${buttons.main.dataset.does}", not "${want.does}"`);
-    // A tap on it is never lost, not even while the input is still starting: it must not look, or be said to be, out of order.
-    if (buttons.main.getAttribute('aria-disabled') === 'true' || getComputedStyle(buttons.main).borderTopStyle !== 'solid') {
-      say('the big button looks as if it did nothing');
-    }
-    const words = q('.sg-words', buttons.main);
-    if (!words && offered && layout.width >= 360) say('"I played it" is only a mark');
-    if (words && text(words).replace(/\s+/g, '').toLowerCase() !== labels[want.does].replace(/\s+/g, '').toLowerCase()) {
-      say(`the big button reads "${text(words)}"`);
-    }
-    const backRect = rectOf(buttons.back);
-    const mainRect = rectOf(buttons.main);
-    const gap = Math.max(
-      mainRect.left - backRect.right, backRect.left - mainRect.right, mainRect.top - backRect.bottom, backRect.top - mainRect.bottom,
-    );
-    if (gap < (follow ? 12 : 16)) say(`only ${gap} px between Back and the big button`);
+    if (!asked && mainButton.dataset.does !== want.does) say(`the big button does "${mainButton.dataset.does}", not "${want.does}"`);
     // The order of the Tab key is the order they are seen in.
     const order = [...q('.sg-controls', roots.controls).children].filter(shown);
     const along = layout.controls.direction === 'column' ? 'top' : 'left';
@@ -2057,6 +2096,48 @@ test('in the browser: taps and keys reach the controls, and each sends its actio
         await actions(), [{ type: 'section', index: 9 }, { type: 'main' }, { type: 'pause' }, { type: 'back' }],
         `${width}x${height}: presses by key`,
       );
+      assert.deepEqual(trouble.errors.filter((error) => /view-sign/.test(error)), []);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test('in the browser: an offer of one hand is answered with one tap, and nothing on the screen moves but the buttons', async () => {
+  for (const [width, height] of [[360, 640], [390, 844], [844, 390], [768, 1024], [1200, 608]]) {
+    const { context, page, trouble } = await openFixture(width, height, 'light');
+    try {
+      const { actions, moved, back } = await page.evaluate(() => {
+        const { model } = window.fixture;
+        const play = (more) => window.fixture.show({ ...model, practice: { ...model.practice, ...more } });
+        const places = () => [...document.querySelectorAll('.view-practice *')]
+          .filter((el) => !el.closest('.sg-controls .btn:not(.sg-menu), .sg-sign') && el.getClientRects().length > 0)
+          .map((el) => {
+            const { x, y, width: w, height: h } = el.getBoundingClientRect();
+            return `${el.tagName} ${(el.getAttribute('class') || '').split(' ')[0]} ${[x, y, w, h].map((value) => value.toFixed(1))}`;
+          });
+        play({});
+        const before = places();
+        const out = { moved: [] };
+        window.fixture.actions.length = 0;
+        for (const hand of ['right', 'left']) {
+          play({ offer: hand, message: 'Practise one hand? I hear only one.' });
+          const now = places();
+          out.moved.push(...before.filter((one) => !now.includes(one)), ...now.filter((one) => !before.includes(one)));
+          for (const button of document.querySelectorAll('.sg-answer')) button.click();
+        }
+        out.actions = window.fixture.actions.splice(0);
+        play({});
+        out.back = String(places()) === String(before);
+        return out;
+      });
+      const where = `${width}x${height}`;
+      const both = { type: 'both-hands' };
+      assert.deepEqual(
+        actions, [{ type: 'set', key: 'hands', value: 'right' }, both, { type: 'set', key: 'hands', value: 'left' }, both], where,
+      );
+      assert.deepEqual(moved, [], `${where}: what moves when one hand is offered`);
+      assert.ok(back, `${where}: and all is where it was when that is over`);
       assert.deepEqual(trouble.errors.filter((error) => /view-sign/.test(error)), []);
     } finally {
       await context.close();

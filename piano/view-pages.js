@@ -56,7 +56,7 @@ import {
   cameHtml, esc, fileHtml, filesOf, inTwo, lab, leadOf, NAMES_TITLE, namesEm, namesHtml, SCORE_TITLE, SCORE_WORDS, scoreHtml,
   sentenceHtml, sentenceName, STAFF_SHAPE, whereIsKey,
 } from './view-text.js';
-import { INPUT_ABOUT, listOf, placeTitle } from './words.js';
+import { checkedLine, checkNote, chordAsk, INPUT_ABOUT, listOf, placeTitle } from './words.js';
 
 // ---------------------------------------------------------------- pure: how wide a text is
 
@@ -766,9 +766,10 @@ export function followStrike(was, lit) {
  * check is over: an upper estimate.
  * @param {Array<{ label: string, text: string }>} findings
  * @param {import('./view-layout.js').Layout} layout
+ * @param {boolean} [bare=false]  without the heading
  * @returns {number} px
  */
-export function foundHeight(findings, layout) {
+export function foundHeight(findings, layout, bare = false) {
   const { pad, text, columns } = layout.page;
   const { type } = layout;
   const content = layout.width - 2 * pad;
@@ -779,7 +780,7 @@ export function foundHeight(findings, layout) {
     const under = rest ? linesOf(rest, width, text) * text * 1.3 : 0;
     return 12 + type.label * 0.72 + 3 + linesOf(lead, width, type.text) * type.text * 1.16 + under;
   });
-  let height = 18 + type.label * 0.9;
+  let height = bare ? 0 : 18 + type.label * 0.9;
   for (let i = 0; i < each.length; i += across) height += Math.max(...each.slice(i, i + across));
   return Math.ceil(height);
 }
@@ -807,10 +808,11 @@ export function askPlan(texts, layout) {
  * @param {number} lines  lines of the sentence at its longest
  * @param {number} [found=0]  once the check is over: px of its findings (foundHeight)
  * @param {number} [pick=0]  px of the choice of the names, where that stands under the level and not in the band
+ * @param {number} [noted=0]  lines of what stands under the level, where that has something to say that must not be out of sight
  * @returns {{ said: number, board: number }} px: `said` for the sentence with the space round it; `board` the most the
  *   keyboard may take, 0 where it has to go
  */
-export function checkPlan(layout, lines, found = 0, pick = 0) {
+export function checkPlan(layout, lines, found = 0, pick = 0, noted = 0) {
   const { band, footer, low, columns } = layout.page;
   const said = Math.ceil(lines * layout.type.text * 1.16) + (low ? 10 : 24);
   const room = layout.height - band - footer - said;
@@ -819,33 +821,40 @@ export function checkPlan(layout, lines, found = 0, pick = 0) {
   // line under the level whole, or not at all, and the choice of the names under that where the keyboard stays large.
   const all = room - 130 - (pick + 10);
   if (pick && !low && all >= 200) return { said, board: all };
-  return { said, board: room - (low ? 40 : columns === 2 ? 200 : room < 380 ? 70 : 130) };
+  const under = noted ? 86 + Math.ceil(noted * layout.page.text * 1.3) : room < 380 ? 70 : 130;
+  return { said, board: room - (low ? 40 : columns === 2 ? 200 : under) };
 }
 
 /**
- * What the sound check says over its keyboard: which key to strike, and at the end how many were heard.
+ * What the sound check says over its keyboard: which key to strike, or the chord, and at the end how many were heard.
  * @param {import('./model.js').SoundCheck} check
  * @param {string} status  `model.input.status`
  * @param {string[]} called  how every key is called (Display.names)
- * @param {'letters' | 'solfege'} [names='letters']  what the notes are called (`settings.names`)
- * @returns {string} 'Now: B♭, the third B♭ below middle C.' · 'Once more: …' · 'The microphone is starting.' ·
+ * @param {import('./words.js').Naming} [naming]
+ * @returns {string} 'Now: B♭, the third B♭ below middle C.' · 'Once more: …' · 'Now a chord: …' · 'The microphone is starting.' ·
  *   '3 of 4 keys heard. Not heard: A♭.'
  */
-export function checkWords({ keys, finished }, status, called, names = 'letters') {
+export function checkWords({ keys, chord, finished }, status, called, naming = {}) {
   if (finished) {
     const lost = keys.filter((key) => key.state === 'missed').map((key) => sentenceName(called[key.midi]));
-    const which = lost.length && lost.length < keys.length ? ` Not heard: ${listOf(lost)}.` : '';
-    return `${keys.length - lost.length} of ${plural(keys.length, 'key', 'keys')} heard.${which}`;
+    return checkedLine({ keys: keys.length, lost, chord: chord && chord.state });
   }
   if (status === 'starting') return 'The microphone is starting.';
   if (status === 'recovering') return 'The microphone is coming back.';
+  if (chord && chord.state === 'now') return chordAsk({ ...chord, naming });
   const asked = keys.find((key) => key.state === 'now');
-  return asked ? askWords(asked, called, names) : '';
+  return asked ? askWords(asked, called, naming.names) : '';
 }
 
 const askWords = ({ midi, tries }, called, names) => (
   `${tries > 0 ? 'Once more' : 'Now'}: ${sentenceName(called[midi])}, ${whereIsKey(midi, called[midi], names)}.`
 );
+
+// What one hand has of the chord, for somebody who does not see it.
+function handWords({ keys }, hand, called) {
+  const names = keys.filter((key) => key.hand === hand).map((key) => sentenceName(called[key.midi]));
+  return names.length ? `${hand === 'L' ? 'left' : 'right'} hand ${listOf(names)}` : '';
+}
 
 const KEY_WORDS = { done: 'heard', now: 'asked for now', todo: 'still to come', missed: 'not heard' };
 const MIC_STATES = {
@@ -1259,14 +1268,15 @@ function zonesHtml(level) {
   return `<span class="zones" aria-hidden="true">${zones.join('')}</span><span class="vh">${said}</span>`;
 }
 
-// What the check found: one line until there is something.
-function findingsHtml({ findings, finished }) {
+// What the check found: one line until there is something. `bare`: without its heading, but for who listens to the page.
+function findingsHtml({ findings, finished }, bare) {
   if (!findings.length) return `<h2>${lab('Your piano')}</h2><p>${finished ? 'Nothing to report.' : 'Nothing yet.'}</p>`;
   const facts = findings.map((finding) => {
     const [lead, rest] = leadOf(finding.text);
     return `<div><dt>${lab(finding.label)}</dt><dd><b>${sentenceHtml(lead)}</b>${rest ? ` ${sentenceHtml(rest)}` : ''}</dd></div>`;
   });
-  return `<h2>${lab(finished ? 'Your piano' : 'Your piano, so far')}</h2><dl class="facts">${facts.join('')}</dl>`;
+  const heading = lab(finished ? 'Your piano' : 'Your piano, so far');
+  return `<h2${bare ? ' class="vh"' : ''}>${heading}</h2><dl class="facts">${facts.join('')}</dl>`;
 }
 
 // The microphone in use by its whole name, and how it is doing in a mark and a word.
@@ -1510,7 +1520,7 @@ export function createPages(root, { onAction }) {
       soundcheck:
         `${slot('now', 'p', 'txt sc-now')}${slot('keys', 'p', 'vh')}${picture}<div class="sc">` +
         `<div class="sc-play"><div class="sc-level">${lab('Level')}${ladderHtml()}${slot('zones', 'span', 'sc-zones')}</div>` +
-        '<p class="sc-note">One key at a time. A lamp lights under every key the app hears.</p>' +
+        `${slot('note', 'p', 'sc-note')}` +
         `${slot('picks', 'div', 'st-picks')}</div>` +
         `${slot('found', 'section', 'sc-report')}<section class="sc-mic"><h2 class="vh">Microphone</h2>` +
         // The state and the choice are written apart: a word from the microphone (starting, coming back) does not write
@@ -1534,11 +1544,11 @@ export function createPages(root, { onAction }) {
   }
 
   // Shows a keyboard on the page, made anew only for other keys, names or room.
-  function drawBoard({ height, hands, asks, names, ways }, at) {
+  function drawBoard({ height, hands, asks, names, ways, whole }, at) {
     const from = JSON.stringify([height, hands, asks]);
     if (!board) board = createBoard(root.querySelector('.pg-board'));
     if (!boardFrom || boardFrom.from !== from || boardFrom.names !== names) {
-      boardFrom = { from, names, made: boardFor({ height, hands, asks, names, ways, view: shownLayout }) };
+      boardFrom = { from, names, made: boardFor({ height, hands, asks, names, ways, whole, view: shownLayout }) };
     }
     board.show(boardFrom.made, at);
   }
@@ -1616,17 +1626,26 @@ export function createPages(root, { onAction }) {
 
   function drawCheck(model, layout, display) {
     const check = model.soundcheck;
-    const { keys, finished } = check;
+    const { keys, chord, finished } = check;
     const { names } = model.settings;
     const called = display.names;
-    const words = checkWords(check, model.input.status, called, names);
-    // Reckoned for every way to call the notes: the choice of the names stays under the finger that has just used it.
     const { key } = model.chart.song;
-    const calledIn = (way) => Object.fromEntries(keys.map(({ midi }) => [midi, noteName(midi, { key, octave: false, names: way })]));
+    const words = checkWords(check, model.input.status, called, { key, names });
+    const midis = keys.map((key) => key.midi);
+    const of = (state) => keys.filter((key) => key.state === state).map((key) => key.midi);
+    const lost = of('missed');
+    const chordNow = Boolean(chord && chord.state === 'now');
+    // At the end too the picture is of the chord when that is all there is to tell of.
+    const chordShown = chordNow || Boolean(finished && chord && chord.state === 'missed' && !lost.length);
+    // Reckoned for every way to call the notes: the choice of the names stays under the finger that has just used it.
+    const onShow = chordShown ? chord.keys : keys;
+    const calledIn = (way) => Object.fromEntries(onShow.map(({ midi }) => [midi, noteName(midi, { key, octave: false, names: way })]));
     const ways = NOTE_NAMES.map(calledIn);
-    const { size, lines } = askPlan(
-      finished ? [words] : ways.flatMap((way, i) => keys.map(({ midi }) => askWords({ midi, tries: 1 }, way, NOTE_NAMES[i]))), layout,
-    );
+    // The longest it says of the chord is what it begins with.
+    const texts = chordNow
+      ? [chordAsk({ ...chord, building: false, tries: 0 })]
+      : ways.flatMap((way, i) => keys.map(({ midi }) => askWords({ midi, tries: 1 }, way, NOTE_NAMES[i])));
+    const { size, lines } = askPlan(finished ? [words] : texts, layout);
     const heard = keys.filter((key) => key.state === 'done');
     // Names are read here for the first time: the choice stands in the band wherever that holds it beside the heading and
     // the count, and stays when the count goes. On a phone held upright, which has no room for it there, it stands under the
@@ -1634,7 +1653,13 @@ export function createPages(root, { onAction }) {
     const band = (sub, choice) => ({ title: 'Sound check', sub, names: choice ? names : '' });
     const fits = (sub, choice) => bandPlan(band(sub, choice), layout).sub;
     const choice = fits(`${keys.length} of ${keys.length}`, true);
-    const plan = checkPlan(layout, lines, finished ? foundHeight(check.findings, layout) : 0, choice ? 0 : waysPlan(layout).pick);
+    // What the room is like stands among the findings. Where those are not in sight of the piano it is said in short under the
+    // level, and in a low window, where that place is out of sight too, beside the button.
+    const { low, columns, pad, text } = layout.page;
+    const note = (noisy) => checkNote({ noisy, chord: chordNow });
+    const noted = check.noisy && !low && columns === 1 ? linesOf(note(true), layout.width - 2 * pad, text) : 0;
+    const found = finished ? foundHeight(check.findings, layout) : 0;
+    const plan = checkPlan(layout, lines, found, choice ? 0 : waysPlan(layout).pick, noted);
     const counts = finished ? [] : [`${heard.length} of ${keys.length} heard`, `${heard.length} of ${keys.length}`];
     put(slots.band, bandHtml(band(counts.find((count) => fits(count, choice)), choice), layout));
     put(slots.now, `<span>${sentenceHtml(words)}</span>`);
@@ -1642,20 +1667,32 @@ export function createPages(root, { onAction }) {
     slots.now.style.fontSize = `${size}px`;
     put(slots.picks, choice || finished ? '' : namesPickHtml(model.settings, layout));
     const states = keys.map((key) => `${whereIsKey(key.midi, called[key.midi], names)}: ${KEY_WORDS[key.state]}`);
+    if (chordNow) states.push(`The chord: ${['L', 'R'].map((hand) => handWords(chord, hand, called)).filter(Boolean).join(', ')}`);
     put(slots.keys, finished ? '' : sentenceHtml(states.join('. ')));
     put(slots.zones, zonesHtml(check.level));
-    put(slots.found, findingsHtml(check));
+    put(slots.note, note(noted > 0));
+    // In a low window they do without their heading where its line is what they lack to be in sight.
+    const room = layout.height - layout.page.band - layout.page.footer - plan.said;
+    put(slots.found, findingsHtml(check, low && found > room && foundHeight(check.findings, layout, true) <= room));
     put(slots.mic, micHtml(model.input));
     put(slots.pick, pickHtml(check.devices));
 
-    // Every key stays flagged once it has been heard or given up, and the one asked for is planted next to them. At the
-    // end all are there, and in the picture above all those that were not heard.
-    const midis = keys.map((key) => key.midi);
-    const of = (state) => keys.filter((key) => key.state === state).map((key) => key.midi);
-    const lost = of('missed');
     root.classList.toggle('pg-done', finished);
     root.classList.toggle('sc-bare', !plan.board);
-    if (plan.board) {
+    if (plan.board && chordShown) {
+      // As practice shows a chord.
+      const [L, R] = ['L', 'R'].map((hand) => chord.keys.filter((one) => one.hand === hand).map((one) => one.midi));
+      const { tries, building } = chord;
+      const [have, missing] = finished
+        ? [[...L, ...R].filter((midi) => !chord.lost.includes(midi)), chord.lost]
+        : [chord.have, chord.missing];
+      const verdict = { kind: building ? 'building' : tries ? 'unsure' : 'waiting', have, missing, wrong: [] };
+      const hands = L.length && R.length ? 'both' : L.length ? 'left' : 'right';
+      const shown = { height: plan.board, hands, asks: [{ L, R }], names: called, ways, whole: true };
+      drawBoard(shown, { step: 0, verdict, input: model.input });
+    } else if (plan.board) {
+      // Every key stays flagged once it has been heard or given up, and the one asked for is planted next to them. At the
+      // end all are there, and in the picture above all those that were not heard.
       const asks = finished
         ? [{ L: [], R: midis, must: lost.length ? lost : midis.slice(-1) }]
         : midis.map((midi, at) => ({ L: [], R: midis.slice(0, at + 1), must: [midi] }));
@@ -1672,12 +1709,13 @@ export function createPages(root, { onAction }) {
         },
       ]
       : [{ act: 'soundcheck-skip', id: 'main', cls: 'skip', forms: [{ text: 'Skip the check' }, { text: 'Skip' }], main: true }];
-    put(slots.foot, footHtml(buttons, layout));
+    const told = low && check.noisy && !finished ? `<p class="sc-note">${note(true)}</p>` : '';
+    put(slots.foot, told + footHtml(buttons, layout));
     if (!ladder) ladder = { steps: [...root.querySelectorAll('.ladder i')], lit: 0, strike: { top: 0, dip: 0 } };
     // A microphone that stops listening reports nothing more.
     if (model.input.status !== 'listening') setLevel(-Infinity);
     // The result, and the first key of another go, are at the top of the page.
-    if (over !== finished) root.querySelector(layout.page.low ? '.pg-main' : '.pg-body').scrollTop = 0;
+    if (over !== finished) root.querySelector(low ? '.pg-main' : '.pg-body').scrollTop = 0;
     over = finished;
   }
 

@@ -7,7 +7,8 @@
 //   matches it: `match` goes out 30 ms of audio later with onsetTime = the time of that first loud sample, and
 //   then[0] becomes the target, as the sequencing rule says. Without a target the burst is only counted.
 //   (Only loud samples count, so that the ripple a browser's resampler puts before a click does not hide it.)
-// - `hear` goes out 15 times a second with the level of the audio since the last one (-120 for digital silence).
+// - `hear` goes out 15 times a second with the level of the audio since the last one (-120 for digital silence), and names
+//   the keys of the last match, as those of a piano go on sounding.
 // - Every sample is checked against the position ramp the capture tests play (sample n of the file is
 //   -(1 + n % 22050) / 32768). `ramp` in the report says how many samples fitted (valid), how many were missing
 //   (lost) or came again (repeated) at how many places (breaks), and how many other samples came after the
@@ -68,6 +69,7 @@ export function createEngine({ sampleRate = 44100, octaveTolerant = false, profi
   let pending = []; // strikes waiting for their decision: { onset, due } in frames
   let hearFrames = 0;
   let hearEnergy = 0;
+  let sounding = []; // the keys of the last match, as `hear` names them
 
   const taken = (name) => {
     if (!(steer[name] > 0)) return false;
@@ -141,6 +143,7 @@ export function createEngine({ sampleRate = 44100, octaveTolerant = false, profi
         if (!target) continue;
         total.matches++;
         events.push({ type: 'match', id: target.id, time: seconds(frames), onsetTime: seconds(strike.onset), confidence: 1 });
+        sounding = target.notes.map((midi) => ({ midi, strength: 1 }));
         const [next, ...rest] = target.then;
         target = next ? { ...next, then: rest } : null;
       }
@@ -149,7 +152,7 @@ export function createEngine({ sampleRate = 44100, octaveTolerant = false, profi
       frames++;
       if (hearFrames >= Math.round(sampleRate / HEARS_PER_SECOND)) {
         const level = hearEnergy > 0 ? Math.max(-120, 10 * Math.log10(hearEnergy / hearFrames)) : -120;
-        events.push({ type: 'hear', time: seconds(frames), level, notes: [] });
+        events.push({ type: 'hear', time: seconds(frames), level, notes: sounding });
         hearFrames = 0;
         hearEnergy = 0;
       }
