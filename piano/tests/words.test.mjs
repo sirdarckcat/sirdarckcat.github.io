@@ -1,6 +1,6 @@
 // The words the controller puts on the screen (words.js): note names in the key of the song, in letters and as Do Re Mi,
-// the one line of the sign for every verdict, and the sentences of the summary, the sound check, the songs, the menu and the
-// trouble screen.
+// the one line of the sign for every verdict, and the sentences of the summary, the sound check, the songs, the recordings, the
+// menu and the trouble screen.
 // Run: node --test piano/tests/words.test.mjs
 
 import assert from 'node:assert/strict';
@@ -11,11 +11,12 @@ import { buildChart } from '../chart.js';
 import { keyFromSignature, noteName } from '../theory.js';
 import {
   addedLine, askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, checkedLine, checkNote, chordAsk,
-  chordFinding, cleanTitle, darkLine, darkNotice, deafLine, emptyBarsNotice, emptyHandNotice, importErrorLine, INPUT_ABOUT,
-  keyLabel, keyTitle, levelFinding, listOf, lowNotesFinding, midiTrouble, missedLine, movedOnLine, namesFor, noiseLine,
-  noKeyboardWarning, noLyricsLine, oneHandLine, oneHandNotice, openedNotice, placeTitle, refusedLine, repeatLine, roomFinding, roundNotice,
-  silentNotice, spotText, stateLine, storageLine, titleFromFileName, transposedFinding, tuningFinding, tuningLine, unopenedNotice,
-  unsavedNotice, unsureLine, waitingLine, wrongLine,
+  chordFinding, cleanTitle, darkLine, darkNotice, dayShort, dayTitle, deafLine, emptyBarsNotice, emptyHandNotice, fingersNotice,
+  fullOfNamesNotice, importErrorLine, INPUT_ABOUT, keyLabel, keyTitle, lengthWords, levelFinding, listOf, lowNotesFinding,
+  midiTrouble, missedLine, movedOnLine, namesFor, noiseLine, noKeyboardWarning, noLyricsLine, oneHandLine, oneHandNotice,
+  openedNotice, placeTitle, RECORDED, recordingNotice, refusedLine, repeatLine, roomFinding, roundNotice, silentNotice, spotText,
+  stateLine, storageLine, takesLine, takesNoteLine, timeWords, titleFromFileName, transposedFinding, tuningFinding, tuningLine,
+  unheardNotice, unopenedNotice, unsavedNotice, unsureLine, verdictLine, waitingLine, wrongLine,
 } from '../words.js';
 import { SONG_FILE, songFrom } from './fixtures/song.js';
 
@@ -203,6 +204,22 @@ describe('the one line of the sign', () => {
     assert.equal(unsureLine({ missing: [64, 67], keys: chord, naming: DO_RE_MI }), 'Mi and Sol not heard. Again?');
   });
 
+  test('every verdict has its line, whoever asks for it', () => {
+    const keys = chord;
+    const lineOf = (kind, more = {}, first = false, naming = undefined) => {
+      return verdictLine({ verdict: { kind, have: [], missing: [], wrong: [], tries: 0, of: 3, ...more }, keys, first, naming });
+    };
+    const built = { have: [48, 60, 64, 72], missing: [67] };
+    assert.equal(lineOf('waiting', {}, true), waitingLine({ keys, first: true }));
+    assert.equal(lineOf('waiting'), '');
+    assert.equal(lineOf('none', {}, true), '');
+    assert.equal(lineOf('building', built), 'One more: G.');
+    assert.equal(lineOf('unsure', built, true), 'G not heard. Again?');
+    assert.equal(lineOf('unsure', built, false, DO_RE_MI), 'Sol not heard. Again?');
+    assert.equal(lineOf('wrong', { ...built, wrong: [65] }), wrongLine({ wrong: [65], keys }));
+    assert.equal(lineOf('wrong', { wrong: [65] }, true, DO_RE_MI), wrongLine({ wrong: [65], keys, naming: DO_RE_MI }));
+  });
+
   test('unsure for the second time without the same key: what to do about that one', () => {
     const still = (missing, keys = chord, naming = {}) => unsureLine({ missing, keys, still: true, naming });
     assert.equal(still([64]), 'E not heard. More firmly?');
@@ -210,6 +227,8 @@ describe('the one line of the sign', () => {
     assert.equal(still([72], chord, DO_RE_MI), 'High Do not heard. More firmly?');
     assert.equal(still([64, 67]), 'E and G not heard. Again?', 'several keys are a hand, or a chord too soft: the advice is for one');
     assert.equal(still([]), 'Not sure that was it. Again?');
+    const verdict = { kind: 'unsure', have: [48, 60, 64, 72], missing: [67], wrong: [], tries: 2, of: 3 };
+    assert.equal(verdictLine({ verdict, keys: chord, first: false, still: true }), 'G not heard. More firmly?');
   });
 
   test('in a loud room: the reason, and that it is worth another try', () => {
@@ -388,6 +407,11 @@ describe('the summary, the song map and the notices', () => {
       [emptyBarsNotice('left', 11, 11), 'Bar 11: no left hand. Looping the section.', 'Bar 11: no left hand.'],
       [emptyBarsNotice('right', 0, 2), 'Pickup to bar 2: no right hand. Looping the section.', 'Pickup to bar 2: no right hand.'],
       [darkNotice(), 'The screen may go dark.', 'The screen may go dark.'],
+      [
+        fingersNotice(),
+        'The small numbers are fingers: 1 is the thumb, 5 the little finger. You can switch them off in the menu.',
+        'Small numbers: 1 is the thumb.',
+      ],
     ];
     for (const [notice, text, short] of says) assert.deepEqual(notice, { text, short });
   });
@@ -726,5 +750,121 @@ describe('the songs that are kept: what has become of the files that were opened
       assert.doesNotMatch(line, /undefined|null|NaN|\[object|\s\s|IndexedDB|database|storage/i);
     }
     for (const { short } of notices) assert.ok(short.length <= 30, `a phone has one line for "${short}"`);
+  });
+});
+
+describe('the recordings: what becomes of what is played', () => {
+  const REASONS = ['none', 'full', 'half', 'named', 'failed'];
+
+  test('what is said wherever the microphone can be turned on is true for each of the three things that can be so', () => {
+    assert.deepEqual(Object.keys(RECORDED), ['device', 'page', 'off']);
+    for (const [so, said] of Object.entries(RECORDED)) {
+      assert.deepEqual(Object.keys(said), ['long', 'short', 'mic', 'about', 'why']);
+      assert.ok(Object.isFrozen(said));
+      for (const text of Object.values(said)) assert.match(text, /^[A-Z][^!]*\.$/);
+      const { why, ...now } = said; // under the switch it is said what the switch does, on or off
+      for (const [where, text] of Object.entries(now)) {
+        assert.equal(/Nothing is recorded/.test(text), so === 'off', `${so}, ${where}`);
+        assert.equal(/clos/.test(text), so === 'page', `${so}, ${where}: how long it lasts`);
+        assert.match(text, /[Nn]othing is (recorded or )?sent anywhere/, `${so}, ${where}`);
+      }
+      assert.match(why, /sent nowhere.*voices in the room/i);
+    }
+    // On a phone it follows right after what the page does with what it hears: so it says itself what is recorded.
+    const onDevice = 'What you play is recorded on this device only. Nothing is sent anywhere.';
+    assert.deepEqual([RECORDED.device.short, RECORDED.device.mic], [onDevice, `It hears your piano. ${onDevice}`]);
+    assert.equal(RECORDED.off.mic, INPUT_ABOUT.mic, 'one sentence for one thing');
+    assert.equal(RECORDED.off.why, RECORDED.device.why, 'what it will be when it is switched on');
+  });
+
+  test('why one could not be kept, and that older ones have gone from memory too', () => {
+    assert.equal(takesNoteLine('none'), 'This browser keeps no recordings. What you play can be heard again until this page is closed.');
+    assert.equal(takesNoteLine('full'), 'There was no room for the last recording. It can be heard until this page is closed.');
+    assert.equal(
+      takesNoteLine('half'), 'Only the beginning of the last recording could be kept. All of it can be heard until this page is closed.',
+    );
+    assert.equal(
+      takesNoteLine('named'),
+      'Only recordings with a name are left, and they fill the room there is. Delete one, and new ones are kept again.',
+    );
+    assert.equal(takesNoteLine('failed'), 'The last recording could not be saved. It can be heard until this page is closed.');
+    for (const nothing of ['', undefined, 'constructor']) assert.equal(takesNoteLine(nothing, true), '');
+    const older = 'The oldest that could not be kept have gone already: about 40 minutes of them can be held.';
+    for (const why of REASONS) assert.equal(takesNoteLine(why, true), `${takesNoteLine(why)} ${older}`);
+  });
+
+  test('the notices: that there is a recording at all, and what has become of one', () => {
+    assert.deepEqual(recordingNotice(), {
+      text: 'What you play is now recorded on this device, so that you can hear it again. You can switch that off in the menu.',
+      short: 'Now recorded on this device.',
+    });
+    assert.deepEqual(fullOfNamesNotice(), {
+      text: 'The new recording is not kept: only those with a name are left. Delete one under Recordings in the menu.',
+      short: 'No room for the new recording.',
+    });
+    const newer = 'That recording was made with a newer version of this page. Reload the page to hear it.';
+    assert.deepEqual(unheardNotice('newer'), { text: newer, short: 'Reload the page to hear it.' });
+    assert.equal(unheardNotice('unreadable').text, 'That recording cannot be read any more.');
+    assert.equal(unheardNotice('gone').text, 'That recording is not here any more.');
+    assert.equal(unheardNotice('missed').text, 'The recordings in this browser could not be read. Reload the page to try again.');
+    assert.equal(unsavedNotice('name').text, 'The name could not be saved.');
+    assert.equal(unsavedNotice('take').text, 'The recording could not be deleted.');
+    assert.equal(unsavedNotice('takes').text, 'The recordings could not be deleted.');
+  });
+
+  test('what every one of these sentences keeps to', () => {
+    const notices = [
+      recordingNotice(), fullOfNamesNotice(), ...['newer', 'unreadable', 'gone', 'missed'].map(unheardNotice),
+      ...['name', 'take', 'takes'].map(unsavedNotice),
+    ];
+    const lines = [...notices.flatMap(({ text, short }) => [text, short]), ...REASONS.map((why) => takesNoteLine(why, true))];
+    for (const line of lines) {
+      assert.match(line, /^[A-Z][^!]*\.$/, 'whole sentences, and none is shouted');
+      assert.doesNotMatch(line, /undefined|null|NaN|\[object|\s\s|IndexedDB|database|storage/i);
+    }
+    for (const { short } of notices) assert.ok(short.length <= 30, `a phone has one line for "${short}"`);
+  });
+
+  test('how long, at what time and on which day: by the calendar and the clock of the device, in words of its own', () => {
+    const plain = (text) => text.replaceAll('\u00a0', ' ');
+    const lengths = [
+      [1, '1 s'], [48, '48 s'], [59.7, '1 min'], [60, '1 min'], [84, '1 min 24 s'], [120, '2 min'], [3599, '59 min 59 s'],
+      [3600, '1 h'], [3659, '1 h'], [3720, '1 h 2 min'], [7384, '2 h 3 min'], [0, '0 s'],
+    ];
+    for (const [seconds, words] of lengths) assert.equal(plain(lengthWords(seconds)), words);
+    assert.doesNotMatch(lengthWords(84), / /, 'it is one fact, and no line ends within it');
+    const on = (...date) => new Date(...date).getTime();
+    assert.deepEqual([on(2026, 11, 19, 18, 42), on(2026, 0, 2, 8, 5), on(2026, 5, 1, 0, 0)].map(timeWords), ['18:42', '08:05', '00:00']);
+    const now = on(2026, 11, 27, 19, 30);
+    const days = [
+      [on(2026, 11, 27, 0, 0), 'Today'], [on(2026, 11, 27, 23, 59), 'Today'], [on(2026, 11, 26, 23, 59), 'Yesterday'],
+      [on(2026, 11, 26, 0, 0), 'Yesterday'], [on(2026, 11, 25, 23, 59), 'Friday 25 December'], [on(2026, 11, 19), 'Saturday 19 December'],
+      [on(2025, 11, 19), 'Friday 19 December 2025'], [on(2025, 11, 27, 19, 30), 'Saturday 27 December 2025'],
+      [on(2026, 11, 28), 'Monday 28 December'], [on(2027, 0, 1), 'Friday 1 January 2027'],
+    ];
+    for (const [at, title] of days) assert.equal(dayTitle(at, now), title);
+    assert.equal(dayTitle(on(2026, 11, 31, 22), on(2027, 0, 1, 9)), 'Yesterday', 'over the end of a year');
+    assert.equal(dayTitle(on(2026, 2, 28, 22), on(2026, 2, 29, 23)), 'Yesterday', 'a day is not always 24 hours');
+    const months = Array.from({ length: 12 }, (_, month) => dayShort(on(2026, month, 19)));
+    assert.equal(plain(months.join()), '19 Jan,19 Feb,19 Mar,19 Apr,19 May,19 Jun,19 Jul,19 Aug,19 Sep,19 Oct,19 Nov,19 Dec');
+    assert.doesNotMatch(months.join(), / /);
+  });
+
+  test('the list in one line', () => {
+    const now = new Date(2026, 11, 27, 19, 30).getTime();
+    const list = (count, ...date) => Array.from({ length: count }, (_, i) => ({ at: new Date(...date).getTime() - i * 3.6e6 }));
+    const room = { count: 12, songs: 3 };
+    const says = [
+      [list(5, 2026, 11, 27, 18, 42), '5 of this song, the last one today at 18:42'],
+      [list(2, 2026, 11, 26, 18, 42), '2 of this song, the last one yesterday at 18:42'],
+      [list(2, 2026, 11, 19, 18, 42), '2 of this song, the last one on 19 December'],
+      [list(2, 2025, 11, 19, 18, 42), '2 of this song, the last one on 19 December 2025'],
+      [list(1, 2026, 11, 27, 8, 5), '1 of this song, made today at 08:05'],
+      [list(1, 2026, 11, 19, 18, 42), '1 of this song, made on 19 December'],
+    ];
+    for (const [takes, line] of says) assert.equal(takesLine({ takes, room, now }), line);
+    assert.equal(takesLine({ takes: [], room, now }), 'None of this song yet, 12 of other songs');
+    assert.equal(takesLine({ takes: [], room: { count: 12, songs: 1 }, now }), 'None of this song yet, 12 of another song');
+    assert.equal(takesLine({ takes: [], room: { count: 0, songs: 0 }, now }), 'None of this song yet');
   });
 });

@@ -1,19 +1,25 @@
 // What the app keeps between visits, but for the songs of the person, which are kept in library.js: the settings, what the
 // engine learned about the piano, the place in each song and its key, the best pass of each stretch, the microphone picked, whether
-// the sound check has been done, and whether the person has been told that the screen may go dark. The one song that an
-// earlier version kept here can be read and dropped: it moves to the library.
+// the sound check has been done, and what the person has been told once: that the screen may go dark, what the numbers of the
+// fingers are, and that what is played is recorded. The one song that an earlier version kept here can be read and dropped: it
+// moves to the library.
 //
 // Everything lives in memory first and is only copied to localStorage. Storage may be missing (a sandboxed frame
 // throws on the very first touch), full, or hold anything at all (an older version, another page of the site, a
 // curious visitor): every read is checked value by value and falls back to the default for just that value, and
 // every write may fail without anything else noticing. Each kind of thing has its own key, so that a large one that
-// does not fit cannot take the settings down with it.
+// does not fit cannot take the settings down with it. Several pages may be open at once: each writes down all of its own settings,
+// and the last one is right. Not so with the switch for recordings, which is there for whoever does not want to be recorded: it is one
+// for all of them, and has a key of its own that nobody but the switch writes.
 
 import { decodeSong } from './song.js';
 import { NOTE_NAMES } from './theory.js';
 
 const PREFIX = 'piano-follow:v1:';
-const NAMES = ['settings', 'profile', 'places', 'moved', 'best', 'song', 'current', 'checked', 'device', 'noted'];
+const NAMES = [
+  'settings', 'recording', 'profile', 'places', 'moved', 'best', 'song', 'current', 'checked', 'device', 'noted', 'fingersNoted',
+  'recordingNoted',
+];
 
 const MODES = ['follow', 'along', 'listen'];
 const HANDS = ['both', 'right', 'left'];
@@ -39,7 +45,8 @@ const SONGS_MAX = 500; // whose place and transposition are remembered: as many 
  * The settings of a first visit. Frozen.
  * @type {Readonly<{ mode: string, hands: string, input: string, tempo: number, through: boolean, loop: boolean,
  *   octaves: boolean, autoAdvance: number, accompany: boolean, headphones: boolean, clicks: boolean,
- *   keySounds: boolean, transpose: number, score: string, names: string, chordNames: boolean, lyrics: boolean, theme: string }>}
+ *   keySounds: boolean, replay: boolean, transpose: number, score: string, names: string, chordNames: boolean,
+ *   lyrics: boolean, fingers: boolean, theme: string }>}
  */
 export const DEFAULT_SETTINGS = Object.freeze({
   mode: 'follow',
@@ -54,11 +61,13 @@ export const DEFAULT_SETTINGS = Object.freeze({
   headphones: false,
   clicks: true,
   keySounds: true,
+  replay: true,
   transpose: 0,
   score: 'names',
   names: 'letters',
   chordNames: true,
   lyrics: true,
+  fingers: true,
   theme: 'auto',
 });
 
@@ -188,7 +197,7 @@ function remember(entries, key, value, max) {
  * @returns {{
  *   status: 'ok' | 'missing' | 'full',
  *   settings: Readonly<object>, setSetting: (key: string, value: *) => Readonly<object>,
- *   use: (songId: string) => Readonly<object>,
+ *   use: (songId: string) => Readonly<object>, look: () => Readonly<object>,
  *   playMode: 'follow' | 'along',
  *   profile: object | null, setProfile: (profile: object | null) => void,
  *   place: (songId: string) => { tick: number } | null, setPlace: (songId: string, tick: number) => void,
@@ -199,6 +208,8 @@ function remember(entries, key, value, max) {
  *   checked: boolean, setChecked: (done: boolean) => void,
  *   device: string, setDevice: (id: string) => void,
  *   noted: boolean, setNoted: (told: boolean) => void,
+ *   fingersNoted: boolean, setFingersNoted: (told: boolean) => void,
+ *   recordingNoted: boolean, setRecordingNoted: (told: boolean) => void,
  *   returning: boolean,
  *   carry: (from: string, to: string) => void, forget: (songId: string) => void }}
  *
@@ -212,8 +223,9 @@ function remember(entries, key, value, max) {
  *   what `score` says; `transpose` once for every song, 0 at first, and told and set for the one in use; listen mode is a
  *   visit, so that the `mode` a later visit begins with, and `playMode` at any time, is the last one that was not 'listen';
  *   and `names` is kept from the first time it is set, be it to what it was: before, it is what `options.names` says, on
- *   every visit anew.
+ *   every visit anew. `replay`, the switch for recordings, is besides kept by itself, and what is written there is what counts.
  * - `use(songId)` says which song is in use from now on ('' for none, as at first), and returns the settings for it.
+ * - `look()` reads the switch for recordings again, which another page may have turned, and returns the settings now in force.
  * - `profile` is what the engine's getProfile() returned, as plain JSON data, or null. `setProfile(null)` keeps
  *   the one there is: an engine that has nothing to say has not unlearned the piano.
  * - `place(songId)` is where play was left in a song, as the tick of the step, or null.
@@ -223,7 +235,8 @@ function remember(entries, key, value, max) {
  * - `current` is the id of the song that was in use last ('' when none was noted).
  * - `checked`: whether a sound check has been finished or skipped once.
  * - `device`: the microphone the person picked, by the browser's id for it; '' leaves the choice to the browser.
- * - `noted`: whether the person has been told once that the screen may go dark here.
+ * - `noted`: whether the person has been told once that the screen may go dark here; `fingersNoted`: what the numbers of the
+ *   fingers are; `recordingNoted`: that what they play is recorded.
  * - `returning`: whether an earlier visit practised here, that is, whether a place, a best pass or a finished
  *   sound check was stored when the store was opened. What this visit does to it changes nothing.
  * - `carry(from, to)` gives a song the place, the transposition and the best passes of another with the same notes. What it has of
@@ -267,6 +280,11 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
   const kept = { ...cleanSettings(written), midiSounds: on('midiSounds'), staffChords: on('staffChords') };
   if (kept.mode === 'listen') kept.mode = DEFAULT_SETTINGS.mode;
   if (!isObject(written) || cleanSetting('names', written.names) === undefined) kept.names = undefined; // which JSON leaves out
+  function readSwitch() {
+    const own = cleanSetting('replay', read('recording'));
+    if (own !== undefined) kept.replay = own;
+  }
+  readSwitch();
   const moved = cleanMoved(read('moved'));
   let inUse = ''; // the song `transpose` is told and set for
   let listening = false;
@@ -305,6 +323,8 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
   let checked = read('checked') === true;
   let device = ((id) => (isDevice(id) ? id : ''))(read('device'));
   let noted = read('noted') === true;
+  let fingersNoted = read('fingersNoted') === true;
+  let recordingNoted = read('recordingNoted') === true;
   const returning = checked || Object.keys(places).length > 0 || Object.keys(best).length > 0;
   const stretchesOf = (songId) => Object.keys(best).filter((key) => key.startsWith(`${songId}|`));
 
@@ -324,10 +344,16 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
       else if (clean !== 'listen') kept[keptAs(key)] = clean;
       settings = inForce();
       write('settings', kept);
+      if (key === 'replay') write('recording', clean);
       return settings;
     },
     use(songId) {
       inUse = songId;
+      settings = inForce();
+      return settings;
+    },
+    look() {
+      if (!failed.has('recording')) readSwitch(); // or what is there is older than what is in force here
       settings = inForce();
       return settings;
     },
@@ -398,6 +424,20 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
     setNoted(told) {
       noted = told === true;
       write('noted', noted ? true : null);
+    },
+    get fingersNoted() {
+      return fingersNoted;
+    },
+    setFingersNoted(told) {
+      fingersNoted = told === true;
+      write('fingersNoted', fingersNoted ? true : null);
+    },
+    get recordingNoted() {
+      return recordingNoted;
+    },
+    setRecordingNoted(told) {
+      recordingNoted = told === true;
+      write('recordingNoted', recordingNoted ? true : null);
     },
     carry(from, to) {
       if (!isSongId(to)) return;

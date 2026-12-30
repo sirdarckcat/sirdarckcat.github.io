@@ -127,8 +127,11 @@ after(async () => {
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-/** Leaves the song these tests play in the library of a browser, as if its file had been opened on another day. */
-async function keepSong(context) {
+/**
+ * Leaves the song these tests play in the library of a browser, as if its file had been opened on another day. What the small
+ * numbers are has been said there as well, unless it is `untold`: it is said once on a device, over the line that says where one is.
+ */
+async function keepSong(context, untold) {
   const page = await context.newPage();
   await page.goto(`${site.url}/empty.html`);
   await page.evaluate(async () => {
@@ -142,6 +145,7 @@ async function keepSong(context) {
     await box.put(record, contents, '');
     box.close();
   });
+  if (!untold) await page.evaluate((key) => localStorage.setItem(`${key}fingersNoted`, 'true'), STORE);
   await page.close();
 }
 
@@ -153,12 +157,14 @@ async function keepSong(context) {
  * @param {string} [options.locale]  the language of the browser
  * @param {string} [options.at]  what is opened, from the root of the site
  * @param {boolean} [options.bare]  nobody has opened a song in this browser yet
+ * @param {boolean} [options.untold]  nor has it been said in it what the small numbers are, though there is a song
  * @param {Function} [options.init]  run in the page before anything of its own
  * @param {boolean | string} [options.stub]  the stub engine in place of engine.js, or the text of another
  * @param {RegExp} [options.expected]  lines of the console that belong to what is tested
  * @param {(hand: object) => Promise<void>} body  `hand` is what handOn returns
  */
-async function withPage({ size, scheme = 'light', locale = 'en-GB', at = 'piano/', bare = false, init, stub = false, expected }, body) {
+async function withPage(options, body) {
+  const { size, scheme = 'light', locale = 'en-GB', at = 'piano/', bare = false, untold = false, init, stub = false, expected } = options;
   const context = await browser.newContext({ viewport: size, colorScheme: scheme, locale, hasTouch: true });
   const problems = [];
   const page = await context.newPage();
@@ -176,7 +182,7 @@ async function withPage({ size, scheme = 'light', locale = 'en-GB', at = 'piano/
     if (response.status() >= 400) problems.push(`answered ${response.status()}: ${response.url()}`);
   });
   try {
-    if (!bare) await keepSong(context);
+    if (!bare) await keepSong(context, untold);
     if (init) await context.addInitScript(init);
     const stubFile = path.join(PIANO, 'tests/fixtures/stub-engine.js');
     const engine = typeof stub === 'string' ? { contentType: 'text/javascript', body: stub } : { path: stubFile };
@@ -376,7 +382,7 @@ describe('the page', () => {
   });
 
   test('the first visit, on a phone: a tap, the first part key by key, a slip, the summary, the next part', LIMIT, async () => {
-    await withPage({ size: PHONE }, async ({ page, look, tap, strike, play, until, summary, faults }) => {
+    await withPage({ size: PHONE, untold: true }, async ({ page, look, tap, strike, play, until, summary, faults }) => {
       const first = await page.evaluate(() => ({
         title: document.title,
         words: document.querySelector('.part-pages').innerText.replace(/\s+/g, ' '),
@@ -401,6 +407,9 @@ describe('the page', () => {
       assert.deepEqual(now.flags, [
         'Right hand: A flat', 'Right hand: C', 'Right hand: E flat', 'Right hand: A flat', 'Left hand: A flat', 'Left hand: A flat',
       ]);
+      // What the small numbers are is said once, over the line that says where one is. That can be read again when it has passed.
+      assert.match(await page.locator('.view-notice.on').innerText(), /1 is the thumb/);
+      await until(() => getComputedStyle(document.querySelector('.view-notice .txt')).visibility === 'hidden');
       assert.deepEqual(await faults(), []);
 
       // Five of the six keys are not the chord yet: the page waits, and says which one it waits for once it is clear

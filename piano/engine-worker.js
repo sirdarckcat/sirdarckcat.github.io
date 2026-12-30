@@ -13,6 +13,9 @@
 //   hands back is not trusted either: only events with a type go on, and a result that cannot be sent counts as
 //   an exception.
 // - More than a second of exact zeros is reported as `silent`: a live microphone always has some noise.
+// - While mic.js wants it, the sound is written down as well (tape.js): every block as it arrives, before the engine
+//   sees it, and also when the engine is paused or never gets it. The engine and its times know nothing of that, and
+//   trouble with the tape ends the tape and nothing else.
 // - An engine that is slower than the audio is not fed for ever later: see dropping() below.
 //
 // Messages in (to the Worker; `audio` and `hello` also arrive over the port that leads to the capture worklet):
@@ -24,6 +27,8 @@
 //   { type: 'reset', lost? }               lost: sound went missing where the frame numbers do not show it (the
 //                                          context stood still); it is counted as one lost block, except while paused
 //   { type: 'profile', requestId }
+//   { type: 'tape', on }                   the sound is to be written down from the next block on (true), or no longer
+//                                          (false): then what is begun goes out at once
 // Messages out:
 //   { type: 'loading' }                    the answer to init, before the engine is fetched: this file runs
 //   { type: 'ready', latency }
@@ -39,7 +44,11 @@
 //                                          engine does not make up for it within seconds), as it took a block: the
 //                                          least since the last stats, since one says nothing
 //   { type: 'profile', requestId, profile }
+//   { type: 'tape', frame, step, count, peak, data }   a second or so of the sound: a TapeChunk, see tape.js. The buffer
+//                                          of `data` is given away with it
 //   { type: 'error', code, message, count, fatal }   code: 'engine-load' (fatal, instead of 'ready') or 'engine-threw'
+
+import { createTapeWriter } from './tape.js';
 
 const GAP_LIMIT = 0.5; // seconds. A shorter hole is fed as zeros; a longer one restarts the engine's clock.
 const SILENT_AFTER = 1; // seconds of exact zeros after which the input counts as dead
@@ -59,7 +68,8 @@ const STRETCH = 3000; // milliseconds. An engine that had no fresh block in one 
  *   When it throws, or returns something that is no engine, this function throws.
  * @param {number} options.sampleRate  of the audio that will arrive
  * @param {object} [options.engineOptions]  { octaveTolerant, profile }
- * @param {(message: object) => void} options.post  receives the "messages out" listed at the top of this file
+ * @param {(message: object, transfer?: ArrayBuffer[]) => void} options.post  receives the "messages out" listed at the top
+ *   of this file, and with a chunk of the tape the buffer that is given away
  * @param {() => number} [options.now]  a millisecond clock, to measure what the engine costs
  * @param {() => number} [options.date]  the clock of the `sent` stamps. The audio thread has no other one than Date.
  * @returns {{ handle: (message: object) => void, latency: number }}  handle() takes the "messages in" except init
@@ -92,6 +102,7 @@ export function createEngineHost({
   let youngest = 0; // the smallest age of a block in the present stretch, in seconds ...
   let before = 0; // ... and in the one before it; zero at first: nothing is known yet
   let turned = -Infinity; // date() when the present stretch began
+  let tape = null; // writes the sound down, while that is wanted
 
   const latency = () => {
     const seconds = Number(engine.latency);
@@ -205,7 +216,24 @@ export function createEngineHost({
     least = Infinity;
   }
 
+  // Trouble with the tape (no memory, perhaps) ends it: nothing more is written down until that is asked for again.
+  function toTape(call) {
+    try {
+      call();
+    } catch {
+      tape = null;
+    }
+  }
+
+  function record(on) {
+    const giveAway = (chunk) => post({ type: 'tape', ...chunk }, [chunk.data.buffer]);
+    if (on && !tape) toTape(() => (tape = createTapeWriter({ sampleRate, post: giveAway })));
+    if (!on && tape) toTape(() => tape.end());
+    if (!on) tape = null;
+  }
+
   function block(frame, samples, sent) {
+    if (tape) toTape(() => tape.block(frame, samples));
     reached = frame + samples.length;
     let zeros = true;
     for (let i = 0; i < samples.length; i++) {
@@ -239,6 +267,7 @@ export function createEngineHost({
       if (!dead) restart(expected);
     } else if (m.type === 'pause') paused = true;
     else if (m.type === 'resume') paused = false;
+    else if (m.type === 'tape') record(m.on);
     else if (m.type === 'profile') {
       // Always answered, or the page waits three seconds: with null when the engine threw, and when what it made
       // cannot be sent.
@@ -264,7 +293,7 @@ export function createEngineHost({
  * engine, answers `ready`, then hands every message to a host. Called below with the Worker's global scope; takes
  * any object with `postMessage` and `onmessage`, so tests can drive it without a Worker.
  *
- * @param {{ postMessage: (message: object) => void, onmessage: Function | null }} scope
+ * @param {{ postMessage: (message: object, transfer?: ArrayBuffer[]) => void, onmessage: Function | null }} scope
  */
 export function serveEngine(scope) {
   let host = null;
@@ -285,7 +314,7 @@ export function serveEngine(scope) {
     scope.postMessage({ type: 'loading' });
     try {
       const { createEngine } = await import(m.engineUrl);
-      const post = (out) => scope.postMessage(out);
+      const post = (out, transfer = []) => scope.postMessage(out, transfer);
       host = createEngineHost({ createEngine, sampleRate: m.sampleRate, engineOptions: m.engineOptions, post });
     } catch (error) {
       scope.postMessage({ type: 'error', code: 'engine-load', message: String((error && error.message) || error), count: 1, fatal: true });

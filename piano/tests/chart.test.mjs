@@ -82,9 +82,9 @@ test('a chart lists the steps to play, with everything about each', () => {
       tick: 0,
       time: 0,
       notes: [
-        { midi: 48, hand: 'L', tick: 0, dur: BAR, time: 0, seconds: 2 },
-        { midi: 55, hand: 'L', tick: 0, dur: BAR, time: 0, seconds: 2 },
-        { midi: 72, hand: 'R', tick: 0, dur: BEAT, time: 0, seconds: 0.5 },
+        { midi: 48, hand: 'L', tick: 0, dur: BAR, time: 0, seconds: 2, finger: 5 },
+        { midi: 55, hand: 'L', tick: 0, dur: BAR, time: 0, seconds: 2, finger: 1 },
+        { midi: 72, hand: 'R', tick: 0, dur: BEAT, time: 0, seconds: 0.5, finger: 1 },
       ],
       rolled: false,
       held: [],
@@ -98,7 +98,7 @@ test('a chart lists the steps to play, with everything about each', () => {
       index: 1,
       tick: BEAT,
       time: 0.5,
-      notes: [{ midi: 76, hand: 'R', tick: BEAT, dur: BEAT, time: 0.5, seconds: 0.5 }],
+      notes: [{ midi: 76, hand: 'R', tick: BEAT, dur: BEAT, time: 0.5, seconds: 0.5, finger: 3 }],
       rolled: false,
       held: [48, 55],
       also: [],
@@ -111,7 +111,7 @@ test('a chart lists the steps to play, with everything about each', () => {
       index: 2,
       tick: 2 * BEAT,
       time: 1,
-      notes: [{ midi: 79, hand: 'R', tick: 2 * BEAT, dur: 2 * BEAT, time: 1, seconds: 1 }],
+      notes: [{ midi: 79, hand: 'R', tick: 2 * BEAT, dur: 2 * BEAT, time: 1, seconds: 1, finger: 5 }],
       rolled: false,
       held: [48, 55],
       also: [],
@@ -125,8 +125,8 @@ test('a chart lists the steps to play, with everything about each', () => {
       tick: BAR,
       time: 2,
       notes: [
-        { midi: 53, hand: 'L', tick: BAR, dur: 2 * BEAT, time: 2, seconds: 1 },
-        { midi: 77, hand: 'R', tick: BAR, dur: BEAT, time: 2, seconds: 0.5 },
+        { midi: 53, hand: 'L', tick: BAR, dur: 2 * BEAT, time: 2, seconds: 1, finger: 2 },
+        { midi: 77, hand: 'R', tick: BAR, dur: BEAT, time: 2, seconds: 0.5, finger: 4 },
       ],
       rolled: false,
       held: [],
@@ -239,10 +239,10 @@ test('a rolled chord is one step', () => {
   assert.equal(rolled.rolled, true);
   assert.equal(rolled.tick, 0);
   assert.deepEqual(rolled.notes.map(tidyNote), [
-    { midi: 58, hand: 'L', tick: 0, dur: 960, time: 0, seconds: 1 },
-    { midi: 61, hand: 'L', tick: 12, dur: 948, time: 0.0125, seconds: 0.9875 },
-    { midi: 65, hand: 'L', tick: 24, dur: 936, time: 0.025, seconds: 0.975 },
-    { midi: 77, hand: 'R', tick: 0, dur: 240, time: 0, seconds: 0.25 },
+    { midi: 58, hand: 'L', tick: 0, dur: 960, time: 0, seconds: 1, finger: 5 },
+    { midi: 61, hand: 'L', tick: 12, dur: 948, time: 0.0125, seconds: 0.9875, finger: 3 },
+    { midi: 65, hand: 'L', tick: 24, dur: 936, time: 0.025, seconds: 0.975, finger: 1 },
+    { midi: 77, hand: 'R', tick: 0, dur: 240, time: 0, seconds: 0.25, finger: 3 },
   ]);
   assert.equal(plain.rolled, false);
   assert.deepEqual(plain.held, [58, 61, 65]);
@@ -1140,9 +1140,9 @@ test('one hand can be practised with the other as context', () => {
   assert.deepEqual(right.steps.map((step) => step.index), [0, 1, 2]);
   assert.ok(right.steps.every((step) => step.notes.every((note) => note.hand === 'R')));
   assert.deepEqual(right.context.map(tidyNote), [
-    { midi: 36, hand: 'L', tick: 0, dur: BAR, time: 0, seconds: 2 },
-    { midi: 43, hand: 'L', tick: 2 * BEAT, dur: BEAT, time: 1, seconds: 0.5 },
-    { midi: 52, hand: 'L', tick: 2 * BEAT + 12, dur: BEAT, time: 1.0125, seconds: 0.5 },
+    { midi: 36, hand: 'L', tick: 0, dur: BAR, time: 0, seconds: 2, finger: 0 },
+    { midi: 43, hand: 'L', tick: 2 * BEAT, dur: BEAT, time: 1, seconds: 0.5, finger: 0 },
+    { midi: 52, hand: 'L', tick: 2 * BEAT + 12, dur: BEAT, time: 1.0125, seconds: 0.5, finger: 0 },
   ]);
 
   const left = buildChart(song, { hands: 'left' });
@@ -1155,6 +1155,64 @@ test('one hand can be practised with the other as context', () => {
     assert.deepEqual(chart.range, { low: 36, high: 76 });
     near(chart.duration, 3, 'duration');
     assert.equal(chart.bars.length, 2);
+  }
+});
+
+// ----------------------------------------------------------- fingers
+
+test('every note to play says which finger strikes it, the same whether its hand is practised alone or with the other', () => {
+  const song = songFrom(readFileSync(SONG_FILE));
+  const both = buildChart(song);
+  const fingers = new Map();
+  for (const { notes } of both.steps) {
+    for (const { hand, tick, midi, finger } of notes) {
+      assert.ok(Number.isInteger(finger) && finger >= 1 && finger <= 5, `${hand} ${tick} ${midi} is struck by finger ${finger}`);
+      fingers.set(`${hand} ${tick} ${midi}`, finger);
+    }
+  }
+  for (const [hands, letter] of [['right', 'R'], ['left', 'L']]) {
+    const alone = buildChart(song, { hands });
+    for (const { notes } of alone.steps) {
+      for (const { hand, tick, midi, finger } of notes) {
+        const name = `${hand} ${tick} ${midi}`;
+        // A key that both hands strike at once is one key of the step, and said to be that of one of them.
+        if (fingers.has(name)) assert.equal(finger, fingers.get(name), name);
+      }
+    }
+    assert.ok(alone.context.length > 1000);
+    assert.ok(alone.context.every(({ hand, finger }) => hand !== letter && finger === 0));
+  }
+});
+
+test('the fingers are those for the keys that are struck: of the song as it is moved, each key once', () => {
+  const scale = [60, 62, 64, 65, 67, 69, 71, 72].map((midi, i) => [i * BEAT / 2, BEAT / 2, midi, 'R']);
+  const fingersIn = (chart) => chart.steps.map(({ notes }) => notes.map(({ finger }) => finger).join('')).join(' ');
+  assert.equal(fingersIn(buildChart(makeSong(scale))), '1 2 3 1 2 3 4 5');
+  assert.equal(fingersIn(buildChart(makeSong(scale), { transpose: 5 })), '1 2 3 4 1 2 3 4'); // F major
+  assert.equal(fingersIn(buildChart(makeSong(scale), { transpose: 3 })), '2 1 2 3 4 1 2 3'); // E flat major
+  // A key that stands twice in a chord, and one that both hands strike: of the first of them, as everything else in the note.
+  const twice = makeSong([
+    [0, BEAT, 60, 'R'], [0, 2 * BEAT, 60, 'R'], [0, BEAT, 64, 'R'], [0, BEAT, 67, 'R'],
+    [BEAT, BEAT, 60, 'L'], [BEAT, BEAT, 60, 'R'],
+  ]);
+  const [chord, shared] = buildChart(twice).steps;
+  assert.deepEqual(chord.notes.map(({ midi, finger }) => [midi, finger]), [[60, 1], [64, 3], [67, 5]]);
+  assert.equal(shared.notes.length, 1);
+  const alone = buildChart(twice, { hands: shared.notes[0].hand === 'R' ? 'right' : 'left' });
+  assert.equal(shared.notes[0].finger, alone.steps.at(-1).notes[0].finger);
+});
+
+test('a song of more than 20000 notes has no fingers, whichever hand is practised and wherever it is moved, and its chart says so', () => {
+  const chord = [40, 43, 47, 52, 64, 67, 71, 76]; // four keys for each hand
+  const notes = Array.from({ length: 20000 }, (_, i) => [Math.floor(i / 8) * BEAT, BEAT, chord[i % 8], i % 8 < 4 ? 'L' : 'R']);
+  const longest = makeSong(notes);
+  // One more, and that one is off the piano when the song is moved down.
+  const tooLong = makeSong([...notes, [2500 * BEAT, BEAT, 21, 'L']]);
+  const fingersIn = ({ steps }) => new Set(steps.flatMap((step) => step.notes.map(({ finger }) => finger)));
+  for (const options of [{}, { hands: 'right' }, { hands: 'left' }, { transpose: -1 }]) {
+    const [chart, bare] = [buildChart(longest, options), buildChart(tooLong, options)];
+    assert.ok(chart.fingered && !fingersIn(chart).has(0), JSON.stringify(options));
+    assert.deepEqual([bare.fingered, [...fingersIn(bare)]], [false, [0]], JSON.stringify(options));
   }
 });
 
@@ -1710,7 +1768,7 @@ test('a song written by hand may leave out what it has no use for', () => {
       index: 0,
       tick: 0,
       time: 0,
-      notes: [{ midi: 60, hand: 'R', tick: 0, dur: 96, time: 0, seconds: 0.5 }],
+      notes: [{ midi: 60, hand: 'R', tick: 0, dur: 96, time: 0, seconds: 0.5, finger: 1 }],
       rolled: false,
       held: [],
       also: [],
@@ -1723,7 +1781,7 @@ test('a song written by hand may leave out what it has no use for', () => {
       index: 1,
       tick: 96,
       time: 0.5,
-      notes: [{ midi: 64, hand: 'R', tick: 96, dur: 96, time: 0.5, seconds: 0.5 }],
+      notes: [{ midi: 64, hand: 'R', tick: 96, dur: 96, time: 0.5, seconds: 0.5, finger: 3 }],
       rolled: false,
       held: [],
       also: [],

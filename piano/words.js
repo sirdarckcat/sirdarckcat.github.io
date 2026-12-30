@@ -1,6 +1,6 @@
 // Every word the controller puts on the screen: note names in the key of the song and in the names the person knows them
-// by, the one line of the listening sign, and the sentences of the summary, the sound check, the menu, the songs and the
-// trouble screen.
+// by, the one line of the listening sign, and the sentences of the summary, the sound check, the menu, the songs, the
+// recordings and the trouble screen; and, for the page itself, what is said of recording, and how days, times and lengths are.
 //
 // Pure: text in, text out, nothing kept. Three rules run through all of it. The doubt is always the app's, never
 // the player's ("not heard", never "you missed"). Nothing is praised and nothing ends in an exclamation mark: the
@@ -27,6 +27,12 @@ const SAY_DO_RE_MI = new Set([
   'oc', 'co', 'sc', 'fur', 'rm', 'lad', 'ast', 'an', 'wa', 'lij', 'scn', 'vec', 'br', 'eu',
 ]);
 
+// The page is in English, whatever the language of the browser.
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = [
+  'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December',
+];
+
 /** The most characters of a title. */
 export const MAX_TITLE = 80;
 
@@ -43,6 +49,41 @@ export const INPUT_ABOUT = Object.freeze({
   midi: 'Plug it in. Every key is read exactly.',
   keys: 'Tap the keys on the screen, or play the letter rows of a computer keyboard.',
   listen: 'The app plays and shows the keys.',
+});
+
+/**
+ * What is said of recording wherever the microphone can be turned on, for each of the three things that can be so (`Model.recording`).
+ * `long`, `short`: start page, trouble page, sound check. `mic`: under the microphone among the inputs. `about`: in the menu, under
+ * This device. `why`: in the menu, under the switch.
+ */
+export const RECORDED = Object.freeze({
+  device: Object.freeze({
+    long: 'What the microphone hears while you play is recorded and kept in this browser on this device, so that you can hear it ' +
+      'again. Nothing is sent anywhere.',
+    short: 'What you play is recorded on this device only. Nothing is sent anywhere.',
+    mic: 'It hears your piano. What you play is recorded on this device only. Nothing is sent anywhere.',
+    about: 'Your playing is analysed on this device. What you play is recorded and kept in this browser, so that you can hear it ' +
+      'again. Nothing is sent anywhere.',
+    why: 'So that you can hear it again. Kept in this browser on this device, sent nowhere. The microphone hears voices in the ' +
+      'room too.',
+  }),
+  page: Object.freeze({
+    long: 'What the microphone hears while you play is recorded and kept until you close this page, so that you can hear it again. ' +
+      'Nothing is sent anywhere.',
+    short: 'Recorded, and gone when you close this page. Nothing is sent anywhere.',
+    mic: 'It hears your piano. Recorded, and gone when you close this page. Nothing is sent anywhere.',
+    about: 'Your playing is analysed on this device. What you play is recorded and kept until you close this page, so that you can ' +
+      'hear it again. Nothing is sent anywhere.',
+    why: 'So that you can hear it again until you close this page. Sent nowhere. The microphone hears voices in the room too.',
+  }),
+  off: Object.freeze({
+    long: 'Nothing is recorded and nothing is sent anywhere.',
+    short: 'Nothing is recorded or sent anywhere.',
+    mic: INPUT_ABOUT.mic,
+    about: 'Your playing is analysed on this device. Nothing is recorded and nothing is sent anywhere.',
+    why: 'So that you can hear it again. Kept in this browser on this device, sent nowhere. The microphone hears voices in the ' +
+      'room too.',
+  }),
 });
 
 /**
@@ -198,6 +239,24 @@ export function unsureLine({ missing, keys, still = false, naming = {} }) {
 }
 
 /**
+ * The line of the sign for what the app makes of a step.
+ * @param {object} facts
+ * @param {{ kind: string, have: number[], missing: number[], wrong: number[] }} facts.verdict  see model.js Verdict
+ * @param {number[]} facts.keys  the keys of the step
+ * @param {boolean} facts.first  whether the step opens the stretch
+ * @param {boolean} [facts.still=false]  whether the try before was one without the same single key
+ * @param {Naming} [facts.naming]
+ * @returns {string} '' where there is nothing to say
+ */
+export function verdictLine({ verdict, keys, first, still = false, naming = {} }) {
+  const { kind, have, missing, wrong } = verdict;
+  if (kind === 'wrong') return wrongLine({ wrong, keys, naming });
+  if (kind === 'unsure') return unsureLine({ missing, keys, still, naming });
+  if (kind === 'building') return buildingLine({ have, missing, keys, naming });
+  return kind === 'waiting' ? waitingLine({ keys, first }) : '';
+}
+
+/**
  * The line of the sign after a strike that hardly stood out of a loud room, in place of 'Not sure that was it. Again?', when
  * it is not the first at the step.
  * @returns {string}
@@ -332,6 +391,28 @@ export function darkLine() {
 export function darkNotice() {
   const text = 'The screen may go dark.';
   return { text, short: text };
+}
+
+/**
+ * The passing notice when the numbers of the fingers are seen for the first time.
+ * @returns {NoticeWords}
+ */
+export function fingersNotice() {
+  return {
+    text: 'The small numbers are fingers: 1 is the thumb, 5 the little finger. You can switch them off in the menu.',
+    short: 'Small numbers: 1 is the thumb.',
+  };
+}
+
+/**
+ * The passing notice, once, for somebody who has practised here when nothing was recorded yet.
+ * @returns {NoticeWords}
+ */
+export function recordingNotice() {
+  return {
+    text: 'What you play is now recorded on this device, so that you can hear it again. You can switch that off in the menu.',
+    short: 'Now recorded on this device.',
+  };
 }
 
 /**
@@ -712,13 +793,16 @@ export function unopenedNotice(why) {
 }
 
 /**
- * The notice when a change to a song could not be written down.
- * @param {'title' | 'deleted'} what  its new title, or that it is deleted
+ * The notice when a change to a song or to a recording could not be written down.
+ * @param {'title' | 'deleted' | 'name' | 'take' | 'takes'} what  the new title of a song, or that one is deleted; the name of a
+ *   recording, that one is deleted, or that several are
  * @returns {NoticeWords}
  */
 export function unsavedNotice(what) {
   if (what === 'title') return { text: 'The new title could not be saved.', short: 'The title is not saved.' };
-  return { text: 'The song could not be deleted.', short: 'It could not be deleted.' };
+  if (what === 'name') return { text: 'The name could not be saved.', short: 'The name is not saved.' };
+  if (what === 'takes') return { text: 'The recordings could not be deleted.', short: 'They could not be deleted.' };
+  return { text: `The ${what === 'take' ? 'recording' : 'song'} could not be deleted.`, short: 'It could not be deleted.' };
 }
 
 /**
@@ -728,6 +812,140 @@ export function unsavedNotice(what) {
  */
 export function noLyricsLine(wereLeftOut) {
   return wereLeftOut ? 'They were left out when it was opened. Open its file again to see them.' : 'None were found in its file.';
+}
+
+const UNTIL_CLOSED = 'It can be heard until this page is closed.';
+const TAKES_NOTES = Object.freeze({
+  none: 'This browser keeps no recordings. What you play can be heard again until this page is closed.',
+  full: `There was no room for the last recording. ${UNTIL_CLOSED}`,
+  half: 'Only the beginning of the last recording could be kept. All of it can be heard until this page is closed.',
+  named: 'Only recordings with a name are left, and they fill the room there is. Delete one, and new ones are kept again.',
+  failed: `The last recording could not be saved. ${UNTIL_CLOSED}`,
+});
+
+/**
+ * Why recordings cannot be kept, or what of the last one could not be, over the list of them.
+ * @param {'' | 'none' | 'full' | 'half' | 'named' | 'failed'} why  this browser keeps none; there was no room for the last one, or
+ *   only for its beginning; those that have a name fill all the room; it could not be written down. '' where all is well
+ * @param {boolean} [older=false]  some of those that could not be kept have gone from memory too
+ * @returns {string} '' where there is nothing to say
+ */
+export function takesNoteLine(why, older = false) {
+  if (!Object.hasOwn(TAKES_NOTES, why)) return '';
+  const gone = older ? ' The oldest that could not be kept have gone already: about 40 minutes of them can be held.' : '';
+  return TAKES_NOTES[why] + gone;
+}
+
+/**
+ * The notice when a new recording is not kept because those that have a name fill the room.
+ * @returns {NoticeWords}
+ */
+export function fullOfNamesNotice() {
+  return {
+    text: 'The new recording is not kept: only those with a name are left. Delete one under Recordings in the menu.',
+    short: 'No room for the new recording.',
+  };
+}
+
+/**
+ * The notice when a recording was chosen and cannot be heard.
+ * @param {'newer' | 'unreadable' | 'gone' | 'missed'} why  a later version of the page has written it; what is kept of it is no
+ *   recording; it has been deleted; the browser gives nothing
+ * @returns {NoticeWords}
+ */
+export function unheardNotice(why) {
+  if (why === 'newer') {
+    const text = 'That recording was made with a newer version of this page. Reload the page to hear it.';
+    return { text, short: 'Reload the page to hear it.' };
+  }
+  if (why === 'missed') {
+    const text = 'The recordings in this browser could not be read. Reload the page to try again.';
+    return { text, short: 'Reload the page to try again.' };
+  }
+  if (why === 'gone') return { text: 'That recording is not here any more.', short: 'That recording is gone.' };
+  return { text: 'That recording cannot be read any more.', short: 'That recording cannot be read.' };
+}
+
+// A length or a day stands among other facts, and a line may end between two of them, but not within one.
+const unbroken = (words) => words.replaceAll(' ', '\u00a0');
+
+/**
+ * How long something is.
+ * @param {number} seconds
+ * @returns {string} '48 s', '1 min 24 s', '2 min', '1 h 2 min', with no-break spaces. From an hour on the seconds are left out
+ */
+export function lengthWords(seconds) {
+  const whole = Math.max(0, Math.round(seconds));
+  if (whole >= 3600) {
+    const minutes = Math.floor(whole / 60);
+    return unbroken([`${Math.floor(minutes / 60)} h`, minutes % 60 && `${minutes % 60} min`].filter(Boolean).join(' '));
+  }
+  const [minutes, rest] = [Math.floor(whole / 60), whole % 60];
+  return unbroken([minutes && `${minutes} min`, (rest || !minutes) && `${rest} s`].filter(Boolean).join(' '));
+}
+
+const twoFigures = (number) => String(number).padStart(2, '0');
+
+/**
+ * The time of day, on the clock of the device.
+ * @param {number} at  milliseconds since 1970
+ * @returns {string} '18:42', '08:05'
+ */
+export function timeWords(at) {
+  const time = new Date(at);
+  return `${twoFigures(time.getHours())}:${twoFigures(time.getMinutes())}`;
+}
+
+// Which day something was, in the calendar of the device: 'today', 'yesterday', or '' for any other.
+function nearDay(at, now) {
+  const [day, today] = [new Date(at), new Date(now)];
+  const isSame = (other) => day.toDateString() === other.toDateString();
+  if (isSame(today)) return 'today';
+  return isSame(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1)) ? 'yesterday' : '';
+}
+
+// '19 December', with the year where that is not the one of `now`.
+function dateWords(at, now) {
+  const day = new Date(at);
+  const year = day.getFullYear();
+  return `${day.getDate()} ${MONTHS[day.getMonth()]}${year === new Date(now).getFullYear() ? '' : ` ${year}`}`;
+}
+
+/**
+ * A day as a heading, in the calendar of the device.
+ * @param {number} at  milliseconds since 1970
+ * @param {number} now  likewise
+ * @returns {string} 'Today', 'Yesterday', 'Saturday 19 December', or 'Friday 19 December 2025' in another year than that of `now`
+ */
+export function dayTitle(at, now) {
+  return capital(nearDay(at, now)) || `${DAYS[new Date(at).getDay()]} ${dateWords(at, now)}`;
+}
+
+/**
+ * A day in few letters, beside the word that says that something is heard again.
+ * @param {number} at  milliseconds since 1970
+ * @returns {string} '19 Dec', with a no-break space
+ */
+export function dayShort(at) {
+  const day = new Date(at);
+  return unbroken(`${day.getDate()} ${MONTHS[day.getMonth()].slice(0, 3)}`);
+}
+
+/**
+ * What the list of the recordings holds, in one line: how many there are of the song on the stand, and from when the last one is.
+ * @param {{ takes: Array<{ at: number }>, room: { count: number, songs: number }, now: number }} menu  the menu of the Model
+ * @returns {string} '5 of this song, the last one today at 18:42', '1 of this song, made on 19 December', or, where there is none,
+ *   'None of this song yet, 12 of other songs'
+ */
+export function takesLine({ takes, room, now }) {
+  if (!takes.length) {
+    const others = room.count > 0 ? `, ${room.count} of ${room.songs === 1 ? 'another song' : 'other songs'}` : '';
+    return `None of this song yet${others}`;
+  }
+  const [{ at }] = takes;
+  const near = nearDay(at, now);
+  const when = near ? `${near} at ${timeWords(at)}` : `on ${dateWords(at, now)}`;
+  return `${takes.length} of this song, ${takes.length === 1 ? 'made' : 'the last one'} ${when}`;
 }
 
 /**
