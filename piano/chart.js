@@ -1,6 +1,7 @@
 // Turns a Song into what a player has to do: the steps to strike one after another, with the
 // bars, sections and timing the page needs to draw them and a practice session needs to judge them.
 
+import { fingersOf } from './fingering.js';
 import { countUpTo, countWhile, endOfPlaying, SONG_LIMITS, songBars, soundEnds, struckTogether } from './song.js';
 import { raisedInPiece, transposeKey, transposeSymbol } from './theory.js';
 
@@ -22,6 +23,8 @@ const DEFAULT_SECTIONS = [{ label: 'Song', tick: 0 }];
  * @property {number} time  where it is struck, in seconds from tick 0 at the written tempo
  * @property {number} seconds  how long the key is held down at the written tempo; the pedal is
  *   not counted (see `held` and song.pedal for what rings on)
+ * @property {number} finger  which finger strikes it: 1 the thumb to 5 the little finger, as fingering.js suggests; 0 for none. It
+ *   is the same whether the hand is practised alone or with the other; in the chart's `context` it is 0
  */
 
 /**
@@ -44,8 +47,8 @@ const DEFAULT_SECTIONS = [{ label: 'Song', tick: 0 }];
  *   struck a little before the tick of its bar is the first beat of that, or small notes that lead to it (see barsOf)
  * @property {number} beat  beat within the bar, from 1; fractional between beats. 1 for what is struck before the tick of its bar
  * @property {number} section  index into chart.sections
- * @property {string | null} chord  harmony label in force at the step's tick, or on the beat that it is meant for where it is struck a
- *   little before that; null before the first label
+ * @property {string | null} chord  harmony label in force at the step's tick, or at that of its bar where it is struck before it;
+ *   null before the first label
  */
 
 /**
@@ -122,7 +125,7 @@ const DEFAULT_SECTIONS = [{ label: 'Song', tick: 0 }];
 // together (see chordsOf) and is struck where its first key is. One that is rolled goes with what the other hand strikes meanwhile, if
 // that is a single thing: such a chord ends on the beat. (Where it begins on one, in a file that was written, the other hand is later.)
 // Told beside the rule is whether the file `isLoose`: whether most notes are off the grid by more than a tick or a millisecond. That is
-// asked of a few notes as well: it only says whether a note just before a beat is meant for it (see earlyTest). notation.js asks the same.
+// asked of a few notes as well, since it only says which bar a note next to a line is meant for (see barsOf); notation.js asks the same.
 export const AS_ONE = 0.055; // seconds
 const WRITTEN = 0.6; // share of the notes on the grid from which a file was written and not played
 const TELLING = 32; // notes: from fewer it cannot be told that somebody has played them
@@ -478,39 +481,34 @@ function smallNotes(all, bars, { ppq, tickToTime, timeToTick, isLoose, together 
   return new Map(runs.filter(isAlone).flatMap(({ notes, main }) => notes.map((note) => [note, main])));
 }
 
-// A function that says whether a step which begins before a beat is meant for it, by the index of the step and the tick of the beat: a bar
-// line, or where the harmony changes. Who plays strikes what is on a beat as often before it as after it. `reach` says of a tick how far on
-// the beat may be that is meant by it: a step that is so near to one is on it, unless all of it comes before the beat, and its hand strikes
-// once more and nearer to that. Then that is on the beat, and this what leads to it. In a file that was written this is asked of what is
-// off the grid, as where somebody has played a part of it. What is on it, to the tick, is meant where it is, and a chord is where one of
-// its keys is: on the beat, if one of them is there. So is one that is rolled up to it.
-function earlyTest(groups, { ppq, tickToTime, isLoose, reach }) {
+// The bar of each step, by its index in `bars`: the one that it is written in, as the sheet has it (notation.js writes every step in
+// this bar). That is the last one that begins at or before it, but who plays strikes the first beat of a bar as often before its line as
+// after it. `reach` says of a tick how far on the line may be that is meant by it: a step that is so near to the next line belongs to the
+// bar after that, unless all of it comes before the line, and its hand strikes once more and nearer to that. Then that is the first beat,
+// and this what leads to it. In a file that was written this is asked of what is off the grid, as where somebody has played a part of it.
+// What is on it, to the tick, is meant where it is, and a chord is where one of its keys is: on the line, if one of them is there. So is
+// one that is rolled up to it. And small notes that lead to the first thing in a bar (`leads`, see smallNotes) go with it.
+function barsOf(groups, bars, leads, { ppq, tickToTime, isLoose, reach }) {
   const near = nearGrid(ppq);
   const placeOf = (group) => whereStruck(group, (tick) => tick, tickToTime).place;
   const isIn = (group, hand) => group.some((note) => note.hand === hand);
-  return (index, beat) => {
+  const isFirstBeat = (index, line) => {
     const group = groups[index];
-    if (reach(group[group.length - 1].tick) <= beat) return false;
-    const meant = isLoose ? [] : group.filter(({ tick }) => isOnGrid(tick - beat, ppq, near));
-    if (meant.length > 0) return meant[0].tick > beat || meant.some(({ tick }) => Math.abs(tick - beat) <= near);
+    if (reach(group[group.length - 1].tick) <= line) return false;
+    const meant = isLoose ? [] : group.filter(({ tick }) => isOnGrid(tick - line, ppq, near));
+    if (meant.length > 0) return meant[0].tick > line || meant.some(({ tick }) => Math.abs(tick - line) <= near);
     const place = placeOf(group);
-    return reach(place) > beat && (group[group.length - 1].tick >= beat || ['R', 'L'].some((hand) => {
+    return reach(place) > line && (group[group.length - 1].tick >= line || ['R', 'L'].some((hand) => {
       if (!isIn(group, hand)) return false;
       let next = index + 1;
       while (next < groups.length && !isIn(groups[next], hand)) next++;
-      return next === groups.length || placeOf(groups[next]) - beat >= beat - place;
+      return next === groups.length || placeOf(groups[next]) - line >= line - place;
     }));
   };
-}
-
-// The bar of each step, by its index in `bars`: the one that it is written in, as the sheet has it (notation.js writes every step in
-// this bar). That is the last one that begins at or before it, or the one after that, where it is meant for the first beat of it
-// (`isEarlyFor`, see earlyTest). And small notes that lead to the first thing in a bar (`leads`, see smallNotes) go with it.
-function barsOf(groups, bars, leads, isEarlyFor) {
   let bar = 0; // moves only forward
   const found = groups.map(([{ tick }], index) => {
     while (bar + 1 < bars.length && bars[bar + 1].tick <= tick) bar++;
-    if (bar + 1 < bars.length && isEarlyFor(index, bars[bar + 1].tick)) bar++;
+    if (bar + 1 < bars.length && isFirstBeat(index, bars[bar + 1].tick)) bar++;
     return bar;
   });
   if (leads.size === 0) return found;
@@ -549,9 +547,8 @@ function sungWith(lyrics, steps, tickToTime, near) {
  *
  * Bars are those of song.js songBars, and so are their numbers: from 1, with a pickup as bar 0. A step belongs to the bar that the sheet
  * writes it in, so that header, sheet, sections and loops never name two bars for it. That is the bar it is struck in, or the next one:
- * for the first beat of that, struck a little early or rolled up to the line (see `earlyTest`), and for small notes that lead to that beat
- * (see `smallNotes`). The harmony of a step is told by the same rule: one that begins inside a bar begins with what is struck on its beat,
- * also where that comes a little early.
+ * for the first beat of that, struck a little early or rolled up to the line (see `barsOf`), and for small notes that lead to that beat
+ * (see `smallNotes`).
  *
  * Held keys use the written note lengths and the pedal: a note sounding when the pedal goes
  * down, or struck while it is down, rings until the pedal comes up, or until its key is struck
@@ -620,13 +617,15 @@ export function buildChart(song, { hands = 'both', transpose = 0 } = {}) {
     : endTick;
   const bars = songBars({ ppq, timeSignatures, endTick: lastBarEnd });
   const barAt = (tick) => bars[Math.max(0, countWhile(bars, (bar) => bar.tick <= tick) - 1)];
-  const chartNote = ({ midi, hand, tick, dur }) => {
-    const time = tickToTime(tick);
-    return { midi, hand, tick, dur, time, seconds: tickToTime(tick + dur) - time };
+  const timed = (note) => {
+    const time = tickToTime(note.tick);
+    return { ...note, time, seconds: tickToTime(note.tick + note.dur) - time };
   };
 
   const selected = notes.filter((note) => HAND_LETTERS[hands].includes(note.hand));
   const others = hands === 'both' ? [] : notes.filter((note) => !HAND_LETTERS[hands].includes(note.hand));
+  const fingerOf = fingersFor(selected, together, timed);
+  const chartNote = ({ midi, hand, tick, dur }) => ({ ...timed({ midi, hand, tick, dur }), finger: fingerOf(hand, tick, midi) });
   const ends = soundEnds(selected, source.pedal ?? []);
   const ringing = ringingKeys();
   const steps = [];
@@ -634,8 +633,7 @@ export function buildChart(song, { hands = 'both', transpose = 0 } = {}) {
   const spread = ppq / 16;
   const groups = together(selected);
   const timing = { ppq, tickToTime, timeToTick, isLoose, together, reach };
-  const isEarlyFor = earlyTest(groups, timing);
-  const barOf = barsOf(groups, bars, smallNotes(notes, bars, timing), isEarlyFor);
+  const barOf = barsOf(groups, bars, smallNotes(notes, bars, timing), timing);
   let firstNote = 0; // of those selected, the first that is not struck before the step in hand
   // The stretch of `others` that goes with the step in hand: both ends only ever move forward.
   let alsoFrom = 0;
@@ -680,9 +678,7 @@ export function buildChart(song, { hands = 'both', transpose = 0 } = {}) {
     }
     sections[sections.length - 1].lastStep = index;
 
-    // And a harmony that begins inside a bar begins with what is struck on its beat.
-    const hasBegun = (beat) => beat <= at || isEarlyFor(index, beat);
-    while (chordIndex + 1 < chords.length && hasBegun(chords[chordIndex + 1].tick)) chordIndex++;
+    while (chordIndex + 1 < chords.length && chords[chordIndex + 1].tick <= at) chordIndex++;
     steps.push({
       index,
       tick,
@@ -814,6 +810,22 @@ function ringingKeys() {
       }
     },
   };
+}
+
+// Says which finger strikes a key, by the hand, the tick and the key: 0 for a note that is not among these. Each hand is fingered by
+// itself, from what is struck together in it alone, so that the other changes nothing.
+function fingersFor(notes, together, timed) {
+  const fingers = new Map();
+  const nameOf = (hand, tick, midi) => `${hand} ${tick} ${midi}`;
+  for (const hand of HAND_LETTERS.both) {
+    const own = notes.filter((note) => note.hand === hand);
+    if (own.length === 0) continue;
+    const chords = together(own).map((group) => keysOfStep(group, () => 0).map(timed));
+    fingersOf(chords, hand).forEach((chord, c) => {
+      chord.forEach((finger, k) => fingers.set(nameOf(hand, chords[c][k].tick, chords[c][k].midi), finger));
+    });
+  }
+  return (hand, tick, midi) => fingers.get(nameOf(hand, tick, midi)) ?? 0;
 }
 
 // The keys of a step, ascending, from the notes struck together: a key that occurs twice among

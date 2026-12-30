@@ -520,34 +520,3 @@ test('before a second of the room has been heard, and after a hole in the sound,
   holed.lose(0.3);
   assert.deepEqual(answers(holed), ['no', 'yes']);
 });
-
-describe('the first strike comes right after listening began, and each of the others into the sound of the one before', () => {
-  // A key every 1.6 s that dies away by 12 dB a second, and what is said of each strike.
-  const said = (before, keys) => {
-    const mic = microphone();
-    mic.room(before, quiet);
-    return Array.from({ length: 5 }, () => {
-      const onsetTime = mic.onset();
-      mic.hear(-30, keys);
-      for (let i = 1; i < 21; i++) mic.hear(-26 - 12 * i * STEP, i < 4 ? keys : []);
-      const verdict = mic.strikes.judge({ onsetTime });
-      if (verdict === 'yes') mic.strikes.took(onsetTime);
-      return verdict;
-    });
-  };
-
-  test('from the second on they are strikes, though next to nothing is known of the room', () => {
-    for (const before of [0.3, 0.5, 0.8]) assert.deepEqual(said(before, [60]).slice(1), ['yes', 'yes', 'yes', 'yes'], `${before} s`);
-  });
-
-  test('the syllables of somebody who talks from the first moment on are none for that', () => {
-    for (let began = 0; began < TALK.length; began++) {
-      const mic = microphone();
-      for (let i = 0; i < 90; i++) {
-        const onsetTime = mic.onset();
-        mic.hear(talk(-30)(began + i), glide(i));
-        assert.notEqual(mic.strikes.judge({ onsetTime }), 'yes', `${began}: ${mic.now().toFixed(1)} s`);
-      }
-    }
-  });
-});

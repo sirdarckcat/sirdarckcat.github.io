@@ -100,8 +100,6 @@ export function soundCheckChord(chart) {
  *   them (see soundCheckChord); null or left out for none
  * @param {number} [options.firstId=SOUND_CHECK_FIRST_ID]  the id of its first target: the `nextId` of the check
  *   before it, when there was one, so that what an engine still reports of that one is not taken for this one
- * @param {(answer: object) => void} [options.onStrike]  told of every event of the source that was a strike, once that is known,
- *   and of none that was taken for the room
  * @returns {{
  *   target: () => object | null,
  *   handle: (event: object) => boolean,
@@ -143,7 +141,7 @@ export function soundCheckChord(chart) {
  * - `learning` (a getter) is whether what the engine knows of the piano comes from single keys alone: false from the first
  *   strike at the chord on. What is kept for the next visit is what it knew before.
  */
-export function createSoundCheck({ keys, chord = null, firstId = SOUND_CHECK_FIRST_ID, onStrike = () => {} }) {
+export function createSoundCheck({ keys, chord = null, firstId = SOUND_CHECK_FIRST_ID }) {
   const asked = (Array.isArray(keys) ? keys : []).filter(Number.isFinite);
   const strikes = createStrikes();
   const state = { keys: [], chord: null, level: 'none', noisy: false, shift: 0, finished: false };
@@ -212,8 +210,7 @@ export function createSoundCheck({ keys, chord = null, firstId = SOUND_CHECK_FIR
   }
 
   // Something was struck. (Several keys at once are louder than one, and it is single keys that the word for the level is about.)
-  function struck(answer, onsetTime) {
-    onStrike(answer);
+  function struck(onsetTime) {
     strikes.took(onsetTime);
     judged = onsetTime;
     refused = 0;
@@ -262,7 +259,7 @@ export function createSoundCheck({ keys, chord = null, firstId = SOUND_CHECK_FIR
       if (verdict === 'no') refuse();
       return askAgain();
     }
-    struck(doubtful, onsetTime);
+    struck(onsetTime);
     if (key) key.state = 'done';
     else Object.assign(part, { state: 'done', have: midis, missing: [], building: false });
     return next();
@@ -285,7 +282,7 @@ export function createSoundCheck({ keys, chord = null, firstId = SOUND_CHECK_FIR
     part.building = event.type === 'progress' && have.length === built.length + 1 && built.every((midi) => have.includes(midi));
     if (event.type === 'progress') built = have;
     for (const midi of have) found.add(midi);
-    struck(event, onsetTime);
+    struck(onsetTime);
     if (part.building && part.tries > 0) return true;
     part.tries += 1;
     if (part.tries < TRIES) return true;
@@ -316,7 +313,7 @@ export function createSoundCheck({ keys, chord = null, firstId = SOUND_CHECK_FIR
     if (verdict !== 'yes') return verdict === 'no' && refuse();
     if (!atKey) return chordTry(event, onsetTime);
     const key = state.keys[current];
-    struck(event, onsetTime);
+    struck(onsetTime);
     if (event.notes && event.notes.length === 1) offs[current].add(event.notes[0] - key.midi);
     key.tries += 1;
     if (key.tries < TRIES) return true;

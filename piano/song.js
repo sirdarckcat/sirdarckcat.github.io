@@ -841,8 +841,7 @@ function correlation(a, b) {
 // of a broken chord. So what is struck is heard until something takes its place, even when its keys
 // are let go before, but not beyond the bar line, where the harmony is most likely to change:
 //   - what the left hand strikes, until it strikes again;
-//   - a bass note under what the hand strikes above it, until the next bass or the next chord (see
-//     findFigures);
+//   - a bass note under what the hand strikes above it, until it comes down to the next bass;
 //   - a chord of the right hand, until its next chord or the next bass. Its top note ends with its
 //     key, as any note of the melody does, unless the chord answers a bass (see markAnswers).
 // The pedal adds no weight to that: in MIDI files it is often held over more than one harmony.
@@ -878,11 +877,6 @@ const BROKEN_CHORD_ROUND = 4;
 // more, leads to the next one and counts no more than melody (see isPassing). One that takes longer
 // has stayed.
 const PASSING_BASS_QUARTERS = 1.1;
-// A chord that the left hand breaks goes up in quarter notes or shorter ones (see isAbove). In any other
-// order it takes eighth notes or shorter ones to be heard as one, or notes that come back (see isOverBass).
-// Both numbers have room for a note that comes late.
-const RISING_QUARTERS = 1.1;
-const FIGURE_QUARTERS = 0.6;
 // A bass struck this often in a bar with one note above it that moves by step is a shuffle (see
 // shuffleStrikes): four strikes are half a bar of eighths. Twice over one bass is a suspension
 // that resolves, and both of those are chords.
@@ -932,7 +926,6 @@ const THIRDS_IN_KEY = { major: [4, 0, 3, 0, 3, 4, 0, 4, 0, 3, 0, 3], minor: [3, 
 const NO_CHORD = 'N.C.';
 const ANY_NOTE = 0xfff; // all twelve pitch classes, as a 12-bit mask
 const FIFTH = 7; // semitones
-const OCTAVE = 12;
 
 /**
  * Labels the harmony of a song the way a lead sheet does: at most one chord change per beat, each
@@ -1043,13 +1036,12 @@ function beatIndex({ ticks, cells, cellTicks }, tick) {
 }
 
 // One entry per beat of the song, up to the last one that begins before the song ends: where it
-// starts and ends, what a chord change costs there, the index of the beat that is felt there, its
-// `pulse` (in 6/8, 9/8 and 12/8 the first of three, else the beat itself), and its `bar`. That has
-// the indexes of its beats, `from` the first up to `to`, and of the one in the `middle` (-1 when
-// there is none), the tick it ends at, and what is found out about it later: whether the right hand
-// `hasChords` in it (markAnswers), the pitch classes `heard` in it, as a 12-bit mask
-// (gatherEvidence), and its `texture`, which is 'chords' unless the bar tells nothing about the
-// harmony: one bare 'line' (markBareLines) or 'silence' (markSilentBars).
+// starts and ends, what a chord change costs there, and its `bar`. That has the indexes of its
+// beats, `from` the first up to `to`, and of the one in the `middle` (-1 when there is none), the
+// tick it ends at, and what is found out about it later: whether the right hand `hasChords` in it
+// (markAnswers), the pitch classes `heard` in it, as a 12-bit mask (gatherEvidence), and its
+// `texture`, which is 'chords' unless the bar tells nothing about the harmony: one bare 'line'
+// (markBareLines) or 'silence' (markSilentBars).
 // The list also has `ticks`, `ends` and `lengths`, the same as plain numbers side by side: a note
 // held for the whole of a long song is weighed against every beat of it. And as the beat of every
 // note is looked up several times over, it has a table of where to look (see beatIndex): the song is
@@ -1064,12 +1056,11 @@ function beatGrid(song) {
     const bar = { from, to: from, middle: num % 2 === 0 ? from + num / 2 : -1, end: barEnd, hasChords: false, heard: 0, texture: 'chords' };
     const isInThrees = den >= 8 && num > 3 && num % 3 === 0;
     for (let tick = barStart; tick < Math.min(barEnd, songEnd); tick += length, bar.to++) {
-      const pulse = isInThrees ? bar.to - ((bar.to - from) % 3) : bar.to;
       let change = CHANGE_ELSEWHERE;
       if (bar.to === from) change = CHANGE_ON_DOWNBEAT;
       else if (bar.to === bar.middle) change = CHANGE_MID_BAR;
-      else if (bar.to !== pulse) change = CHANGE_IN_BEAT;
-      beats.push({ tick, end: Math.min(tick + length, barEnd), length, change, pulse, bar });
+      else if (isInThrees && (bar.to - from) % 3 > 0) change = CHANGE_IN_BEAT;
+      beats.push({ tick, end: Math.min(tick + length, barEnd), length, change, bar });
     }
   }
   beats.ticks = new Float64Array(beats.length);
@@ -1099,66 +1090,32 @@ function harmonicVoices(song, beats) {
   markBareLines(left, right, song.ppq / 16);
   markAnswers(left, right, song.ppq / 16);
   markOwnChords(left, right, song.key, song.ppq / 16);
-  const bassTicks = findFigures(left, beats, song.ppq);
+  const bassTicks = findFigures(left);
   const basses = leftVoices(left, song.ppq);
   const { chords, melody } = rightVoices(right, bassTicks, beats, song.ppq);
-  return { all: [...basses, ...chords, ...melody], basses, chords, overBass: chordsOverBass(left, right, beats, song.ppq) };
+  return { all: [...basses, ...chords, ...melody], basses, chords, overBass: chordsOverBass(left, right, beats) };
 }
 
-// For each beat, the pitch classes of its bass and of the chords over it from that beat on, as a
-// 12-bit mask: what the left hand strikes, together or one after the other, and what the right hand
-// answers a bass with, in the beats of the bar before the next one that has a bass of its own.
-function chordsOverBass(left, right, beats, ppq) {
+// For each beat, the pitch classes of the chords that are struck over its bass from that beat on,
+// as a 12-bit mask: what the left hand strikes together and what the right hand answers a bass
+// with, in the beats of the bar before the next one that has a bass of its own.
+function chordsOverBass(left, right, beats) {
   const chords = new Uint16Array(beats.length + 1);
   const hasBass = new Uint8Array(beats.length + 1);
-  let bass = null;
-  let since = 0; // what is struck from that bass on
-  left.forEach((strike, k) => {
-    if (!isOverBass(bass, since, strike, left[k - 1], left[k + 1], ppq)) {
-      hasBass[strike.beat] = 1;
-      bass = strike;
-      since = 0;
-    }
-    const struck = maskOf(strike);
-    since |= struck;
-    chords[strike.beat] |= struck;
-  });
+  const add = ({ beat, notes }) => {
+    for (const { midi } of notes) chords[beat] |= 1 << pitchClass(midi);
+  };
+  for (const strike of left) {
+    if (strike.figureEnd > 0) hasBass[strike.beat] = 1;
+    if (strike.size > 1) add(strike);
+  }
   for (const strike of right) {
-    if (strike.isAnswer) chords[strike.beat] |= maskOf(strike);
+    if (strike.isAnswer) add(strike);
   }
   for (let i = beats.length - 2; i >= 0; i--) {
     if (i + 1 < beats[i].bar.to && !hasBass[i + 1]) chords[i] |= chords[i + 1];
   }
   return chords;
-}
-
-// Whether a strike of the left hand goes on with what the hand plays over `bass`, the last strike
-// that did not. A chord does when it is struck above that bass. Of single notes, those do
-//   - that have been struck `since` that bass;
-//   - that the hand goes up to soon, as it breaks a chord;
-//   - that follow another single note at once, for a chord may be broken in any order;
-//   - that are above the bass and lead back to a note struck since.
-// But once three notes of a chord have been struck, or the bass alone again and again, any other
-// note is the next bass. So is one that the hand comes down to from more than an octave above the
-// bass, and one with a chord of the right hand on it, unless the hand goes up to it from one without.
-function isOverBass(bass, since, strike, before, next, ppq) {
-  const { tick, size, low, bar, figureEnd, isWithChord } = strike;
-  if (size > 1) return figureEnd === 0;
-  if (!bass || bass.bar !== bar) return false;
-  const isSaid = hasThree(since) || (before !== bass && since === 1 << pitchClass(bass.low));
-  const quarters = (tick - before.tick) / ppq;
-  const goesUp = !isSaid && figureEnd === 0 && quarters <= RISING_QUARTERS;
-  if (isWithChord) return goesUp && !before.isWithChord;
-  const isAgain = (note) => Boolean(note) && (since & (1 << pitchClass(note.low))) > 0;
-  if (goesUp || isAgain(strike)) return true;
-  const isNext = before.size === 1 && quarters <= FIGURE_QUARTERS;
-  return !isSaid && before.low <= bass.low + OCTAVE && (isNext || (low > bass.low && isAgain(next)));
-}
-
-// Whether a mask of pitch classes has three of them or more.
-function hasThree(mask) {
-  const others = mask & (mask - 1);
-  return (others & (others - 1)) > 0;
 }
 
 // One note of the harmony: the span it is heard for and its weight. What counts as accompaniment
@@ -1175,8 +1132,8 @@ const voiceOf = (start, end, midi, weight, struckIn = -1, soundsUntil = end) => 
 // the tick it rings until, which are the same without the pedal; how many pitch classes they are
 // (`size`), and the lowest and the highest key (`low`, `high`); the beat and the bar they belong to.
 // A strike that comes no more than a 64th note before a beat is meant for it. The rest is for
-// markAnswers (`isWithChord`, `hasNewChord`, `isAnswer`, `isAnswered`), markOwnChords (`hasOwnChord`) and
-// findFigures (`figureEnd`, which stays 0 for a strike that is no bass, and `inLine`).
+// markAnswers (`isAnswer`, `isAnswered`), markOwnChords (`hasOwnChord`) and findFigures (`figureEnd`,
+// which stays 0 for a strike that is no bass, and `inLine`).
 function strikesOf(song, hand, pedal, beats) {
   const spread = song.ppq / 16;
   const notes = song.notes.filter((note) => note.hand === hand);
@@ -1189,8 +1146,7 @@ function strikesOf(song, hand, pedal, beats) {
     const beat = beatIndex(beats, tick + spread);
     return {
       tick, notes: group, size, low: Math.min(...keys), high: Math.max(...keys), beat, isOnBeat: tick <= beats[beat].tick + spread,
-      bar: beats[beat].bar, isWithChord: false, hasNewChord: false, isAnswer: false, isAnswered: false, hasOwnChord: false,
-      figureEnd: 0, inLine: false,
+      bar: beats[beat].bar, isAnswer: false, isAnswered: false, hasOwnChord: false, figureEnd: 0, inLine: false,
     };
   });
 }
@@ -1222,13 +1178,9 @@ function markBareLines(left, right, spread) {
   }
 }
 
-// The pitch classes of a strike, as a 12-bit mask.
-const maskOf = ({ notes }) => notes.reduce((mask, { midi }) => mask | (1 << pitchClass(midi)), 0);
-
 // Marks the chords of the right hand that answer a bass, and that bass: a single note of the left
 // hand that is struck without a chord, and the chords after it in its bar before the next one.
-// Marks what the left hand strikes with a chord of the right one, whether that is a new one, of three
-// notes and not the one the right hand had before, and the bars that have such chords.
+// Marks the bars that have such chords as well.
 function markAnswers(left, right, spread) {
   const chords = right.filter((strike) => strike.size > 1);
   for (const { bar } of chords) bar.hasChords = true;
@@ -1236,9 +1188,7 @@ function markAnswers(left, right, spread) {
   left.forEach((bass, k) => {
     const next = k + 1 < left.length ? left[k + 1].tick - spread : Infinity;
     while (c < chords.length && chords[c].tick < bass.tick - spread) c++;
-    bass.isWithChord = c < chords.length && chords[c].tick <= bass.tick + spread;
-    bass.hasNewChord = bass.isWithChord && chords[c].size > 2 && (c === 0 || maskOf(chords[c]) !== maskOf(chords[c - 1]));
-    const isAlone = bass.size === 1 && !bass.isWithChord;
+    const isAlone = bass.size === 1 && !(c < chords.length && chords[c].tick <= bass.tick + spread);
     for (; c < chords.length && chords[c].tick < next; c++) {
       if (isAlone && chords[c].bar === bass.bar) bass.isAnswered = chords[c].isAnswer = true;
     }
@@ -1266,29 +1216,18 @@ function markOwnChords(left, right, key, spread) {
 const isSameNote = (a, b) => pitchClass(a - b) === 0;
 
 // Finds the figures of the left hand, each a bass and what the hand strikes above it, within a bar,
-// up to the next bass (see isAbove). The strike of the bass is told where its figure ends,
+// before it comes down to the next bass. The strike of the bass is told where its figure ends,
 // `figureEnd`, and whether it moves by step to the next bass that is another note or from the last
 // one, `inLine`. Returns the ticks of the basses.
-// A note that the hand comes down to is a bass, and what goes up from it is its figure. But between
-// two beats, and no lower than the hand has been in the bar, it is the last note of a chord that the
-// hand breaks, like the second E of C, E, G, E. What the hand strikes in the next beat may be another
-// chord, and may lie above it, like G, B, D: that is no longer its figure.
-function findFigures(strikes, beats, ppq) {
+function findFigures(strikes) {
   const basses = [];
-  let endsChord = false; // whether the last bass is such a note
-  let lowest = Infinity; // of the keys struck before this one in the bar
   strikes.forEach((strike, k) => {
-    const { tick, low, beat, bar, isOnBeat } = strike;
-    const { pulse } = beats[beat];
-    const before = strikes[k - 1];
     const bass = basses[basses.length - 1];
-    lowest = before && before.bar === bar ? Math.min(lowest, before.low) : Infinity;
-    const isBass = !bass || !isAbove(bass, strike, before, ppq);
-    if (bass && (isBass || (endsChord && pulse > beats[bass.beat].pulse))) bass.figureEnd = Math.min(bass.figureEnd, tick);
-    if (!isBass) return;
-    endsChord = !(isOnBeat && beat === pulse) && lowest <= low && low < before.low;
-    strike.figureEnd = bar.end;
-    basses.push(strike);
+    if (!bass || !isAbove(bass, strike, strikes[k - 1])) basses.push(strike);
+  });
+  const ticks = Float64Array.from(basses, (bass) => bass.tick);
+  basses.forEach((bass, b) => {
+    bass.figureEnd = Math.min(b + 1 < ticks.length ? ticks[b + 1] : Infinity, bass.bar.end);
   });
   for (const order of [basses, [...basses].reverse()]) {
     let last = null;
@@ -1299,25 +1238,19 @@ function findFigures(strikes, beats, ppq) {
       last = bass;
     }
   }
-  return Float64Array.from(basses, (bass) => bass.tick);
+  return ticks;
 }
 
 // Whether a strike of the left hand is played above the bass of the figure before it. A single note
-// is when the hand goes up to it from another one. But it is the next bass when it is struck in
-// octaves, and when the harmony may move on with it:
-//   - when the right hand has answered the note before it;
-//   - when it has a chord of the right hand on it and comes later than the notes of a broken chord;
-//   - when that is a new chord, and the note before had one too or it is the middle of the bar;
-//   - in the middle of the bar also when it is a step on from the note before: there a bass that
-//     walks gets to the next chord.
-function isAbove(bass, strike, before, ppq) {
-  const { tick, bar, beat, low, size, notes, isWithChord, hasNewChord } = strike;
-  if (bass.size > 1 || bar !== bass.bar || low <= bass.low + 2) return false;
-  if (size > 1) return true;
-  if (before.size > 1 || low <= before.low || notes.length > 1 || before.isAnswered) return false;
-  const isMiddle = beat === bar.middle;
-  const isLate = tick - before.tick > RISING_QUARTERS * ppq;
-  return !((isWithChord && isLate) || (hasNewChord && (before.isWithChord || isMiddle)) || (isMiddle && isStep(before.low, low)));
+// that is not is the next bass: when the hand comes down to it or strikes the same key again, when
+// it is struck in octaves, when the right hand has answered the note before it, and when it is a
+// step on from another single note in the middle of the bar, where a bass that walks gets to the
+// next chord.
+function isAbove(bass, strike, before) {
+  if (bass.size > 1 || strike.bar !== bass.bar || strike.low <= bass.low + 2) return false;
+  if (strike.size > 1) return true;
+  const walksOn = before.size === 1 && isStep(before.low, strike.low) && strike.isOnBeat && strike.beat === strike.bar.middle;
+  return strike.low > before.low && strike.notes.length === 1 && !before.isAnswered && !walksOn;
 }
 
 // The voices of the left hand: every strike until the next one, and the basses under them.

@@ -15,8 +15,6 @@ const SHARP = '\u266f';
 const NUMBER_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
 // Under this many cents from A = 440 nobody would call a piano out of tune, and the measurement is no finer.
 const IN_TUNE_CENTS = 5;
-// What is heard besides the piano, said the same way under the sign and in the sound check, wherever there is only a line for it.
-const NOISE = 'Noise in the room.';
 const MAX_SENTENCE = 240; // characters of a module's own message that are shown before it is cut
 const CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g; // they stand between words as blanks and line breaks do
 // The languages whose speakers learn the notes as Do Re Mi, each by the first part of its code. Two are here a second time,
@@ -198,12 +196,29 @@ export function unsureLine({ missing, keys, still = false, naming = {} }) {
 }
 
 /**
+ * The line of the sign for what the app makes of a step.
+ * @param {object} facts
+ * @param {{ kind: string, have: number[], missing: number[], wrong: number[] }} facts.verdict  see model.js Verdict
+ * @param {number[]} facts.keys  the keys of the step
+ * @param {boolean} facts.first  whether the step opens the stretch
+ * @param {Naming} [facts.naming]
+ * @returns {string} '' where there is nothing to say
+ */
+export function verdictLine({ verdict, keys, first, naming = {} }) {
+  const { kind, have, missing, wrong } = verdict;
+  if (kind === 'wrong') return wrongLine({ wrong, keys, naming });
+  if (kind === 'unsure') return unsureLine({ missing, keys, naming });
+  if (kind === 'building') return buildingLine({ have, missing, keys, naming });
+  return kind === 'waiting' ? waitingLine({ keys, first }) : '';
+}
+
+/**
  * The line of the sign after a strike that hardly stood out of a loud room, in place of 'Not sure that was it. Again?', when
  * it is not the first at the step.
  * @returns {string}
  */
-export function noiseLine() {
-  return `${NOISE} I could not hear that one. Again?`;
+export function loudRoomLine() {
+  return 'It is loud in the room. I could not hear that one. Again?';
 }
 
 /**
@@ -227,22 +242,13 @@ export function repeatLine(status) {
 }
 
 /**
- * The line of the sign that offers one hand alone to somebody of whom only that one is heard where both are asked for. The two
- * buttons that come with it are the answers, and one of them names the hand. The question comes first: a phone has room for one
- * sentence, and with the name of the hand in it that would be cut short.
+ * The line of the sign that offers one hand alone to somebody of whom only that one is heard where both are asked for. The
+ * buttons under it are the answers.
+ * @param {'right' | 'left'} hand
  * @returns {string}
  */
-export function oneHandLine() {
-  return 'Practise one hand? I hear only one.';
-}
-
-/**
- * The passing notice once that was taken: it holds for every song from then on, and the buttons that asked are gone.
- * @param {'right' | 'left'} hands
- * @returns {NoticeWords} 'Right hand only. For both hands again: in the menu.', 'Both hands: in the menu.'
- */
-export function oneHandNotice(hands) {
-  return { text: `${capital(hands)} hand only. For both hands again: in the menu.`, short: 'Both hands: in the menu.' };
+export function oneHandLine(hand) {
+  return `I hear the ${hand} hand only. Practise it alone?`;
 }
 
 /**
@@ -332,6 +338,17 @@ export function darkLine() {
 export function darkNotice() {
   const text = 'The screen may go dark.';
   return { text, short: text };
+}
+
+/**
+ * The passing notice when the numbers of the fingers are seen for the first time.
+ * @returns {NoticeWords}
+ */
+export function fingersNotice() {
+  return {
+    text: 'The small numbers are fingers: 1 is the thumb, 5 the little finger. You can switch them off in the menu.',
+    short: 'Small numbers: 1 is the thumb.',
+  };
 }
 
 /**
@@ -478,19 +495,19 @@ export function levelFinding(zone) {
  * @returns {string}
  */
 export function roomFinding() {
-  return 'There is talking or other noise in the room. Keys and chords may need a second strike. '
+  return 'There is talking or other sound in the room. Keys and chords may need a second strike. '
     + 'A quieter room or the device nearer the piano helps.';
 }
 
 /**
  * What stands under the level while the sound check runs: what to do, and once the room makes itself heard, that.
  * @param {object} facts
- * @param {boolean} facts.noisy  whether noise costs strikes
+ * @param {boolean} facts.noisy  whether other sound costs strikes
  * @param {boolean} facts.chord  whether it is the chord that is asked for
  * @returns {string}
  */
 export function checkNote({ noisy, chord }) {
-  if (noisy) return `${NOISE} A ${chord ? 'chord' : 'key'} may need a second strike, or a quieter moment.`;
+  if (noisy) return `There is other sound in the room. A ${chord ? 'chord' : 'key'} may need a second strike, or a quieter moment.`;
   return `${chord ? '' : 'One key at a time. '}A lamp lights under every key the app hears.`;
 }
 
@@ -538,11 +555,11 @@ export function checkedLine({ keys, lost, chord }) {
  * @param {'done' | 'missed' | 'now' | 'todo'} facts.state  how it went
  * @param {number[]} facts.lost  the keys that came through at none of its strikes; empty when that is not known
  * @param {Naming} [facts.naming]
- * @returns {string} 'The chord came through.', 'The left hand\'s low A\u266d did not come through. Play the left hand as firmly
+ * @returns {string} 'All six keys came through.', 'The left hand\'s low A\u266d did not come through. Play the left hand as firmly
  *   as the right, or move the device nearer the low keys.' or '' while it is not over
  */
 export function chordFinding({ keys, state, lost, naming = {} }) {
-  if (state === 'done') return 'The chord came through.'; // no number: a key may be taken as heard that was not struck
+  if (state === 'done') return `${keys.length === 2 ? 'Both' : `All ${numberWord(keys.length)}`} keys came through.`;
   if (state !== 'missed') return '';
   const gone = keys.filter((key) => lost.includes(key.midi));
   if (!gone.length || gone.length === keys.length) {

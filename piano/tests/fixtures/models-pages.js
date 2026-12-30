@@ -277,7 +277,7 @@ export function fixtures(tools) {
   const lowHeard = { label: 'Low notes', text: 'Low notes come through.' };
   const room = {
     label: 'Room',
-    text: 'There is talking or other noise in the room. Keys and chords may need a second strike. A quieter room or the device '
+    text: 'There is talking or other sound in the room. Keys and chords may need a second strike. A quieter room or the device '
       + 'nearer the piano helps.',
   };
   all['soundcheck-noisy'] = {
@@ -328,7 +328,7 @@ export function fixtures(tools) {
   const chordFact = (text) => ({ label: 'Chord', text });
   const tuned = { label: 'Tuning', text: 'In tune.' };
   all['soundcheck-chord-through'] = page(
-    over({ chord: chord({ state: 'done', have: [32, 44, 68, 72, 75, 80] }) }, chordFact('The chord came through.'), tuned, lowHeard),
+    over({ chord: chord({ state: 'done', have: [32, 44, 68, 72, 75, 80] }) }, chordFact('All six keys came through.'), tuned, lowHeard),
     -31,
   );
   const softly = 'Play the left hand as firmly as the right, or move the device nearer the low keys.';

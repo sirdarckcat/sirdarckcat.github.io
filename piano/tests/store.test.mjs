@@ -9,7 +9,7 @@ import { decodeSong, encodeSong } from '../song.js';
 import { DEFAULT_SETTINGS, cleanSetting, cleanSettings, createStore, isSongId } from '../store.js';
 
 const PREFIX = 'piano-follow:v1:';
-const NAMES = ['settings', 'profile', 'places', 'moved', 'best', 'song', 'current', 'checked', 'device', 'noted'];
+const NAMES = ['settings', 'profile', 'places', 'moved', 'best', 'song', 'current', 'checked', 'device', 'noted', 'fingersNoted'];
 
 // The song an earlier version kept here: one that was opened from a file.
 const smallSong = (id = 'imported', title = 'A small song') => decodeSong({
@@ -59,8 +59,8 @@ describe('settings: always complete, always valid', () => {
   test('the settings of a first visit, which cannot be changed by accident', () => {
     assert.deepEqual(DEFAULT_SETTINGS, {
       mode: 'follow', hands: 'both', input: 'mic', tempo: 1, through: false, loop: false, octaves: false, autoAdvance: 3, accompany: false,
-      headphones: false, clicks: true, keySounds: true, transpose: 0, score: 'names', names: 'letters', chordNames: true,
-      lyrics: true, theme: 'auto',
+      headphones: false, clicks: true, keySounds: true, replay: true, transpose: 0, score: 'names', names: 'letters', chordNames: true,
+      lyrics: true, fingers: true, theme: 'auto',
     });
     assert.ok(Object.isFrozen(DEFAULT_SETTINGS));
     assert.deepEqual(cleanSettings(undefined), DEFAULT_SETTINGS);
@@ -81,7 +81,10 @@ describe('settings: always complete, always valid', () => {
         assert.equal(cleanSetting(key, odd), undefined, `${key}: ${JSON.stringify(odd)}`);
       }
     }
-    for (const key of ['through', 'loop', 'octaves', 'accompany', 'headphones', 'clicks', 'keySounds', 'chordNames']) {
+    const switches = [
+      'through', 'loop', 'octaves', 'accompany', 'headphones', 'clicks', 'keySounds', 'replay', 'chordNames', 'lyrics', 'fingers',
+    ];
+    for (const key of switches) {
       assert.equal(cleanSetting(key, true), true);
       assert.equal(cleanSetting(key, false), false);
       for (const odd of ['true', 'false', 1, 0, 'on', null, undefined, {}]) {
@@ -168,6 +171,7 @@ describe('storage that works', () => {
     store.setChecked(true);
     store.setDevice('b2f0');
     store.setNoted(true);
+    store.setFingersNoted(true);
     assert.equal(store.status, 'ok');
     const written = NAMES.filter((name) => name !== 'song'); // which is the library's business
     assert.deepEqual([...storage.map.keys()].sort(), written.map((name) => PREFIX + name).sort());
@@ -184,7 +188,8 @@ describe('storage that works', () => {
     assert.deepEqual(next.place('the-entertainer'), { tick: 2400 });
     assert.deepEqual(next.place('imported'), { tick: 0 });
     assert.deepEqual(next.best('the-entertainer|left|follow|Part A 1'), { confirmed: 11, steps: 12 });
-    assert.deepEqual([next.current, next.checked, next.device, next.noted, next.status], ['imported', true, 'b2f0', true, 'ok']);
+    assert.deepEqual([next.current, next.checked, next.device, next.status], ['imported', true, 'b2f0', 'ok']);
+    assert.deepEqual([next.noted, next.fingersNoted], [true, true]);
   });
 
   test('one setting at a time, made valid; what is none changes nothing', () => {
@@ -272,7 +277,7 @@ describe('storage that works', () => {
   });
 
   test('settings of an earlier version, and a name nobody knows: the caller says what the notes are called', () => {
-    const { score, names, chordNames, ...older } = DEFAULT_SETTINGS;
+    const { score, names, chordNames, replay, fingers, ...older } = DEFAULT_SETTINGS;
     for (const settings of [{ ...older, tempo: 0.6 }, { ...older, tempo: 0.6, names: 'doremi' }, { ...older, tempo: 0.6, names: null }]) {
       const store = createStore(holding({ settings }), { names: 'solfege' });
       assert.deepEqual(store.settings, { ...DEFAULT_SETTINGS, tempo: 0.6, names: 'solfege' });
@@ -501,9 +506,13 @@ describe('storage that works', () => {
       assert.equal(store.checked, false, String(odd));
       assert.equal(storage.map.has(`${PREFIX}checked`), false);
     }
-    assert.equal(store.noted, false);
+    // What was said once, each for itself.
+    assert.deepEqual([store.noted, store.fingersNoted], [false, false]);
     store.setNoted(true);
-    assert.equal(createStore(storage).noted, true);
+    assert.deepEqual([createStore(storage).noted, createStore(storage).fingersNoted], [true, false]);
+    store.setFingersNoted(true);
+    store.setNoted(false);
+    assert.deepEqual([createStore(storage).noted, createStore(storage).fingersNoted], [false, true]);
   });
 
   test('forgetting a song drops its place, its transposition and its best passes, and no other song\'s', () => {
@@ -616,6 +625,7 @@ describe('storage that is missing or throws', () => {
     store.setChecked(true);
     store.setDevice('b2f0');
     store.setNoted(true);
+    store.setFingersNoted(true);
     assert.deepEqual(
       [
         store.settings.mode,
@@ -627,8 +637,9 @@ describe('storage that is missing or throws', () => {
         store.checked,
         store.device,
         store.noted,
+        store.fingersNoted,
       ],
-      ['along', { tuningCents: 3 }, { tick: 960 }, { confirmed: 2, steps: 4 }, null, 'imported', true, 'b2f0', true],
+      ['along', { tuningCents: 3 }, { tick: 960 }, { confirmed: 2, steps: 4 }, null, 'imported', true, 'b2f0', true, true],
     );
     store.forget('a-song');
     assert.equal(store.place('a-song'), null);
@@ -764,7 +775,7 @@ describe('storage that is full', () => {
   });
 
   test('a write that fails leaves what was stored before as it was', () => {
-    const storage = createStorage({}, { quota: 330 });
+    const storage = createStorage({}, { quota: 400 });
     const store = createStore(storage);
     store.setSetting('tempo', 0.5);
     assert.equal(stored(storage, 'settings').tempo, 0.5);
@@ -792,7 +803,7 @@ describe('storage that holds rubbish', () => {
       assert.deepEqual(store.settings, DEFAULT_SETTINGS, JSON.stringify(text.slice(0, 20)));
       assert.equal(store.song, null);
       assert.equal(store.current, text === '"text"' ? 'text' : '', 'the name of a song is a name whatever song it was');
-      assert.deepEqual([store.checked, store.noted], [text === 'true', text === 'true']);
+      assert.deepEqual([store.checked, store.noted, store.fingersNoted], Array(3).fill(text === 'true'));
       assert.equal(store.device, text === '"text"' ? 'text' : '');
       assert.equal(store.place('the-entertainer'), null);
       assert.equal(store.best('k'), null);

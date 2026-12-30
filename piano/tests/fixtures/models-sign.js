@@ -169,7 +169,7 @@ export function fixtures(tools) {
     model: model({
       practice: practice(both, {
         step: 33, marks: { 33: { unclear: 2 } }, verdict: { kind: 'unsure', tries: 2 },
-        message: 'Noise in the room. I could not hear that one. Again?',
+        message: 'It is loud in the room. I could not hear that one. Again?',
       }),
     }),
     heard: heard(-23, 61),
@@ -201,7 +201,7 @@ export function fixtures(tools) {
       practice: practice(both, {
         step: 33, marks: { 28: 'unconfirmed', 32: 'unconfirmed', 33: { unclear: 1 } },
         verdict: { kind: 'unsure', have: [65], missing: [56, 59, 61], tries: 1 },
-        offer: 'right', message: 'Practise one hand? I hear only one.',
+        offer: 'right', message: 'I hear the right hand only. Practise it alone?',
       }),
     }),
     heard: heard(-28, 65),
@@ -211,7 +211,7 @@ export function fixtures(tools) {
       practice: practice(both, {
         step: 86, marks: { 80: 'unconfirmed', 84: 'unconfirmed', 86: { unclear: 1 } },
         verdict: { kind: 'unsure', have: [46, 58], missing: [77, 89], tries: 1 },
-        offer: 'left', message: 'Practise one hand? I hear only one.',
+        offer: 'left', message: 'I hear the left hand only. Practise it alone?',
       }),
     }),
     heard: heard(-27, 46, 58),

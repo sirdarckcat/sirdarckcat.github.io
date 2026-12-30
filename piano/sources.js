@@ -1,9 +1,12 @@
 // The three ways notes reach the app, behind one small interface: the microphone (mic.js and the engine behind
 // it), a MIDI keyboard (midi-in.js into matcher.js) and the keys on the screen ('key' actions into matcher.js).
 //
-//   source = { kind, start(), stop(), pause(), resume(), setTarget(target), setOptions(options), getProfile(), state }
+//   source = { kind, start(), stop(), pause(), resume(), setTarget(target), setOptions(options), record(on), getProfile(), state }
 //   events out: onEvent(event)   the protocol of the engine and the matcher: match, wrong, unclear, progress, hear
 //   state out:  onState(state)   { status, error, warnings, device }, a new frozen object whenever one of them changes
+//
+// What is played can be kept, to be heard again. The exact sources tell every key and the pedal as they go down and up
+// (onNote, onPedal), always. The microphone gives its sound (onTape), and only while record(true) is on.
 //
 // One clock for all of them and for the practice session: the audio context's. The microphone's events are
 // stamped on it by mic.js; MIDI messages and screen keys are stamped by reading it. From every source a `match`
@@ -104,6 +107,7 @@ function createNoteSource({ kind, clock, octaves, onEvent, onNote, report }) {
     setOptions(options) {
       if (options && typeof options.octaveTolerant === 'boolean') matcher.setOptions({ octaveTolerant: options.octaveTolerant });
     },
+    record() {}, // what is played is told by onNote as it is
     getProfile: () => Promise.resolve(null),
   };
 }
@@ -145,6 +149,7 @@ export function createKeysSource({ clock, octaves = false, onEvent, onState, onN
     resume: notes.resume,
     setTarget: notes.setTarget,
     setOptions: notes.setOptions,
+    record: notes.record,
     getProfile: notes.getProfile,
     get state() {
       return report.state;
@@ -161,19 +166,26 @@ export function createKeysSource({ clock, octaves = false, onEvent, onState, onN
  * @param {(event: object) => void} options.onEvent
  * @param {(state: object) => void} options.onState
  * @param {(midi: number, velocity: number, isOn: boolean, time: number) => void} [options.onNote]
+ * @param {(isDown: boolean, time: number) => void} [options.onPedal]  the sustain pedal, as it goes down and comes up
  * @param {Function} [options.openMidiInput]  for tests: a stand-in for midi-in.js's openMidiInput
  * @returns {object} a source. `start()` asks the browser for its MIDI inputs (which may show a prompt) and
  *   resolves with the state once the answer is known: status 'listening' with the names of the keyboards in
  *   `device` (and the warning 'no-midi-keyboard' while none is connected: one plugged in later is used at once),
  *   or status 'error' with `error.code` 'midi-unsupported' (this browser has no Web MIDI) or 'midi-refused'.
- *   It never rejects. `stop()` lets go of the inputs.
+ *   It never rejects. `stop()` lets go of the inputs; keys and a pedal that are still down come up.
  */
-export function createMidiSource({ clock, octaves = false, onEvent, onState, onNote, openMidiInput = realMidiInput }) {
+export function createMidiSource({ clock, octaves = false, onEvent, onState, onNote, onPedal, openMidiInput = realMidiInput }) {
   const report = createReporter(onState);
   const notes = createNoteSource({ kind: 'midi', clock, octaves, onEvent, onNote, report });
   let run = 0; // numbers the starts, so that an answer that comes after stop() is not taken for the present one
   let handle = null;
   let starting = null;
+  let pedalDown = false;
+
+  function pedal(isDown, time) {
+    pedalDown = isDown;
+    if (onPedal) onPedal(isDown, time);
+  }
 
   function onMidiState(mine, midi) {
     if (mine !== run) return;
@@ -194,9 +206,14 @@ export function createMidiSource({ clock, octaves = false, onEvent, onState, onN
       if (handle) return Promise.resolve(report.state);
       const mine = ++run;
       report.set({ status: 'starting', error: null });
-      const onNote = (midi, velocity, isOn, time) => mine === run && notes.note(midi, velocity, isOn, time);
+      const handlers = {
+        onNote: (midi, velocity, isOn, time) => mine === run && notes.note(midi, velocity, isOn, time),
+        onPedal: (isDown, time) => mine === run && pedal(isDown, time),
+        onState: (midi) => onMidiState(mine, midi),
+        clock,
+      };
       const opened = Promise.resolve()
-        .then(() => openMidiInput({ onNote, onState: (midi) => onMidiState(mine, midi), clock }))
+        .then(() => openMidiInput(handlers))
         .catch(() => {
           onMidiState(mine, { supported: false, granted: false, inputs: [] });
           return null;
@@ -220,12 +237,14 @@ export function createMidiSource({ clock, octaves = false, onEvent, onState, onN
       if (handle) handle.close();
       handle = null;
       notes.release();
+      if (pedalDown) pedal(false, clock());
       report.set(OFF);
     },
     pause: notes.pause,
     resume: notes.resume,
     setTarget: notes.setTarget,
     setOptions: notes.setOptions,
+    record: notes.record,
     getProfile: notes.getProfile,
     get state() {
       return report.state;
@@ -274,20 +293,24 @@ function createLossRule() {
  * @param {object | null} [options.profile]  what the engine's getProfile() returned on an earlier visit
  * @param {(event: object) => void} options.onEvent  the engine's events, with their times on the context's clock
  * @param {(state: object) => void} options.onState
+ * @param {(chunk: import('./tape.js').TapeChunk) => void} [options.onTape]  the sound, a second or so at a time, while
+ *   `record(true)` is on. Its frames are the context's
  * @param {Function} [options.createMicInput]  for tests: a stand-in for mic.js's createMicInput
  * @param {object} [options.urls]  for tests: mic.js's own `urls` (another engine file)
  * @param {object} [options.env]  for tests: mic.js's own `env` (navigator.mediaDevices.getUserMedia, Worker ...)
- * @returns {object} a source with three things more:
+ * @returns {object} a source with four things more:
  *   `start()` MUST be called from a tap: it asks for the microphone before it first waits. It resolves with the
  *   state reached, 'listening' or 'error' (`error` is mic.js's: code, message, hint, detail), and never rejects.
  *   `getProfile()` resolves with the engine's profile, or null.
+ *   `record(on)` has the sound written down from now on, or no longer (what is begun still comes). It is remembered over
+ *   stop() and start(). Up to a second of the last sound can be lost with stop().
  *   `devices()` resolves with the microphones there are to choose from, `[{ id, label, selected }]`: empty when
  *   the browser names fewer than two (it names none before the microphone was allowed). `selected` is the one in
  *   use, which is not the one picked when that has gone.
  *   `choose(id)` picks one of them for every stream asked for from now on; the caller restarts the source.
  */
 export function createMicSource(options) {
-  const { audioContext, octaves = false, profile = null, onEvent, onState, createMicInput = realMicInput, urls, env } = options;
+  const { audioContext, octaves = false, profile = null, onEvent, onState, onTape, createMicInput = realMicInput, urls, env } = options;
   const report = createReporter(onState);
   const warningsOf = createLossRule();
   let target = null;
@@ -297,6 +320,7 @@ export function createMicSource(options) {
       const status = STATUS_OF_MIC[state.status] || 'off';
       report.set({ status, error: state.error, warnings: warningsOf(state, target !== null), device: state.deviceLabel || '' });
     },
+    onTape,
     audioContext,
     engineOptions: { octaveTolerant: Boolean(octaves), profile: profile || null },
     urls: urls || {},
@@ -316,6 +340,7 @@ export function createMicSource(options) {
     setOptions(next) {
       if (next && typeof next.octaveTolerant === 'boolean') mic.setOptions({ octaveTolerant: next.octaveTolerant });
     },
+    record: (on) => mic.record(on),
     getProfile: () => Promise.resolve(mic.getProfile()).catch(() => null),
     async devices() {
       try {

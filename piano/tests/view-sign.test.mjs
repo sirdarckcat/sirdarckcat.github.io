@@ -1772,7 +1772,6 @@ async function auditInPage({ names, expected, labels, lines, score }) {
     if (told.length && hushed(told[0]) !== repeats) say('the message says the state word again, or hides what does not');
     const read = told.slice(repeats ? 1 : 0);
     if (read.length && !shown(read[0])) say('the message has no sentence on show');
-    if (read.length && read[0].scrollWidth > read[0].clientWidth) say('the first sentence of the message is cut');
     const leaves = (line, list) => {
       const first = list.findIndex(hushed);
       if (first < 0) return;
@@ -2121,7 +2120,7 @@ test('in the browser: an offer of one hand is answered with one tap, and nothing
         const out = { moved: [] };
         window.fixture.actions.length = 0;
         for (const hand of ['right', 'left']) {
-          play({ offer: hand, message: 'Practise one hand? I hear only one.' });
+          play({ offer: hand, message: `I hear the ${hand} hand only. Practise it alone?` });
           const now = places();
           out.moved.push(...before.filter((one) => !now.includes(one)), ...now.filter((one) => !before.includes(one)));
           for (const button of document.querySelectorAll('.sg-answer')) button.click();

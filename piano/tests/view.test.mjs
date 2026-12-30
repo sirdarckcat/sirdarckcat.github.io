@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { darkNotice, emptyBarsNotice, emptyHandNotice, oneHandNotice, openedNotice, roundNotice, silentNotice } from '../words.js';
+import { darkNotice, emptyBarsNotice, emptyHandNotice, openedNotice, roundNotice, silentNotice } from '../words.js';
 import { chromium } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
@@ -535,7 +535,7 @@ test('an offer comes and goes under the finger: what was meant for the buttons b
     await on('follow-chord', { size }, async (page) => {
       const result = await page.evaluate(() => {
         const { hand, go } = window;
-        const offered = { offer: 'right', message: 'Practise one hand? I hear only one.' };
+        const offered = { offer: 'right', message: 'I hear the right hand only. Practise it alone?' };
         const out = {};
         go('practice');
         const [back, pause, played] = ['.sg-back', '.sg-pause', '.sg-main'].map((selector) => hand.middle(selector));
@@ -569,16 +569,11 @@ test('an offer comes and goes under the finger: what was meant for the buttons b
           hand.tap(...no);
           return hand.sent().join(' ');
         });
-        // What a tool presses for the person was chosen on what stands there: neither a finger nor the focus was on its way.
-        hand.wait(5000);
-        go('practice', offered);
-        document.querySelector('.sg-answer').click();
-        out.tool = hand.sent().join(' ');
         return out;
       });
       assert.deepEqual(result, {
         comes: [['', '', 'set'], ['', '', 'both-hands']], goes: [['', ''], ['', '']], menu: ['menu open', 'menu open'], back: '',
-        twice: ['both-hands', 'both-hands', 'both-hands main'], tool: 'set',
+        twice: ['both-hands', 'both-hands', 'both-hands main'],
       }, size.join('x'));
     });
   }
@@ -833,11 +828,11 @@ test('on a page a passing notice is whole where the band has room for it, and it
 test('over a sheet a passing notice keeps to the place line, for what stands under it is read; over the strip it is whole', async () => {
   const notices = [
     roundNotice({ pass: 1, confirmed: 68, steps: 71 }), roundNotice({ pass: 12, confirmed: 148, steps: 162 }), darkNotice(),
-    silentNotice(), emptyHandNotice('right'), emptyBarsNotice('right', 11, 12), oneHandNotice('right'),
+    silentNotice(), emptyHandNotice('right'), emptyBarsNotice('right', 11, 12),
   ];
   // px of the type on a phone 360 px wide. The one of a round is read with the hands on the keys: it is as large as whatever
   // else is read there.
-  const least = [25, 24, 25, 24, 22, 20, 25];
+  const least = [25, 24, 25, 24, 22, 20];
   const sizes = [[320, 568], [360, 640], [390, 664], [390, 844], [430, 932], [640, 360], [844, 390], [768, 1024], [1440, 900]];
   await onMusic('along', {}, async (page) => {
     await page.evaluate(() => window.score.set('staff'));
@@ -1012,7 +1007,7 @@ test('by keyboard alone: the key that pauses is the key that goes on, for the fo
 });
 
 test('by keyboard alone: an offer has the focus of the buttons it stands for, and leaves it to the big one', async () => {
-  const offered = { offer: 'left', message: 'Practise one hand? I hear only one.' };
+  const offered = { offer: 'left', message: 'I hear the left hand only. Practise it alone?' };
   for (const [size, first] of [[[390, 844], 'Back'], [[844, 390], 'Pause']]) {
     await on('follow-chord', { touch: false, size }, async (page) => {
       const at = () => page.evaluate(() => document.activeElement.getAttribute('aria-label') || document.activeElement.tagName);
@@ -1021,30 +1016,17 @@ test('by keyboard alone: an offer has the focus of the buttons it stands for, an
         await page.keyboard.press(key);
         return at();
       };
-      const wait = (ms) => page.evaluate((time) => window.hand.wait(time), ms);
-      const actions = async () => (await sent(page)).filter((action) => !action.startsWith('menu'));
       while (await press('Tab') !== first);
       await go(offered);
       assert.equal(await at(), 'Left hand', `${size.join('x')}: ${first} has made room for it`);
-      // It comes by itself. What is pressed right after was meant for that one, and the focus stays where it is.
-      await page.keyboard.press('Enter');
-      await wait(390);
-      await page.keyboard.press('Space');
-      assert.deepEqual([await at(), ...await actions()], ['Left hand']);
-      await wait(20);
       assert.equal(await press('Tab'), 'Both hands');
       assert.equal(await press('Shift+Tab'), 'Left hand');
       await page.keyboard.press('Enter');
       await page.keyboard.press('Tab');
       await page.keyboard.press('Space');
-      assert.deepEqual(await actions(), ['set', 'both-hands']);
+      assert.deepEqual((await sent(page)).filter((action) => !action.startsWith('menu')), ['set', 'both-hands']);
       await go({});
       assert.equal(await at(), 'I played it');
-      await page.keyboard.press('Enter');
-      await wait(410);
-      assert.deepEqual(await actions(), [], 'nor does an answer that comes too late press that');
-      await page.keyboard.press('Enter');
-      assert.deepEqual(await actions(), ['main']);
       await go({ step: 11 });
       assert.equal(await at(), 'I played it', 'and there it stays');
       // Whoever is at the menu button stays there.

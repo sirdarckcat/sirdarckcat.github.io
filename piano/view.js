@@ -253,7 +253,6 @@ export function createView(root, { onAction }) {
   let change = null; // when other controls last came up under the fingers: { at, until, by } (changed)
   let turn = null; // the same for the big button, which means now this and now that, and for Pause beside it,
   let turning = ''; // or for all but Menu where the answers to an offer have come or gone: which buttons that are
-  let unread = 0; // until when, after that, one that is pressed by keyboard was meant for what stood there before
   let meaning = ''; // what it says
   let lent = false; // it has the focus that was Pause's (passFocus)
   let noticeId = null;
@@ -581,10 +580,8 @@ export function createView(root, { onAction }) {
       const { offer } = model.practice;
       const label = offer || mainButton(model).label;
       if (meaning && label !== meaning) {
-        const asked = offer || !answerEl.hidden;
         turn = turned();
-        turning = asked ? '.sg-controls .btn:not(.sg-menu)' : '.sg-main, .sg-pause';
-        if (asked) unread = now() + SETTLE;
+        turning = offer || !answerEl.hidden ? '.sg-controls .btn:not(.sg-menu)' : '.sg-main, .sg-pause';
       }
       meaning = label;
       const focused = byKeyboard ? doc.activeElement : null;
@@ -791,16 +788,13 @@ export function createView(root, { onAction }) {
   const byPointer = (event) => event.detail > 0 || Boolean(event.pointerType);
 
   // A click long after the last press is no finger's: it was made by the keyboard, or by a tool that clicks for the
-  // person. It is taken, and no finger was on its way to what stood there before it. But an offer comes up by itself and has
-  // the focus of a button that somebody may be about to press by keyboard, and that one has its focus back when it goes.
+  // person. It is taken, and no finger was on its way to what stood there before it.
   function onPress(event) {
     if (press && event.timeStamp - press.at > LONGEST_TAP) press = null;
-    const tapped = byPointer(event);
-    const early = tapped ? isLate(event.target) : byKeyboard && now() < unread && Boolean(event.target.closest(turning));
-    if (!early) return;
+    if (!byPointer(event) || !isLate(event.target)) return;
     event.preventDefault();
     event.stopPropagation();
-    if (tapped) releaseFocus();
+    releaseFocus();
   }
 
   // After a tap the thing tapped must not keep the focus: Space and the pedal's keys would go to it.

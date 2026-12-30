@@ -14,28 +14,44 @@
 //   inside `enter`, which renders at most once when it is done and never lets an exception out to the caller.
 // - One input. Outside listen mode the source that runs is the one the settings name: `setup` starts it if it is not.
 // - Nothing happens at import, and nothing is asked of the browser before a tap asks for it.
+//
+// What is played can be heard again (take.js keeps it, replay.js plays it):
+// - It is kept in one place, `flush`, which sees everything that happens and all that is shown. The sources add what was struck
+//   and heard, each thing with its time.
+// - A replay lies over all the rest, which stands still beneath it: practice that is not going on, or its summary. So nothing
+//   there asks whether one is open, and closed it leaves no trace. It meets the rest in four places: `buildModel` lays what was
+//   shown then over the Model, `dispatch` asks first what an action means to it, a frame is its own while it plays, and whatever
+//   takes practice away or sets it up anew (`endPractice`) closes it.
 
 import { buildChart } from './chart.js';
 import { createLibrary, indexedBox } from './library.js';
 import { createLoudness } from './loudness.js';
 import { describeError } from './mic.js';
 import { createPlayback } from './playback.js';
+import { createReplay } from './replay.js';
 import { createSession } from './session.js';
 import { createKeysSource, createMicSource, createMidiSource } from './sources.js';
 import { SOUND_CHECK_FIRST_ID, createSoundCheck, soundCheckChord, soundCheckKeys, soundCheckView } from './soundcheck.js';
 import { cleanSetting, createStore } from './store.js';
 import { createSynth as realSynth } from './synth.js';
+import { RINGS_ON, createTakes, readTake, secondsOf } from './take.js';
 import { createTransport } from './transport.js';
 import { rehearsalLetter } from './view-data.js';
 import {
+<<<<<<< ours
+  addedLine, askingLine, backLine, barLabel, barsSpan, barsTitle, caughtUpLine, cleanTitle, darkLine, darkNotice, deafLine,
+  emptyBarsNotice, emptyHandNotice, keyLabel, keyTitle, missedLine, movedOnLine, namesFor, noLyricsLine, openedNotice, placeTitle,
+  refusedLine, roundNotice, silentNotice, spotText, stateLine, storageLine, tuningLine, unopenedNotice, unsavedNotice, verdictLine,
+=======
   addedLine, askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, cleanTitle, darkLine, darkNotice,
-  deafLine, emptyBarsNotice, emptyHandNotice, keyLabel, keyTitle, missedLine, movedOnLine, namesFor, noiseLine, noLyricsLine,
-  oneHandLine, oneHandNotice, openedNotice, placeTitle, refusedLine, repeatLine, roundNotice, silentNotice, spotText, stateLine,
-  storageLine, tuningLine, unopenedNotice, unsavedNotice, unsureLine, waitingLine, wrongLine,
+  deafLine, emptyBarsNotice, emptyHandNotice, keyLabel, keyTitle, loudRoomLine, missedLine, movedOnLine, namesFor, noLyricsLine,
+  oneHandLine, openedNotice, placeTitle, refusedLine, repeatLine, roundNotice, silentNotice, spotText, stateLine, storageLine,
+  tuningLine, unopenedNotice, unsavedNotice, unsureLine, waitingLine, wrongLine,
+>>>>>>> theirs
 } from './words.js';
 
 /** The version the menu shows. */
-export const APP_VERSION = '1.3';
+export const APP_VERSION = '1.2';
 
 const OLD_ID = 'imported'; // what an earlier version, which kept one song and not in a library, has called that
 const VERDICT_SECONDS = 4; // how long a wrong or unsure verdict, or a passing line of the sign, stays
@@ -69,6 +85,9 @@ const SPOT_STEPS_NAMED = 4;
 const CHORD_KEYS_NAMED = 4;
 const EPSILON = 1e-6;
 const SILENCE = -120; // dBFS
+// The settings that only change what is seen: a replay stays open under them. And what begins something else, and ends it.
+const LOOKS = ['score', 'names', 'chordNames', 'lyrics', 'fingers', 'theme'];
+const ENDS_REPLAY = ['start', 'listen', 'song', 'loop-spot', 'soundcheck-again'];
 
 const NULL_SYNTH = Object.freeze({ noteOn() {}, noteOff() {}, pedal() {}, click() {}, allOff() {}, setVolume() {} });
 const NO_SONG = Object.freeze({ id: '', title: '', keyName: '', bpm: 0, lyrics: false });
@@ -76,11 +95,10 @@ const NO_SONG = Object.freeze({ id: '', title: '', keyName: '', bpm: 0, lyrics: 
 const clampInt = (value, lo, hi) => Math.min(hi, Math.max(lo, Math.round(value)));
 const untouched = () => ({ status: 'pending', offset: null, wrong: 0, unclear: 0 }); // a step nobody has played yet
 const NOT_ONE_HAND = Object.freeze({ hand: '', steps: 0, at: -1 }); // nothing speaks for a player who uses one hand only
-const keysOf = (step) => step.notes.map((note) => note.midi);
 
 // The name of a step for the list of hard spots: its key, or its keys from the bass up.
 function stepName(step, naming) {
-  const keys = keysOf(step);
+  const keys = step.notes.map((note) => note.midi);
   const names = keys.slice(0, CHORD_KEYS_NAMED).map((midi) => keyLabel(midi, naming));
   return names.join('+') + (keys.length > CHORD_KEYS_NAMED ? '+\u2026' : '');
 }
@@ -104,7 +122,7 @@ function stepName(step, naming) {
  *   bars count as one spot of two bars; a step not got (moved on, not confirmed, missed) costs 2, a step early or
  *   late 1, and every wrong key 1. Each spot names the first of its steps that cost something (`step`, `bar`),
  *   up to four of them by their keys (`names`), what happened (`text`) and the steps to loop: `from` the first
- *   step of its first bar to `to` the last step of its last.
+ *   step of its first bar to `to` the last step of its last. `replay` is 0: whoever has kept what was played puts it in.
  */
 export function summarizePass(facts) {
   const { chart, range, results, input = 'mic', timed = false, title = '', next = null, best = null, names = 'letters' } = facts;
@@ -153,7 +171,7 @@ export function summarizePass(facts) {
     };
   });
   const clocked = timed || counts.early + counts.late + counts.missed > 0;
-  return { title, input, steps: range.to - range.from + 1, ...counts, timed: clocked, bars, spots, next, best };
+  return { title, input, steps: range.to - range.from + 1, ...counts, timed: clocked, bars, spots, next, best, replay: 0 };
 }
 
 /**
@@ -304,7 +322,7 @@ export function startApp({ root, createView, env = {} }) {
   let offer = ''; // the hand it is offered to practise alone
   const offered = new Set(); // the songs of this visit for which that has been offered
   let buildingAt = Infinity; // when a chord begun but not complete will be shown as being built
-  let flash = null; // a passing line of the sign, about what is over: { text, until, since }, the first in wall(), the last in clock()
+  let flash = null; // a passing line of the sign: { text, until }
   let lastAdvance = null;
   let countIn = null;
   let beats = []; // count-in beats announced and still to fall
@@ -318,6 +336,12 @@ export function startApp({ root, createView, env = {} }) {
   let check = null;
   let checkView = null;
   let checkIds = SOUND_CHECK_FIRST_ID; // the first target id no sound check of this visit has used
+
+  let takes = settings.replay ? createTakes() : null; // what was played; null where it is not to be kept, or could not be
+  let taping = null; // the source that has been told to give its sound
+  let struckAt = null; // when the key was struck that all this is about, while an event of the source is being answered
+  let ringsUntil = -Infinity; // on the wall: how long the last chord of a stretch may still ring out
+  let replay = null; // what is being heard again: { take, player, seconds, state, at, page, heard }
 
   let lock = null;
   let locking = false;
@@ -418,8 +442,6 @@ export function startApp({ root, createView, env = {} }) {
     touch();
   }
 
-  const passingLine = (text, seconds = VERDICT_SECONDS) => ({ text, until: wall() + seconds, since: clock() });
-
   // What the app makes of the current step when nothing passing is on show: a chord half built, or plain waiting.
   function settleVerdict() {
     if (!session || !moving()) verdictOf('none');
@@ -440,17 +462,30 @@ export function startApp({ root, createView, env = {} }) {
     }
     if (playState === 'ready') return stateLine(settings.mode, playState, { tempo: settings.tempo, bpm: bpmAt(position()) });
     if (!session) return '';
-    if (offer) return oneHandLine();
+<<<<<<< ours
+    if (verdict.kind !== 'wrong' && verdict.kind !== 'unsure') {
+      if (flash) return flash.text;
+      if (playState === 'countin' && verdict.kind !== 'building') return '';
+    }
+    return lineOf({ step: position(), range, verdict, lastAdvance });
+  }
+
+  // What the sign says of a step by itself, for this page or for one of then.
+  function lineOf({ step, range: { from }, verdict: made, lastAdvance: before }) {
+    const keys = chart.steps[Math.min(step, lastStep())].notes.map((note) => note.midi);
+=======
+    if (offer) return oneHandLine(offer);
     const step = chart.steps[position()];
-    const keys = keysOf(step);
+    const keys = step.notes.map((note) => note.midi);
     if (verdict.kind === 'wrong') return wrongLine({ wrong: verdict.wrong, keys, naming: naming() });
-    if (verdict.kind === 'unsure' && tooLoud) return noiseLine();
+    if (verdict.kind === 'unsure' && tooLoud) return loudRoomLine();
     if (verdict.kind === 'unsure') return unsureLine({ missing: verdict.missing, keys, still: stillLacks, naming: naming() });
     if (flash) return flash.text;
     if (verdict.kind === 'building') return buildingLine({ have: verdict.have, missing: verdict.missing, keys, naming: naming() });
     if (playState === 'countin') return '';
+>>>>>>> theirs
     // The hint that a chord wants all its keys is for the very start of a stretch, before anything has gone by.
-    return waitingLine({ keys, first: step.index === range.from && lastAdvance === null });
+    return verdictLine({ verdict: made, keys, first: step === from && before === null, naming: naming() });
   }
 
   // The beats a minute from a step on, at the tempo set. What is struck before the line of its bar has those of its bar.
@@ -461,7 +496,7 @@ export function startApp({ root, createView, env = {} }) {
   }
 
   // The hand it is offered to practise alone, while the line that asks is there to be read.
-  const asking = () => (playState === 'playing' && !deafNow() ? offer : '');
+  const asking = () => (playState === 'playing' && !starting && !deafNow() ? offer : '');
 
   function practiceModel() {
     const finished = playState === 'finished';
@@ -520,8 +555,15 @@ export function startApp({ root, createView, env = {} }) {
     return {
       at: menuAt, sections, noHand, noLyrics: noLyricsNow(), importError: opening.error, imported: opening.said,
       importBusy: opening.busy, songs: songsModel(), tuning: tuningLine(tuning), version: APP_VERSION,
-      storage: storageLine(store.status), screenNote: dark ? darkLine() : '',
+      storage: storageLine(store.status), screenNote: dark ? darkLine() : '', replay: secondsKept(),
     };
+  }
+
+  // The summary, with what there is to hear again. Another object only when it says something else.
+  function summaryModel() {
+    const seconds = secondsKept();
+    if (summary.replay !== seconds) summary = { ...summary, replay: seconds };
+    return summary;
   }
 
   // Why the song on the stand has no words to show; '' where it has some.
@@ -549,7 +591,7 @@ export function startApp({ root, createView, env = {} }) {
     if (screen === 'soundcheck' && check && !checkView) {
       checkView = soundCheckView(check.state, { tuningCents: tuning, warnings: input.warnings, devices, naming: naming() });
     }
-    return {
+    const now = {
       screen,
       theme: settings.theme,
       song: songInfo,
@@ -559,16 +601,19 @@ export function startApp({ root, createView, env = {} }) {
       start: screen === 'start' ? startModel() : null,
       practice: onPractice() && chart ? practiceModel() : null,
       soundcheck: screen === 'soundcheck' ? checkView : null,
-      summary: screen === 'summary' ? summary : null,
+      summary: screen === 'summary' ? summaryModel() : null,
       trouble: screen === 'trouble' ? trouble : null,
+      replay: null,
       opening: openingModel(),
       menu: menuOpen ? menuModel() : null,
       notice,
     };
+    return replay ? asOfThen(now) : now;
   }
 
   function flush() {
     if (destroyed || (isEarly && screen === 'loading')) return;
+    keepUp();
     updateWakeLock();
     scheduleFrame();
     scheduleLapse();
@@ -578,6 +623,7 @@ export function startApp({ root, createView, env = {} }) {
       rendering = true;
       try {
         model = buildModel();
+        if (model.practice && !replay) keep(() => keepPage(model));
         view.render(model);
       } catch (error) {
         complain(error);
@@ -585,6 +631,72 @@ export function startApp({ root, createView, env = {} }) {
         rendering = false;
       }
     }
+    struckAt = null;
+  }
+
+  // ---------------------------------------------------------------- what is played is kept
+
+  // All that keeps what is played goes through here: what goes wrong in it ends the keeping, and never the playing.
+  function keep(work) {
+    if (!takes) return undefined;
+    try {
+      return work();
+    } catch (error) {
+      complain(error);
+      takes = null;
+      return undefined;
+    }
+  }
+
+  // Somebody plays and is followed. While the clock stands, because the browser holds the sound back, nothing has a time.
+  const followed = () => screen === 'practice' && moving() && Boolean(source && session && audio && audio.state === 'running');
+  const ringsOut = () => takes !== null && screen === 'summary' && !menuOpen && !replay && visible() && wall() < ringsUntil;
+
+  // At the end of whatever happens: somebody is being followed now, or nobody is.
+  function keepUp() {
+    const now = clock();
+    let isNew = false;
+    if (followed()) {
+      const about = { pass, input: source.kind, mode: settings.mode, rate: audio.sampleRate };
+      isNew = keep(() => takes.follow(about, now));
+    } else if (!ringsOut()) {
+      ringsUntil = -Infinity; // what has been cut off is not taken up again
+      keep(() => takes.rest(now));
+    }
+    const before = taping;
+    taping = takes && (followed() || ringsOut()) ? source : null;
+    if (taping === before && !isNew) return; // a take that follows another at once has a sound of its own from its beginning
+    if (before) safely(() => before.record(false)); // which may give the rest of the sound at once, and so lead here again
+    if (taping) keep(() => taping.record(true));
+  }
+
+  // What a strike has brought about is kept for the moment of the strike. The line of the sign is kept only where it is another
+  // than the verdict says by itself: that one is said again in the names in use then. That the input hears nothing is not kept:
+  // said again it would be taken for news.
+  function keepPage({ practice, settings: { tempo, loop } }) {
+    const said = practice.message;
+    const isDeaf = said !== '' && said === deafNow();
+    takes.show(struckAt ?? clock(), { ...practice, message: isDeaf || said === lineOf(practice) ? null : said, tempo, loop });
+  }
+
+  function keepStrike(time) {
+    if (!Number.isFinite(time)) return;
+    struckAt = time;
+    keep(() => takes.struck(time));
+  }
+
+  // A second or so of what the microphone hears.
+  function onTape(chunk) {
+    enter(() => {
+      keep(() => takes.sound(chunk));
+      if (menuOpen || screen === 'summary') touch(); // they say how long it is
+    });
+  }
+
+  // How many seconds there are to hear again, where they can be.
+  function secondsKept() {
+    const isFree = onPractice() && !moving() && !starting;
+    return (isFree && keep(() => secondsOf(takes.best))) || 0;
   }
 
   // ---------------------------------------------------------------- wake lock, visibility, frames, timers
@@ -596,7 +708,7 @@ export function startApp({ root, createView, env = {} }) {
   // after a tap, so it is asked for as soon as an input is started and not when the browser's question about that input
   // has been answered; and once refused, it is asked for again with the next tap that is no key of the piano.
   function updateWakeLock() {
-    const playing = screen === 'practice' && (moving() || awakeInPause());
+    const playing = replaying() || (screen === 'practice' && (moving() || awakeInPause()));
     if (!visible() || !(playing || screen === 'soundcheck' || starting)) {
       dropLock();
       return;
@@ -654,6 +766,7 @@ export function startApp({ root, createView, env = {} }) {
 
   // Nobody looks at the page any more: play stops, and what is worth keeping is kept.
   function putAway() {
+    pauseReplay();
     if (pausePlay('hidden')) return; // which has saved the profile and the place
     saveProfile();
     savePlace(true);
@@ -686,13 +799,14 @@ export function startApp({ root, createView, env = {} }) {
   }
 
   function scheduleFrame() {
-    if (frameId === null && visible() && movingByClock()) frameId = raf(() => onFrame());
+    if (frameId === null && visible() && (replaying() || movingByClock())) frameId = raf(() => onFrame());
   }
 
   // One timer for all that passes by itself, set for whatever comes first.
   function scheduleLapse() {
     const dozing = awakeInPause() ? sleepAt : Infinity;
-    const passing = [verdictUntil, buildingAt, askingAt, clockDue, noticeUntil, dozing, flash ? flash.until : Infinity];
+    const ringing = ringsOut() ? ringsUntil : Infinity;
+    const passing = [verdictUntil, buildingAt, askingAt, clockDue, noticeUntil, dozing, ringing, flash ? flash.until : Infinity];
     const next = visible() ? Math.min(...passing) : Infinity;
     if (next === lapseAt) return;
     if (lapseId !== null) cancelLater(lapseId);
@@ -717,7 +831,7 @@ export function startApp({ root, createView, env = {} }) {
       }
       if (clockDue <= at) {
         clockDue = Infinity;
-        if (movingByClock() && clock() <= clockFrom) pausePlay('sound');
+        if (clock() <= clockFrom) stopWithSound();
       }
     });
   }
@@ -734,7 +848,9 @@ export function startApp({ root, createView, env = {} }) {
     frameId = null;
     enter(() => {
       const now = clock();
-      if (screen === 'practice' && session && along() && moving()) {
+      if (replay) {
+        runReplay(now);
+      } else if (screen === 'practice' && session && along() && moving()) {
         onSessionEvents(session.tick(now), now);
         if (session && screen === 'practice' && moving()) {
           while (beats.length && beats[0].time <= now) {
@@ -752,7 +868,9 @@ export function startApp({ root, createView, env = {} }) {
             touch();
           }
           accompany(now, due);
-          showFrame(session.state.songTime);
+          const { songTime, tempoScale } = session.state;
+          keep(() => takes.song(now, songTime, tempoScale));
+          showFrame(songTime);
         }
       } else if (listening() && playState === 'playing') {
         const { songTime, ended } = transport.pump(now);
@@ -808,8 +926,13 @@ export function startApp({ root, createView, env = {} }) {
   // A call, or another app that wants the sound, stops the clock, and with it everything that moves by it.
   function onSoundState() {
     enter(() => {
-      if (audio.state !== 'running' && movingByClock()) pausePlay('sound');
+      if (audio.state !== 'running') stopWithSound();
     });
+  }
+
+  function stopWithSound() {
+    pauseReplay();
+    if (movingByClock()) pausePlay('sound');
   }
 
   // On an iPhone with the ring switch on silent a page is heard only if it says that playing sound is what it is for.
@@ -853,10 +976,17 @@ export function startApp({ root, createView, env = {} }) {
     transport.follow(session.state.songTime, now, session.state.tempoScale, due);
   }
 
-  function onNote(midi, velocity, isOn) {
+  function onNote(midi, velocity, isOn, time) {
+    keep(() => takes.key(time, midi, velocity, isOn));
     if (!settings.keySounds) return;
     if (isOn) synth.noteOn(midi, velocity);
     else synth.noteOff(midi);
+  }
+
+  function onPedal(isDown, time) {
+    keep(() => takes.pedal(time, isDown));
+    if (replaying()) return; // which moves it as it was moved then
+    if (settings.keySounds || !isDown) synth.pedal(isDown); // up it goes also where the keys have been silenced meanwhile
   }
 
   // ---------------------------------------------------------------- the song and its chart
@@ -887,6 +1017,7 @@ export function startApp({ root, createView, env = {} }) {
     }
     chart = next;
     epoch += 1;
+    keep(() => takes.clear()); // what was played is of the steps there were
     playbacks = {};
     blank = chart.steps.map(untouched);
     const first = chart.song.tempo && chart.song.tempo[0] ? chart.song.tempo[0].bpm : 120;
@@ -987,6 +1118,7 @@ export function startApp({ root, createView, env = {} }) {
     closeSource();
     dropNotice();
     settings = store.use('');
+    keep(() => takes.clear());
     song = null;
     chart = null;
     songInfo = NO_SONG;
@@ -1191,8 +1323,9 @@ export function startApp({ root, createView, env = {} }) {
 
   // ---------------------------------------------------------------- practice: sessions
 
-  // Lets go of the session or the playing that is going on; the place is kept.
+  // Lets go of the session or the playing that is going on; the place is kept. A replay of it is over.
   function endPractice() {
+    closeReplay();
     if (screen !== 'summary') place = here();
     const measured = session && session.state.mode === 'tempo' && session.state.latencyKnown;
     if (measured && input.source === 'mic') micLatency = session.state.latency;
@@ -1216,7 +1349,6 @@ export function startApp({ root, createView, env = {} }) {
     lacked = null;
     drowned = 0;
     brought.clear();
-    loudness.afresh();
   }
 
   // Play has just been started, resumed, moved or brought round: in play-along a count-in leads to the step. What
@@ -1350,6 +1482,7 @@ export function startApp({ root, createView, env = {} }) {
 
   // Counts the pass that has come to its end, and keeps it if it is the best one.
   function finish() {
+    keep(() => takes.end());
     const title = stretchTitle();
     const whole = !spot && settings.through && !settings.loop;
     const index = chart.steps[range.to].section;
@@ -1369,6 +1502,8 @@ export function startApp({ root, createView, env = {} }) {
   function showSummary(counted) {
     summary = counted;
     pass.over = true;
+    ringsUntil = wall() + RINGS_ON;
+    keep(() => takes.ring(struckAt ?? clock()));
     silence();
     playState = 'finished';
     pausedBy = '';
@@ -1404,7 +1539,7 @@ export function startApp({ root, createView, env = {} }) {
         oneHanded = { ...oneHanded, at: -1 };
         // Moved on by the app after unsure tries: said once, so that the step is not thought to be confirmed.
         const line = movedOnLine(status, false);
-        flash = line ? passingLine(line) : null;
+        flash = line ? { text: line, until: wall() + VERDICT_SECONDS } : null;
         verdictOf('waiting');
         revision += 1;
         savePlace(false);
@@ -1424,11 +1559,9 @@ export function startApp({ root, createView, env = {} }) {
       } else if (event.type === 'unclear') {
         onUnclear(event, inNoise);
       } else if (event.type === 'repeat') {
-        // The chord that is done, struck once more by somebody who found it key by key: the page has gone on, and says so. It
-        // was no strike at this step.
-        loudness.afresh();
+        // The chord that is done, struck once more by somebody who found it key by key: the page has gone on, and says so.
         settleVerdict();
-        flash = passingLine(repeatLine(event.status));
+        flash = { text: repeatLine(event.status), until: wall() + VERDICT_SECONDS };
       } else if (event.type === 'countin') {
         if (settings.clicks) synth.click(event.time, event.downbeat);
         if (countIn && countIn.of === 0) countIn = { beat: 0, of: event.of, barBeat: 0 };
@@ -1450,7 +1583,7 @@ export function startApp({ root, createView, env = {} }) {
         return;
       }
     }
-    if (jumped > 1 && !along()) flash = passingLine(caughtUpLine(jumped), GLANCE_SECONDS);
+    if (jumped > 1 && !along()) flash = { text: caughtUpLine(jumped), until: wall() + GLANCE_SECONDS };
     // The source is told at once, whoever moved play on. A step the clock gave up is news to it: were it left
     // listening for that one, it would take what is struck next for wrong, and every step after for missed.
     pushTarget();
@@ -1487,7 +1620,7 @@ export function startApp({ root, createView, env = {} }) {
   function heardOf(event) {
     const built = progress && progress.step === event.step ? progress.have : [];
     const heard = [...built, ...(Array.isArray(event.notes) ? event.notes : [])];
-    const keys = keysOf(chart.steps[event.step]);
+    const keys = chart.steps[event.step].notes.map((note) => note.midi);
     const have = keys.filter((midi) => heard.includes(midi));
     return have.length ? { have, missing: keys.filter((midi) => !heard.includes(midi)) } : {};
   }
@@ -1499,9 +1632,6 @@ export function startApp({ root, createView, env = {} }) {
     for (const midi of progress.have) brought.add(midi);
     const count = progress.have.length;
     const at = wall();
-    // The player is at this step now: what was said of the one before has been read, and makes room for what there is to say here.
-    // But for a key that is told of right after that: it was struck with the chord that is over, and is one of this one too.
-    if (flash && count && clock() > flash.since + PROGRESS_LATE) flash.until = Math.min(flash.until, at + BUILDING_SECONDS);
     if (verdict.kind === 'wrong' && at < verdictUntil - VERDICT_SECONDS + BUILDING_SECONDS) {
       // The right keys of the chord that had the wrong one in it: they are ticked, and what was said of that one stays.
       verdict = { ...verdict, have: progress.have, missing: progress.missing };
@@ -1519,21 +1649,17 @@ export function startApp({ root, createView, env = {} }) {
   }
 
   // Whoever plays one hand where both are asked for has every such step refused, and to be asked again and again does not say
-  // why. It shows in the keys the source names: the whole part of the one hand, and nothing of the other, not even a key that is
-  // wrong. A step counts as soon as a strike at it was a try, for a hand may only have come before the other, or when it is left
-  // without being confirmed; the third in a row makes the offer. One that is confirmed after all does not count, for the other hand
-  // may be too soft to be heard each time, or not have played at all. One step confirmed at the first go, or left with other keys
-  // missing, and there is no row. `status`: how the step has ended, '' while it is played.
+  // why. It shows in the keys the source names: the whole part of the one hand, and nothing of the other. A step counts as soon as
+  // a strike at it was a try, for a hand may only have come before the other, or when it is left without being confirmed; the
+  // third in a row makes the offer. One step confirmed at the first go, or left with other keys missing, and there is no row.
+  // `status`: how the step has ended, '' while it is played.
   function watchHands(at, status = '') {
     const { notes } = chart.steps[at];
     if (along() || notes.every((note) => note.hand === notes[0].hand)) return;
     const [first] = notes.filter((note) => brought.has(note.midi));
-    const alone = Boolean(first) && !pass.results[at].wrong
-      && notes.every((note) => brought.has(note.midi) === (note.hand === first.hand));
+    const alone = Boolean(first) && notes.every((note) => brought.has(note.midi) === (note.hand === first.hand));
     const counted = oneHanded.at === at;
-    if (status === 'hit' && alone && counted) {
-      oneHanded = { ...oneHanded, steps: oneHanded.steps - 1 };
-    } else if (status === 'hit' || (status && first && !alone)) {
+    if (status === 'hit' ? !(alone && counted) : status && first && !alone) {
       oneHanded = NOT_ONE_HAND;
       offer = '';
     } else if (alone && !counted) {
@@ -1555,7 +1681,7 @@ export function startApp({ root, createView, env = {} }) {
     const events = heard ? session.pass(now) : session.skip(now);
     onSessionEvents(events, now);
     if (screen === 'practice' && lastAdvance && lastAdvance.step === at) {
-      flash = passingLine(movedOnLine(lastAdvance.status, true));
+      flash = { text: movedOnLine(lastAdvance.status, true), until: wall() + VERDICT_SECONDS };
     }
   }
 
@@ -1630,7 +1756,7 @@ export function startApp({ root, createView, env = {} }) {
     const to = Math.max(range.from, barMove(at, -1));
     if (settings.mode === 'follow') {
       moveTo(to, { within: true });
-      if (moving()) flash = passingLine(backLine(chart.steps[to].bar));
+      if (moving()) flash = { text: backLine(chart.steps[to].bar), until: wall() + VERDICT_SECONDS };
       return;
     }
     // Play-along and listen: a bar back, into the section before when the stretch is not being looped.
@@ -1706,7 +1832,7 @@ export function startApp({ root, createView, env = {} }) {
   // An input that does not start, or stops working. Where nothing is being played it is not missed, and nothing is
   // said: play starts it again (setup).
   function failSource(error, kind) {
-    if (listening() || screen === 'summary') closeSource();
+    if (listening() || screen === 'summary' || replay) closeSource();
     else showTrouble(error, kind);
   }
 
@@ -1748,32 +1874,48 @@ export function startApp({ root, createView, env = {} }) {
   function onSourceEvent(from, event) {
     if (from !== source || !event || destroyed) return;
     if (event.type === 'hear') {
+<<<<<<< ours
+      if (from.kind === 'mic') loudness.hear(event.time, event.level); // the others make up a level, for the meter to move
+      if (check) check.handle(event);
+      const level = Number.isFinite(event.level) ? event.level : SILENCE;
       const notes = Array.isArray(event.notes) ? event.notes : [];
-      if (from.kind === 'mic') loudness.hear(event.time, event.level, notes); // the others make up a level, for the meter to move
+      keep(() => takes.hear(event.time, { level, notes }));
+      if (!replay) showHeard(level, notes); // or the lamps would mix now with then
+=======
       if (check && check.handle(event)) enter(showCheck);
-      showHeard(Number.isFinite(event.level) ? event.level : SILENCE, notes);
+      showHeard(Number.isFinite(event.level) ? event.level : SILENCE, Array.isArray(event.notes) ? event.notes : []);
+>>>>>>> theirs
       return;
     }
+    loudness.answer(event);
     enter(() => {
       if (screen === 'soundcheck' && check) {
         if (check.handle(event)) showCheck();
         return;
       }
-      loudness.answer(event);
       if (screen !== 'practice' || !session) return;
+<<<<<<< ours
+      if (event.type === 'progress') {
+        const known = progress && progress.step === event.id ? progress.have.length : 0;
+        if (event.have && event.have.length > known) keepStrike(event.time); // one more key of a chord
+=======
       // In play-along the clock moves play on: some keys of a chord are shown there, and what an answer was to matters to nobody.
       if (along() && event.type === 'progress') {
+>>>>>>> theirs
         onProgress(event);
         return;
       }
-      const asked = chart.steps[event.id]; // none for an answer that comes late from the sound check
-      const weighed = along() ? event : loudness.weigh(event, asked ? keysOf(asked) : []);
+      const weighed = along() ? event : loudness.weigh(event);
       const told = event.type === 'progress' ? { ...weighed, onsetTime: event.time - PROGRESS_LATE } : weighed;
       if (moving() && told.onsetTime < playSince - WITH_THE_TAP) {
         passOver(told);
         return;
       }
+<<<<<<< ours
+      keepStrike(event.onsetTime);
+=======
       if (told.type === 'progress') onProgress(told);
+>>>>>>> theirs
       const now = clock();
       onSessionEvents(session.handle(told, now), now, told.drowned);
     });
@@ -1783,7 +1925,6 @@ export function startApp({ root, createView, env = {} }) {
   // one because play goes on, it finds what was struck in the pause. That was no playing: nothing is said of it, and the step
   // the detector takes for done is asked for once more, from its beginning.
   function passOver(event) {
-    loudness.afresh();
     if (event.type !== 'match') return;
     progress = null;
     settleVerdict();
@@ -1811,12 +1952,7 @@ export function startApp({ root, createView, env = {} }) {
     dropCheck();
     checkNext = false;
     shutSheet();
-    check = createSoundCheck({
-      keys: soundCheckKeys(chart),
-      chord: soundCheckChord(chart),
-      firstId: checkIds,
-      onStrike: loudness.answer, // a strike here tells how loud the player is; talk that was taken for a key does not
-    });
+    check = createSoundCheck({ keys: soundCheckKeys(chart), chord: soundCheckChord(chart), firstId: checkIds });
     screen = 'soundcheck';
     pushTarget();
     refreshDevices();
@@ -1907,12 +2043,12 @@ export function startApp({ root, createView, env = {} }) {
       onNote,
     };
     const micOptions = env.mic || {};
-    const micHooks = { ...hooks, audioContext: context, profile: store.profile, createMicInput: env.createMicInput };
+    const micHooks = { ...hooks, onTape, audioContext: context, profile: store.profile, createMicInput: env.createMicInput };
     const made =
       kind === 'mic'
         ? createMicSource({ ...micHooks, urls: micOptions.urls, env: micOptions.env })
         : kind === 'midi'
-          ? createMidiSource({ ...hooks, openMidiInput: env.openMidiInput })
+          ? createMidiSource({ ...hooks, onPedal, openMidiInput: env.openMidiInput })
           : createKeysSource(hooks);
     source = made;
     starting = made;
@@ -1949,6 +2085,7 @@ export function startApp({ root, createView, env = {} }) {
     if (key === 'hands' && value === noHand) return;
     const { mode } = settings;
     setSetting(key, value);
+    if (key === 'replay') takes = value ? createTakes() : null;
     if (!chart) return;
     const now = clock();
     if (key === 'names') {
@@ -1981,14 +2118,12 @@ export function startApp({ root, createView, env = {} }) {
       const tick = barTick(screen === 'summary' ? range.from : position());
       const looped = spot && settings.loop ? spot.bars : null;
       const was = screen;
-      const taken = value === asking(); // the hand that was offered
       endPractice();
       dropNotice();
       rebuildChart(tick, looped);
       if (was === 'practice' || was === 'summary') {
         screen = 'practice';
         setup(place, { stay });
-        if (taken) showNotice(oneHandNotice(value));
       } else if (was === 'soundcheck') {
         startCheck();
       }
@@ -2009,6 +2144,162 @@ export function startApp({ root, createView, env = {} }) {
         closeSource();
       }
     }
+  }
+
+  // ---------------------------------------------------------------- a replay
+
+  const replaying = () => replay !== null && replay.state === 'playing';
+
+  // Hears again what was played, over the practice that has stopped or its summary, and begins at once.
+  function openReplay() {
+    if (!secondsKept()) return;
+    if (!replay) {
+      replay = keep(() => {
+        takes.rest(clock()); // the last chord may still be ringing out
+        const seconds = secondsOf(takes.best);
+        if (!seconds) return null;
+        const take = readTake(takes.best, chart.steps);
+        const player = createReplay({ take, audio, synth });
+        return { take, player, seconds, state: 'paused', at: 0, page: null, heard: null };
+      }) || null;
+      touch();
+      if (!replay) return; // it cannot be read, and is offered no longer
+      quietMic(true);
+      if (playState === 'paused') pausedBy = 'player'; // to be found so, whatever had paused it
+    }
+    dropNotice();
+    shutSheet();
+    playReplay(replay.take.opensAt);
+  }
+
+  // Back to where it was opened from.
+  function closeReplay() {
+    if (!replay) return;
+    const { player } = replay;
+    replay = null;
+    player.stop();
+    clockDue = Infinity;
+    if (!destroyed) showHeard(SILENCE, []);
+    quietMic(settings.mode === 'listen');
+    sleepAt = wall() + PAUSED_AWAKE_SECONDS;
+    touch();
+  }
+
+  // Has the player do something, and returns its answer. A take that cannot be read is not worth keeping, and its replay is over.
+  function withPlayer(work) {
+    const { player } = replay;
+    const done = keep(() => ({ answer: work(player) }));
+    if (!done) closeReplay();
+    return done && done.answer;
+  }
+
+  function playReplay(at) {
+    ensureAudio(false);
+    const now = clock();
+    clockFrom = now;
+    clockDue = wall() + CLOCK_SECONDS;
+    replay.state = 'playing';
+    withPlayer((player) => player.play(at, now));
+    if (!replay) return;
+    showMoment(at);
+    touch();
+  }
+
+  function pauseReplay() {
+    if (!replaying()) return;
+    replay.player.pause(clock());
+    stillReplay('paused');
+    showMoment(replay.player.position);
+  }
+
+  // It does not play any more: nothing is heard, now or then.
+  function stillReplay(state) {
+    replay.state = state;
+    replay.heard = null;
+    showHeard(SILENCE, []);
+    touch();
+  }
+
+  function moveReplay(at) {
+    withPlayer((player) => player.seek(at, clock()));
+    if (!replay) return;
+    if (replay.state === 'finished') stillReplay('paused');
+    showMoment(at);
+  }
+
+  function runReplay(now) {
+    const heard = withPlayer((player) => player.pump(now));
+    if (!replay) return;
+    if (heard.ended) stillReplay('finished');
+    showMoment(heard.at);
+  }
+
+  // Shows a moment of the replay: what changes with every frame straight to the view, the rest by the Model where it is another.
+  function showMoment(at) {
+    const { take } = replay;
+    const page = take.page(at);
+    if (page !== replay.page || Math.floor(at) !== Math.floor(replay.at)) touch();
+    Object.assign(replay, { at, page });
+    const songTime = take.songTime(at);
+    if (songTime !== null) showFrame(songTime);
+    if (!replaying()) return;
+    const heard = take.heard(at);
+    if (heard !== replay.heard) showHeard(heard.level, heard.notes);
+    replay.heard = heard;
+  }
+
+  // The settings a replay is seen with: those in force, but for how it was played.
+  function settingsOfThen() {
+    const { take, page: { tempo, loop } } = replay;
+    return Object.freeze({ ...settings, mode: take.mode, tempo, loop });
+  }
+
+  // The Model while a replay is open: what the page showed then, laid over what it would show now.
+  function asOfThen(now) {
+    const { take, page, state, at, seconds } = replay;
+    const { tempo, loop, message, ...practice } = page;
+    const menu = now.menu && {
+      ...now.menu, sections: now.menu.sections.map((section) => ({ ...section, current: section.index === practice.section })),
+    };
+    return {
+      ...now,
+      screen: 'practice',
+      settings: settingsOfThen(),
+      practice: { ...practice, state, message: message ?? lineOf(practice) },
+      summary: null,
+      replay: { at: state === 'finished' ? seconds : Math.min(seconds, Math.floor(at)), seconds, input: take.input },
+      menu,
+    };
+  }
+
+  // Whether an action begins something else than the replay that is open: that is closed first.
+  function endsReplay({ type, key, value, files }) {
+    if (type === 'import') return Array.from(files || []).length === 1;
+    if (type !== 'set') return ENDS_REPLAY.includes(type);
+    const wanted = LOOKS.includes(key) ? undefined : cleanSetting(key, value);
+    return wanted !== undefined && !(wanted === settings[key] && wanted === settingsOfThen()[key]);
+  }
+
+  // What an action means to the replay that is open. Returns whether it was meant for that.
+  function steerReplay({ type, step, index }) {
+    const { take, state, at } = replay;
+    if (type === 'main' || type === 'pause') {
+      if (menuOpen) return true;
+      if (replaying()) pauseReplay();
+      else playReplay(state === 'finished' ? take.opensAt : at);
+    } else if (type === 'back' || type === 'forward') {
+      const there = take.toBar(type === 'back' ? -1 : 1, at);
+      if (!menuOpen && there !== at) moveReplay(there);
+    } else if (type === 'seek') {
+      if (Number.isFinite(step)) moveReplay(take.toStep(clampStep(step), at));
+    } else if (type === 'section') {
+      if (!Number.isInteger(index) || !chart.sections[index]) return true;
+      moveReplay(take.toStep(chart.sections[index].firstStep, at));
+      onMenu(false);
+    } else {
+      return type === 'again' || type === 'next'; // which are of the summary, and that does not show
+    }
+    return true;
   }
 
   // ---------------------------------------------------------------- actions
@@ -2091,6 +2382,7 @@ export function startApp({ root, createView, env = {} }) {
     if (next) menuOpen = true;
     else shutSheet();
     touch();
+    if (menuOpen) pauseReplay();
     if (screen !== 'practice') return;
     if (menuOpen) {
       pausePlay('menu');
@@ -2104,6 +2396,8 @@ export function startApp({ root, createView, env = {} }) {
     enter(() => {
       const hasChart = Boolean(chart);
       if (action.type !== 'key') lockRefused = false; // whoever plays on the screen would ask for the lock at every key
+      if (replay && endsReplay(action)) closeReplay();
+      else if (replay && steerReplay(action)) return;
       switch (action.type) {
         case 'start':
           if (!hasChart || !['mic', 'midi', 'keys'].includes(action.input)) break;
@@ -2188,6 +2482,10 @@ export function startApp({ root, createView, env = {} }) {
           break;
         case 'loop-spot':
           onLoopSpot(action.from, action.to);
+          break;
+        case 'replay':
+          if (action.open) openReplay();
+          else closeReplay();
           break;
         case 'import':
           openFiles(Array.from(action.files || []));

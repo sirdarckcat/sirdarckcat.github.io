@@ -539,45 +539,11 @@ describe('the sound check as a state machine', () => {
       room(1);
       assert.deepEqual([check.state.noisy, states(check)], [heard, ['done', 'now']]);
     }
-    // What is left of a string says nothing about the room, whatever it is taken for.
-    for (const taken of [voice, { type: 'match' }]) {
-      const ringing = createSoundCheck({ keys: [44, 58] });
-      const piano = listenTo(ringing, { level: talk(-72), notes: glide });
-      piano.room(5);
-      piano.strike(-20);
-      for (const loud of [-34, -46, -58]) piano.strike(loud, taken);
-      assert.deepEqual([ringing.state.noisy, ringing.state.keys[1].state, ringing.state.keys[1].tries], [false, 'now', 0]);
-    }
-  });
-
-  test('what was struck is passed on as the engine gave it, once that is known, and what was the room is not', () => {
-    const passed = [];
-    const chord = { keys: [{ midi: 44, hand: 'L' }, { midi: 73, hand: 'R' }], also: [] };
-    const check = createSoundCheck({ keys: [44, 58], chord, onStrike: (answer) => passed.push(answer) });
-    const { room, strike } = listenTo(check, { level: talk(-30), notes: glide });
-    // What is passed on of a strike, or of what the engine takes for one: its type and its confidence.
-    const told = (loud, event, sounding) => {
-      room(3);
-      passed.length = 0;
-      strike(loud, event, sounding);
-      return passed.map(({ type, confidence }) => [type, confidence]);
-    };
-    // Talk that is taken for the key, for something else, and for the key twice in one syllable.
-    assert.deepEqual(told(-30, { confidence: 0.98 }, [51]), []);
-    assert.deepEqual(told(-30, { type: 'wrong', notes: [57], confidence: 0.9 }, [57]), []);
-    assert.deepEqual(told(-30, { type: 'unclear', notes: [], confidence: 0.5 }, [51]), []);
-    // The key itself: known only after some readings more, and then it is the match that is passed on.
-    assert.deepEqual(told(-30, { confidence: 0.9 }, [44]), [['match', 0.9]]);
-    // Tries, a strike that is none (it was hardly the key), and the other key.
-    assert.deepEqual(told(-20, { type: 'unclear', notes: [], confidence: 0.5 }), [['unclear', 0.5]]);
-    assert.deepEqual(told(-20, { type: 'unclear', notes: [], confidence: 0.05 }), []);
-    assert.deepEqual(told(-20, { type: 'wrong', notes: [57], confidence: 0.8 }), [['wrong', 0.8]]);
-    assert.deepEqual(told(-20, { confidence: 0.8 }), [['match', 0.8]]);
-    // The chord: some of it, some of it in talk, and all of it.
-    assert.deepEqual(told(-20, { type: 'progress', have: [73], missing: [44], confidence: 0.7 }), [['progress', 0.7]]);
-    assert.deepEqual(told(-30, { type: 'progress', have: [73], missing: [44] }), []);
-    assert.deepEqual(told(-20, { confidence: 0.6 }), [['match', 0.6]]);
-    assert.equal(check.state.finished, true);
+    // What is left of a string says nothing about the room.
+    const { check: ringing, ...piano } = quietly({ keys: [44, 58] });
+    piano.strike(-30);
+    for (const loud of [-42, -54, -66]) piano.strike(loud, voice);
+    assert.deepEqual([ringing.state.noisy, ringing.state.keys[1].tries], [false, 0]);
   });
 
   test('times that start anew: what is asked for stays, and the first strike after it counts', () => {
@@ -636,36 +602,6 @@ describe('the sound check as a state machine', () => {
     check.restart();
     assert.equal(check.state.finished, false);
     assert.deepEqual(check.target().notes, [34]);
-  });
-
-  test('nor is anything of the round before held against the next: what was no strike, how loud the room was, a match in doubt', () => {
-    const voice = { type: 'wrong', notes: [57] };
-    const begun = (more, ...round) => {
-      const check = createSoundCheck({ keys: [44, 58, 73] });
-      const { room, strike } = listenTo(check, more);
-      room(5);
-      const heard = () => round.map(([loud, event, sounding]) => {
-        strike(loud, event, sounding);
-        room(1.5);
-        return check.state.noisy;
-      });
-      const before = heard();
-      check.restart();
-      return [before, heard()];
-    };
-    // Three answers in a row that were no strikes make a room loud, or two keys that hardly stand out of it.
-    const spoken = [-50, voice];
-    assert.deepEqual(begun({ level: talk(-50), notes: glide }, spoken, spoken), [[false, false], [false, false]]);
-    assert.deepEqual(begun({ level: () => -41.5 }, [-30, {}]), [[false], [false]]);
-    // It cannot be told yet whether this was a strike, and by then it is not asked for any more.
-    const check = createSoundCheck({ keys: [44, 58] });
-    const { room } = listenTo(check, { level: talk(-30), notes: glide });
-    room(5);
-    check.handle({ type: 'match', id: check.target().id, time: 5, onsetTime: 4.95, confidence: 1 });
-    check.restart();
-    const { id } = check.target();
-    room(2);
-    assert.deepEqual([check.target().id, states(check)], [id, ['now', 'todo']]);
   });
 
   test('restart right after a strike: how loud that one was is no word for the round that begins', () => {
@@ -833,36 +769,6 @@ describe('the chord of a sound check', () => {
     }
   });
 
-  test('begun again, it knows nothing of the keys that came through before', () => {
-    const { check, room, strike } = atTheChord();
-    strike(-28, some([68, 75]));
-    check.restart();
-    room(2);
-    for (const midi of [44, 61]) {
-      strike(-30, {}, [midi]);
-      room(1);
-    }
-    assert.deepEqual(part(check), { state: 'now', tries: 0, have: [], missing: [], building: false, lost: [] });
-    strike(-28, some([44, 68, 75]));
-    assert.equal(check.state.chord.building, false, 'three keys at once');
-    for (let i = 0; i < 2; i++) {
-      room(1);
-      strike(-28, some([44]));
-    }
-    assert.deepEqual([check.state.chord.state, check.state.chord.lost], ['missed', [32]]);
-    check.restart();
-    room(2);
-    for (const midi of [44, 61]) {
-      strike(-30, {}, [midi]);
-      room(1);
-    }
-    for (let i = 0; i < 3; i++) {
-      strike(-28, some([44]));
-      room(1);
-    }
-    assert.deepEqual([check.state.chord.state, check.state.chord.lost], ['missed', [32, 68, 75]]);
-  });
-
   test('neither the word for the level nor that for the room is about the chord, and nothing is kept of what it taught', () => {
     const { check, room, strike } = atTheChord();
     assert.equal(check.learning, true, 'asked for, and not struck yet');
@@ -935,7 +841,7 @@ describe('the sound check as the Model shows it', () => {
       whole.room(1);
     }
     assert.deepEqual(soundCheckView(whole.check.state).findings.map(({ label, text }) => `${label}: ${text}`), [
-      'Chord: The chord came through.', 'Low notes: Low notes come through.',
+      'Chord: Both keys came through.', 'Low notes: Low notes come through.',
     ]);
   });
 
@@ -950,7 +856,7 @@ describe('the sound check as the Model shows it', () => {
     const { noisy, findings } = soundCheckView(check.state, { tuningCents: 1 });
     assert.equal(noisy, true);
     assert.deepEqual(findings.map((finding) => finding.label), ['Level', 'Room', 'Tuning', 'Low notes']);
-    assert.match(findings[1].text, /^There is talking or other noise in the room\. Keys and chords may need a second strike\./);
+    assert.match(findings[1].text, /^There is talking or other sound in the room\. Keys and chords may need a second strike\./);
   });
 
   test('the findings, in order: level, tuning, low notes, then every warning', () => {

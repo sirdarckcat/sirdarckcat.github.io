@@ -683,7 +683,7 @@ export function createSession(chart, options) {
   // real seconds; Infinity when it was given up without a strike) }.
   let came = null;
   let lastTry = -Infinity; // when the strike was made that counted last as a try at the current step
-  let tried = []; // its tries: { at (when it was made), faint }
+  let tried = []; // its tries, as far as they still count: { at (when it was made), faint }
   const had = new Set(); // the keys of the current step that a strike has brought since the source was asked for it
   let begun = null; // when the first strike was made that brought one of them
   // In wait mode the step play has just gone on from: { step, status, keys, at (when play went on), found (whether it was
@@ -1255,7 +1255,7 @@ export function createSession(chart, options) {
     lastTry = struck;
     const span = state.autoAdvance ? FAINT_SPAN * state.autoAdvance : Infinity;
     const isRecent = (one) => struck - one.at <= span;
-    tried.push({ at: struck, faint: Boolean(event.faint) });
+    tried = [...tried, { at: struck, faint: Boolean(event.faint) }].filter((one) => !one.faint || isRecent(one));
     result.unclear = Math.max(tried.filter((one) => !one.faint).length, tried.filter(isRecent).length);
     out.push({ type: 'unclear', step, notes, tries: result.unclear });
     if (!timed && state.autoAdvance && result.unclear >= state.autoAdvance) complete('unconfirmed', null, out, t);

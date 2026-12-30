@@ -148,8 +148,9 @@ function cpuMs() {
   const { user, system } = process.cpuUsage();
   return (user + system) / 1000;
 }
-// The files below take up to two thirds of a second each, most of them far less. Before there
-// were ceilings, the first of the hostile ones took five seconds and a gigabyte.
+// The files below take up to two thirds of a second each, most of them far less; the one with
+// everything at its ceiling takes two and a half, most of it to find fingers for its 50000 notes.
+// Before there were ceilings, the first of the hostile ones took five seconds and a gigabyte.
 const CPU_LIMIT_MS = 5000;
 
 const tooManyNotes = (count) =>
@@ -626,7 +627,7 @@ function convertedInAProcessOfItsOwn(bytes, megabytes) {
 }
 
 test('the worst files stay within the memory a page can spare', { timeout: 240000 }, () => {
-  // Measured: 160 to 210 megabytes for the process as a whole, of which Node itself has 45 before
+  // Measured: 160 to 280 megabytes for the process as a whole, of which Node itself has 45 before
   // it is given anything to do. The heap alone is held to 200 megabytes here, and the process to a
   // figure that leaves room for another machine's ways with memory.
   const flooded = convertedInAProcessOfItsOwn(HOSTILE['every key in turn with the pedal down'].bytes(), 200);
@@ -768,7 +769,7 @@ test('an hour of piano music loads and charts as it is written, and quickly', { 
   const start = cpuMs();
   const { song, chart } = convert(bytes, { title: 'An Hour at the Piano' });
   const took = cpuMs() - start;
-  // Measured: a third of a second.
+  // Measured: a second and a half on a busy machine, most of it for the fingers.
   assert.ok(took < CPU_LIMIT_MS, `took ${took.toFixed(0)} ms of processor time`);
 
   assert.equal(song.notes.length, 40000);

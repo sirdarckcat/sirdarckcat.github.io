@@ -13,17 +13,15 @@
 //    Of a high key hardly anything is named beside a voice, it is too soon over. But the detector is seldom as sure of one
 //    that a voice makes; and music, which makes them too, does so again and again.
 // 4. A sound that is there at once and then does nothing but die away was struck, whether the detector took it for a strike
-//    or said nothing of it. It is not the room: what is struck next need not be louder than that. Where hardly anything else
-//    was heard yet, for the first strike came right after listening began and the next into its sound, the room is still no
-//    louder than the quietest moment so far.
+//    or said nothing of it. It is not the room: what is struck next need not be louder than that.
 // 5. A key that was matched out of silence was struck, however loud it was before that silence: somebody tried the piano, or
 //    said something, and is done with it. Whoever goes on talking seldom leaves such a silence.
 //
 // The numbers were fitted to what the detector said of talk, a television, humming, a metronome and a fan with nobody at
 // the piano, and of strikes with and without them, simulated and recorded.
 //
-// Pure: no clock of its own, and for a microphone only, as the sound check is: a MIDI keyboard and the keys on the screen know
-// what was struck. As long as there are no levels at all, every answer passes for a strike.
+// Pure: no clock of its own. A source that reports no levels, a MIDI keyboard or the keys on the screen, reports nothing
+// but strikes: every answer of it is one.
 
 import { createLevels } from './levels.js';
 
@@ -40,8 +38,7 @@ const LOUDEST = 2; // dB by which a strike is louder than all that the room did 
 const STEADY = 3; // dB from the quiet readings to the loudest one of a room without a voice; a tenth of them lie below the quiet
 const CALM = 3; // dB above the room that it may be before a strike when nothing else was sounding
 const SOFTER = 12; // dB below the last strike that a new one may still be; what is softer is most likely that one ringing on
-const FAR_OUT = 15; // dB above the quietest moment at which a sound is a strike while the room is not known; and above the room at
-// which one is that does nothing but die away ...
+const FAR_OUT = 15; // dB above the room at which a sound is a strike if it does nothing but die away ...
 const DIES_TO = 0.5; // ... until so many seconds after it, as one does that nobody told of ...
 const DIES = 1; // ... without growing by more dB than this; a voice has said the next syllable by then
 const SILENT = 0.6; // s before a strike in which it was as quiet as it ever is here, within the dB of CALM ...
@@ -81,7 +78,7 @@ const quantile = (sorted, share) => sorted[Math.min(sorted.length - 1, Math.floo
  *   than the key is a strong thing to say, and music has other keys all the time.
  * - `took(onsetTime)` tells that this was a strike of the player, so that what is heard after it is not taken for the room.
  * - `loudness()` is how loud the last of these was: `level` in dBFS, with whatever else was to be heard at that moment, and
- *   `over`, how many dB that was above the room, null when too little had been heard of it. It is null while there are no
+ *   `over`, how many dB that was above the room, null when too little had been heard of it. It is null for a source without
  *   levels, and until a fifth of a second after the strike: a match is there before the sound is at its loudest.
  */
 export function createStrikes() {
@@ -160,25 +157,23 @@ export function createStrikes() {
     };
   }
 
-  // Whether all readings are there that say how loud a strike was.
+  // The loudest reading from the one that holds a strike to 0.15 s after it, as in levels.js, of those that are there.
+  function peak(onsetTime) {
+    const from = readings.findIndex(({ time }) => time >= onsetTime);
+    if (from < 0) return null;
+    const heard = readings.slice(from).filter((_, i) => i === 0 || readings[from + i - 1].time <= onsetTime + AFTER);
+    return Math.max(...heard.map(({ level }) => level));
+  }
+
+  // Whether all of them are.
   const whole = (onsetTime) => readings.length > 0 && readings[readings.length - 1].time > onsetTime + AFTER;
 
   const soft = (loud) => strike !== null && loud < strike.level - SOFTER;
 
-  // The quietest it has been until a time, as long as what was heard is hardly ever the room itself. Infinity when too little was
-  // heard to say, or when the room is known: it may have been that quiet between two words.
-  function quietest(until, room) {
-    const heard = readings.filter(({ time }) => time <= until).map(({ level }) => level);
-    const isKnown = room !== null && room.loudest < Infinity;
-    return isKnown || heard.length < (room ? ROOM_ENOUGH : ROOM_FEW) ? Infinity : Math.min(...heard);
-  }
-
   // By the level alone: is this a sound that the room does not make?
   function standsOut(onsetTime, loud, room) {
     const rise = levels.rise(onsetTime);
-    if (rise === null || soft(loud)) return false;
-    if (rise >= GROWN && loud >= quietest(onsetTime, room) + FAR_OUT) return true;
-    if (!room) return false;
+    if (rise === null || !room || soft(loud)) return false;
     if (room.steady && (rise >= GROWN || loud - rise <= room.level + CALM)) return true;
     return rise >= GROWN && loud >= room.loudest + LOUDEST;
   }
@@ -231,10 +226,10 @@ export function createStrikes() {
       levels.add(time, level);
       readings.push({ time, level, notes: Array.isArray(notes) ? notes : [], rings: ringing({ time, level }) });
       if (readings.length > KEPT) readings.shift();
-      if (strike && time <= strike.time + ATTACK) strike.level = levels.level(strike.time) ?? -Infinity;
+      if (strike && time <= strike.time + ATTACK) strike.level = peak(strike.time) ?? -Infinity;
     },
     judge({ onsetTime, keys, confidence }) {
-      const loud = levels.level(onsetTime);
+      const loud = peak(onsetTime);
       if (loud === null) return readings.length ? 'wait' : 'yes';
       const heard = ofTheRoom(onsetTime);
       const room = likeness(heard);
@@ -259,8 +254,7 @@ export function createStrikes() {
     took(onsetTime) {
       const room = likeness(ofTheRoom(onsetTime));
       strike = {
-        time: onsetTime, level: levels.level(onsetTime) ?? -Infinity, room: room && room.level,
-        lowest: Infinity, softer: onsetTime, dying: true,
+        time: onsetTime, level: peak(onsetTime) ?? -Infinity, room: room && room.level, lowest: Infinity, softer: onsetTime, dying: true,
       };
       for (const reading of readings) if (reading.time > onsetTime) reading.rings = ringing(reading);
       nearly = -Infinity;

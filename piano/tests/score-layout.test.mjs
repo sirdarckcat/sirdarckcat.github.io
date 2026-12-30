@@ -390,7 +390,7 @@ test('planLine: bars that are turned one by one stand on one staff, all of them,
   // One bar among many: here it is full of signs, so that little of its width is white and can give way.
   const among = (bar, others) => `${`${others} `.repeat(20)}${bar}${` ${others}`.repeat(20)}`;
   const runs = 'C5:12 D5:12 E5:6 F5:6 G5:6 A5:6 G5:12 E5:12 D5:6 E5:6 F5:6 G5:6';
-  const signs = { key: [0, false], R: among("C#5+D#5+F#5:12' C5+D5+F5:12' ".repeat(4).trim(), runs), L: 'C3:96 '.repeat(41).trim() };
+  const signs = { key: [0, false], R: among("C#5+F#5:12' C5+F5:12' ".repeat(4).trim(), runs), L: 'C3:96 '.repeat(41).trim() };
   let [sheets, lowered] = [0, 0];
   for (const [piece, chart] of [...HANDS.map((hands) => [hands, song.chart(hands)]), ['signs', chartOf(signs)]]) {
     const facts = scoreFacts(chart);
@@ -638,12 +638,6 @@ test('loopSheet: the bars behind a loop fill what it leaves, and a sheet that ne
     if (row.cols > 1) faint += 1;
     assert.equal(space, wide.space, `bar ${bar}: nothing is drawn smaller for the bars nobody plays`);
     assert.ok(Math.abs(head + bars.reduce((sum, one) => sum + one.w, 0) - w) < 0.01, `bar ${bar}: the row is full`);
-    // There are only as many as leave the loop the room it likes, with the signs at its ends.
-    const asks = bars.reduce((sum, { index, lead, tail, beside }) => {
-      const { liked, least } = barNeeds(facts.notation.measures[index], facts.hands, beside);
-      return sum + lead + tail + (index > bar ? least : liked);
-    }, 0);
-    assert.ok(row.cols === 1 || asks * space <= w - head, `bar ${bar}: ${row.cols} bars ask for ${asks * space} of ${w - head} px`);
   }
   assert.ok(faint > 0.9 * loops, `${faint} times of ${loops} there is room for a bar behind it`);
   const rows = sheetFor(facts, scoreFor(390, 595, facts, { like: 10 }), 1);

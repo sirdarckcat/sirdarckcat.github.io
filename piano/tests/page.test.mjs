@@ -779,7 +779,7 @@ describe('the page', () => {
       assert.equal(said.filter((line) => line === 'Moved on. I could not be sure of that one.').length, 2, said.join(' | '));
       assert.ok(said.includes('Two keys not heard. Again?'), said.join(' | '));
       assert.deepEqual([now.bar, now.flags], ['Bar 1', ['Right hand: F, heard', 'Left hand: D flat, not heard']], 'the third chord');
-      assert.match(now.message, /^Practise one hand\?/);
+      assert.match(now.message, /^I hear the right hand only\./);
       assert.deepEqual([now.answers, now.button], [['Right hand', 'Both hands'], '']);
       assert.deepEqual(await faults(), []);
       await settled();

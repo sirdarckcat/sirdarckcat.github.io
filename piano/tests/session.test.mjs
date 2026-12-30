@@ -3208,24 +3208,20 @@ test('wait mode: a wrong key of a step that one strike completed is a slip at th
   assert.deepEqual(whole, [repeatOf(0, [60, 64, 67])], 'a whole chord that is unclear is the one before');
   session.handle(match(1), 4);
   session.handle(match(2), 5);
-  // It goes by when the chord was struck, not by when the source told that it was the one.
-  const late = createSession(neighbours());
-  late.start(0);
-  late.handle(progress(0, [60], [64, 67]), 1);
-  late.handle(match(0, { time: 1.6, onsetTime: 1.1 }), 1.6);
-  assert.deepEqual(late.handle(wrong(1, [64]), 2), [{ type: 'wrong', step: 1, notes: [64] }]);
   // After a single key: somebody who strikes that once more is told what is asked for now. It is no try, all the same.
   assert.deepEqual(session.handle(wrong(3, [62 + 12]), 5.5), [{ type: 'wrong', step: 3, notes: [74] }]);
   session.skip(6);
   assert.deepEqual(session.handle(unclear(4, [62, 64]), 7), [repeatOf(3, [62, 64], 'skipped')]);
   checkState(session, chart);
 
-  const single = createSession(makeChart([[0, [62]], [1, [65]]]));
+  const single = createSession(chart, { startStep: 2 });
   single.start(0);
-  single.handle(unclear(0, [62]), 1);
-  single.handle(match(0), 2);
-  assert.deepEqual(single.handle(unclear(1, [62]), 3), [repeatOf(0, [62])]);
-  assert.deepEqual(single.handle(wrong(1, [62]), 4), [{ type: 'wrong', step: 1, notes: [62] }], 'one key is found by one strike');
+  single.handle(unclear(2, [62]), 1);
+  single.handle(match(2), 2);
+  single.skip(3);
+  single.handle(unclear(4, [62]), 4);
+  assert.equal(single.state.results[4].unclear, 0);
+  assert.deepEqual(single.handle(wrong(4, [62]), 5), [{ type: 'wrong', step: 4, notes: [62] }], 'one key is found by one strike');
 });
 
 test('wait mode: after play was moved or paused there is no step before; when a loop comes round there is', () => {

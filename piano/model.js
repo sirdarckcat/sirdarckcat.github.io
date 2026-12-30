@@ -4,8 +4,8 @@
 //
 // The controller makes a new Model whenever something has changed and hands it to `view.render`. It is plain data that
 // the view reads and never writes to, and every field is always there. Three things may be compared by identity: another
-// `chart` object is another chart, another `practice.results` array is another pass, and while both are the same
-// `practice.revision` tells whether anything in them, the step or the stretch has changed.
+// `chart` object is another chart, another `practice.results` array is another pass (or a replay that has gone back), and while
+// both are the same `practice.revision` tells whether anything in them, the step or the stretch has changed.
 //
 // tests/fixtures/fake-view.js checkModel holds a Model against all of this.
 
@@ -18,7 +18,8 @@
  *   (play-along, its count-in, listen): where the song is, in seconds at the written tempo
  * @property {(heard: { level: number, notes: Array<{ midi: number, strength: number }> }) => void} heard  what the input
  *   hears, 10 to 20 times a second: `level` in dBFS (-120 is silence), `notes` strongest first, `strength` 0 to 1. For
- *   lamps and meters: no render follows from it. Told once more, silent, when an input is let go of or paused
+ *   lamps and meters: no render follows from it. Told once more, silent, when an input is let go of or paused. In a replay both
+ *   are told as they were then
  * @property {() => void} layout  measures the page again; the view does so by itself when the window changes
  * @property {() => void} destroy
  */
@@ -40,6 +41,7 @@
  * @property {SoundCheck | null} soundcheck
  * @property {SummaryView | null} summary
  * @property {Trouble | null} trouble
+ * @property {Replay | null} replay  not null while what was played is being heard again, on the screen 'practice'
  * @property {{ busy: boolean, error: string, said: string }} opening  what comes of the files chosen last, on every screen: the
  *   same as `importBusy`, `importError` and `imported` of the menu, for the page 'empty', where no menu is open
  * @property {Menu | null} menu  not null while the menu is open, over whichever screen
@@ -76,6 +78,7 @@
  * @property {boolean} keySounds  the app sounds the keys that are struck. Kept apart for a MIDI keyboard (off at first:
  *   most sound by themselves) and for the screen keys (on): this is the value for the input chosen, and setting it
  *   changes that one
+ * @property {boolean} replay  what is played is kept while the page is open, so that it can be heard again (on at first)
  * @property {number} transpose  semitones, -12 to 12. Kept for every song by itself: this is the value for the one on the stand
  * @property {'names' | 'staff'} score  how the part is shown: the notes by their names, or as sheet music. Whatever is said in
  *   words names the notes all the same
@@ -84,6 +87,7 @@
  * @property {boolean} chordNames  the names of the chords stand over the bars of the part. Kept apart for the note names (on
  *   at first) and for sheet music (off): this is the value for the one shown, and setting it changes that one
  * @property {boolean} lyrics  the words of the song are shown under the music, where it has any (on at first)
+ * @property {boolean} fingers  each note says which finger plays it, 1 to 5 (on at first)
  * @property {'auto' | 'light' | 'dark'} theme
  */
 
@@ -119,6 +123,21 @@
  * @property {number | null} offset  play-along: seconds from its time, negative is early; null when not known
  * @property {number} wrong  wrong strikes at it
  * @property {number} unclear  strikes at it that the app could not make out and that count as tries
+ */
+
+/**
+ * What was played is being heard again. The Model is then that of the practice screen as it was: `practice` says what it said, but
+ * for its `state`, which is that of the replay ('playing', 'paused' or 'finished'); `settings` has the `mode`, the `tempo` and the
+ * `loop` of then; the current section of the menu is the one that is heard. All the rest is of the present, `input` too.
+ *
+ * What the state otherwise promises of `practice` is promised of then: in a replay that is paused, or over, `step` is still the one
+ * that was waited for, `verdict` what was made of it, and `countIn` the beat that had fallen. `step` is behind the last of the
+ * chart where the stretch had been played to its end.
+ *
+ * @typedef {object} Replay
+ * @property {number} at  whole seconds from its beginning. The waits are left out
+ * @property {number} seconds  how long it is, in whole seconds, one at least
+ * @property {'mic' | 'midi' | 'keys'} input  what it was played on
  */
 
 /**
@@ -167,7 +186,7 @@
  * @property {Array<{ midi: number, state: 'done' | 'now' | 'todo' | 'missed', tries: number }>} keys  from low to high
  * @property {CheckChord | null} chord  what is asked for after them; null for a song without a chord, and where hardly a key was heard
  * @property {'none' | 'quiet' | 'good' | 'loud'} level  of the keys struck; 'none' also where none of them stood out of the room
- * @property {boolean} noisy  noise in the room costs strikes
+ * @property {boolean} noisy  other sound in the room costs strikes
  * @property {Array<{ label: string, text: string }>} findings
  * @property {Array<{ id: string, label: string, selected: boolean }>} devices  empty when there is no choice
  * @property {boolean} finished  every key is done or missed, and so is the chord
@@ -207,6 +226,7 @@
  * @property {Spot[]} spots  the hardest bars, worst first, at most three
  * @property {{ section: number, name: string } | null} next  what 'next' would play; null at the end of the song
  * @property {{ confirmed: number, steps: number } | null} best  the best earlier pass over the same stretch
+ * @property {number} replay  how many seconds there are to hear again, whole; 0 for none
  */
 
 /**
@@ -251,6 +271,7 @@
  * @property {string} tuning  what the app measured of the piano; '' until it has
  * @property {string} storage  why nothing can be kept between visits; '' when it can
  * @property {string} screenNote  that the screen may go dark here; '' where it is kept awake
+ * @property {number} replay  how many seconds there are to hear again, whole: over 'practice' and 'summary'. 0 for none
  * @property {string} version
  */
 
@@ -288,11 +309,17 @@
  * @typedef {{ type: 'loop-spot', from: number, to: number }} LoopSpotAction  goes round these steps, from the first of
  *   them, in whichever mode: from the summary, the practice screen or the menu, which it closes. Turns `loop` on
  * @typedef {{ type: 'again' } | { type: 'next' }} SummaryAction
+ * @typedef {{ type: 'replay', open: boolean }} ReplayAction  hears again what was played: from the summary, and from the menu over
+ *   it or over practice that is not going on. It plays at once, from its beginning, or, where the stretch went round, from that of
+ *   the last round that was finished; told to open once more it does so again. Closed, the page is what it was, practice paused by
+ *   the player. While it is open 'main' and 'pause' pause it and go on (and after its end play it again), 'back' and 'forward' go
+ *   a bar back or on, 'seek' and 'section' to where that was played. The menu, opened, pauses it. A setting that only changes what
+ *   is seen leaves it open; any other, and whatever begins something else, closes it first and is then done as from there
  *
  * @typedef {{ type: 'menu', open: boolean, at?: 'menu' | 'songs' }} MenuAction  on every screen; opening it pauses play. `at`: which
  *   sheet, the menu where it is left out; while one is open it goes to the other
  * @typedef {{ type: 'set', key: string, value: * }} SetAction  a key of Settings and its new value, on every screen. 'score',
- *   'lyrics', 'names', 'chordNames' and 'theme' change what is seen and leave play alone
+ *   'lyrics', 'names', 'chordNames', 'fingers' and 'theme' change what is seen and leave play alone
  * @typedef {{ type: 'both-hands' }} BothHandsAction  the no to `practice.offer`: play goes on as it was
  * @typedef {{ type: 'import', files: File[] }} ImportAction  MIDI files, chosen or dropped on the page. They are read and kept; one
  *   alone comes into use at once, which closes the songs
@@ -304,7 +331,7 @@
  *   letter rows; heard while the input is 'keys'
  *
  * @typedef {StartAction | ListenAction | RetryAction | CheckAction | PickMicAction | MainAction | PauseAction |
- *   ForwardAction | BackAction | SeekAction | SectionAction | LoopSpotAction | SummaryAction | MenuAction | SetAction |
+ *   ForwardAction | BackAction | SeekAction | SectionAction | LoopSpotAction | SummaryAction | ReplayAction | MenuAction | SetAction |
  *   BothHandsAction | ImportAction | SongAction | RenameSongAction | ForgetSongAction | KeyAction} Action
  */
 

@@ -55,8 +55,8 @@ export const FIXTURE_NAMES = Object.freeze([
 
 const SETTINGS = Object.freeze({
   mode: 'follow', hands: 'both', input: 'mic', tempo: 1, through: false, loop: false, octaves: false, autoAdvance: 3, accompany: false,
-  headphones: false, clicks: true, keySounds: true, transpose: 0, theme: 'auto', score: 'names', names: 'letters', chordNames: true,
-  lyrics: true,
+  headphones: false, clicks: true, keySounds: true, replay: true, transpose: 0, theme: 'auto', score: 'names', names: 'letters',
+  chordNames: true, lyrics: true, fingers: true,
 });
 const NO_SONG = Object.freeze({ id: '', title: '', keyName: '', bpm: 0, lyrics: false });
 const NOT_RETRYABLE = ['insecure-context', 'unsupported', 'blocked-by-embedder', 'midi-unsupported'];
@@ -104,7 +104,7 @@ const CHECK_CHORD = Object.freeze({
  *   - `input(source = 'mic', status = 'listening', more)`: Model.input.
  *   - `menu(chart, practice, overrides)`: a Menu with the chart's sections.
  *   - `summary(chart, practice, more)`: a SummaryView of the practice's stretch, counted from its results, with
- *     `more.input` ('mic': what the pass was judged by), `more.timed`, `more.title`, `more.next`, `more.best`.
+ *     `more.input` ('mic': what the pass was judged by), `more.timed`, `more.title`, `more.next`, `more.best`, `more.replay` (0).
  *   - `trouble(error, kind = 'mic', midiAvailable = true)`: a Trouble from { code, message, hint, detail }.
  */
 export function fixtureTools(song) {
@@ -162,6 +162,7 @@ export function fixtureTools(song) {
       soundcheck: null,
       summary: null,
       trouble: null,
+      replay: null,
       opening: { busy, error, said },
       menu: null,
       notice: null,
@@ -223,13 +224,14 @@ export function fixtureTools(song) {
       storage: '',
       noHand: '',
       screenNote: '',
+      replay: 0,
       ...overrides,
     };
   }
 
   // Counts a stretch as the controller does (app.js summarizePass): the marks bar by bar, and up to three hard
   // spots of one or two bars, the costliest first.
-  function summary(one, play, { input = 'mic', timed = false, title = '', next = null, best = null } = {}) {
+  function summary(one, play, { input = 'mic', timed = false, title = '', next = null, best = null, replay = 0 } = {}) {
     const counts = { confirmed: 0, unconfirmed: 0, moved: 0, missed: 0, early: 0, late: 0, wrong: 0 };
     const tally = (into, mark) => {
       if (CONFIRMED.includes(mark.status)) into.confirmed += 1;
@@ -285,7 +287,7 @@ export function fixtureTools(song) {
         to: marks[marks.length - 1].step,
       };
     });
-    return { title, input, steps: play.range.to - play.range.from + 1, ...counts, timed, bars, spots, next, best };
+    return { title, input, steps: play.range.to - play.range.from + 1, ...counts, timed, bars, spots, next, best, replay };
   }
 
   const trouble = (error, kind = 'mic', midiAvailable = true) => ({
@@ -543,7 +545,7 @@ export function fixtures(tools) {
         noisy: false,
         findings: [
           { label: 'Level', text: 'The piano arrives quietly. Move the device closer if keys are missed.' },
-          { label: 'Chord', text: 'The chord came through.' },
+          { label: 'Chord', text: 'All six keys came through.' },
           { label: 'Tuning', text: '18 cents flat. I have tuned my ear to it.' },
           { label: 'Low notes', text: `Low A${FLAT} was not heard. Move the device nearer the low keys.` },
           { label: 'Microphone', text: FILTERED },

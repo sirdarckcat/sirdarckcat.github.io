@@ -1,7 +1,7 @@
 // What the app keeps between visits, but for the songs of the person, which are kept in library.js: the settings, what the
 // engine learned about the piano, the place in each song and its key, the best pass of each stretch, the microphone picked, whether
-// the sound check has been done, and whether the person has been told that the screen may go dark. The one song that an
-// earlier version kept here can be read and dropped: it moves to the library.
+// the sound check has been done, and what the person has been told once: that the screen may go dark, and what the numbers of
+// the fingers are. The one song that an earlier version kept here can be read and dropped: it moves to the library.
 //
 // Everything lives in memory first and is only copied to localStorage. Storage may be missing (a sandboxed frame
 // throws on the very first touch), full, or hold anything at all (an older version, another page of the site, a
@@ -13,7 +13,7 @@ import { decodeSong } from './song.js';
 import { NOTE_NAMES } from './theory.js';
 
 const PREFIX = 'piano-follow:v1:';
-const NAMES = ['settings', 'profile', 'places', 'moved', 'best', 'song', 'current', 'checked', 'device', 'noted'];
+const NAMES = ['settings', 'profile', 'places', 'moved', 'best', 'song', 'current', 'checked', 'device', 'noted', 'fingersNoted'];
 
 const MODES = ['follow', 'along', 'listen'];
 const HANDS = ['both', 'right', 'left'];
@@ -39,7 +39,8 @@ const SONGS_MAX = 500; // whose place and transposition are remembered: as many 
  * The settings of a first visit. Frozen.
  * @type {Readonly<{ mode: string, hands: string, input: string, tempo: number, through: boolean, loop: boolean,
  *   octaves: boolean, autoAdvance: number, accompany: boolean, headphones: boolean, clicks: boolean,
- *   keySounds: boolean, transpose: number, score: string, names: string, chordNames: boolean, lyrics: boolean, theme: string }>}
+ *   keySounds: boolean, replay: boolean, transpose: number, score: string, names: string, chordNames: boolean,
+ *   lyrics: boolean, fingers: boolean, theme: string }>}
  */
 export const DEFAULT_SETTINGS = Object.freeze({
   mode: 'follow',
@@ -54,11 +55,13 @@ export const DEFAULT_SETTINGS = Object.freeze({
   headphones: false,
   clicks: true,
   keySounds: true,
+  replay: true,
   transpose: 0,
   score: 'names',
   names: 'letters',
   chordNames: true,
   lyrics: true,
+  fingers: true,
   theme: 'auto',
 });
 
@@ -199,6 +202,7 @@ function remember(entries, key, value, max) {
  *   checked: boolean, setChecked: (done: boolean) => void,
  *   device: string, setDevice: (id: string) => void,
  *   noted: boolean, setNoted: (told: boolean) => void,
+ *   fingersNoted: boolean, setFingersNoted: (told: boolean) => void,
  *   returning: boolean,
  *   carry: (from: string, to: string) => void, forget: (songId: string) => void }}
  *
@@ -223,7 +227,8 @@ function remember(entries, key, value, max) {
  * - `current` is the id of the song that was in use last ('' when none was noted).
  * - `checked`: whether a sound check has been finished or skipped once.
  * - `device`: the microphone the person picked, by the browser's id for it; '' leaves the choice to the browser.
- * - `noted`: whether the person has been told once that the screen may go dark here.
+ * - `noted`: whether the person has been told once that the screen may go dark here; `fingersNoted`: what the numbers of the
+ *   fingers are.
  * - `returning`: whether an earlier visit practised here, that is, whether a place, a best pass or a finished
  *   sound check was stored when the store was opened. What this visit does to it changes nothing.
  * - `carry(from, to)` gives a song the place, the transposition and the best passes of another with the same notes. What it has of
@@ -305,6 +310,7 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
   let checked = read('checked') === true;
   let device = ((id) => (isDevice(id) ? id : ''))(read('device'));
   let noted = read('noted') === true;
+  let fingersNoted = read('fingersNoted') === true;
   const returning = checked || Object.keys(places).length > 0 || Object.keys(best).length > 0;
   const stretchesOf = (songId) => Object.keys(best).filter((key) => key.startsWith(`${songId}|`));
 
@@ -398,6 +404,13 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
     setNoted(told) {
       noted = told === true;
       write('noted', noted ? true : null);
+    },
+    get fingersNoted() {
+      return fingersNoted;
+    },
+    setFingersNoted(told) {
+      fingersNoted = told === true;
+      write('fingersNoted', fingersNoted ? true : null);
     },
     carry(from, to) {
       if (!isSongId(to)) return;

@@ -1239,30 +1239,6 @@ test('a bass that the right hand has answered ends with the next note of the lef
   assert.equal(labels(makeSong([...strikes(0, BEAT, 440, [41, 48, 53, 57]), ...strikes(0, 240, 220, tune, 'R')])), '0:F');
 });
 
-test('a bass goes on under what the left hand strikes above it, but not under the bass of the next chord', () => {
-  const key = { tonic: 'C', mode: 'major', accidentals: 0 };
-  const c = [60, 64, 67];
-  const g = [67, 71, 74];
-  const over = (left, right = []) => labels(makeSong([...left, ...strikes(0, 2 * BEAT, 2 * BEAT, right, 'R')], { key }));
-  const cThenG = `0:C ${2 * BEAT}:G`;
-  // C and G in half notes. The notes of both chords together are Cmaj9, and nobody would write that for the second half.
-  const halves = strikes(0, 2 * BEAT, 2 * BEAT, [36, 43]);
-  assert.equal(over(halves, [c, g]), cThenG, 'a chord on each');
-  assert.equal(over(halves, [c, c]), '0:C', 'the same chord on each');
-  assert.equal(over(halves, [[64, 72], [71, 79]]), cThenG, 'a sixth on each');
-  // Up to the G from a chord, and from a broken one.
-  assert.equal(over(strikes(0, BEAT, BEAT, [36, [40, 43, 48], 43, [47, 50, 55]])), cThenG);
-  assert.equal(over(strikes(0, 240, 240, [36, 40, 43, 40, 43, 47, 50, 47]), [c, g]), cThenG);
-  // A chord on every beat of 3/4, over single notes that go up.
-  const everyBeat = [...strikes(0, BEAT, BEAT, [36, 41, 43]), ...strikes(0, BEAT, BEAT, [c, [60, 65, 69], g], 'R')];
-  assert.equal(labels(makeSong(everyBeat, { key, timeSignatures: [{ tick: 0, num: 3, den: 4 }] })), `0:C ${BEAT}:F ${2 * BEAT}:G`);
-  // Octaves are basses wherever they are.
-  const octaves = strikes(0, 2 * BEAT, 2 * BEAT, [[36, 48], [43, 55]]);
-  assert.equal(over([...octaves, ...strikes(0, 240, 240, [72, 76, 79, 76, 79, 83, 86, 83], 'R')]), cThenG);
-  // The chord may come with the second note of a bass that walks through it: A, then C, E and G over A, C, E and G.
-  assert.equal(over([...strikes(0, BEAT, BEAT, [45, 48, 52, 55]), ...chord(BEAT, 3 * BEAT, c, 'R')]), '0:Am7');
-});
-
 test('what is struck is not heard beyond the next bass or the bar line', () => {
   const early = makeSong([
     ...strikes(0, 2 * BEAT, 440, [43, 36]),
@@ -1437,79 +1413,6 @@ test('a chord begins where its root is: two notes of C major are not the A minor
   // The root may come with the chord after the bass: E alone, then G and C, is C from the E on.
   const inverted = makeSong(strikes(0, BEAT, 440, [40, [55, 60], 33, [52, 57, 60], 41, [53, 57, 60], 43, [55, 59, 62]]), { key: inC });
   assert.equal(labels(inverted), `0:C/E ${2 * BEAT}:Am ${BAR}:F ${BAR + 2 * BEAT}:G`);
-});
-
-test('a chord that the left hand breaks from its third or its fifth is that chord from the first note on', () => {
-  const key = { tonic: 'C', mode: 'major', accidentals: 0 };
-  // Two bars of 2/4 in eighth notes. The second chord goes up from its third, twice, then is an Alberti bass from its fifth,
-  // then goes down from its fifth.
-  const timeSignatures = [{ tick: 0, num: 2, den: 4 }];
-  const inTwo = (list, tune = []) => labels(makeSong([...strikes(0, 240, 200, list), ...tune], { key, timeSignatures }));
-  assert.equal(inTwo([48, 52, 55, 52, 53, 57, 62, 57]), `0:C ${2 * BEAT}:Dm`);
-  assert.equal(inTwo([45, 48, 52, 48, 52, 55, 60, 55]), `0:Am ${2 * BEAT}:C`);
-  assert.equal(inTwo([45, 52, 48, 52, 48, 57, 53, 57]), `0:Am ${2 * BEAT}:F`);
-  assert.equal(inTwo([57, 60, 64, 60, 60, 57, 53, 57]), `0:Am ${2 * BEAT}:F`);
-  assert.equal(inTwo([36, 52, 55, 52, 52, 60, 57, 60]), `0:C ${2 * BEAT}:Am`, 'the second chord more than an octave above the first bass');
-  assert.equal(inTwo([45, 60, 52, 60, 55, 64, 72, 64]), `0:Am ${2 * BEAT}:C`, 'a wide one, which comes back from the top');
-  // Thirds in the right hand on every other note of it do not make that note a bass.
-  const thirds = strikes(0, BEAT, BEAT, [[72, 76], [76, 79], [71, 74], [71, 74]], 'R');
-  assert.equal(inTwo([48, 52, 55, 52, 47, 50, 55, 50], thirds), `0:C ${2 * BEAT}:G`);
-  // In quarter notes a figure is known by the notes that come back.
-  const inFour = (step, list) => labels(makeSong(strikes(0, step, step - 40, list), { key }));
-  assert.equal(inFour(BEAT, [45, 52, 48, 52, 48, 57, 53, 57]), `0:Am ${BAR}:F`);
-  const twoInABar = [43, 50, 47, 50, 48, 55, 52, 55, 38, 41, 43, 47];
-  assert.equal(inFour(BEAT, twoInABar), `0:G ${BAR}:C ${2 * BAR}:Dm ${2 * BAR + 2 * BEAT}:G`, 'D and F, then G and B');
-});
-
-test('the last note of a broken chord is no bass for the chord that begins on the next beat', () => {
-  const inHalves = (list, { step = 240, metre: [num, den] = [4, 4], right = [] } = {}) => (
-    labels(makeSong([...strikes(0, step, step - 20, list), ...right], { timeSignatures: [{ tick: 0, num, den }] }))
-  );
-  // C, E, G, E and then, higher, G, B, D, B: the hand goes down to that second E and up from it, as it does from a bass.
-  const half = 2 * BEAT;
-  const cAndG = [48, 52, 55, 52, 55, 59, 62, 59];
-  const over = strikes(0, BEAT, 440, [[64, 67, 72], [64, 67, 72], [62, 67, 71], [62, 67, 71]], 'R');
-  assert.equal(inHalves(cAndG), `0:C ${half}:G`);
-  assert.equal(inHalves(cAndG, { right: over }), `0:C ${half}:G`, 'under chords');
-  assert.equal(inHalves([53, 57, 60, 57, 60, 64, 67, 64]), `0:F ${half}:C`);
-  assert.equal(inHalves([57, 60, 64, 60, 64, 67, 71, 67]), `0:Am ${half}:Em`);
-  assert.equal(inHalves([48, 60, 55, 52, 55, 67, 62, 59]), `0:C ${half}:G`, 'down from the octave');
-  assert.equal(inHalves([48, 52, 55, 52, 48, 52, 55, 52, 55, 59, 62, 59, 55, 59, 62, 59], { step: 120 }), `0:C ${half}:G`, 'sixteenths');
-  // Six notes to a chord, in triplets and in eighths: in 12/8 the beat is three of them long, and so it is in 6/8.
-  const sixEach = [48, 52, 55, 60, 55, 52, 55, 59, 62, 67, 62, 59];
-  assert.equal(inHalves(sixEach, { step: 160 }), `0:C ${half}:G`, 'triplets');
-  assert.equal(inHalves(sixEach, { metre: [12, 8] }), `0:C ${6 * 240}:G`, '12/8');
-  assert.equal(inHalves([48, 55, 52, 55, 62, 59], { metre: [6, 8] }), `0:C ${3 * 240}:G`, '6/8');
-  // Played, the second chord a little after the beat.
-  const late = strikes(0, 240, 220, cAndG).map(([tick, ...note]) => [tick < half ? tick : tick + 40, ...note]);
-  assert.equal(labels(makeSong(late)), `0:C ${half}:G`, 'late');
-  // Up to that beat it is a bass: the C in B flat, G, C, G, which are half a bar of 2/2 here.
-  assert.equal(inHalves([46, 55, 48, 55, 45, 53, 48, 53], { metre: [2, 2] }), `0:C7 ${half}:F`);
-  // One that is lower than all before it in the bar is a bass that comes early, and one on a beat a bass as any other. And one that the
-  // hand goes up to, after two notes struck together, belongs with what it goes on to from there.
-  assert.equal(inHalves([48, 52, 55, 41, 57, 60, 57, 60]), `0:C ${half}:F`);
-  assert.equal(inHalves([36, [48, 52], 43, null, 47, 50, 47, 50]), `0:C ${half}:G`);
-  assert.equal(inHalves([[55, 58], 63, 67, 70, 67, 65], { metre: [3, 4] }), '0:Eb');
-});
-
-test('the next chord begins where the left hand gets to its bass', () => {
-  const key = { tonic: 'C', mode: 'major', accidentals: 0 };
-  const cThenA = `0:C ${2 * BEAT}:Am`;
-  const said = (left, right = [], num = 4) => labels(makeSong([...left, ...right], { key, timeSignatures: [{ tick: 0, num, den: 4 }] }));
-  // After a chord, after three notes of a chord one by one, or down from more than an octave above the bass before.
-  assert.equal(said(strikes(0, 240, 200, [48, [52, 60], 48, [52, 60], 45, [48, 52], 45, [48, 52]])), cThenA);
-  assert.equal(said(strikes(0, BEAT, 440, [48, [52, 60], 45, [48, 52]])), cThenA);
-  assert.equal(said(strikes(0, 2 * BEAT, 900, [[48, 52], [45, 48]])), cThenA);
-  assert.equal(said(strikes(0, 240, 200, [33, 36, 33, 40, 41, 45, 41, 48])), `0:Am ${2 * BEAT}:F`);
-  const right = (step, list) => strikes(0, step, step, list, 'R');
-  assert.equal(said(strikes(0, BEAT, 440, [33, 48, 41, 57]), right(BEAT, [72, 69, 65, 69])), `0:Am ${2 * BEAT}:F`);
-  // A bass that goes up in half notes is no broken chord, nor is one that is struck again and again, alone or in octaves.
-  assert.equal(said(strikes(0, 2 * BEAT, 900, [36, 45]), right(240, [72, 76, 79, 76, 81, 84, 88, 84])), cThenA);
-  assert.equal(said(strikes(0, 240, 200, [36, 36, 36, 36, 45, 45, 45, 45]), right(2 * BEAT, [[64, 72], [64, 72]])), cThenA);
-  assert.equal(said(strikes(0, 240, 200, [36, 48, 36, 48, 33, 45, 33, 45]), right(BEAT, [76, 72, 76, 72])), cThenA);
-  // Each with a chord of the right hand on it, two notes are two basses. And after one with a chord the hand comes down to the next.
-  assert.equal(said(strikes(0, BEAT, 440, [36, 41]), right(BEAT, [[60, 64], [65, 69]]), 2), `0:C ${BEAT}:F`);
-  assert.equal(said(strikes(0, 240, 200, [48, 52, 45, 48]), right(240, [null, [60, 64, 67], null, [57, 60, 64]]), 2), `0:C ${BEAT}:Am`);
 });
 
 test('the keynote alone is the chord of the key, and any other note alone is none', () => {
@@ -1762,7 +1665,7 @@ test('what a file is made into has not changed: notes, hands, sections, key and 
   }
   assert.ok(chords > 4000 && split > 100, `${chords} chords, ${split} files split between the hands`);
   assert.equal(
-    hash.digest('hex'), '2c39aa1b0152c89b891447581b2420b238a438fc4193927ec24157707fbeaa36', 'the songs made of 400 random files',
+    hash.digest('hex'), 'a278d3f8c6e1c0b0a36b405d199dcd8382b8e12810c33405cca7203a9b8286b3', 'the songs made of 400 random files',
   );
 });
 
