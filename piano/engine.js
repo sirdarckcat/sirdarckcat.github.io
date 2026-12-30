@@ -10,6 +10,8 @@
  *        key asked for, what both say about it is weighed by a very small network into the log-odds that this key was
  *        struck. These add up to those of a key, of a chord, of a chord built key by key, and of a player who has moved
  *        on; and every kind of decision has one threshold.
+ *     -> the finder (createFinder), when the strikes have long matched nothing: where in the piece do they fit, in order and
+ *        in rhythm? It finds a player who has gone on without the page, and the committee has the last word on that, too.
  *
  * The members look at the sound in different ways and err on different strikes: that is why there are two. Neither decides
  * anything. The committee owns the target, the queue, the record of what was matched and every event that leaves, and it tells
@@ -17,8 +19,8 @@
  *
  * No imports, no clock, no state outside createEngine: the module runs unchanged in a Web Worker and in Node.
  *
- * NUMBERS FITTED ON RECORDINGS. The weights in NET, WEIGHING, ANY_KEY and TARGET, the levels of partials in TYPICAL and the
- * weights of the partials member (LEVELS, WEIGHTS) were fitted on the material below, and the thresholds were chosen on it. None
+ * NUMBERS FITTED ON RECORDINGS. The weights in NET, WEIGHING, ANY_KEY, TARGET and KEY_ODDS, the levels of partials in TYPICAL and
+ * the weights of the partials member (LEVELS, WEIGHTS) were fitted on the material below, and the thresholds were chosen on it. None
  * of its sound is in this file. The last two allow non-commercial use only: who wants to use this module otherwise must ask what
  * that means for numbers fitted on them, or fit these again without them.
  *   - University of Iowa Musical Instrument Samples, piano (Lawrence Fritts): free to use, credit asked
@@ -2524,6 +2526,536 @@ function createPartials(front, moved) {
     },
   };
 }
+// ================================================================================================= the finder
+// Where is a player who has gone on without the page, farther than the queue of targets reaches? The members are asked about one target
+// at a time, and forget what they heard within seconds. The finder keeps what each clear strike says of all 88 keys, and when the page
+// has stood still for some of them it lays them against the steps of the piece in order, those gone by and those to come: at one pace
+// that sways a little, with a step left out or a strike too many now and then. Such an account of the strikes is worth what each of them
+// says for its step, less a price for all that is not in time.
+// People who practise stop, try again and go back, and music repeats itself: so the best account that ends ahead of the page is held
+// against the best one that never goes beyond the page's place, and against none at all, for other music and noise. Only when it is far
+// better than both has the player gone on. In the same way it is told whether a player who seems to be a few steps on, within the queue,
+// has rather gone back to where the same comes before.
+// That is not enough for people who go over a bar again and again, or play one hand alone: in such an account going back costs
+// much each time and a key that is not heard as well, and going on in time nothing, so where the same music comes again ahead the
+// account that goes there once soon beats the one that stays. So the strikes that are to show that the player has gone on are laid
+// once more, elsewhere, as somebody plays who practises: when they fit about as well nearer to the page, nobody can tell, and the
+// page waits. Nor is it enough for those who start again from the top, or farther back than the steps that are looked at reach: so
+// before the page goes on, the same strikes are held against the whole piece up to its place as well.
+
+// ---- strikes
+const TRAIL = 40; // strikes that are remembered at most ...
+const TRAIL_SECONDS = 12; // ... for so many s
+const LOST_OF = 8; // the player may be lost when of so many strikes ...
+const LOST_AT = 4; // ... so many matched nothing: only then is there anybody to look for, ...
+const AT_ONCE = 10; // ... and with no more strikes in one call than this, for none must take longer than the sound it gets, ...
+const FAR_AT_ONCE = 20000; // ... nor with more steps, strike by strike, when the whole piece up to the page is gone through: they take
+// no longer than those strikes do
+const AROUND = 128; // steps before the page's place, and behind its queue, that are looked at at most
+// ---- what one strike says for a step
+// Log-odds that a key was struck: from its share of what was new, in the middle and in the long window (logarithms), and from the
+// evidence of its partials: as it is, and its lead over the keys next door where there is any.
+const KEY_ODDS = { base: 1, soon: 0.31, late: 0.48, partials: 0.635, lead: 0.26, least: 0.003 };
+const STRUCK_SHARE = 0.026; // of the 88 keys are struck at a strike, on average, whatever is played
+const MATCHED = 6; // log-odds of the keys of a strike that matched
+const DEAF = 0.03; // the chance that a key of a step cannot be heard at all ...
+const ASTRAY = 0.01; // ... and that one is struck with it that it does not have
+const SAYS = 5; // no strike speaks more strongly than this for a step or against it
+const ANY_OCTAVE = 1.5; // when a key of any octave counts: off for one heard in another than written, the best of about five (ln 5)
+const OFF_PAGE = 3; // off for every other step when it matched the page's: the player was there, most likely, but it may have been chance
+// ---- what an account of the strikes pays, in log-odds
+const PACES = 13; // paces looked at, ...
+const SLOWEST = 0.5; // ... from this one ...
+const FASTEST = 1.5; // ... to this one, as shares of the written tempo
+const SWAY = 0.4; // to go on at the next one of them
+const EARLY = 0.024; // s that a strike may be early or late, two times in three, ...
+const EARLIER = 0.05; // ... and so much of the time since the one before it
+const LEFT_OUT = 0.8; // a step without a strike: soft ones and fast ones are missed
+const LEFT_MOST = 8; // a strike is at most so many steps after the one before it
+const TOO_MANY = 2.2; // a strike that is none of a step ...
+const MANY_MOST = 2; // ... of which no more than so many come in a row
+const AGAIN = 4; // the same step once more, whenever it is: what is not in time has all the time there is to be at
+const PAUSED = 4; // the next step, or with some left out one soon after it, but not in time
+const WENT_BACK = 7; // any step up to the page's: whoever practises goes back and tries again, ...
+const NO_PAUSE = 2; // ... with this on top when the strike came no later than the next step was due, for people stop before that, ...
+const DUE = 1.3; // ... that is within so many times the time to it at the pace they had; ...
+const HAD_GONE_ON = 2; // ... and this for whoever had played on without the page
+const WENT_AHEAD = 12; // any step ahead of the page: there are many, and whoever goes on has mostly come there in time ...
+const FARTHER = 0.02; // ... and this for each step on the way: of places that fit exactly alike the nearest is meant. No more than
+// that: a hundred steps cost less than what one strike says, so a place that fits a little better wins however far it is
+const GAVE_UP = 1; // from here on something that is no part of the piece
+// ---- found
+const BETTER = 6; // when the account that ends ahead is better by this, ...
+const IN_A_ROW = 6; // ... so many strikes ahead of the page followed each other in time, ...
+const JOINED = 4; // ... and so many more when the first of them came in the beat of the strike before it, for a scale or a tune in the
+// key of the piece runs through many a passage of it, and goes on as it began (for these the strikes ahead before one out of time
+// count as well: whoever plays on has such a one now and then), ...
+const DIFFERENT = 4; // ... they tell so many steps apart that ask for different keys, or for the same with other keys held or
+// struck by the other hand: a chord struck again and again fits many a place ahead; ...
+// ---- ... and not just as well elsewhere
+const SURER = 4; // ... it is better by this than any account that ends before the page, too, however far back: whoever starts again
+// from the top pays for going back, and more for coming to where the same music comes again ahead, so that alone never takes them
+// there, and a wrong key that would fit there may not do it either; whoever has played on from the page has paid neither; ...
+const LATELY = 10; // ... and so many strikes on the way, the last ones, a bar or two, when they are laid elsewhere, ...
+const BEHIND = 16; // ... from so many steps before the page on, a bar of sixteenths: whoever works at something has it about where the
+// page is, and whoever has gone farther back pays for that in the accounts themselves, ...
+const ROUND = 3; // ... where to go back costs this each time, as often as it suits (one strike in twenty is such a one, e^-3), ...
+const ONE_HAND = 0.5; // ... and a key of a step that was not heard no more than this, for one hand may be played alone, ...
+const TOLD = 8; // ... fit less well by this: with two times back the same music stays below it, whatever the strikes are like
+const NEARER = 3; // elsewhere is what ends so many steps before the way does, or more: less is the same finding; ...
+const WORK = 64; // ... and no more than so many ahead of the page, four bars of sixteenths: whoever works at a passage with the
+// page at its start is no farther on, and who is has gone on in any case, to one place or the other
+const LEAVE = 3; // an account that was on the way and left it has so many strikes after that, or more: one or two fit many a place
+// ---- gone back
+const CLEARLY = 4; // when the account that ends before the page is better by this: a step or two that were not heard must not look like it
+const NOWHERE = -1e9;
+
+/**
+ * The finder by itself: `anyOctave` says whether a key of any octave counts as the key of its name just now.
+ * @param {() => boolean} [anyOctave]
+ */
+export function createFinder(anyOctave = () => false) {
+  const stride = Math.log(FASTEST / SLOWEST) / (PACES - 1);
+  const unheard = Math.log(STRUCK_SHARE / (1 - STRUCK_SHARE)); // log-odds of a key of which nothing is known
+  let trail = []; // the strikes of late, oldest first: { t, odds: log-odds of every key, s: the strike, or id: the target it matched }
+  let given = null; // the steps as they were handed over: { past, current, far, tidy, old }
+  let line = null; // ... and as they are looked at, in order: { t: the target, time, free: keys that may be struck with it }
+  let here = 0; // the page's place in it
+  let gaps = null; // the written time to each step from each of the LEFT_MOST before it, as the pace at which it takes a second
+  let whole = null; // the whole piece up to the page's place, once it is asked for (see `layWhole`)
+  let named = false; // whether a key of any octave counted as the key of its name when the accounts were made
+  let columns = []; // what the accounts come to that end with each of the strikes, newest first
+  let weighed = 0; // how many strikes of the trail have theirs
+  let news = false; // whether a strike has come since they were looked at
+  const own = new Float64Array(KEYS);
+  const other = new Float64Array(KEYS);
+  const byName = new Float64Array(KEYS);
+  const places = (ratio) => Math.log(ratio) / stride; // how many paces lie between two that have this ratio
+  const placeOf = (id) => line.findIndex(({ t }) => t.id === id);
+
+  // Puts the steps in a line. False when one of them is no target or has no time.
+  function layOut() {
+    const { past, current, far, tidy } = given;
+    const steps = [...past, ...current, ...far].map((step) => ({ t: tidy(step), time: step?.time }));
+    if (!steps.every(({ t, time }) => t && Number.isFinite(time))) return false;
+    line = steps.map(({ t, time }) => {
+      const free = [...new Set([...t.held, ...t.also])].filter((k) => !t.keys.includes(k));
+      return { t, time, free };
+    });
+    gaps = gapsOf(line.map(({ time }) => time));
+    [whole, weighed] = [null, 0];
+    return true;
+  }
+  function gapsOf(times) {
+    const table = new Float64Array(times.length * LEFT_MOST);
+    for (let a = 0; a < times.length; a++) {
+      for (let d = 1; d <= LEFT_MOST && d <= a; d++) {
+        table[a * LEFT_MOST + d - 1] = places(Math.max(0.001, times[a] - times[a - d]) / SLOWEST);
+      }
+    }
+    return table;
+  }
+
+  // The steps long gone by, as they were handed over in one list of numbers: for each its time, and how many keys it has, how many
+  // are held with it and how many more may be struck with it, each count with those keys behind it. There can be thousands of them,
+  // so they stay flat: `keys` are those of all the steps, one after the other; the ones of step a begin at ends[a], what else may
+  // be struck with it at free[a]. Null when anything is odd.
+  function unpack(list) {
+    const [times, keys, free, ends] = [[], [], [], [0]];
+    const length = list && Number.isInteger(list.length) ? list.length : 0;
+    for (let i = 0; i < length;) {
+      const first = keys.length;
+      times.push(list[i++]);
+      for (let kind = 0; kind < 3; kind++) {
+        const count = list[i++];
+        if (!Number.isInteger(count) || count < 0 || i + count > length) return null;
+        for (const end = i + count; i < end; i++) {
+          const key = Math.round(list[i]) - LOW;
+          if (!(key >= 0 && key < KEYS)) return null;
+          if (!keys.includes(key, first)) keys.push(key);
+        }
+        if (!kind) free.push(keys.length);
+      }
+      if (!Number.isFinite(times[times.length - 1]) || free[free.length - 1] === first) return null;
+      ends.push(keys.length);
+    }
+    return { times, keys, free, ends };
+  }
+  // ... and behind them, laid out in the same way, those of the line up to the page's place.
+  function layWhole() {
+    const { times, keys, free, ends } = unpack(given.old) ?? { times: [], keys: [], free: [], ends: [0] };
+    for (const step of line.slice(0, here + 1)) {
+      times.push(step.time);
+      keys.push(...step.t.keys);
+      free.push(keys.length);
+      keys.push(...step.free);
+      ends.push(keys.length);
+    }
+    return { count: times.length, table: gapsOf(times), keys, free, ends };
+  }
+
+  // What a strike says key by key: `other` for a key that is none of the step's, `own` for one of them, over and above that. Returns
+  // what it says for a step without keys.
+  function listen(odds) {
+    let all = 0;
+    for (let k = 0; k < KEYS; k++) {
+      const p = 1 / (1 + Math.exp(-odds[k]));
+      const [yes, no] = [p / STRUCK_SHARE, (1 - p) / (1 - STRUCK_SHARE)];
+      other[k] = Math.log(yes * ASTRAY + no * (1 - ASTRAY));
+      own[k] = Math.log(yes * (1 - DEAF) + no * DEAF) - other[k];
+      all += other[k];
+    }
+    // (A key of any octave: each key of a step is the one of its name that was heard best.)
+    for (let k = 0; named && k < KEYS; k++) {
+      byName[k] = own[k];
+      for (let j = k % 12; j < KEYS; j += 12) byName[k] = Math.max(byName[k], own[j] - ANY_OCTAVE);
+    }
+    return all;
+  }
+  // What a strike says for each step of the line, against its being any other step there or something else: `usual` is what the steps
+  // come to, and is found here unless it is given. `lenient`: one hand may have been left out.
+  function speaks(odds, usual, lenient = false) {
+    const all = listen(odds);
+    const heard = named ? byName : own;
+    const sums = line.map(({ t, free }) => {
+      let sum = all;
+      for (const k of t.keys) sum += lenient ? Math.max(heard[k], -ONE_HAND) : heard[k];
+      for (const k of free) sum -= other[k];
+      return sum;
+    });
+    const level = usual ?? Math.log(0.5 + 0.5 * sums.reduce((mean, sum) => mean + Math.exp(Math.min(sum, 20)) / sums.length, 0));
+    return { usual: level, says: sums.map((sum) => clip(sum - level, -SAYS, SAYS)) };
+  }
+
+  // One more strike: what the best account comes to that ends with it, for each step and each pace there.
+  function weigh({ t, odds, s, id }) {
+    const size = line.length * PACES;
+    const matched = id === undefined ? -1 : placeOf(id);
+    const { usual, says: said } = speaks(odds);
+    const says = said.map((x, a) => (matched < 0 || a === matched ? x : x - OFF_PAGE));
+    const [last] = columns;
+    const column = {
+      t, s, says,
+      odds, usual, id, // what it is made of, for the whole piece
+      value: new Float64Array(size), // the account ...
+      from: new Int32Array(size), // ... and where it was with the strike before: `size` for each strike in between; below 0: not in
+      // time, from step a when it is -2 - a, from anywhere when it is -1
+      open: new Float64Array(size), // what it is worth to whoever goes on from there: the best of a pace and the ones next to it ...
+      through: new Int32Array(size), // ... and which of them that is
+      best: new Float64Array(line.length), // the best of all paces
+      none: last ? Math.max(last.none, last.stay - GAVE_UP) : 0, // the best account in which it is no part of the piece ...
+      stay: NOWHERE, // ... that ends at the page's place or before it ...
+      gone: NOWHERE, // ... and that ends ahead of it
+      enter: 0, // what one comes to that begins with it anywhere in the whole piece up to there ...
+      long: null, // ... and the best one that ends at each step of that, once it is asked for (see `farBack`)
+    };
+    const { value, from, open, through, best } = column;
+    const before = pathsTo(t, 0);
+    // Not in time: the player goes back, or on, from wherever that was.
+    const early = (sum) => (t < nextDue(last, sum) ? NO_PAUSE : 0);
+    const back = last ? Math.max(column.none, last.stay - early(last.stay), last.gone - early(last.gone) - HAD_GONE_ON) - WENT_BACK : 0;
+    const on = (last ? Math.max(column.none, last.stay, last.gone) : 0) - WENT_AHEAD;
+    for (let a = 0; a < line.length; a++) {
+      const ahead = a > here;
+      const cell = a * PACES;
+      let [start, was] = [ahead ? on - FARTHER * (a - here) : back, -1];
+      // ... Or it is the same step once more, or the next one, or one soon after that.
+      for (let d = 0; last && d <= LEFT_MOST && d <= a; d++) {
+        const x = last.best[a - d] - (d ? PAUSED + (d - 1) * LEFT_OUT : AGAIN);
+        if (x > start) [start, was] = [x, d - a - 2];
+      }
+      value.fill(start, cell, cell + PACES);
+      from.fill(was, cell, cell + PACES);
+      // In time: from a step up to LEFT_MOST before it.
+      for (let b = 0; b < before.length; b++) {
+        const { c, price, took, sigma } = before[b];
+        for (let d = 1; d <= LEFT_MOST && d <= a; d++) {
+          const paid = price + (d - 1) * LEFT_OUT;
+          if (c.best[a - d] - paid <= start) continue;
+          const middle = gaps[a * LEFT_MOST + d - 1] - took;
+          const fastest = Math.min(PACES - 1, middle + 3 * sigma);
+          for (let r = Math.max(0, Math.ceil(middle - 3 * sigma)); r <= fastest; r++) {
+            const p = cell - d * PACES + r;
+            const off = (r - middle) / sigma;
+            const x = c.open[p] - paid - 0.5 * off * off;
+            if (x <= value[cell + r]) continue;
+            value[cell + r] = x;
+            from[cell + r] = b * size + p;
+          }
+        }
+      }
+      let most = NOWHERE;
+      for (let r = cell; r < cell + PACES; r++) {
+        value[r] += says[a];
+        if (value[r] > most) most = value[r];
+      }
+      for (let r = cell; r < cell + PACES; r++) {
+        let p = r;
+        if (r > cell && value[r - 1] - SWAY > value[r]) p = r - 1;
+        if (r < cell + PACES - 1 && value[r + 1] - SWAY > value[r] && value[r + 1] > value[p]) p = r + 1;
+        open[r] = p === r ? value[r] : value[p] - SWAY;
+        through[r] = p;
+      }
+      best[a] = most;
+      if (ahead) column.gone = Math.max(column.gone, most);
+      else column.stay = Math.max(column.stay, most);
+    }
+    column.enter = last ? back : -WENT_BACK; // (the player was at the page's place: whoever is far from it has gone back there)
+    columns = [column, ...columns.slice(0, TRAIL - 1)];
+  }
+  // The strikes that one at t may follow in time, when the columns from `from` on are those before it: { c: the column of each, price:
+  // for the strikes in between, took: the time it took, as the pace at which a second takes it, sigma: how many paces that is off }.
+  function pathsTo(t, from) {
+    return columns.slice(from, from + MANY_MOST + 1).map((c, between) => {
+      const gap = t - c.t;
+      return { c, price: between * TOO_MANY, took: places(gap), sigma: Math.hypot(EARLY, EARLIER * gap) / gap / stride };
+    });
+  }
+
+  // What the best account comes to that ends with the last strike anywhere in the whole piece up to the page's place. Null when there
+  // is more to weigh than one call may: the next one goes on.
+  function farBack() {
+    whole ??= layWhole();
+    let work = 0;
+    for (let c = columns.length - 1; c >= 0; c--) {
+      if (columns[c].long) continue;
+      if (work && work + whole.count > FAR_AT_ONCE) return null;
+      work += whole.count;
+      columns[c].long = weighWhole(columns[c], pathsTo(columns[c].t, c + 1));
+    }
+    return columns[0].long.reduce((best, x) => Math.max(best, x), NOWHERE);
+  }
+  // One strike of these accounts, which pay what those of the line pay. There can be thousands of steps, so they are laid at one pace
+  // only: that of the best account ahead, for it is what they are held against.
+  function weighWhole({ odds, usual, id, value, gone, enter }, before) {
+    const { count, table, keys, free, ends } = whole;
+    const pace = value.indexOf(gone) % PACES;
+    const all = listen(odds) - usual;
+    const heard = named ? byName : own;
+    const matched = id === undefined || placeOf(id) < 0 ? -1 : count - 1 - here + placeOf(id);
+    const paths = before.map(({ c, price, took, sigma }) => {
+      const middle = pace + took;
+      return { was: c.long, price, middle, sigma, least: middle - 3 * sigma, most: middle + 3 * sigma };
+    });
+    const last = paths.length ? paths[0].was : null;
+    const long = new Float64Array(count);
+    let paused = NOWHERE; // the best of the steps before this one, less what was left out since
+    for (let a = 0; a < count; a++) {
+      let x = enter;
+      if (last) {
+        if (a) paused = Math.max(paused - LEFT_OUT, last[a - 1]);
+        x = Math.max(x, last[a] - AGAIN, paused - PAUSED);
+      }
+      for (let b = 0; b < paths.length; b++) {
+        const path = paths[b];
+        for (let d = 1; d <= LEFT_MOST && d <= a; d++) {
+          const at = table[a * LEFT_MOST + d - 1];
+          if (at > path.most) break; // (what lies farther back is still farther off)
+          if (at < path.least) continue;
+          const off = (at - path.middle) / path.sigma;
+          x = Math.max(x, path.was[a - d] - path.price - (d - 1) * LEFT_OUT - 0.5 * off * off);
+        }
+      }
+      let says = all;
+      for (let i = ends[a]; i < free[a]; i++) says += heard[keys[i]];
+      for (let i = free[a]; i < ends[a + 1]; i++) says -= other[keys[i]];
+      long[a] = x + clip(says, -SAYS, SAYS) - (matched < 0 || a === matched ? 0 : OFF_PAGE);
+    }
+    return long;
+  }
+
+  // Until when is the next strike in time for the account worth `sum` that ends with a strike?
+  function nextDue({ t, value }, sum) {
+    const cell = value.indexOf(sum);
+    const a = Math.floor(cell / PACES);
+    if (cell < 0 || a + 1 >= line.length) return t;
+    return t + (DUE * (line[a + 1].time - line[a].time)) / (SLOWEST * Math.exp(stride * (cell % PACES)));
+  }
+
+  // The strikes at the end of the best account ahead that followed each other in time there, newest first: { s, says, at: the step,
+  // pace: which one, heard: all about the strike }. `joined`: whether the first of them came in the beat of the strike before it, as
+  // if that had been one of the steps before its own; `count`: how many strikes the account has ahead of the page in all, with those
+  // before that first one, which came early or late.
+  function trace() {
+    const size = line.length * PACES;
+    const way = [];
+    let [count, joined, inTime] = [0, false, true];
+    let c = 0;
+    let cell = columns[0].value.indexOf(columns[0].gone, (here + 1) * PACES);
+    while (c < columns.length && cell >= (here + 1) * PACES) {
+      count += 1;
+      if (inTime) way.push({ s: columns[c].s, says: columns[c].says, at: Math.floor(cell / PACES), pace: cell % PACES, heard: columns[c] });
+      const from = columns[c].from[cell];
+      if (inTime && from < 0) [joined, inTime] = [c + 1 < columns.length && inBeat(cell, columns[c].t - columns[c + 1].t), false];
+      if (from === -1) break;
+      c += from < 0 ? 1 : Math.floor(from / size) + 1;
+      if (c >= columns.length) break;
+      // (What is not in time comes from a step at any pace: from the one at which the account was worth most there.)
+      cell = from < 0 ? columns[c].value.indexOf(columns[c].best[-2 - from], (-2 - from) * PACES) : columns[c].through[from % size];
+    }
+    return { way, count, joined };
+  }
+  // Was one of the steps before that of a cell due `gap` seconds before it?
+  function inBeat(cell, gap) {
+    const [a, r] = [Math.floor(cell / PACES), cell % PACES];
+    const [took, sigma] = [places(gap), Math.hypot(EARLY, EARLIER * gap) / gap / stride];
+    for (let d = 1; d <= LEFT_MOST && d <= a; d++) if (Math.abs(r - gaps[a * LEFT_MOST + d - 1] + took) <= 3 * sigma) return true;
+    return false;
+  }
+
+  // How many steps of different keys do the strikes on the way tell apart? Each of them stands for the step there that it fits best.
+  function tellApart(way) {
+    const fits = way.map(({ says }) => way.reduce((best, { at }) => (says[at] > says[best] ? at : best), way[0].at));
+    return new Set(fits.map((at) => line[at].t.asks)).size;
+  }
+
+  // What the strike of a column says for each step of the line when it is laid beside a way: as in its account, but one hand may have
+  // been left out.
+  function softly({ odds, usual, id }) {
+    const said = speaks(odds, usual, true).says;
+    const matched = id === undefined ? -1 : placeOf(id);
+    return matched < 0 ? said : said.map((x, a) => (a === matched ? x : x - OFF_PAGE));
+  }
+
+  // By how much do the last strikes on the way fit it better than they fit elsewhere? Elsewhere is an account that keeps to where
+  // people practise who have the page where it is, from BEHIND steps before it to WORK steps ahead of it, and ends nearer to it than
+  // the way does: the player goes back when and as often as it suits, and may play one hand alone. It lays every strike at another
+  // step than the way has it, or runs with the way at first and leaves it, going back: whoever was ahead of the page for a few
+  // strikes and then plays a bar again plays what may come again right after it.
+  // Every account is laid at the pace the way has at each strike, and the way is read like the others, with one hand that may
+  // have been left out: the same music is worth the same anywhere.
+  function told(way) {
+    const row = way.slice(0, LATELY).reverse();
+    const [first, end] = [Math.max(0, here - BEHIND), way[0].at];
+    let was = null; // what the best account comes to that ends at each step, with the strike before
+    let there = 0; // ... and the way itself, laid like them
+    row.forEach(({ at, pace, heard }, i) => {
+      heard.near ??= softly(heard); // (what a strike says there is found when it is asked for, and kept)
+      const gap = i ? heard.t - row[i - 1].heard.t : 1;
+      const [took, sigma] = [places(gap), Math.hypot(EARLY, EARLIER * gap) / gap / stride];
+      const now = new Float64Array(end + 1);
+      // (Whoever was on the way up to the strike before may have left it with this one, back to that step or one before it.)
+      const leaves = i && row.length - i >= LEAVE && row[i - 1].at <= here + WORK;
+      const [left, from] = leaves ? [there - ROUND, row[i - 1].at] : [NOWHERE, -1];
+      let round = NOWHERE; // the best of a step and those behind it, to go back from
+      for (let j = end; j >= first; j--) {
+        let x = 0;
+        if (i) {
+          round = Math.max(round, was[j] - ROUND);
+          x = j <= from ? Math.max(round, left) : round;
+          for (let d = 1; d <= LEFT_MOST && d <= j - first; d++) {
+            const off = (pace - gaps[j * LEFT_MOST + d - 1] + took) / sigma;
+            if (off >= -3 && off <= 3) x = Math.max(x, was[j - d] - (d - 1) * LEFT_OUT - 0.5 * off * off);
+          }
+        }
+        now[j] = j === at ? NOWHERE : x + heard.near[j];
+      }
+      if (i) {
+        const d = at - row[i - 1].at;
+        const off = (pace - gaps[at * LEFT_MOST + d - 1] + took) / sigma;
+        there -= (d - 1) * LEFT_OUT + 0.5 * off * off;
+      }
+      there += heard.near[at];
+      was = now;
+    });
+    let elsewhere = NOWHERE;
+    for (let j = first; j <= Math.min(end - NEARER, here + WORK); j++) elsewhere = Math.max(elsewhere, was[j]);
+    return there - elsewhere;
+  }
+
+  // Brings the accounts up to the last strike while the page waits for the target `id`, with AT_ONCE strikes in one call. Are they?
+  // False when there is nothing to go by, null when there are more strikes to weigh: the next call goes on.
+  function catchUp(id) {
+    if (given && !line && !layOut()) given = null;
+    if (!given) return false;
+    const place = placeOf(id);
+    if (place < 0) return false;
+    if (place !== here || named !== anyOctave()) [here, named, whole, weighed] = [place, anyOctave(), null, 0];
+    if (!weighed) {
+      columns = [];
+      // (When a strike matched a target that lies ahead, a loop has come round since: up to there nothing counts any more.)
+      trail = trail.slice(1 + trail.reduce((last, x, i) => (x.id !== undefined && placeOf(x.id) >= here ? i : last), -1));
+    }
+    for (let n = 0; n < AT_ONCE && weighed < trail.length; n++) weigh(trail[weighed++]);
+    return weighed < trail.length ? null : weighed > 0;
+  }
+
+  return {
+    /**
+     * The steps around the page's place: `past` before it, `current` its own and those queued, `far` the ones behind them, with times;
+     * and `old`, all that lie before those of `past`, in one list of numbers (see `unpack`).
+     */
+    place(past, current, far, tidy, old) {
+      const list = (steps) => (Array.isArray(steps) ? steps : []);
+      const [gone, behind] = [list(past).slice(-AROUND), list(far).slice(0, AROUND)];
+      given = gone.length || behind.length ? { past: gone, current, far: behind, tidy, old } : null;
+      line = null;
+    },
+    /** Is there anything to look for a player in? */
+    ready: () => given !== null,
+    /** A strike at t that matched nothing: s, with the log-odds of every key in `said`; or the keys `said` that matched the target `id`. */
+    hear(t, said, s, id) {
+      const odds = s ? said : new Float64Array(KEYS).fill(unheard);
+      if (!s) for (const k of said) odds[k] = MATCHED;
+      // (what matched nothing may turn out to have been a match after all)
+      const known = trail.findIndex((x) => Math.abs(x.t - t) < 0.001);
+      if (known >= 0) trail.splice(known, 1);
+      let at = trail.length;
+      while (at > 0 && trail[at - 1].t > t) at--;
+      trail.splice(at, 0, { t, odds, s, id });
+      // (the accounts that end with a later one, or with this one as it was known before, are gone)
+      if (at < weighed) [columns, weighed] = [columns.slice(weighed - at), at];
+      news = true;
+      while (trail.length > TRAIL || trail[0].t < t - TRAIL_SECONDS) {
+        trail.shift();
+        weighed = Math.max(0, weighed - 1);
+      }
+    },
+    forget() {
+      [trail, weighed, news] = [[], 0, false];
+    },
+    /**
+     * Has the player gone on, while the page waits for the target `id`? Null, or the `way` there, the strikes ahead of the page that
+     * show it as { s, at }, newest first, and the `line` of targets that `at` counts in, from the page's own on.
+     */
+    find(id) {
+      if (!given || !news || !trail.length) return null;
+      const late = trail.slice(-LOST_OF);
+      news = !!late[late.length - 1].s && late.filter(({ s }) => s).length >= LOST_AT;
+      if (!news) return null;
+      const ready = catchUp(id);
+      news = weighed < trail.length;
+      if (!ready) return null;
+      const [last] = columns;
+      if (last.gone < Math.max(last.none, last.stay) + BETTER) return null;
+      const far = farBack();
+      if (far === null) news = true; // (the next call goes on with it)
+      if (far === null || last.gone < far + SURER) return null;
+      const { way, count, joined } = trace();
+      if (way.length < IN_A_ROW || (joined && count < IN_A_ROW + JOINED) || tellApart(way) < DIFFERENT || told(way) < TOLD) return null;
+      const ahead = way.filter(({ s }) => s).map(({ s, at }) => ({ s, at: at - here }));
+      return { way: ahead, line: line.slice(here).map(({ t }) => t) };
+    },
+    /**
+     * Is the player, while the page waits for the target `id`, rather going over something again that lies before the last match?
+     * Null as long as there are more strikes to weigh than one call may: the next one goes on, and the answer comes with one of them.
+     */
+    goesOver(id) {
+      const ready = catchUp(id);
+      if (!ready) return ready;
+      // (The last strikes may have been some too many.)
+      let [before, on] = [NOWHERE, NOWHERE];
+      columns.slice(0, LOST_OF).forEach(({ best }, later) => {
+        for (let a = 0; a < best.length; a++) {
+          const sum = best[a] - later * TOO_MANY;
+          if (a < here - 1) before = Math.max(before, sum);
+          else on = Math.max(on, sum);
+        }
+      });
+      return before > on + CLEARLY;
+    },
+  };
+}
 // ================================================================================================= the committee
 
 // ---- strikes
@@ -2535,6 +3067,7 @@ const REACH = 0.186; // s from a strike to the end of the long window behind it
 const STRIKES_KEPT = 1.8; // s for which a strike can be judged for another target
 const STAGES = 4; // a strike is judged when the first windows are in, all short ones, the long one, and (for low keys) everything
 const DECIDE = 128; // decimated samples between two decisions (11 ms)
+const QUEUE = 16; // targets that `then` may hold
 const MIXES = 6; // mixes made for one decision at most, the rest later: a call must not take longer than the sound it gets
 const HOPELESS = -6; // a queued target with a key that the templates member gives less than these log-odds was not struck
 // ---- which strikes count
@@ -2566,13 +3099,14 @@ const STEPS_A_STRIKE = 2; // of the queued targets no more than so many are weig
 const STEPS_APART = 0.045; // s: two targets are not struck closer together
 const LOST = 3; // what it costs an account of the strikes to have none that fits a target ...
 const WITHIN = 1; // ... or, when all its keys were struck again with the next chord, of three keys or more, which ends the account ...
-const UNHEARD = 1.5; // ... and what more when the player took his time, for the members hardly miss a strike without others close to it:
+const UNHEARD = 1.5; // ... and what more when the player took their time, for the members hardly miss a strike without others close to it:
 const CALM = 0.25; // from so many s for each target ...
 const HURRY = 0.1; // ... or, when one strike is all there is to go by, already from this: it may be a slip onto the next key
 const MOST = 5; // no strike speaks more strongly than this for a target
 const MOVED = 1.5; // the player has moved on when the best account of the strikes comes to this ...
 const SURE = 1.5; // ... and the last strike alone to this
 const AFTER_ALL = -1.5; // a target on the way that was struck this likely is matched after all: who plays on has mostly struck it
+const WITNESSES = 4; // when the finder has found the player farther ahead, one of so many strikes before must be sure of its target
 // ---- what is said about strikes that match nothing
 const ONE_STRIKE = 0.15; // s: what comes this soon after a strike belongs to it
 const HAVE = 0; // odds from which a key of a chord counts as heard
@@ -2618,11 +3152,17 @@ const TARGET = { weakest: 0.72, partial: 0.53, stranger: -0.62, base: 1.5 };
  * taken for the app's late answer, even when that target was matched as well meanwhile. Any other id, and the same one with other
  * keys, makes a new current target, for which the last half second counts too.
  *
+ * A player who goes on without a match is followed for a few targets of `then`. To have players found again who are farther on, hand
+ * over what lies around as well: `far`, the targets behind those of `then`, `past`, the ones before the current one, the nearest
+ * last, and for each of them, the current one and those of `then` a `time`: when it comes in the piece, in s at the written tempo.
+ * It takes six strikes or more that fit there in order and in rhythm, and neither at the current target nor anywhere before it. The
+ * same lists keep a player who has gone back from being followed along `then`, when what comes there has come before.
+ *
  * Every event has `type` and `time` (s of audio since the start or the last reset); those about a strike also have `onsetTime`,
  * when it was made, and `id`, the target it was held against:
  *   match     the target was struck. `confidence` 0 to 1, how sure that is (of a chord with an octave in it often less: the upper
  *             key can hardly be told from the partials of the lower one); `skipped`, if there, the ids of the targets before it that
- *             the player has gone past without a strike that could be told
+ *             the player has gone past without a strike that could be told (all of them, from the current one on, for one of `far`)
  *   wrong     another key was struck, for sure: `notes` has it
  *   unclear   some key was probably struck, but it could not be told that it was the target: `confidence` 0 to 1, how likely it was
  *             all the same; `notes` what it sounded like, keys of the target or others, if that can be said. Voices, claps and
@@ -2651,6 +3191,7 @@ export function createEngine(options) {
     templates.recall(cents, []);
     judgeAgain();
   });
+  const finder = createFinder(() => octaves);
   let octaves = !!octaveTolerant;
   let stored = null; // cents: how far off an earlier session found the piano, as long as nothing speaks against it
   let untried = false; // whether what an earlier session learned has yet to be borne out by a strike
@@ -2663,6 +3204,7 @@ export function createEngine(options) {
   const makeStrike = (t) => ({
     t, // s: when it was made
     templates: null, partials: null, // the same strike as these members have it
+    traced: 0, // the stage at which the finder got it
     byTemplates: false, byPartials: false, // whether they found it by themselves
     opinions: new Map(), // what was said of the keys of a target, by the target's `asks`
     told: false, // whether everything has been said about it ...
@@ -3137,6 +3679,7 @@ export function createEngine(options) {
     partials.learn(hits.filter(({ x }) => x.seen).map(({ s, x }) => ({ key: x.key, t: s.t, seen: x.seen })));
     templates.tune(strikeOf(hits[0].s).templates, hits.map(({ x }) => x.key));
     before = { t: last, keys: hits.map(({ x }) => x.key) };
+    finder.hear(last, before.keys, null, t.id);
     untried = false;
     since = last + GUARD;
     lastMatched = t.id;
@@ -3165,6 +3708,7 @@ export function createEngine(options) {
         match(found, [], events);
         continue;
       }
+      for (const s of strikes) leaveTrace(s, STAGES);
       if (queue.length) {
         // (No account gets far ahead on few strikes: what cannot be reached need not be asked about.)
         const clear = strikes.filter((s) => s.t > since && s.partials && s.partials.doubt < DOUBTFUL).length;
@@ -3174,7 +3718,15 @@ export function createEngine(options) {
           for (const t of near) consult(s, t);
         }
         const played = movedOn();
-        if (played) {
+        // (Or does the same come before the target, and the player has gone back there? The strikes that say so are asked, too.)
+        if (played) for (const s of strikes) leaveTrace(s, 2);
+        const over = played ? finder.goesOver(target.id) : false;
+        // (The finder has more strikes to weigh than one decision may: the next one goes on, and nothing is said before.)
+        if (over === null) {
+          fresh = true;
+          return;
+        }
+        if (played && !over) {
           const line = [target, ...queue];
           let skipped = [];
           played.forEach((one, j) => {
@@ -3185,8 +3737,29 @@ export function createEngine(options) {
         }
       }
       for (const s of strikes) judge(s, events);
-      return;
+      if (!goneOn(events)) return;
     }
+  }
+  // Has the player gone on without the page, farther than `movedOn` looks? The finder says where to, and the members have the last
+  // word: one of the last strikes on the way there must have been its target for sure. That one is matched, and none of those before.
+  function goneOn(events) {
+    const found = finder.find(target.id);
+    if (!found) return false;
+    const { way, line } = found;
+    for (const { s, at } of way.slice(0, WITNESSES)) {
+      mixes = MIXES;
+      consult(s, line[at]);
+      const rows = rowsOf(line[at]);
+      const end = rows.findIndex((row) => row.s === s);
+      const one = end >= 0 ? together(line[at], rows, end) : null;
+      if (!one || one.odds < SURE) continue;
+      queue = line.slice(1);
+      match(one, line.slice(0, at).map(({ id }) => id), events);
+      queue = queue.slice(0, QUEUE);
+      if (target) target.then = queue;
+      return true;
+    }
+    return false;
   }
 
   // ------------------------------------------------------------------------------------------------ strikes that match nothing
@@ -3219,6 +3792,25 @@ export function createEngine(options) {
       else found.push({ key, odds });
     }
     return found.sort((a, b) => b.odds - a.odds);
+  }
+
+  // The log-odds that key by key was struck at s, whatever is asked for: rough, but had for all of them at once. For the finder.
+  function keysAt(s) {
+    const share = (e, k) => Math.log((e && e.total > 0 ? e.mass[k] / e.total : 0) + KEY_ODDS.least);
+    return Float64Array.from({ length: KEYS }, (_, k) => {
+      const seen = partials.look(s.partials, k, []);
+      return KEY_ODDS.base + KEY_ODDS.soon * share(s.templates.ev[1], k) + KEY_ODDS.late * share(s.templates.ev[2] ?? s.templates.ev[1], k)
+        + KEY_ODDS.partials * clip(seen ? seen.s : -12, -12, 12) + (seen && seen.s > -3 ? KEY_ODDS.lead * clip(seen.lead, -6, 9) : 0);
+    });
+  }
+
+  // Strike s has completed nothing: hands it to the finder, as it is known by now, if it has come to stage `least`.
+  function leaveTrace(s, least) {
+    const stage = s.opinions.get(target.asks)?.stage ?? 0;
+    if (!finder.ready() || s.told || s.t <= since || stage < least || stage <= s.traced) return;
+    if (s.partials.doubt >= DOUBTFUL || mirage(s)) return;
+    s.traced = stage;
+    finder.hear(s.t, keysAt(s), s);
   }
 
   // Everything about strike s is known, and it did not complete the target. One strike, one answer: a wrong key, perhaps the target
@@ -3345,14 +3937,18 @@ export function createEngine(options) {
     /** What to wait for from now on (see above); null: nothing, only `hear`. */
     setTarget(next) {
       try {
-        const line = [next, ...(Array.isArray(next?.then) ? next.then.slice(0, 16) : [])].map(tidy);
+        const then = Array.isArray(next?.then) ? next.then.slice(0, QUEUE) : [];
+        const line = [next, ...then].map(tidy);
         if (!line[0]) {
           [target, queue, owed, lastMatched] = [null, [], [], null];
+          finder.forget();
           return;
         }
         take(line.filter(Boolean));
+        finder.place(next.past, [next, ...then], next.far, tidy, next.old);
       } catch {
         [target, queue, owed] = [null, [], []];
+        finder.forget();
       }
     },
     /** Takes the next samples (a Float32Array of any length, -1 to 1); returns the events they brought. Never throws. */
@@ -3388,6 +3984,7 @@ export function createEngine(options) {
       [strikes, target, queue, owed, lastMatched, since, lastTold, failed] = [[], null, [], [], null, -1, -10, false];
       struckAt = struckAt.map(() => []);
       before = { t: -10, keys: [] };
+      finder.forget();
     },
     /**
      * What was learned about the piano, for the next session: null, or an object with `tuningCents`, off A = 440 by so much: measured
@@ -3424,6 +4021,7 @@ export function createEngine(options) {
         owed.push(target.id);
       }
     } else {
+      if (!queue.some((t) => t.id === first.id)) finder.forget(); // (the page was taken elsewhere: what was struck so far tells nothing)
       [target, queue] = [first, line.slice(1)];
       since = Math.max(since, count / fs - BACK);
       // (A strike that was refused while the same keys were asked for was a try at that target: it is none at this one.)

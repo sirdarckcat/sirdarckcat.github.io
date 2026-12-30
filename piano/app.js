@@ -29,9 +29,10 @@ import { createTransport } from './transport.js';
 import { rehearsalLetter } from './view-data.js';
 import {
   addedLine, askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, cleanTitle, darkLine, darkNotice,
-  deafLine, emptyBarsNotice, emptyHandNotice, keyLabel, keyTitle, missedLine, movedOnLine, namesFor, noiseLine, noLyricsLine,
-  oneHandLine, oneHandNotice, openedNotice, placeTitle, refusedLine, repeatLine, roundNotice, silentNotice, spotText, stateLine,
-  storageLine, tuningLine, unopenedNotice, unsavedNotice, unsureLine, waitingLine, wrongLine,
+  deafLine, emptyBarsNotice, emptyHandNotice, foundLine, keyLabel, keyTitle, missedLine, movedOnLine, namesFor, noiseLine,
+  noLyricsLine, oneHandLine, oneHandNotice, onwardLine, openedNotice, placeTitle, refusedLine, repeatLine, roundNotice,
+  sectionNotice, silentNotice, spotText, stateLine, storageLine, tuningLine, unopenedNotice, unsavedNotice, unsureLine,
+  waitingLine, wrongLine,
 } from './words.js';
 
 /** The version the menu shows. */
@@ -39,7 +40,28 @@ export const APP_VERSION = '1.3';
 
 const OLD_ID = 'imported'; // what an earlier version, which kept one song and not in a library, has called that
 const VERDICT_SECONDS = 4; // how long a wrong or unsure verdict, or a passing line of the sign, stays
-const GLANCE_SECONDS = 2; // the same for what is only mentioned: a sound too faint to count as a try, a jump ahead
+const GLANCE_SECONDS = 2; // the same for what is only mentioned: a sound too faint to count as a try, a jump of a few steps
+// The page has gone to a player who was found far ahead, behind what the source was waiting for. That may be wrong, and nobody can
+// tell from the page how far it was: for this long the first tap on Back takes it to the very step it waited at, ...
+const FOUND_SECONDS = 20;
+// ... and whoever has said so is not looked for ahead again for this long, or until play has gone on from there by more steps
+// than the source waits for: the same playing would only take the page along once more.
+const BELIEVED_SECONDS = 60;
+// A section is done and its summary on show, and the player plays on: a performance on a loudspeaker does not stop there. The page
+// goes on with it once so many steps of the next section were struck (the finder asks for six in a row, and in time, before it
+// believes a player elsewhere; here nothing asks how they lie in time, so two more), at least this share of those gone by there, ...
+const ONWARD_STEPS = 8;
+const ONWARD_SHARE = 0.75; // (across a room a fifth of the steps of a performance go by unconfirmed)
+// ... and the first bars of it, so many, are over: the first bar of the next part is played by habit by many who then stop.
+const ONWARD_BARS = 2;
+// Whoever plays the section just played again without a tap must not be taken out of it, though the next one may be much like it.
+// So what is struck is laid on that section as well as it goes, and the page goes on once so many steps do not fit there. (One or two
+// are now and then confirmed by mistake, a slip taken for the step; and where a theme comes once more with a few keys changed, more
+// than three may never come.)
+const ONWARD_TELL = 3;
+// Each of these steps must come within twice the time the piece gives it and this much more, for the listener's answer and a
+// breath: whoever stops has stopped, and keeps the summary.
+const ONWARD_SECONDS = 2;
 // The keys of one chord never land at one instant. Until this long after the first of them the chord is being struck;
 // after it, it is being built, and the page begins to say what is there and what is missing.
 const BUILDING_SECONDS = 0.5;
@@ -92,6 +114,7 @@ function stepName(step, naming) {
  * @param {import('./chart.js').Chart} facts.chart  the chart the pass was played on
  * @param {{ from: number, to: number }} facts.range  first and last step of the stretch
  * @param {import('./model.js').Result[]} facts.results  how each step of the chart went
+ * @param {Set<number>} [facts.leapt]  the steps the page passed over on its way to a player who was found far ahead
  * @param {'mic' | 'midi' | 'keys'} [facts.input='mic']  what the pass was judged by
  * @param {boolean} [facts.timed=false]  play-along. A pass with a step early, late or missed in it is timed all the same
  * @param {string} [facts.title='']
@@ -102,12 +125,14 @@ function stepName(step, naming) {
  *   'miss'; `wrong` adds up the wrong keys. `bars` holds every step of the stretch bar by bar, the label of a
  *   pickup bar being 'P'. `spots` are the bars that cost most, worst first and at most three: neighbouring hard
  *   bars count as one spot of two bars; a step not got (moved on, not confirmed, missed) costs 2, a step early or
- *   late 1, and every wrong key 1. Each spot names the first of its steps that cost something (`step`, `bar`),
+ *   late 1, and every wrong key 1; a step of `leapt` costs nothing and is not counted in a spot: nobody has tried
+ *   it. Each spot names the first of its steps that cost something (`step`, `bar`),
  *   up to four of them by their keys (`names`), what happened (`text`) and the steps to loop: `from` the first
  *   step of its first bar to `to` the last step of its last.
  */
 export function summarizePass(facts) {
   const { chart, range, results, input = 'mic', timed = false, title = '', next = null, best = null, names = 'letters' } = facts;
+  const leapt = facts.leapt ?? new Set();
   const naming = { key: chart.song.key, names };
   const counts = { confirmed: 0, unconfirmed: 0, moved: 0, missed: 0, early: 0, late: 0, wrong: 0 };
   const tally = (into, status, wrong) => {
@@ -119,7 +144,10 @@ export function summarizePass(facts) {
     if (status === 'miss') into.missed += 1;
     into.wrong += wrong;
   };
-  const costOf = (mark) => (NOT_GOT.includes(mark.status) ? 2 : mark.status === 'early' || mark.status === 'late' ? 1 : 0) + mark.wrong;
+  // (A step the page leapt over is not confirmed, and what was struck while it waited there was no try at that step: nothing
+  // says that it is hard.)
+  const tried = (mark) => (NOT_GOT.includes(mark.status) ? 2 : mark.status === 'early' || mark.status === 'late' ? 1 : 0);
+  const costOf = (mark) => (leapt.has(mark.step) ? 0 : tried(mark) + mark.wrong);
   const bars = [];
   for (let index = range.from; index <= range.to; index++) {
     const step = chart.steps[index];
@@ -141,7 +169,7 @@ export function summarizePass(facts) {
     const marks = bars.slice(group.from, group.to + 1).flatMap((bar) => bar.steps);
     const hard = marks.filter((mark) => costOf(mark) > 0);
     const spot = { confirmed: 0, unconfirmed: 0, moved: 0, missed: 0, early: 0, late: 0, wrong: 0 };
-    for (const mark of marks) tally(spot, mark.status, mark.wrong);
+    for (const mark of marks) if (!leapt.has(mark.step)) tally(spot, mark.status, mark.wrong);
     const named = hard.slice(0, SPOT_STEPS_NAMED).map((mark) => stepName(chart.steps[mark.step], naming));
     return {
       step: hard[0].step,
@@ -289,7 +317,8 @@ export function startApp({ root, createView, env = {} }) {
   let spot = null; // { bars: [first, last], from, to } while a bar or a few are looped: their first and last step in this chart
   // How the steps of a stretch have gone: { range, results, timed, unheard, over }. The app keeps its own record because
   // a session forgets a round when the next begins, and ends with every change of input or mode, or when the microphone
-  // is lost; the pass goes on. `timed`: all of it was play-along. `unheard`: the microphone missed a step of it.
+  // is lost; the pass goes on. `timed`: all of it was play-along. `unheard`: the microphone missed a step of it. `leapt`: the
+  // steps the page passed over on its way to a player who was found far ahead.
   let pass = null;
   let revision = 0;
   let verdict = { kind: 'none', have: [], missing: [], wrong: [], tries: 0, of: 0 };
@@ -304,7 +333,19 @@ export function startApp({ root, createView, env = {} }) {
   let offer = ''; // the hand it is offered to practise alone
   const offered = new Set(); // the songs of this visit for which that has been offered
   let buildingAt = Infinity; // when a chord begun but not complete will be shown as being built
-  let flash = null; // a passing line of the sign, about what is over: { text, until, since }, the first in wall(), the last in clock()
+  // A passing line of the sign, about what is over: { text, until, since, jump, stray }: the times in wall() and in clock(); `jump`:
+  // 'few' or 'far' where it tells of steps passed over; `stray`: it is about strikes that the page did not take for the step.
+  let flash = null;
+  let queue = 0; // how many steps the source was told to wait for behind the current one: who gets farther at one blow was found
+  // The last jump to a player found far ahead, for as long as Back undoes it: { from: the step the page waited at, to: where it
+  // went, until, steps: how many it passed over, before: the one it followed, if that could still be undone }; with `left` when it was
+  // the way on from a summary: what that summary was made of.
+  let found = null;
+  // While a summary is on show and the player may be playing on: { session, results, range } of the section that follows, `until` when
+  // its next step must have been struck, and what tells whether it is not the one just played that is being played again: `twin`: that
+  // one ends with all of the next, key for key; `again`: what `playsAgain` said last; `strays`: how many strikes went wrong since then.
+  let onward = null;
+  let believed = null; // such a jump was undone: { to, until }: nobody is looked for ahead until play is past that step, or that time
   let lastAdvance = null;
   let countIn = null;
   let beats = []; // count-in beats announced and still to fall
@@ -439,6 +480,10 @@ export function startApp({ root, createView, env = {} }) {
       if (playState !== 'countin' && deafNow()) return deafNow();
     }
     if (playState === 'ready') return stateLine(settings.mode, playState, { tempo: settings.tempo, bpm: bpmAt(position()) });
+    // Whoever a jump took along by mistake strikes keys the page does not wait for, or stops. So for as long as Back undoes it, the
+    // way back goes before what is said of a strike (which key was wrong, the keyboard shows), and stays while nothing is played there.
+    const strays = verdict.kind === 'wrong' || verdict.kind === 'unsure' || flash?.stray;
+    if (found && (strays || (!flash && position() === found.to))) return wayBack();
     if (!session) return '';
     if (offer) return oneHandLine();
     const step = chart.steps[position()];
@@ -597,7 +642,8 @@ export function startApp({ root, createView, env = {} }) {
   // has been answered; and once refused, it is asked for again with the next tap that is no key of the piano.
   function updateWakeLock() {
     const playing = screen === 'practice' && (moving() || awakeInPause());
-    if (!visible() || !(playing || screen === 'soundcheck' || starting)) {
+    // (also while a summary listens on: whoever plays on from it does not touch the screen either)
+    if (!visible() || !(playing || onward || screen === 'soundcheck' || starting)) {
       dropLock();
       return;
     }
@@ -654,6 +700,7 @@ export function startApp({ root, createView, env = {} }) {
 
   // Nobody looks at the page any more: play stops, and what is worth keeping is kept.
   function putAway() {
+    stopOnward();
     if (pausePlay('hidden')) return; // which has saved the profile and the place
     saveProfile();
     savePlace(true);
@@ -692,7 +739,8 @@ export function startApp({ root, createView, env = {} }) {
   // One timer for all that passes by itself, set for whatever comes first.
   function scheduleLapse() {
     const dozing = awakeInPause() ? sleepAt : Infinity;
-    const passing = [verdictUntil, buildingAt, askingAt, clockDue, noticeUntil, dozing, flash ? flash.until : Infinity];
+    const [flashes, undoes, listensOn] = [flash, found, onward].map((one) => (one ? one.until : Infinity));
+    const passing = [verdictUntil, buildingAt, askingAt, clockDue, noticeUntil, dozing, flashes, undoes, listensOn];
     const next = visible() ? Math.min(...passing) : Infinity;
     if (next === lapseAt) return;
     if (lapseId !== null) cancelLater(lapseId);
@@ -710,7 +758,12 @@ export function startApp({ root, createView, env = {} }) {
         flash = null;
         touch();
       }
+      if (found && found.until <= at) {
+        found = null;
+        touch();
+      }
       if (noticeUntil <= at) dropNotice();
+      if (onward && onward.until <= at) stopOnward();
       if (askingAt <= at) {
         askingAt = Infinity;
         touch();
@@ -1151,6 +1204,7 @@ export function startApp({ root, createView, env = {} }) {
   // From a step on the pass is to be played again. Changed in place: another array would be another pass.
   function forgetFrom(step) {
     for (const result of pass.results.slice(step)) Object.assign(result, untouched());
+    for (const index of pass.leapt) if (index >= step) pass.leapt.delete(index);
     revision += 1;
   }
 
@@ -1182,10 +1236,16 @@ export function startApp({ root, createView, env = {} }) {
 
   function pushTarget() {
     if (!source) return;
-    const target = screen === 'soundcheck' && check ? check.target() : screen === 'practice' && session ? session.target() : null;
-    const key = target ? `${epoch}:${moves}:${target.id}:${target.then.map((next) => next.id).join()}` : '';
+    let target = screen === 'soundcheck' && check ? check.target() : screen === 'practice' && session ? session.target() : null;
+    if (believed && (wall() > believed.until || !session || session.state.position > believed.to)) believed = null;
+    if (screen === 'summary' && onward) target = onward.session.target();
+    // (Nobody is looked for far ahead who has said that the page was wrong, nor from a summary: there only step after step counts.)
+    if ((believed || onward) && target?.far) target = { ...target, far: [] };
+    const told = target ? [target, ...target.then, ...(target.far ?? [])] : []; // (a stretch that ends elsewhere may change `far` alone)
+    const key = target ? `${epoch}:${moves}:${told.map((step) => step.id).join()}` : '';
     if (key === pushed) return;
     pushed = key;
+    queue = target ? target.then.length : 0;
     source.setTarget(target);
   }
 
@@ -1198,6 +1258,7 @@ export function startApp({ root, createView, env = {} }) {
     if (measured && input.source === 'mic') micLatency = session.state.latency;
     if (session || loaded || transport.playing) silence();
     session = null;
+    onward = null;
     playState = 'ready';
     pausedBy = '';
     countIn = null;
@@ -1307,6 +1368,7 @@ export function startApp({ root, createView, env = {} }) {
     const at = clampStep(step);
     range = stretchOf(at);
     lastAdvance = null;
+    [found, believed] = [null, null];
     summary = null;
     epoch += 1;
     revision += 1;
@@ -1324,7 +1386,7 @@ export function startApp({ root, createView, env = {} }) {
     } else if (!starting) {
       // The pass goes on from here, unless it is over or was of another stretch.
       const goesOn = pass && !pass.over && at >= pass.range.from && at <= pass.range.to;
-      if (!goesOn) pass = { results: chart.steps.map(untouched), timed: true, unheard: false, over: false };
+      if (!goesOn) pass = { results: chart.steps.map(untouched), timed: true, unheard: false, over: false, leapt: new Set() };
       Object.assign(pass, { range, timed: pass.timed && along() });
       forgetFrom(at);
       const measured = micLatency === null ? {} : { latency: micLatency };
@@ -1358,7 +1420,7 @@ export function startApp({ root, createView, env = {} }) {
     const key = bestKey(whole ? '*' : title, pass.timed);
     const best = spot ? null : store.best(key);
     const judge = pass.unheard ? 'mic' : settings.input;
-    passed = { chart, range, results: pass.results, input: judge, timed: along(), title, next, best };
+    passed = { chart, range, results: pass.results, leapt: pass.leapt, input: judge, timed: along(), title, next, best };
     const counted = summed();
     if (!spot) store.setBest(key, { confirmed: counted.confirmed, steps: counted.steps });
     return counted;
@@ -1374,6 +1436,8 @@ export function startApp({ root, createView, env = {} }) {
     pausedBy = '';
     countIn = null;
     beats = [];
+    oneHanded = NOT_ONE_HAND;
+    offer = ''; // (also for whoever plays on from here)
     flash = null;
     verdictOf('none');
     screen = 'summary';
@@ -1390,21 +1454,27 @@ export function startApp({ root, createView, env = {} }) {
   // `inNoise`: whether what they follow from is a strike that hardly stood out of a loud room.
   function onSessionEvents(events, now, inNoise = false) {
     if (!events.length) return; // most frames and many strikes change nothing: nothing is drawn for them
-    let jumped = 0; // steps gone by unconfirmed at one blow: the source has caught up with a player who had moved on
+    // Steps gone by unconfirmed at one blow: the source has caught up with a player who had moved on. If they are more than it was
+    // waiting for, it has found the player again, and nobody has tried the steps on the way. (Behind the last step of the song it
+    // waits for nothing: that one alone was let go after its tries.)
+    let jumped = events.filter(({ type, status }) => type === 'advance' && status === 'unconfirmed').map(({ step }) => step);
+    const isFound = jumped.length > Math.max(queue, 1) && !along();
+    if (isFound) for (const step of jumped) pass.leapt.add(step);
     for (const event of events) {
       if (event.type === 'advance' || event.type === 'miss') {
         const status = event.type === 'miss' ? 'miss' : event.status;
         Object.assign(pass.results[event.step], { status, offset: event.type === 'miss' ? null : event.offset });
         if (status === 'miss' && settings.input === 'mic') pass.unheard = true;
-        if (status === 'unconfirmed') jumped += 1;
         lastAdvance = { step: event.step, status };
         moves += 1;
-        watchHands(event.step, status);
+        // (What was heard while the page waited for a player who was elsewhere says nothing of the hands they use.)
+        if (!isFound || status === 'hit') watchHands(event.step, status);
         askAfresh();
         oneHanded = { ...oneHanded, at: -1 };
         // Moved on by the app after unsure tries: said once, so that the step is not thought to be confirmed.
         const line = movedOnLine(status, false);
-        flash = line ? passingLine(line) : null;
+        if (line) flash = { ...passingLine(line), stray: true };
+        else if (!flash?.jump) flash = null; // (a jump stays said for its moment: whoever is caught up with plays on at once)
         verdictOf('waiting');
         revision += 1;
         savePlace(false);
@@ -1428,7 +1498,7 @@ export function startApp({ root, createView, env = {} }) {
         // was no strike at this step.
         loudness.afresh();
         settleVerdict();
-        flash = passingLine(repeatLine(event.status));
+        flash = { ...passingLine(repeatLine(event.status)), stray: true };
       } else if (event.type === 'countin') {
         if (settings.clicks) synth.click(event.time, event.downbeat);
         if (countIn && countIn.of === 0) countIn = { beat: 0, of: event.of, barBeat: 0 };
@@ -1438,11 +1508,14 @@ export function startApp({ root, createView, env = {} }) {
         if (!settings.loop) {
           // The stretch is done: the session is held where it came round to, and the summary takes over.
           session.pause(now);
+          listenOn(counted, now);
           showSummary(counted);
           return;
         }
         showNotice(roundNotice({ pass: event.pass, confirmed: counted.confirmed, steps: counted.steps }), ROUND_SECONDS);
         forgetFrom(range.from);
+        jumped = []; // (what was passed over belongs to the round that is over: the page is at its start again)
+        settleJump();
         Object.assign(pass, { timed: along(), unheard: false });
         lead();
       } else if (event.type === 'done') {
@@ -1450,7 +1523,17 @@ export function startApp({ root, createView, env = {} }) {
         return;
       }
     }
-    if (jumped > 1 && !along()) flash = passingLine(caughtUpLine(jumped), GLANCE_SECONDS);
+    if (isFound && jumped.length) {
+      // Said in bars, with the way back, and for longer than a few steps caught up with.
+      const [from, to, steps] = [jumped[0], session.state.position, jumped.length];
+      found = { from, to, until: wall() + FOUND_SECONDS, steps, before: found };
+      flash = { ...passingLine(wayBack()), jump: 'far' };
+      withdrawOffer();
+    } else if (jumped.length > 1 && !along()) {
+      flash = { ...passingLine(caughtUpLine(jumped.length), GLANCE_SECONDS), jump: 'few' };
+    }
+    // (A step let go after its tries shows nobody who has gone on from where Back went to: it is none of those that are waited for.)
+    if (believed && events.some(({ type }) => type === 'unclear')) believed.to += jumped.length;
     // The source is told at once, whoever moved play on. A step the clock gave up is news to it: were it left
     // listening for that one, it would take what is struck next for wrong, and every step after for missed.
     pushTarget();
@@ -1500,8 +1583,10 @@ export function startApp({ root, createView, env = {} }) {
     const count = progress.have.length;
     const at = wall();
     // The player is at this step now: what was said of the one before has been read, and makes room for what there is to say here.
-    // But for a key that is told of right after that: it was struck with the chord that is over, and is one of this one too.
-    if (flash && count && clock() > flash.since + PROGRESS_LATE) flash.until = Math.min(flash.until, at + BUILDING_SECONDS);
+    // But for a key that is told of right after that: it was struck with the chord that is over, and is one of this one too. (And
+    // the way back from a far jump stays its time: whoever was found plays on at once.)
+    const isRead = flash && flash.jump !== 'far' && clock() > flash.since + PROGRESS_LATE;
+    if (isRead && count) flash.until = Math.min(flash.until, at + BUILDING_SECONDS);
     if (verdict.kind === 'wrong' && at < verdictUntil - VERDICT_SECONDS + BUILDING_SECONDS) {
       // The right keys of the chord that had the wrong one in it: they are ticked, and what was said of that one stays.
       verdict = { ...verdict, have: progress.have, missing: progress.missing };
@@ -1523,7 +1608,8 @@ export function startApp({ root, createView, env = {} }) {
   // wrong. A step counts as soon as a strike at it was a try, for a hand may only have come before the other, or when it is left
   // without being confirmed; the third in a row makes the offer. One that is confirmed after all does not count, for the other hand
   // may be too soft to be heard each time, or not have played at all. One step confirmed at the first go, or left with other keys
-  // missing, and there is no row. `status`: how the step has ended, '' while it is played.
+  // missing, and there is no row. Nothing is offered while Back undoes a jump: the buttons would stand in its place. `status`: how
+  // the step has ended, '' while it is played.
   function watchHands(at, status = '') {
     const { notes } = chart.steps[at];
     if (along() || notes.every((note) => note.hand === notes[0].hand)) return;
@@ -1540,10 +1626,17 @@ export function startApp({ root, createView, env = {} }) {
       const more = oneHanded.hand === first.hand;
       oneHanded = { hand: first.hand, steps: more ? oneHanded.steps + 1 : 1, at };
       if (!more) offer = '';
-      if (oneHanded.steps < ONE_HAND_STEPS || notice || offered.has(song.id)) return;
+      if (oneHanded.steps < ONE_HAND_STEPS || notice || found || offered.has(song.id)) return;
       offered.add(song.id);
       offer = first.hand === 'R' ? 'right' : 'left';
     }
+  }
+
+  // The page has gone to a player who was found, and the way back is by the button in whose place the answers stand. Whoever has not
+  // given one is asked again after that, if one hand is all that is heard there too.
+  function withdrawOffer() {
+    if (offer) offered.delete(song.id);
+    offer = '';
   }
 
   // "I played it": the step ends as not confirmed when the app heard something it could not make out on this go,
@@ -1557,6 +1650,154 @@ export function startApp({ root, createView, env = {} }) {
     if (screen === 'practice' && lastAdvance && lastAdvance.step === at) {
       flash = passingLine(movedOnLine(lastAdvance.status, true));
     }
+  }
+
+  // ---------------------------------------------------------------- practice: on from a summary
+
+  // The next step of the section listened on to must be struck by then; `after` is the step struck last.
+  function waitOn(after) {
+    const next = chart.steps[onward.session.state.position];
+    onward.until = wall() + 2 * (next.time - chart.steps[after].time) + ONWARD_SECONDS;
+  }
+
+  // A section has been played to its end by somebody the page listens to, and its summary comes on show. Whoever plays on into the
+  // next one is listened to: a session of its own takes what the source hears of that section's first steps (pushTarget), and
+  // nothing shows of it until the page goes on. (Nobody plays on with the keys of the screen: each is a tap, and ends it.)
+  function listenOn(counted, now) {
+    if (settings.mode !== 'follow' || !source || starting || !counted.next) return;
+    const { firstStep: from, lastStep: to } = chart.sections[counted.next.section];
+    // Where the next section is the one just played once more, all of it or its end, nothing could ever tell that this one is not being
+    // played again from there; and nothing need, for the page shows the right keys in either.
+    const keys = (first, last) => chart.steps.slice(first, last + 1).map(({ notes }) => notes.map(({ midi }) => midi).join('+')).join(' ');
+    const twin = to - from <= range.to - range.from && keys(from, to) === keys(range.to - (to - from), range.to);
+    const measured = micLatency === null ? {} : { latency: micLatency };
+    onward = {
+      // (the session of that section as setup makes it: once the page has gone on, it is the one practised with)
+      session: createSession(chart, {
+        mode: 'wait',
+        loop: { from, to },
+        tempoScale: settings.tempo,
+        startStep: from,
+        autoAdvance: settings.autoAdvance,
+        ...(input.source === 'mic' ? measured : { latency: 0, lookahead: KEYS_AHEAD }),
+      }),
+      results: chart.steps.map(untouched),
+      range: { from, to },
+      twin,
+      again: new Array(range.to - range.from + 1).fill(0),
+      strays: 0,
+      until: Infinity,
+    };
+    onward.session.start(now);
+    waitOn(range.to);
+  }
+
+  // Whether a step has all keys of another: whoever strikes it is heard to strike that one. (Where any octave counts, the names of
+  // the keys are all that is heard.)
+  function holds(step, other) {
+    const heard = ({ midi }) => (settings.octaves ? midi % 12 : midi);
+    const keys = chart.steps[step].notes.map(heard);
+    return chart.steps[other].notes.every((note) => keys.includes(heard(note)));
+  }
+  // The step `one` of the next section was struck, `on` steps after the last one struck. Were it the section just played that is being
+  // played again, it could be any step of that: for each of them, how many of those struck do not fit on the way there that fits best.
+  function playsAgain(one, on) {
+    const { again, strays, twin, range: stretch } = onward;
+    const last = again.length - 1;
+    return again.map((_, i) => {
+      if (twin && last - i === stretch.to - one) return Infinity;
+      // The player is as many steps on as the page; or one more or one fewer, where a strike went unheard or was taken for the step
+      // after: that is as dear as a step that does not fit. At its end that section may be begun again, anywhere.
+      const way = (back, price) => (back >= 1 && back <= i ? again[i - back] + price : Infinity);
+      const least = Math.min(way(on, 0), way(on + 1, 1), way(on - 1, 1), again[last]);
+      // (Each strike that was wrong or unclear in the next section takes back one that does not fit in this, as far as there are any.)
+      return Math.max(0, least - strays) + (holds(range.from + i, one) ? 0 : 1);
+    });
+  }
+
+  function stopOnward() {
+    if (!onward) return;
+    onward = null;
+    pushTarget();
+  }
+
+  // What the source hears while the page listens on from a summary. Of what is wrong or unclear nothing is said there, and nothing
+  // moves on by itself.
+  function playsOn(event) {
+    if (event.type === 'wrong' || event.type === 'unclear') onward.strays++;
+    if (event.type !== 'match') return;
+    const now = clock();
+    const { session: next, results, range: stretch } = onward;
+    const was = next.state.position;
+    for (const said of next.handle(event, now)) {
+      if (said.type === 'loop') {
+        stopOnward(); // (a section shorter than what it takes to be sure: it is entered by a tap)
+        return;
+      }
+      if (said.type === 'advance') Object.assign(results[said.step], { status: said.status, offset: said.offset });
+    }
+    const at = next.state.position;
+    if (at === was) return; // (a match for a step that this section does not wait for)
+    const gone = results.slice(stretch.from, at).map(({ status }) => CONFIRMED.includes(status));
+    const struck = gone.filter(Boolean).length;
+    const [first, here, end] = [stretch.from, at, stretch.to].map((step) => chart.steps[step].bar);
+    const bars = Math.min(ONWARD_BARS, end - first); // (a part of two is over with its second: there the first has to do)
+    onward.again = playsAgain(at - 1, at - was);
+    onward.strays = 0;
+    const told = Math.min(...onward.again) >= ONWARD_TELL;
+    if (struck >= ONWARD_STEPS && struck >= ONWARD_SHARE * gone.length && here - first >= bars && told) {
+      goOn();
+      return;
+    }
+    waitOn(at - 1);
+    pushTarget();
+  }
+
+  // The player has played on: the page goes with them into the section it listened on to. What the summary said is told in short,
+  // and for as long as a jump can be undone the first tap on Back brings the summary back.
+  function goOn() {
+    const { session: next, results, range: stretch } = onward;
+    const left = { session, summary, passed, pass, range };
+    onward = null;
+    [session, range, summary] = [next, stretch, null];
+    pass = { results, range, timed: false, unheard: false, over: false, leapt: new Set() };
+    screen = 'practice';
+    playState = 'playing';
+    const at = session.state.position;
+    playFrom = at;
+    lastAdvance = { step: at - 1, status: results[at - 1].status };
+    found = { from: range.from, to: at, until: wall() + FOUND_SECONDS, left };
+    flash = { ...passingLine(wayBack()), jump: 'far' };
+    showNotice(sectionNotice({ title: left.summary.title, confirmed: left.summary.confirmed, steps: left.summary.steps }));
+    moves += 1;
+    revision += 1;
+    verdictOf('waiting');
+    place = at;
+    savePlace(true);
+    pushTarget();
+    touch();
+  }
+
+  // Back from a section the page has gone on into by itself: the summary it left is on show again, as it was, and the page does
+  // not listen on from it a second time, or the same playing would take it along once more.
+  function backToSummary(left) {
+    endPractice();
+    ({ session, passed, pass, range } = left);
+    dropNotice();
+    showSummary(left.summary);
+  }
+
+  // What the sign says for as long as Back undoes a jump: where that leads, and the bar the page is at by now.
+  function wayBack() {
+    if (found.left) return onwardLine();
+    const [from, at] = [found.from, position()].map((step) => chart.steps[step].bar);
+    return foundLine(from, at, found.steps);
+  }
+
+  // The page is no longer where a jump took it, or the player works on there: Back has nothing to undo, and nothing says it had.
+  function settleJump() {
+    found = null;
+    if (flash?.jump) flash = null;
   }
 
   // ---------------------------------------------------------------- practice: moving about
@@ -1583,6 +1824,8 @@ export function startApp({ root, createView, env = {} }) {
   function moveTo(step, { within = false } = {}) {
     let to = clampStep(step);
     if (within) to = Math.min(range.to, Math.max(range.from, to));
+    found = null; // (the player has taken the page elsewhere: what is done next is about that place)
+    if (to > position()) believed = null; // (whoever goes back farther still plays what took the page along)
     dropNotice();
     const next = stretchOf(to);
     const same = next.from === range.from && next.to === range.to;
@@ -1627,9 +1870,21 @@ export function startApp({ root, createView, env = {} }) {
 
   function goBack() {
     const at = position();
-    const to = Math.max(range.from, barMove(at, -1));
+    // After a jump to a player found far ahead the first tap undoes it.
+    const undo = found;
+    if (undo && undo.left) {
+      backToSummary(undo.left);
+      return;
+    }
+    const to = undo ? undo.from : Math.max(range.from, barMove(at, -1));
     if (settings.mode === 'follow') {
       moveTo(to, { within: true });
+      if (undo) {
+        const { before } = undo;
+        if (before && wall() < before.until) found = before; // (so the next tap undoes that one)
+        believed = { to: to + queue, until: wall() + BELIEVED_SECONDS };
+        pushTarget();
+      }
       if (moving()) flash = passingLine(backLine(chart.steps[to].bar));
       return;
     }
@@ -1691,6 +1946,7 @@ export function startApp({ root, createView, env = {} }) {
   function closeSource() {
     const old = source;
     source = null;
+    onward = null;
     loudness.reset();
     starting = null;
     askingAt = Infinity;
@@ -1760,6 +2016,10 @@ export function startApp({ root, createView, env = {} }) {
         return;
       }
       loudness.answer(event);
+      if (screen === 'summary' && onward) {
+        playsOn(event);
+        return;
+      }
       if (screen !== 'practice' || !session) return;
       // In play-along the clock moves play on: some keys of a chord are shown there, and what an answer was to matters to nobody.
       if (along() && event.type === 'progress') {
@@ -1966,11 +2226,13 @@ export function startApp({ root, createView, env = {} }) {
     } else if (key === 'through' || key === 'loop') {
       if (screen !== 'practice') return;
       dropNotice();
+      settleJump(); // (the player stays here; and what Back would return to may lie outside of the stretch chosen)
       range = stretchOf(position());
       revision += 1;
       if (session) {
         pass.range = range;
         session.setLoop(sessionLoop(), now);
+        pushTarget(); // (what lies behind the queue ends elsewhere now: the source looks for nobody beyond the end it was told)
         if (loaded) transport.stop(); // the other hand is loaded to the end of a stretch
         loaded = '';
       } else if (loaded === 'all') {
@@ -2104,6 +2366,7 @@ export function startApp({ root, createView, env = {} }) {
     enter(() => {
       const hasChart = Boolean(chart);
       if (action.type !== 'key') lockRefused = false; // whoever plays on the screen would ask for the lock at every key
+      stopOnward(); // whoever takes the page in hand says where it goes: nothing is listened on to behind their taps
       switch (action.type) {
         case 'start':
           if (!hasChart || !['mic', 'midi', 'keys'].includes(action.input)) break;

@@ -69,6 +69,13 @@ import { AS_ONE, whereStruck } from './chart.js';
 // Targets queued behind the current one, unless another number is asked for: so far a source can follow a player who
 // has moved on.
 const LOOKAHEAD = 8;
+// Whoever does not wait for the page is soon farther on than that. In wait mode the source is told of the steps behind the
+// queue as well, so that it can find them again; and of those before the current one, by which whoever plays a line again is
+// told from whoever has gone on. As far to either side as music goes before it comes again note for note, eight bars or
+// so: for that long nobody can tell where in it the player is, and who is farther on than the list then is lost for good.
+// Whoever starts again from the top is farther back than that, and plays what may come again ahead: the steps before the list
+// are told as well, in one list of numbers (see `goneBy`), by which a source can only tell that the player may be there.
+const AROUND = { seconds: 30, steps: 128 }; // at the written tempo, from the current step, and at most so many steps
 
 const WINDOW_SHARE = 0.45; // of the gap to the nearer neighbouring step
 const WINDOW_MIN = 0.06; // s
@@ -274,6 +281,18 @@ export function countsAsTry(event, since) {
  *   matcher then wants the keys of a chord struck together, and follows nobody who has moved on
  * @property {{ id: number, notes: number[], held: number[], also: number[] }[]} then  the next targets in order, at
  *   most as many as `lookahead` says
+ * @property {number} [time]  in wait mode, for the target and for each one in `then`: where in the song its step is, in
+ *   seconds at the written tempo (round a loop it goes on counting, so that it never falls from one target to the next)
+ * @property {object[]} [far]  in wait mode: the steps behind `then`, each like an entry of `then` with its `time`, by which a
+ *   source may find a player again who has gone on without the page: up to 128, no more than 30 s after the current step,
+ *   and none beyond the last step of a loop
+ * @property {object[]} [past]  in wait mode: the steps before the current one, likewise, the nearest last, by which a source
+ *   tells whoever plays something again from whoever has gone on: up to 128, no more than 30 s before the current step,
+ *   those before the first step of a loop as well: whoever runs up to a section from the bar before it plays them
+ * @property {Float64Array} [old]  in wait mode: all the steps before those of `past`, by which a source tells whoever starts
+ *   again from the top from whoever has gone on to where the same comes again. One list of numbers: of each step its time,
+ *   then how many keys it has and those keys, and the same for the keys held with it and for those it may be struck with.
+ *   Left out when there are none. (`time`, `far`, `past` and `old` are left out when `lookahead` is 0.)
  */
 
 /**
@@ -354,7 +373,9 @@ export function countsAsTry(event, since) {
  * `then`, which carries on at the start of the loop after its last step and ends with the chart otherwise. Each of
  * them has the keys of its step in `notes`, and the step's `held` and `also` lists as the chart gives them, put in
  * order (`also` is the keys of the hand that is not being practised; a step the chart gives no such list has none);
- * in a loop a target may have more in `also` than the chart gives its step, see below.
+ * in a loop a target may have more in `also` than the chart gives its step, see below. In wait mode it also has the
+ * steps behind those in `then` and the ones before it, in `far` and `past`, and all of them say when their step comes;
+ * and in `old` the steps before those of `past`, as numbers.
  * It is null before `start`, while paused, once done, and during a count-in until 0.15 s before the first strike
  * that can count (see `handle`). Pass it to the source whenever it may have changed: after `start`, `seek`,
  * `setLoop`, `pause`, `resume` and every call that returned events.
@@ -401,20 +422,24 @@ export function countsAsTry(event, since) {
  * of the call, not of the strike; the event's own times are on the source's clock and only their difference is
  * used. Events before `start`, while paused and after the end are ignored, as are events of other types than
  * these:
- * - 'match' for the current step finishes it and moves on. A match for a step up to `lookahead` ahead, which the
- *   source can only have reached through its queue, finishes the steps before it too. It is taken to have matched those
- *   on the way, and they are hits, but for the ones the match lists in `skipped`: these the source says it jumped
- *   over, following a player who had moved on, so nothing confirmed them and they are finished as 'unconfirmed'.
- *   Each step finished has its own 'advance' event, in playing order, the step matched last. Only the steps from
- *   the current one up to the one before the step matched can be skipped: whatever else the list names is
- *   ignored, the step matched included, and so is a `skipped` that is not a list. Any other match is stale and
- *   ignored, whatever it lists. After a `seek`, or a `setLoop` that moved play, the source may still be reporting
- *   from where play was: until a match has come for the very step play was moved to, or one for a step further on in
- *   `then` whose `skipped` shows that the source was listening for that step and jumped over it, every other match
- *   is ignored as well. Such a list names the step play was moved to and nothing but steps that can be skipped
- *   (in a loop, in the order they are played). A source that jumped from where play was lists the step it was
- *   listening for, which is none of those, so its match is not believed even when its list names the step play
- *   was moved to; nor is one whose list holds anything else that is no such step.
+ * - 'match' for the current step finishes it and moves on. A match for a step up to `lookahead` ahead, which
+ *   the source can only have reached through its queue, finishes the steps before it too. It is taken to have
+ *   matched those on the way, and they are hits, but for the ones the match lists in `skipped`: these the
+ *   source says it jumped over, following a player who had moved on, so nothing confirmed them and they are
+ *   finished as 'unconfirmed'. Each step finished has its own 'advance' event, in playing order, the step
+ *   matched last. Only the steps from the current one up to the one before the step matched can be skipped:
+ *   whatever else the list names is ignored, the step matched included, and so is a `skipped` that is not a
+ *   list. In wait mode a match may be for a step of `far` as well: the source has found the player again, who
+ *   had gone on without the page. It counts only if its `skipped` names every step on the way, the current one
+ *   included, for no source gets there step by step; and they are all finished as 'unconfirmed'. Any other
+ *   match is stale and ignored, whatever it lists. After a `seek`, or a `setLoop` that moved play, the source
+ *   may still be reporting from where play was: until a match has come for the very step play was moved to, or
+ *   one for a step further on in `then` or `far` whose `skipped` shows that the source was listening for that
+ *   step and jumped over it, every other match is ignored as well. Such a list names the step play was moved
+ *   to and nothing but steps that can be skipped (in a loop, in the order they are played). A source that
+ *   jumped from where play was lists the step it was listening for, which is none of those, so its match is
+ *   not believed even when its list names the step play was moved to; nor is one whose list holds anything
+ *   else that is no such step.
  * - 'wrong' counts against the current step and ends the streak, unless it names another step. One that says
  *   `counted: false` (the note matcher's word for a key that may be the player going on with the song) is passed
  *   on with that mark, and costs nothing yet. If the step is then struck after all, it was a slip: however many
@@ -658,9 +683,11 @@ export function createSession(chart, options) {
   // { start (song time of the bar line it begins on), length (seconds of song: the bars it spans),
   // gap (seconds of song from its last step to its first coming round) }.
   let seam = null;
+  let lap = 0; // seconds of song from a step of the loop to the same step a time round later
   // While there is a loop: the keys its steps may be struck with, where that is not the chart's
   // list (see alsoRound). By step.
   let roundAlso = new Map();
+  let packed = null; // all steps as a source is told of those long gone by: { list, ends: where each step ends in it }; see `goneBy`
   let passes = 0; // times the loop has come round
   let lastNow = -Infinity;
   // The song clock of play-along mode: song time `anchorSong` was reached at `anchorNow`.
@@ -814,7 +841,9 @@ export function createSession(chart, options) {
     last = looping ? clamp(Math.floor(Math.max(from, to)), 0, count - 1) : count - 1;
     state.loop = looping ? { from: first, to: last } : null;
     seam = timed && looping && !countIn ? seamOf(first, last) : null;
+    lap = looping ? seamOf(first, last).length : 0;
     roundAlso = looping ? alsoRound(first, last) : new Map();
+    packed = null;
   }
 
   // The step played after `index`: the next one, the first of the loop after its last, -1 after the end.
@@ -823,18 +852,23 @@ export function createSession(chart, options) {
     return looping ? first : -1;
   }
 
-  // How far down the source's queue the step `id` is: 0 for the current step, -1 when it is not in it.
+  // Is step `index` one that a source is told of although it lies behind its queue? (When that goes round a loop, none is.)
+  const isFar = (index) => !timed && queued > 0 && index > state.position + queued && index <= last
+    && index - state.position - queued <= AROUND.steps && times[index] - times[state.position] <= AROUND.seconds;
+
+  // How far ahead of play the step `id` is: 0 for the current step, up to `queued` down the source's queue, more behind that; -1
+  // when the source was not told of it.
   function stepsAhead(id) {
     let index = state.position;
     for (let ahead = 0; ahead <= queued && index >= 0; ahead++) {
       if (index === id) return ahead;
       index = following(index);
     }
-    return -1;
+    return isFar(id) ? id - state.position : -1;
   }
 
-  // The steps on the way to the one `ahead` down the source's queue, in playing order: the current
-  // step and those after it, up to the one before that step. They are what a match for it finishes.
+  // The steps on the way to the one `ahead` of play, in playing order: the current step and those
+  // after it, up to the one before that step. They are what a match for it finishes.
   function wayTo(ahead) {
     const way = [];
     for (let index = state.position; way.length < ahead; index = following(index)) way.push(index);
@@ -847,6 +881,43 @@ export function createSession(chart, options) {
     held: keyList(steps[index].held),
     also: roundAlso.has(index) ? [...roundAlso.get(index)] : keyList(steps[index].also),
   });
+
+  // What a source is told in wait mode on top of the current target and its queue `then`: the time of each, which goes on
+  // round a loop as if that were written out, and the steps before and behind them.
+  function around(then) {
+    const here = times[state.position];
+    let round = 0;
+    then.forEach((target, i) => {
+      if (target.id <= (i ? then[i - 1].id : state.position)) round += lap;
+      target.time = times[target.id] + round;
+    });
+    const placed = (index) => ({ ...targetOf(index), time: times[index] });
+    const past = [];
+    for (let index = state.position - 1; index >= 0 && here - times[index] <= AROUND.seconds && past.length < AROUND.steps; index--) {
+      past.unshift(placed(index));
+    }
+    const far = [];
+    for (let index = state.position + queued + 1; isFar(index); index++) far.push(placed(index));
+    const old = goneBy(state.position - past.length);
+    return { time: here, past, far, ...(old.length ? { old } : {}) };
+  }
+
+  // The steps before step `until`, packed into one list of numbers, for a list of a thousand targets with every call would cost a
+  // slow device more than the step it is made for: of each step its time, then how many keys it has, how many are held with it
+  // and how many the other hand may strike, each count with those keys behind it.
+  function goneBy(until) {
+    if (!packed) {
+      const list = [];
+      const ends = [0];
+      for (let index = 0; index < count; index++) {
+        const { notes, held, also } = targetOf(index);
+        list.push(times[index], notes.length, ...notes, held.length, ...held, also.length, ...also);
+        ends.push(list.length);
+      }
+      packed = { list: Float64Array.from(list), ends };
+    }
+    return packed.list.slice(0, packed.ends[until]);
+  }
 
   // Whether play is under way: started, not paused and not done.
   const playing = () => state.running && !state.paused;
@@ -1113,11 +1184,11 @@ export function createSession(chart, options) {
     // so one still where play was names a step off the way, even when its jump took it over the
     // step play is on. Were every match from down the queue ignored, play would stay behind a
     // source that has moved on, for good.
+    // One for a step behind the queue is a player found again: such a source names every step passed over.
     if (ahead < 0) return;
-    if (strict && ahead > 0) {
-      const way = wayTo(ahead);
-      if (!jumped.includes(state.position) || !jumped.every((id) => way.includes(id))) return;
-    }
+    const way = wayTo(ahead);
+    if (ahead > queued && !way.every((id) => jumped.includes(id))) return;
+    if (strict && ahead > 0 && !(jumped.includes(state.position) && jumped.every((id) => way.includes(id)))) return;
     strict = false;
     for (let i = 0; i < ahead; i++) complete(jumped.includes(state.position) ? 'unconfirmed' : 'hit', null, out, t);
     if (!timed) {
@@ -1333,7 +1404,8 @@ export function createSession(chart, options) {
         then.push(targetOf(index));
       }
       const target = { ...targetOf(state.position), then };
-      return timed ? { ...target, timed } : target;
+      if (timed) return { ...target, timed };
+      return queued ? { ...target, ...around(then) } : target;
     },
 
     start(now) {

@@ -6,7 +6,9 @@
 // tests cannot say; the last ones only make sure that a change which ruins the hearing does not pass unseen.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { buildChart } from '../chart.js';
 import { createEngine } from '../engine.js';
+import { createSession } from '../session.js';
 
 const FS = 48000;
 
@@ -115,15 +117,26 @@ const chord = (keys, time = 0.6, more = {}) => keys.map((midi, i) => ({ midi, ti
 // ------------------------------------------------------------------------------------------------ the app
 
 /**
- * Does what the app does: asks for the steps one after another, those behind each as its queue, and answers every match `answer`
- * seconds later. Returns all events.
+ * Does what the app does: asks for the steps one after another, from step `from` on, those behind each as its queue, and answers every
+ * match `answer` seconds later. With `around` it hands over the steps before each and those behind the queue as well, or only these
+ * when that is 'ahead'; and of the steps before each only the last `near` as they are, the others as the app tells of steps long
+ * gone by: in one list of numbers. At `sought.at` seconds the player takes the app to step `sought.to`. Returns all events.
  */
-function practise(audio, steps, { fs = FS, answer = 0.02, block = 1024, queue = 8, engine = createEngine({ sampleRate: fs }) } = {}) {
+function practise(audio, steps, options = {}) {
+  const { fs = FS, answer = 0.02, block = 1024, queue = 8, from = 0, around = false, engine = createEngine({ sampleRate: fs }) } = options;
   const line = steps.map((step, id) => ({ id, held: [], also: [], ...step }));
-  const ask = (i) => engine.setTarget(i < line.length ? { ...line[i], then: line.slice(i + 1, i + 1 + queue) } : null);
+  const numbers = ({ time, notes, held, also }) => [time, ...[notes, held, also].flatMap((list) => [list.length, ...list])];
+  const before = (i) => {
+    const first = Math.max(0, i - (options.near ?? i));
+    return { past: line.slice(first, i), ...(first && { old: Float64Array.from(line.slice(0, first).flatMap(numbers)) }) };
+  };
+  const ask = (i) => {
+    const more = around ? { ...(around === 'ahead' ? { past: [] } : before(i)), far: line.slice(i + 1 + queue) } : {};
+    engine.setTarget(i < line.length ? { ...line[i], then: line.slice(i + 1, i + 1 + queue), ...more } : null);
+  };
   const events = [];
-  const answers = [];
-  ask(0);
+  const answers = options.sought ? [{ due: options.sought.at, step: options.sought.to }] : [];
+  ask(from);
   for (let at = 0; at < audio.length; at += block) {
     while (answers.length && answers[0].due <= at / fs) ask(answers.shift().step);
     for (const event of engine.process(audio.subarray(at, Math.min(audio.length, at + block)))) {
@@ -527,7 +540,8 @@ test('nothing makes it throw, or give a number that is none', () => {
   const all = Array.from({ length: 88 }, (_, i) => 21 + i);
   const targets = [undefined, null, 5, {}, { id: 1 }, { id: 1, notes: [] }, { id: 1, notes: ['a', 300, -4] }, { id: 7, notes: all },
     { id: 2, notes: [60], then: 'no' },
-    { id: 3, notes: [60, 60, 64], held: null, also: [NaN], then: [null, { id: 4, notes: [62] }, ...many] }];
+    { id: 3, notes: [60, 60, 64], held: null, also: [NaN], then: [null, { id: 4, notes: [62] }, ...many] },
+    { id: 5, notes: [60], time: 'now', past: 3, far: 'none' }, { id: 6, notes: [60], time: 0, past: [null], far: [undefined, ...many] }];
   for (const options of [undefined, null, {}, { sampleRate: NaN, profile: { version: 1 }, unknown: true }]) {
     const engine = createEngine(options);
     for (const change of [undefined, null, {}, { unknown: 1 }, { octaveTolerant: 'yes' }]) engine.setOptions(change);
@@ -673,6 +687,152 @@ function practice(seed, steps, slips) {
   }
   return { line, strikes, slipped, seconds: time + 0.6 };
 }
+
+// ------------------------------------------------------------------------------------------------ gone on without the app
+
+/**
+ * Stretches of a piece that `practice` has made, each { from, to } in steps, played one after the other with `rest` seconds between
+ * them: `strikes`, `seconds`, and in `at` which step was struck when, as { step, time }.
+ */
+function stretches({ line, strikes }, list, rest = 0) {
+  const played = { strikes: [], at: [], seconds: 0.6 };
+  for (const { from, to } of list) {
+    const [start, end] = [line[from].time, line[to].time];
+    const later = played.seconds - start;
+    const within = ({ time }) => time > start - 0.001 && time < end - 0.001;
+    played.strikes.push(...strikes.filter(within).map((strike) => ({ ...strike, time: strike.time + later })));
+    played.at.push(...line.slice(from, to).map(({ time }, i) => ({ step: from + i, time: time + later })));
+    played.seconds += end - start + rest;
+  }
+  played.seconds += 0.6;
+  return played;
+}
+// Is a match for the step that was struck at its time?
+const struckAt = (played) => ({ id, onsetTime }) => played.at.some(({ step, time }) => step === id && Math.abs(onsetTime - time) < 0.06);
+const farther = ({ skipped = [] }) => skipped.length > 8; // than the queue reaches
+
+test('a player who has gone on without the app is found again, by what lies behind the queue and when it comes', () => {
+  // The app waits at step 3, and somebody plays from step 20 on: faster than is written, or slower.
+  const piece = practice(5, 48, 0);
+  const played = stretches(piece, [{ from: 20, to: 44 }]);
+  const audio = record(played.strikes, played.seconds);
+  for (const pace of [1.25, 0.8]) {
+    const line = piece.line.map((step) => ({ ...step, time: pace * step.time }));
+    const [first, ...rest] = of('match', practise(audio, line, { from: 3, around: true }));
+    assert.ok(first && first.id >= 25, `found at step ${first?.id}: it takes six strikes at least`);
+    assert.ok(first.id <= 33 && first.time < 6, `found at step ${first.id}: that took ${first.id - 19} strikes, up to ${first.time} s`);
+    assert.ok(first.time - first.onsetTime < 1, `found ${first.time - first.onsetTime} s after it was struck`);
+    assert.deepEqual(first.skipped, upTo(first.id).slice(3), 'every step on the way is named');
+    assert.ok([first, ...rest].every(struckAt(played)));
+    assert.ok(rest.length >= 0.85 * (43 - first.id), `and followed from there: ${rest.length} of ${43 - first.id} steps`);
+  }
+  // When the player takes the app elsewhere after five strikes, these tell nothing any more: it takes six new ones.
+  const sought = { at: played.at[5].time - 0.1, to: 12 };
+  const [later] = of('match', practise(audio, piece.line, { from: 3, around: true, sought }));
+  assert.ok(later && later.id >= 30 && struckAt(played)(later), `found at step ${later?.id}`);
+  // Whoever does not say what lies behind the queue, or not for each step when it comes, is told of nothing that lies there.
+  const { line } = piece;
+  const start = audio.subarray(0, 6 * FS);
+  const less = {
+    'no list': [line, {}],
+    'no times': [line.map(({ time, ...step }) => step), { around: true }],
+    'one time missing': [line.map((step, i) => (i === 40 ? { ...step, time: undefined } : step)), { around: true }],
+    'no two times': [line.map((step) => ({ ...step, time: 7 })), { around: true }],
+    'one step that is none': [line.map((step, i) => (i === 40 ? { ...step, notes: ['c'] } : step)), { around: true }],
+  };
+  for (const [name, [steps, options]] of Object.entries(less)) {
+    assert.deepEqual(of('match', practise(start, steps, { from: 3, ...options })).filter(farther), [], name);
+  }
+});
+
+test('... but nobody who goes back and plays again is carried off to where the same comes once more', () => {
+  // Fourteen steps after a verse, steps 4 to 19, it comes again twice, note for note. The player has come to its end, and goes back.
+  const piece = practice(7, 34, 0);
+  const { line } = piece;
+  const again = line[33].time + 0.5 - line[4].time;
+  const later = (by) => line.slice(4, 20).map((step) => ({ ...step, time: step.time + by }));
+  const steps = [...line, ...later(again), ...later(again + line[20].time - line[4].time)];
+  const played = stretches(piece, [{ from: 4, to: 20 }, { from: 4, to: 20 }, { from: 12, to: 20 }, { from: 8, to: 20 }], 0.4);
+  const audio = record(played.strikes, played.seconds);
+  const events = practise(audio, steps, { from: 4, around: true });
+  assert.deepEqual(matched(events), upTo(20).slice(4), 'the app has come to step 20, and stays there');
+  // (It takes the steps gone by to tell. Here a piece begins with what comes again as its steps 44 to 67; the app waits at step 27,
+  // and somebody plays that. To an engine that is not told what lies before, this is a player who has gone on.)
+  const other = practice(5, 48, 0);
+  const verse = stretches(other, [{ from: 20, to: 44 }]);
+  const lead = other.line[44].time - other.line[20].time + 0.5;
+  const whole = [
+    ...other.line.slice(20, 44).map((step) => ({ ...step, time: step.time - other.line[20].time })),
+    ...other.line.map((step) => ({ ...step, time: step.time + lead })),
+  ];
+  const sound = record(verse.strikes, verse.seconds);
+  const far = (options) => of('match', practise(sound, whole, { from: 27, ...options })).filter(farther).length;
+  assert.deepEqual([far({ around: true }), far({ around: 'ahead' })], [0, 1]);
+  // (Told of all but the last three of them in numbers, as of steps long gone by, it knows as well.)
+  assert.equal(far({ around: true, near: 3 }), 0);
+  // Nor within the queue: steps 22 and 23 are 7 and 8 once more. The player has come to step 20, goes back to step 6, and plays on.
+  const third = practice(9, 34, 0);
+  const near = third.line.map((step, i) => (i === 22 || i === 23 ? { ...third.line[i - 15], time: step.time } : step));
+  const back = stretches(third, [{ from: 3, to: 20 }, { from: 6, to: 12 }], 0.4);
+  const twice = record(back.strikes, back.seconds);
+  const taken = (options) => matched(practise(twice, near, { from: 3, ...options })).slice(17);
+  assert.deepEqual([taken({ around: true }), taken({ around: 'ahead' }).slice(0, 2)], [[], [22, 23]]);
+});
+
+test('... and when a key of any octave counts, so is somebody who has gone on and plays an octave higher', () => {
+  // Chords of three keys in an even beat; the app waits at step 2, and somebody plays from step 16 on, all of it an octave up.
+  const line = Array.from({ length: 48 }, (_, i) => (
+    { notes: [43 + ((5 * i) % 12), 55 + ((7 * i) % 11), 65 + ((3 * i) % 13)], time: 0.7 + 0.45 * i }));
+  const played = { at: line.slice(16, 44).map(({ time }, i) => ({ step: 16 + i, time: time - line[16].time + 0.6 })) };
+  const strikes = played.at.flatMap(({ step, time }) => chord(line[step].notes.map((midi) => midi + 12), time, { hold: 0.3 }));
+  const higher = record(strikes, played.at[27].time + 1.2);
+  const found = (engine) => of('match', practise(higher, line, { from: 2, around: true, engine })).filter(farther);
+  const [first, ...more] = found(createEngine({ sampleRate: FS, octaveTolerant: true }));
+  assert.ok(first && first.id >= 21 && first.id <= 40 && struckAt(played)(first), `found at step ${first?.id}`);
+  assert.deepEqual(more, [], 'once');
+  assert.deepEqual(found(createEngine({ sampleRate: FS })), [], 'as written, these are other keys');
+});
+
+test('... nor is anybody who strikes one chord again and again, or plays something else', () => {
+  // Far ahead a chord is struck a dozen times, in an even beat.
+  const { line } = practice(2, 14, 0);
+  const beat = Array.from({ length: 12 }, (_, i) => ({ notes: [55, 59, 62], time: line[13].time + 0.5 + 0.4 * i }));
+  const same = beat.flatMap(({ time }) => chord([55, 59, 62], time - beat[0].time + 0.6, { hold: 0.3 }));
+  const other = practice(9, 24, 0);
+  for (const [strikes, seconds] of [[same, 6], [other.strikes, other.seconds]]) {
+    assert.deepEqual(of('match', practise(record(strikes, seconds), [...line, ...beat], { from: 2, around: true })).filter(farther), []);
+  }
+  // Nor whoever plays the chords that come far ahead with one key of each a third too high. The strikes as a whole fit that place;
+  // the members, who have the last word, take none of these chords for its step.
+  const chords = Array.from({ length: 48 }, (_, i) => (
+    { notes: [43 + ((5 * i) % 12), 55 + ((7 * i) % 11), 67 + ((3 * i) % 13)], time: 0.7 + 0.45 * i }));
+  const wrong = chords.slice(16, 32).flatMap(({ notes: [low, middle, high] }, i) => (
+    chord([low, middle + 3, high], 0.6 + 0.45 * i, { hold: 0.3 })));
+  assert.deepEqual(of('match', practise(record(wrong, 8.4), chords, { from: 1, around: true })).filter(farther), []);
+});
+
+test('... and the session goes on from there: it takes the match, and every step on the way for played but not confirmed', () => {
+  const piece = practice(6, 48, 0);
+  const notes = piece.line.flatMap(({ notes: keys, time }) => keys.map((midi) => (
+    { midi, hand: midi < 58 ? 'L' : 'R', tick: Math.round(960 * time), dur: 200 })));
+  const session = createSession(buildChart({ ppq: 480, notes }), { mode: 'wait', startStep: 3 });
+  const engine = createEngine({ sampleRate: FS });
+  const played = stretches(piece, [{ from: 20, to: 44 }]);
+  const audio = record(played.strikes, played.seconds);
+  session.start(0);
+  let asked = null;
+  for (let i = 0; i < audio.length; i += 1024) {
+    if (session.target().id !== asked) engine.setTarget(session.target());
+    asked = session.target().id;
+    for (const event of engine.process(audio.subarray(i, i + 1024))) if (event.type !== 'progress') session.handle(event, (i + 1024) / FS);
+  }
+  const ends = session.state.results.map(({ status }) => status);
+  const found = ends.indexOf('hit');
+  assert.ok(found >= 25 && found <= 33, `found at step ${found}`);
+  assert.deepEqual(new Set(ends.slice(3, found)), new Set(['unconfirmed']));
+  assert.ok(ends.slice(found, 44).filter((status) => status === 'hit').length >= 0.85 * (44 - found), `${ends.slice(found, 44)}`);
+  assert.equal(session.state.position, 44);
+});
 
 test('it hears: nearly every step of a piece is taken at its first strike, and next to no slip, on a small part of one processor', (t) => {
   const count = { steps: 0, taken: 0, slips: 0, passed: 0, blamed: 0 };

@@ -11,11 +11,11 @@ import { buildChart } from '../chart.js';
 import { keyFromSignature, noteName } from '../theory.js';
 import {
   addedLine, askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, checkedLine, checkNote, chordAsk,
-  chordFinding, cleanTitle, darkLine, darkNotice, deafLine, emptyBarsNotice, emptyHandNotice, importErrorLine, INPUT_ABOUT,
+  chordFinding, cleanTitle, darkLine, darkNotice, deafLine, emptyBarsNotice, emptyHandNotice, foundLine, importErrorLine, INPUT_ABOUT,
   keyLabel, keyTitle, levelFinding, listOf, lowNotesFinding, midiTrouble, missedLine, movedOnLine, namesFor, noiseLine,
-  noKeyboardWarning, noLyricsLine, oneHandLine, oneHandNotice, openedNotice, placeTitle, refusedLine, repeatLine, roomFinding, roundNotice,
-  silentNotice, spotText, stateLine, storageLine, titleFromFileName, transposedFinding, tuningFinding, tuningLine, unopenedNotice,
-  unsavedNotice, unsureLine, waitingLine, wrongLine,
+  noKeyboardWarning, noLyricsLine, oneHandLine, oneHandNotice, onwardLine, openedNotice, placeTitle, refusedLine, repeatLine,
+  roomFinding, roundNotice, sectionNotice, silentNotice, spotText, stateLine, storageLine, titleFromFileName, transposedFinding,
+  tuningFinding, tuningLine, unopenedNotice, unsavedNotice, unsureLine, waitingLine, wrongLine,
 } from '../words.js';
 import { SONG_FILE, songFrom } from './fixtures/song.js';
 
@@ -246,6 +246,15 @@ describe('the one line of the sign', () => {
   test('caught up, waiting for the browser, and an input that hears nothing', () => {
     assert.equal(caughtUpLine(3), 'Caught up: three steps on.');
     assert.equal(caughtUpLine(12), 'Caught up: 12 steps on.');
+    // Found far ahead: nobody counts steps over such a distance, and the page may be wrong: in bars, and the way back first, for a
+    // phone shows no more than the first sentence.
+    assert.equal(foundLine(28, 36, 61), 'Press Back for bar 28. Now at bar 36.');
+    assert.equal(foundLine(0, 2, 12), 'Press Back to return. Now at bar 2.');
+    assert.equal(foundLine(7, 7, 12), 'Press Back to return. Caught up: 12 steps on.');
+    assert.equal(onwardLine(), 'Press Back to return. On to the next section.');
+    // (On a phone 320 px wide the way back must be whole too: a word like 'the pickup' or 'the summary' in it would be cut short.)
+    const jumps = [foundLine(128, 136, 61), foundLine(0, 2, 12), foundLine(7, 7, 12), onwardLine()];
+    for (const line of jumps) assert.ok(line.indexOf('.') < 23, line);
     assert.equal(askingLine('mic'), 'Allow the microphone. The browser is asking.');
     assert.equal(askingLine('midi'), 'Allow the MIDI keyboard. The browser is asking.');
     assert.equal(deafLine(noKeyboardWarning().code), 'No keyboard. Plug one in. It is used at once.');
@@ -331,6 +340,8 @@ describe('the one line of the sign', () => {
     check(oneHandLine(), plain, 'one hand');
     check(noiseLine(), plain, 'a loud room');
     for (const steps of [2, 3, 8, 12]) check(caughtUpLine(steps), plain, 'caught up');
+    for (const [from, to] of [[0, 2], [28, 36], [88, 99], [7, 7]]) check(foundLine(from, to, 12), plain, 'found');
+    check(onwardLine(), plain, 'on from a summary');
     for (const input of ['mic', 'midi']) check(askingLine(input), plain, 'asking');
     for (const code of ['no-midi-keyboard', 'no-sound', 'interrupted', 'recovering']) check(deafLine(code), plain, code);
     check(darkLine(), plain, 'dark');
@@ -380,6 +391,7 @@ describe('the summary, the song map and the notices', () => {
   test('the notices, and what they say where one line of a phone is all they have', () => {
     const says = [
       [roundNotice({ pass: 2, confirmed: 14, steps: 16 }), 'Round 2: 14 of 16 confirmed.', 'Round 2: 14 of 16.'],
+      [sectionNotice({ title: 'Verse 1', confirmed: 14, steps: 16 }), 'Verse 1: 14 of 16 confirmed.', 'Last section: 14 of 16.'],
       [silentNotice(), 'This browser gives no sound. The rest works.', 'No sound in this browser.'],
       [emptyHandNotice('left'), 'This song has no left hand. Showing both.', 'No left hand in this song.'],
       [emptyHandNotice('right'), 'This song has no right hand. Showing both.', 'No right hand in this song.'],

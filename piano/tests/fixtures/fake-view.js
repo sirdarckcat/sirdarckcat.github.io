@@ -218,6 +218,7 @@ export function checkModel(model) {
     const offerable = practice.state === 'playing' && isObject(settings) && settings.mode === 'follow' && settings.hands === 'both';
     need(!practice.offer || offerable, 'one hand alone is offered only while follow waits for both');
     need(!practice.offer || isFilled(practice.message), 'practice.message must ask what practice.offer offers');
+    need(!practice.offer || !/\bBack\b/.test(practice.message), 'practice.message names a button in whose place practice.offer stands');
   }
 
   const check = model.soundcheck;

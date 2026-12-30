@@ -264,6 +264,30 @@ export function caughtUpLine(steps) {
 }
 
 /**
+ * The line of the sign when the page has gone to a player who was found far ahead: the way back, and where the page is now, in bars,
+ * for nobody counts steps. The way back comes first: a phone has room for one of the two sentences, and the bars on show say the other.
+ * It names a bar by its number alone: 'the pickup' would be cut short on a phone 320 px wide.
+ * @param {number} from  the bar the page waited in; 0 is a pickup bar
+ * @param {number} to  the bar it has gone to
+ * @param {number} steps  how many steps it jumped over
+ * @returns {string} 'Press Back for bar 28. Now at bar 36.'; within one bar 'Press Back to return. Caught up: 12 steps on.'
+ */
+export function foundLine(from, to, steps) {
+  const back = from === 0 || from === to ? 'Press Back to return.' : `Press Back for bar ${from}.`;
+  return `${back} ${from === to ? caughtUpLine(steps) : `Now at bar ${to}.`}`;
+}
+
+/**
+ * The line of the sign when the page has gone on from a summary with a player who played on into the next section: the way back first
+ * here too (to the summary: that word would be cut short on a small phone, upright or on its side). Which section, the bars on show
+ * say, and the header once the notice about the section left has gone.
+ * @returns {string}
+ */
+export function onwardLine() {
+  return 'Press Back to return. On to the next section.';
+}
+
+/**
  * The line of the sign for a state in which nothing is being judged.
  * @param {'follow' | 'along' | 'listen'} mode
  * @param {'ready' | 'countin' | 'playing' | 'paused' | 'finished'} state
@@ -407,6 +431,18 @@ export function spotText(counts, input) {
 export function roundNotice({ pass, confirmed, steps }) {
   const count = `Round ${pass}: ${confirmed} of ${steps}`;
   return { text: `${count} confirmed.`, short: `${count}.` };
+}
+
+/**
+ * How a section went whose summary the page has left to go on with the player.
+ * @param {object} facts
+ * @param {string} facts.title  the section's name
+ * @param {number} facts.confirmed  steps confirmed in it
+ * @param {number} facts.steps  steps of the section
+ * @returns {NoticeWords} 'Verse 1: 14 of 16 confirmed.', 'Last section: 14 of 16.'
+ */
+export function sectionNotice({ title, confirmed, steps }) {
+  return { text: `${title}: ${confirmed} of ${steps} confirmed.`, short: `Last section: ${confirmed} of ${steps}.` };
 }
 
 // 'n cents flat' as far as it goes, or '' for a piano that is in tune or not measured.

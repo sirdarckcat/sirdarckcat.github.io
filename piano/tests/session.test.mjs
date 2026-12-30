@@ -299,13 +299,43 @@ function checkState(session, chart, label = 'state', calledBack = false) {
   for (let index = following(position); index >= 0 && queue.length < 8; index = following(index)) queue.push(index);
   assert.deepEqual(target.then.map((next) => next.id), queue, `${label}: the queue is the steps that follow`);
   const lists = loop ? roundOf(chart, loop) : null;
-  [target, ...target.then].forEach(({ id, notes, held, also, ...rest }, place) => {
+  const { then, past, far, old } = target;
+  const waits = mode === 'wait';
+  [target, ...then, ...(waits ? [...past, ...far] : [])].forEach(({ id, notes, held, also, ...rest }, place) => {
     const step = chart.steps[id];
     assert.deepEqual(notes, step.notes.map((note) => note.midi), `${label}: the keys of target ${id}`);
     assert.deepEqual(held, keysOf(step.held), `${label}: the held keys of target ${id}`);
     assert.deepEqual(also, alsoOf(chart, loop, id, lists), `${label}: the keys target ${id} may be struck with`);
-    const more = place ? {} : { then: target.then, ...(mode === 'tempo' ? { timed: true } : {}) };
-    assert.deepEqual(rest, more, `${label}: what else a target holds (place ${place} of the queue)`);
+    const around = place ? {} : { then, past, far, ...(old && { old }) };
+    const more = waits ? { time: rest.time, ...around } : place ? {} : { then, timed: true };
+    assert.deepEqual(rest, more, `${label}: what else target ${id} holds (place ${place})`);
+  });
+  if (!waits) return;
+  // Around the queue: the steps of the last 30 s of song before the current one, also those before a loop, and those behind the
+  // queue of the next 30 s, unless that has come round. Each says when it comes, and round the loop the queue counts on.
+  const { time: here } = chart.steps[position];
+  const steps = (from, to) => chart.steps.slice(from, to).map((step) => ({ id: step.index, time: step.time }));
+  const placed = (list) => list.map(({ id, time }) => ({ id, time }));
+  const before = steps(Math.max(0, position - 128), position).filter(({ time }) => here - time <= 30);
+  assert.deepEqual(placed(past), before, `${label}: the steps before the current one`);
+  // ... and all the steps before those, in one list of numbers: of each its time, and then its keys, the keys held with it and the
+  // keys it may be struck with, each of the three with their number before them.
+  const longGone = chart.steps.slice(0, position - past.length).flatMap((step) => {
+    const keys = [step.notes.map((note) => note.midi), keysOf(step.held), alsoOf(chart, loop, step.index, lists)];
+    return [step.time, ...keys.flatMap((list) => [list.length, ...list])];
+  });
+  assert.ok(old === undefined ? !longGone.length : old instanceof Float64Array, `${label}: the steps long gone by are numbers, or none`);
+  assert.deepEqual([...(old ?? [])], longGone, `${label}: the steps long gone by`);
+  const behind = queue.at(-1) === position + 8 ? steps(position + 9, Math.min(last, position + 136) + 1) : [];
+  assert.deepEqual(placed(far), behind.filter(({ time }) => time - here <= 30), `${label}: the steps behind the queue`);
+  assert.equal(target.time, here, `${label}: when the current step comes`);
+  let laps = 0;
+  let lap = null;
+  then.forEach((next, i) => {
+    if (next.id <= (i ? then[i - 1].id : position)) laps++;
+    lap ??= laps ? next.time - chart.steps[next.id].time : null;
+    near(next.time, chart.steps[next.id].time + laps * lap, `${label}: when target ${next.id} comes, ${laps} times round`);
+    assert.ok(next.time > (i ? then[i - 1].time : here), `${label}: target ${next.id} comes after the one before it`);
   });
 }
 
@@ -396,22 +426,85 @@ test('the target is the current step with the next eight queued behind it', () =
   ]);
   const session = createSession(chart);
   session.start(0);
+  const then = [
+    { id: 1, notes: [62], held: [], also: [] },
+    { id: 2, notes: [53, 65], held: [29, 41], also: [] },
+    ...[67, 69, 71, 72, 74, 76].map((midi, i) => ({ id: 3 + i, notes: [midi], held: [], also: [] })),
+  ];
+  const first = { id: 0, notes: [48, 60, 64], held: [36], also: [] };
   assert.deepEqual(session.target(), {
-    id: 0,
-    notes: [48, 60, 64],
-    held: [36],
-    also: [],
-    then: [
-      { id: 1, notes: [62], held: [], also: [] },
-      { id: 2, notes: [53, 65], held: [29, 41], also: [] },
-      ...[67, 69, 71, 72, 74, 76].map((midi, i) => ({ id: 3 + i, notes: [midi], held: [], also: [] })),
-    ],
+    ...first,
+    then: then.map((next) => ({ ...next, time: next.id })),
+    time: 0,
+    past: [],
+    far: [77, 79].map((midi, i) => ({ id: 9 + i, notes: [midi], held: [], also: [], time: 9 + i })),
   });
   session.handle(match(0), 1);
   assert.deepEqual(session.target().then.map((next) => next.id), [2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(session.target().past, [{ ...first, time: 0 }]);
   const timed = playAlong(chart);
-  assert.deepEqual(timed.target(), { ...session.target(), ...timed.target(), timed: true }, 'in play-along it says that the clock runs');
-  assert.ok(timed.target().then.every((next) => !('timed' in next)), 'which holds for the queue as well');
+  assert.deepEqual(timed.target(), { ...first, then, timed: true }, 'in play-along it says that the clock runs, and no more');
+});
+
+test('wait mode: a target says what lies behind the queue and before the current step, and when each step comes', () => {
+  const chart = evenChart(400, 0.125);
+  const session = createSession(chart, { startStep: 200 });
+  session.start(0);
+  const { time, then, past, far, old } = session.target();
+  assert.deepEqual([time, ...then.map((next) => next.time)], [25, 25.125, 25.25, 25.375, 25.5, 25.625, 25.75, 25.875, 26]);
+  assert.deepEqual([far.length, far[0].id, far.at(-1).id], [128, 209, 336], 'no more than 128 steps behind the queue');
+  assert.deepEqual([past.length, past[0].id, past.at(-1).id], [128, 72, 199], 'no more than 128 steps, the nearest last');
+  assert.deepEqual(far[0], { id: 209, notes: evenChart(400).steps[209].notes.map((note) => note.midi), held: [], also: [], time: 26.125 });
+  // The 72 steps before those are numbers in one list, five for each of these: its time, one key, none held, none to be struck with it.
+  assert.ok(old instanceof Float64Array);
+  assert.equal(old.length, 72 * 5);
+  assert.deepEqual([...old.slice(0, 10)], [0, 1, 60, 0, 0, 0.125, 1, 61, 0, 0]);
+  assert.deepEqual([...old.slice(-5)], [71 * 0.125, 1, 60 + (71 % 12), 0, 0]);
+  old.fill(0);
+  assert.equal(session.target().old[2], 60, 'a list of its own with every call');
+  checkState(session, chart);
+
+  const around = (options, seconds = 0.125) => {
+    const other = createSession(evenChart(400, seconds), options);
+    other.start(0);
+    if (!('lookahead' in options)) checkState(other, evenChart(400, seconds));
+    return ['past', 'far'].map((which) => other.target()[which]?.map((next) => next.id));
+  };
+  const longGone = (options) => {
+    const other = createSession(chart, options);
+    other.start(0);
+    return other.target().old;
+  };
+  const ends = ([one, other]) => [one[0], one.at(-1), other[0], other.at(-1)];
+  assert.deepEqual(ends(around({ startStep: 200 }, 1)), [170, 199, 209, 230], 'no farther than 30 s of song to either side');
+  assert.deepEqual(around({ startStep: 390 })[1], [399], 'to the end of the chart');
+  assert.deepEqual(around({ startStep: 0 })[0], []);
+  const none = [longGone({ startStep: 0 }), longGone({ startStep: 128 })];
+  assert.deepEqual([...none, longGone({ startStep: 129 }).length], [undefined, undefined, 5], 'none while `past` holds them all');
+  assert.equal(longGone({ startStep: 200, lookahead: 0 }), undefined);
+  assert.deepEqual(ends(around({ startStep: 200, lookahead: 3 })), [72, 199, 204, 331], 'behind as long a queue as was asked for');
+  assert.deepEqual(around({ startStep: 200, lookahead: 0 }), [undefined, undefined], 'a source that follows nobody has no use for it');
+  // In a loop: nothing beyond its last step, and nothing at all behind the queue once that comes round. What lies before its first
+  // step is told as ever: whoever runs up to a section from the bar before plays it, and must not pass for somebody farther on.
+  assert.deepEqual(ends(around({ loop: { from: 190, to: 220 }, startStep: 200 })), [72, 199, 209, 220]);
+  assert.deepEqual(ends(around({ loop: { from: 190, to: 220 }, startStep: 190 })), [62, 189, 199, 220]);
+  assert.deepEqual(around({ loop: { from: 190, to: 208 }, startStep: 200 })[1], []);
+  assert.deepEqual(around({ loop: { from: 190, to: 205 }, startStep: 200 })[1], []);
+  assert.equal(longGone({ loop: { from: 190, to: 220 }, startStep: 190 }).length, 62 * 5);
+});
+
+test('wait mode: the steps long gone by are told as the loop of the moment has them', () => {
+  // Round a loop its first step may be struck with what the other hand has around its last. 140 steps a second apart, each with a
+  // key of the other hand, and play near the end of them: the first steps are long gone by.
+  const chart = makeChart(Array.from({ length: 140 }, (_, i) => [i, [60 + (i % 12)], [], [36 + (i % 12)]]));
+  const session = createSession(chart, { loop: { from: 0, to: 139 }, startStep: 135 });
+  session.start(0);
+  checkState(session, chart);
+  const round = [...session.target().old];
+  assert.equal(round.length, 105 * 6 + 1, 'the first step with two keys of the other hand, in the loop');
+  session.setLoop(null, 1);
+  checkState(session, chart);
+  assert.deepEqual([...session.target().old].slice(0, 6), [0, 1, 60, 0, 1, 36], 'and with its own alone when the loop is gone');
 });
 
 test('as many steps are queued as are asked for, and a match is believed as far down', () => {
@@ -440,7 +533,9 @@ test('the queue runs out with the chart', () => {
   assert.deepEqual(session.target().then.map((next) => next.id), [4, 5]);
   session.handle(match(3), 1);
   session.handle(match(4), 2);
-  assert.deepEqual(session.target(), { id: 5, notes: [65], held: [], also: [], then: [] });
+  const { past, ...rest } = session.target();
+  assert.deepEqual(rest, { id: 5, notes: [65], held: [], also: [], then: [], time: 5, far: [] });
+  assert.equal(past.length, 5);
 });
 
 test('in a loop the queue carries on at its first step', () => {
@@ -451,7 +546,9 @@ test('in a loop the queue carries on at its first step', () => {
   session.handle(match(2), 1);
   session.handle(match(3), 2);
   assert.deepEqual([session.target().id, ...session.target().then.map((next) => next.id)], [4, 2, 3, 4, 2, 3, 4, 2, 3]);
-  assert.deepEqual(session.target().then[0], { id: 2, notes: [62], held: [], also: [] });
+  // The loop spans two bars, from 2 s to 6 s: each of its steps comes again 4 s after the last time.
+  assert.deepEqual(session.target().then[0], { id: 2, notes: [62], held: [], also: [], time: 6 });
+  assert.deepEqual(session.target().then.map((next) => next.time), [6, 7, 8, 10, 11, 12, 14, 15]);
 
   const one = createSession(chart, { loop: { from: 7, to: 7 } });
   one.start(0);
@@ -507,7 +604,8 @@ test('a target carries the keys its step may be struck with, and so does every t
     const more = mode === 'tempo' ? { timed: true } : {};
     const session = createSession(chart, { mode, countInBeats: 0 });
     session.start(0);
-    assert.deepEqual(session.target(), {
+    const keys = ({ time, past, far, then, ...target }) => ({ ...target, ...(then && { then: then.map(keys) }) });
+    assert.deepEqual(keys(session.target()), {
       id: 0,
       notes: [72],
       held: [],
@@ -536,7 +634,7 @@ test('a target carries the keys its step may be struck with, and so does every t
       { id: 3, notes: [77], held: [], also: [] },
       { id: 4, notes: [79], held: [], also: [36, 43] },
     ];
-    assert.deepEqual(looped.target(), { ...once[0], then: [...once.slice(1), ...once, once[0]], ...more }, `${mode}: in a loop`);
+    assert.deepEqual(keys(looped.target()), { ...once[0], then: [...once.slice(1), ...once, once[0]], ...more }, `${mode}: in a loop`);
     checkState(looped, chart);
   }
 
@@ -3562,6 +3660,66 @@ test('wait mode: only the steps on the way to the step matched can be skipped, w
   assert.deepEqual(play([1], 0), [], 'so is one for a step play has left');
 });
 
+test('wait mode: a match for a step behind the queue is a player found again: believed when it names every step on the way', () => {
+  const chart = evenChart(200, 0.25);
+  const range = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
+  const at = (step, options) => {
+    const session = createSession(chart, { startStep: step, ...options });
+    session.start(0);
+    return session;
+  };
+  const session = at(2);
+  session.handle(match(2), 1);
+  session.handle(wrong(3), 2);
+  session.handle({ ...wrong(3), counted: false }, 2);
+  const found = session.handle(match(30, { skipped: range(3, 30) }), 3);
+  assert.deepEqual(found, [...range(3, 30).map(unconfirmedEvent), hitEvent(30)], 'what is passed over is left unconfirmed, in order');
+  const { position, stats } = session.state;
+  assert.deepEqual([position, stats.hits, stats.unconfirmed, stats.wrong, stats.streak], [31, 2, 27, 1, 1]);
+  assert.deepEqual(session.state.results[3], { status: 'unconfirmed', offset: null, wrong: 1, unclear: 0 });
+  assert.deepEqual(session.handle(match(31), 4), [hitEvent(31)], 'and play goes on from there');
+  checkState(session, chart);
+
+  // What comes of a match for step `id` while play is on step 3: how far it takes play, or null when it is ignored.
+  const goes = (id, skipped, other = at(3)) => {
+    const was = JSON.stringify(other.state);
+    const events = other.handle(match(id, { skipped }), 1);
+    if (!events.length) assert.equal(JSON.stringify(other.state), was, 'a match that is ignored changes nothing');
+    checkState(other, chart);
+    return events.length ? other.state.position : null;
+  };
+  // No source gets behind its queue step by step, so a list that leaves a step out was not made by one that has found the player.
+  for (const list of [undefined, null, 'all', [], [3], range(4, 30), range(3, 29), range(3, 30).filter((step) => step !== 17)]) {
+    assert.equal(goes(30, list), null, `skipped: ${JSON.stringify(list)}`);
+  }
+  assert.equal(goes(30, range(0, 60)), 31, 'what is not on the way is passed over in a list, as ever');
+  assert.deepEqual([goes(12, range(3, 12)), goes(123, range(3, 123)), goes(124, range(3, 124))], [13, 124, null], 'as far as 30 s of song');
+  const dense = createSession(evenChart(200, 0.1), { startStep: 3 });
+  dense.start(0);
+  assert.deepEqual(dense.handle(match(140, { skipped: range(3, 140) }), 1), [], 'and as 128 steps behind the queue');
+  assert.equal(dense.handle(match(139, { skipped: range(3, 139) }), 1).length, 137);
+  assert.equal(goes(1, range(0, 60)), null, 'never back');
+  const alone = at(3, { lookahead: 0 });
+  assert.deepEqual(alone.handle(match(30, { skipped: range(3, 30) }), 1), [], 'nor for a source that is to follow nobody');
+
+  // To the end of the chart, and in a loop to its last step; where the queue comes round, nothing lies behind it.
+  assert.deepEqual(types(at(180).handle(match(199, { skipped: range(180, 199) }), 1)).slice(-2), ['advance', 'done']);
+  const loop = { from: 2, to: 25 };
+  assert.deepEqual([goes(24, range(3, 24), at(3, { loop })), goes(26, range(3, 26), at(3, { loop }))], [25, null]);
+  const round = at(3, { loop }).handle(match(25, { skipped: range(3, 25) }), 1);
+  assert.deepEqual(types(round).slice(-2), ['advance', 'loop']);
+  assert.equal(goes(4, [...range(5, 13), 2, 3], at(5, { loop: { from: 2, to: 12 } })), null);
+
+  // After a seek such a match has to show that the source was listening for the step sought, like any other.
+  const sought = at(3);
+  sought.seek(20, 1);
+  assert.deepEqual([goes(40, range(3, 40), sought), goes(40, range(20, 41), sought), goes(40, range(20, 40), sought)], [null, null, 41]);
+
+  // In play-along the clock moves play on: nobody is lost there, and nobody found.
+  const timed = playAlong(chart);
+  assert.deepEqual(timed.handle(match(30, { skipped: range(0, 30) }), 101), []);
+});
+
 test('wait mode: after a seek, a match down the queue is believed when it lists the step sought as skipped', () => {
   const chart = evenChart(12);
   const session = createSession(chart);
@@ -4755,6 +4913,7 @@ function createChecker(session, chart, label, counted = true) {
     auto: 0, // steps play moved on from by itself, for their unclear strikes
     passed: 0, // steps the player passed
     jumped: 0, // steps a match listed as skipped
+    foundAgain: 0, // matches for a step behind the queue that were believed
     idle: 0, // calls that did nothing because play was paused
     resumed: 0, // the times play was taken up again
   };
@@ -4810,6 +4969,14 @@ function createChecker(session, chart, label, counted = true) {
     return queue;
   };
 
+  // The steps behind those at which a player may be found again, in wait mode: as far as 30 s of song from the step play was on,
+  // and no farther than the loop. (That it is no more than 128 of them makes no difference in the charts used here.)
+  const farThen = () => {
+    const end = state.loop ? state.loop.to : chart.steps.length - 1;
+    const far = (step) => step.index > before.position + 8 && step.index <= end && step.time - chart.steps[before.position].time <= 30;
+    return waiting ? chart.steps.filter(far).map((step) => step.index) : [];
+  };
+
   // What the events of a call may be, going by its kind and its first argument: the count-in, the
   // loop coming round and the end aside, which follow from the rest. `tooSoon`: it tells of a
   // strike made before the step counted in to could be struck.
@@ -4843,12 +5010,17 @@ function createChecker(session, chart, label, counted = true) {
       // the steps on the way as well: but after play was moved, only once the source is in step with it.
       // How far down the queue the step matched is: 0 for the step play was on, -1 when it is not in the queue.
       const queue = queueThen();
+      const far = queue.includes(input.id) ? [] : farThen();
+      if (far.includes(input.id)) queue.push(...far);
       const ahead = queue.indexOf(input.id);
       const way = queue.slice(0, Math.max(ahead, 0));
       const lists = (step) => Array.isArray(input.skipped) && input.skipped.includes(step);
       // A list that shows the source in step: it jumped from the step play is on, and names nothing but steps on the way.
       const fromHere = lists(before.position) && input.skipped.every((entry) => way.includes(entry));
-      const believed = ahead === 0 || (ahead > 0 && (inStep || fromHere));
+      // Behind the queue the player was found again: the list names every step that was passed over.
+      const found = ahead > 8 && way.every(lists);
+      const believed = ahead === 0 || (ahead > 0 && (inStep || fromHere) && (ahead <= 8 || found));
+      seen.foundAgain += believed && found ? 1 : 0;
       const due = Array(believed ? ahead + 1 : 0).fill('advance');
       // The step play was on is struck, by this match or on the way: what may have been the player going on was a slip.
       if (perhaps && believed && !(ahead > 0 && lists(before.position))) {
@@ -5672,7 +5844,7 @@ test('random calls in any order never break the books', () => {
   const totals = {
     ...{ advance: 0, miss: 0, wrong: 0, unclear: 0, loop: 0, done: 0, countin: 0, hit: 0, early: 0, late: 0, skipped: 0, unconfirmed: 0 },
     ...{ inTime: 0, auto: 0, passed: 0, jumped: 0, idle: 0, resumed: 0, target: 0, tooSoon: 0, calledBack: 0, noTry: 0, letPass: 0 },
-    ...{ charged: 0, found: 0, repeated: 0, repeat: 0, lapsed: 0 },
+    ...{ charged: 0, found: 0, foundAgain: 0, repeated: 0, repeat: 0, lapsed: 0 },
   };
   for (let seed = 1; seed <= 80; seed++) {
     const random = rng(seed * 104729);
@@ -5724,7 +5896,13 @@ test('random calls in any order never break the books', () => {
         const noList = ['all', null, position, { 0: position, length: 1 }];
         const skipped = any([way, some, some, [...nonsense, ...some], nonsense, [], ...noList]);
         call('handle', match(target.then[place].id, { skipped }), time);
-      } else if (roll < 0.56) call('handle', match(pick(), random() < 0.5 ? { skipped: [pick(), pick(), position] } : {}), time);
+      } else if (roll < 0.55 && target && target.far && target.far.length) {
+        // One for a step behind the queue: it names every step on the way, as a source would, or leaves some out, or names others.
+        const place = Math.floor(random() * target.far.length);
+        const way = [target, ...target.then, ...target.far.slice(0, place)].map((next) => next.id);
+        const skipped = any([way, way, [...way].reverse(), [...way, pick()], way.slice(1), way.filter(() => random() < 0.9), undefined]);
+        call('handle', match(target.far[place].id, { skipped }), time);
+      } else if (roll < 0.57) call('handle', match(pick(), random() < 0.5 ? { skipped: [pick(), pick(), position] } : {}), time);
       else if (roll < 0.64) {
         const mark = random() < 0.2 ? { counted: false } : {};
         call('handle', { ...wrong(random() < 0.8 ? position : pick(), struck), ...mark }, time);
@@ -5798,23 +5976,36 @@ function strays(session, expected) {
 }
 
 test('the whole song, wait mode: a player at an exact keyboard hits every step, and the targets are the chart\'s own', async () => {
-  const asListed = ({ index, notes, held, also }) => ({ id: index, notes: notes.map((note) => note.midi), held, also });
+  const asListed = ({ index, notes, held, also, time }) => ({ id: index, notes: notes.map((note) => note.midi), held, also, time });
   for (const hands of ['both', 'right', 'left']) {
     const { chart, createNoteMatcher } = await wholeSong(hands);
     const targets = chart.steps.map(asListed);
+    // The step, the eight after it, those of the 30 s of song from it on behind them, and those of the 30 s before it.
+    // ... and all before those as numbers: the time of each, and its three lists of keys, each with its length before it.
+    const numbers = ({ notes, held, also, time }) => [time, ...[notes, held, also].flatMap((keys) => [keys.length, ...keys])];
+    const listed = (index) => {
+      const past = targets.slice(Math.max(0, index - 128), index).filter(({ time }) => targets[index].time - time <= 30);
+      const old = Float64Array.from(targets.slice(0, index - past.length).flatMap(numbers));
+      return {
+        ...targets[index],
+        then: targets.slice(index + 1, index + 9),
+        far: targets.slice(index + 9, index + 137).filter(({ time }) => time - targets[index].time <= 30),
+        past,
+        ...(old.length ? { old } : {}),
+      };
+    };
     const count = chart.steps.length;
     assert.ok(count > 100, `${hands}: ${count} steps`);
     const session = createSession(chart);
     const matcher = createNoteMatcher();
     session.start(0);
     matcher.setTarget(session.target());
-    let differing = 0; // targets that are not the step and the eight after it, as the chart lists them
+    let differing = 0; // targets that are not the step and those around it, as the chart lists them
     let withOtherHand = 0; // targets that list keys of the hand that is not practised
     let returned = 0;
     for (const step of chart.steps) {
       const target = session.target();
-      const { index } = step;
-      differing += isDeepStrictEqual(target, { ...targets[index], then: targets.slice(index + 1, index + 9) }) ? 0 : 1;
+      differing += isDeepStrictEqual(target, listed(step.index)) ? 0 : 1;
       withOtherHand += target.also.length ? 1 : 0;
       const now = 1 + step.index / 5;
       for (const event of step.notes.flatMap((note) => matcher.noteOn(note.midi, now))) returned += session.handle(event, now).length;
