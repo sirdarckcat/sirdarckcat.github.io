@@ -677,6 +677,8 @@ export function createSession(chart, options) {
   let scale = 1;
   // The range being played: the loop, or the whole chart.
   let first = 0;
+  let reached = 0; // the farthest step play has come to since the player last took it somewhere
+  let aside = []; // results of steps gone back over, by step, until they are played anew
   let last = count - 1;
   let looping = false;
   // Set while the loop is one that is played round in time (play-along with no count-in), null otherwise:
@@ -899,7 +901,7 @@ export function createSession(chart, options) {
     const far = [];
     for (let index = state.position + queued + 1; isFar(index); index++) far.push(placed(index));
     const old = goneBy(state.position - past.length);
-    return { time: here, past, far, ...(old.length ? { old } : {}) };
+    return { time: here, past, far, piece: packed.list, bars: packed.bars, hands: packed.hands, back: first, front: Math.max(reached, state.position), last, ...(old.length ? { old } : {}) };
   }
 
   // The steps before step `until`, packed into one list of numbers, for a list of a thousand targets with every call would cost a
@@ -914,7 +916,7 @@ export function createSession(chart, options) {
         list.push(times[index], notes.length, ...notes, held.length, ...held, also.length, ...also);
         ends.push(list.length);
       }
-      packed = { list: Float64Array.from(list), ends };
+      packed = { list: Float64Array.from(list), ends, bars: steps.map((step, i) => (i && steps[i - 1].bar === step.bar ? 0 : 1)), hands: steps.flatMap((step, i) => keysOf(i).map((key) => step.notes.reduce((both, note) => both | (note.midi !== key ? 0 : note.hand === 'L' ? 1 : 2), 0))) };
     }
     return packed.list.slice(0, packed.ends[until]);
   }
@@ -1056,6 +1058,8 @@ export function createSession(chart, options) {
 
   // A jump breaks the run: the streak ends, and what the source reports next may be from before it.
   function jump(index, t) {
+    reached = index;
+    aside = [];
     strict = true;
     stats.streak = 0;
     enter(index, t);
@@ -1071,6 +1075,7 @@ export function createSession(chart, options) {
 
   // Leaves the step just finished: on to the next, round to the start of the loop, or to the end.
   function moveOn(out, t) {
+    reached = Math.max(reached, state.position);
     if (state.position < last) {
       state.position += 1;
       lastTry = -Infinity;
@@ -1168,9 +1173,37 @@ export function createSession(chart, options) {
     state.latencyKnown = true;
   }
 
+  // The source has found the player at another step of those already played: play goes on from there. What is known of the steps in
+  // between stays with them until they are played anew.
+  function goesAlong(event, t, out) {
+    const from = state.position;
+    if (timed || !Number.isInteger(event.id) || event.id < first || event.id > last || event.id === from) return;
+    reached = Math.max(reached, from);
+    strict = false;
+    stats.streak = 0;
+    const struck = event.struck || [];
+    if (event.id < from) {
+      for (let i = event.id; i < from; i++) if (state.results[i].status !== 'pending') aside[i] = { ...state.results[i] };
+      enter(event.id, t);
+      out.push({ type: 'back', from, step: event.id });
+    } else {
+      out.push({ type: 'back', from, step: event.id });
+      while (state.position < event.id) {
+        const kept = aside[state.position];
+        complete(struck.includes(state.position) ? 'hit' : kept ? kept.status : 'unconfirmed', null, out, t);
+        if (kept) state.results[state.position - 1].wrong = kept.wrong;
+      }
+    }
+    complete(event.unsure ? 'unconfirmed' : 'hit', null, out, t, strikeTime(event, t));
+  }
+
   function onMatch(event, t, out) {
     // Even a stale match shows how slow the source is.
     if (reportTime(event) !== null) reports.add(reportTime(event));
+    if (event.back) {
+      goesAlong(event, t, out);
+      return;
+    }
     const ahead = stepsAhead(event.id);
     // The source gets ahead by matching, so the steps before the one it names were struck as
     // well. Their own events never came, and with them went all that was known of their timing.
@@ -1276,7 +1309,7 @@ export function createSession(chart, options) {
   // the step tells that it was a slip. All such keys together count as one: the more there are, the likelier it is that
   // the player did go on, and that the step was only completed by keys of later ones.
   function onWrong(event, t, out) {
-    if (isStale(event) || comesLate(event, t)) return;
+    if (event.behind || isStale(event) || comesLate(event, t)) return;
     const notes = keyList(event.notes);
     if (isRepeat(notes, event, t) && behind.found && behind.keys.length > 1) {
       out.push(repeatEvent(notes));
@@ -1289,7 +1322,7 @@ export function createSession(chart, options) {
   // A strike the source could make nothing of: heard while the step was current, not the step for
   // all it can tell, and not clearly anything else either.
   function onUnclear(event, t, out) {
-    if (isStale(event)) return;
+    if (event.behind || isStale(event)) return;
     const notes = keyList(event.notes);
     if (isRepeat(notes, event, t)) {
       out.push(repeatEvent(notes));
@@ -1304,7 +1337,7 @@ export function createSession(chart, options) {
   // somebody who strikes what there is to strike, while a key is not heard; and where none is missing
   // the source has heard them all and still does not take it for the step.
   function onProgress(event, t, out) {
-    if (timed || isStale(event)) return;
+    if (event.behind || timed || isStale(event)) return;
     const have = keyList(event.have);
     const grows = have.some((key) => !had.has(key)) && keyList(event.missing).length > 0;
     bring(have, strikeTime(event, t));

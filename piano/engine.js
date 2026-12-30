@@ -3056,6 +3056,389 @@ export function createFinder(anyOctave = () => false) {
     },
   };
 }
+// ================================================================================================= the tracker
+// Where in the piece is a player who goes over things again? The committee waits for one target and asks whether each strike was that
+// one. The tracker keeps, strike after strike, for every step of the piece what the best account comes to in which the last strike of
+// the piece was that step: the next step in about the time it takes at the player's own pace, the same once more, one too many, or a new
+// start somewhere. The page has no part in it: the account goes on where the player is, wherever the page is taken. The piece is laid
+// out up to three times: as both hands play it, and as each of them would play it alone.
+
+const TRACK_KEPT = 14; // strikes that can still be taken back or said better
+const TRACK_SAYS = 5; // no strike speaks more strongly than this for a step or against it
+const TRACK_MISSED = 3; // a key of a step that was not heard costs no more than this
+const TRACK_SKIP = 4; // a strike is at most so many steps after the one before it, ...
+const TRACK_LEFT = 1.5; // ... with this for each step left out
+const TRACK_EXTRA = 2.2; // a strike that is none of a step
+const TRACK_AGAIN = 3; // the same step struck once more ...
+const TRACK_SPREAD = 0.25; // ... or 1, when so soon that it is the rest of a chord
+const TRACK_QUIT = 1; // from here on something that is no part of the piece
+const TRACK_SWAY = 0.2; // a step comes early or late by this, as a logarithm, two times in three
+const TRACK_LATE = 2.5; // ... and no more than this is paid for one that comes late: people stop and look ...
+const TRACK_LATER = 6; // ... (but after a pause nobody leaves steps out) ...
+const TRACK_EARLY = 4; // ... or early
+const TRACK_LEARN = 0.35; // share of what a step was off that goes into the pace
+const START_KNOWN = 3.5; // a new start where the player has started last, with START_NEXT more for each place they have started at since, ...
+const START_NEXT = 0.7;
+const START_FRONT = 3.5; // ... at the farthest step they had come to, ...
+const START_BAR = 3.5; // ... at the first step of a bar, with this for each e-fold it is farther back ...
+const START_BARS = 1.2;
+const START_ANY = 7.5; // ... at any other step before the page, with this for each e-fold it is farther away than so many steps ...
+const START_FAR = 1.2;
+const START_NEAR = 16;
+const START_AHEAD = 12; // ... at one the player has never been to, ...
+const START_OUT = 10; // ... and at one before the stretch that is practised
+const START_NEW = 3; // on top for a step the player has never been to, unless it is in one of the bars just before the page
+const START_NEAR_BARS = 3;
+const START_ALONE = 2; // on top for one hand alone, unless that hand was playing alone before
+const START_IN_TIME = 1; // on top when the strike came no later than the next step was due: people stop before they start again
+const TRACK_NEVER = -1e9;
+
+function createTracker(anyOctave = () => false) {
+  const unlikely = Math.log(STRUCK_SHARE / (1 - STRUCK_SHARE));
+  let given = null; // the piece as it was handed over
+  let piece = null; // ... and laid out: { count, times, bars, keys, ends: [keys from, held from, also from] by step, ways }
+  let trail = []; // the strikes of late: { t, odds, matched: it has moved the page }
+  let states = []; // what the accounts come to after each of them, and before the first
+  let homes = []; // the steps where the player has started of late, the last one first
+  let returned = []; // ... and of these the ones they had gone back to
+  let barOf = []; // how many bars have begun up to each step
+  let been = new Uint8Array(0); // the steps the player has been to
+  let taken = -1; // where the player has taken the page, until they start there
+  let page = 0; // the step the page waits at ...
+  let [first, front, last] = [0, 0, 0]; // ... the first it may go to, the farthest it had come to, and the last one of the stretch
+  const own = new Float64Array(KEYS);
+  const other = new Float64Array(KEYS);
+  const byName = new Float64Array(KEYS);
+
+  // `list`: for each step its time, and its notes, held and also, each with their count before them. `hands`: for each of the notes in turn
+  // the hand that strikes it, 1 for the left, 2 for the right, 3 for both.
+  function lay(list, bars, hands) {
+    const [times, keys, ends, by] = [[], [], [], []];
+    for (let i = 0, n = 0; i < list.length;) {
+      times.push(list[i++]);
+      const at = [];
+      for (let kind = 0; kind < 3; kind++) {
+        at.push(keys.length);
+        for (let count = list[i++]; count > 0; count--) {
+          by.push(kind ? 0 : hands?.[n++] ?? 3);
+          keys.push(Math.round(list[i++]) - LOW);
+        }
+      }
+      ends.push(at);
+    }
+    ends.push([keys.length, keys.length, keys.length]);
+    // The ways to play it: which steps in turn, and which of their keys.
+    const way = (hand) => {
+      const [steps, notes, index] = [[], [], new Int32Array(times.length).fill(-1)];
+      for (let a = 0; a < times.length; a++) {
+        const mine = [];
+        for (let i = ends[a][0]; i < ends[a][1]; i++) if (by[i] & hand) mine.push(keys[i]);
+        if (!mine.length) continue;
+        index[a] = steps.length;
+        steps.push(a);
+        notes.push(mine);
+      }
+      return { hand, steps, notes, index };
+    };
+    const ways = [way(3), way(1), way(2)];
+    return { count: times.length, times, keys, ends, bars: bars ?? [], ways: ways[1].steps.length && ways[2].steps.length ? ways : [ways[0]] };
+  }
+
+  const blank = (tempo = NaN) => ({
+    t: -Infinity,
+    none: 0, // what it comes to when the last strike was no part of the piece
+    base: -TRACK_QUIT, // ... and when none has been since the last match
+    tempo, // the player's pace against the written one, as a logarithm
+    alone: 0, // the way that was the best
+    accounts: piece.ways.map(({ steps: { length: n } }) => ({
+      sum: new Float64Array(n).fill(TRACK_NEVER),
+      at: new Float64Array(n).fill(-Infinity), // when the step was struck
+      pace: new Float64Array(n).fill(NaN),
+      run: new Int32Array(n), // how many steps since the start
+      from: new Int32Array(n).fill(-1), // the step they started at
+      prev: new Int32Array(n).fill(-1), // the one of this way before this one
+    })),
+  });
+
+  // What a strike says for each step of each way, against its being any other step or something else.
+  function speak(odds) {
+    let all = 0;
+    for (let k = 0; k < KEYS; k++) {
+      const p = 1 / (1 + Math.exp(-odds[k]));
+      const [yes, no] = [p / STRUCK_SHARE, (1 - p) / (1 - STRUCK_SHARE)];
+      other[k] = Math.log(yes * ASTRAY + no * (1 - ASTRAY));
+      own[k] = Math.log(yes * (1 - DEAF) + no * DEAF) - other[k];
+      all += other[k];
+    }
+    const named = anyOctave();
+    for (let k = 0; named && k < KEYS; k++) {
+      byName[k] = own[k];
+      for (let j = k % 12; j < KEYS; j += 12) byName[k] = Math.max(byName[k], own[j] - ANY_OCTAVE);
+    }
+    const heard = named ? byName : own;
+    let [mean, many] = [0, 0];
+    const says = piece.ways.map(({ steps, notes }) => {
+      const out = new Float64Array(steps.length);
+      for (let i = 0; i < steps.length; i++) {
+        let sum = all;
+        let best = TRACK_NEVER;
+        for (const k of notes[i]) {
+          sum += Math.max(heard[k], -TRACK_MISSED);
+          best = Math.max(best, heard[k]);
+        }
+        for (let j = piece.ends[steps[i]][1]; j < piece.ends[steps[i] + 1][0]; j++) if (other[piece.keys[j]] < 0) sum -= other[piece.keys[j]];
+        out[i] = best > 0 ? sum : Math.min(sum, all - 1); // (a step of which no key was heard was not struck)
+        mean += Math.exp(Math.min(out[i], 20));
+      }
+      many += steps.length;
+      return out;
+    });
+    const usual = Math.log(0.5 + (0.5 * mean) / many);
+    for (const out of says) for (let i = 0; i < out.length; i++) out[i] = clip(out[i] - usual, -TRACK_SAYS, TRACK_SAYS);
+    return says;
+  }
+
+  // The price of a new start at step a.
+  function startAt(a) {
+    if (a > front + 1) return START_AHEAD + 0.02 * (a - front);
+    if (a < first) return START_OUT;
+    if (Math.abs(a - front) <= 1) return START_FRONT;
+    const bars = Math.abs(barOf[Math.max(0, page - 1)] - barOf[a]);
+    const any = START_ANY + START_FAR * Math.max(0, Math.log(Math.max(1, Math.abs(page - a)) / START_NEAR));
+    const bar = piece.bars[a] ? START_BAR + START_BARS * Math.log(Math.max(1, bars)) : Infinity;
+    const at = homes.findIndex((home) => Math.abs(home - a) <= 1);
+    return Math.min(Math.min(any, bar) + (been[a] || bars <= START_NEAR_BARS ? 0 : START_NEW), at >= 0 ? START_KNOWN + START_NEXT * at : Infinity);
+  }
+
+  function weigh(was, { t, odds, matched }) {
+    const says = speak(odds);
+    const now = blank(was.tempo);
+    now.t = t;
+    const { times, ways } = piece;
+    let most = was.none;
+    let due = -Infinity;
+    was.accounts.forEach(({ sum, at, pace }, w) => {
+      const { steps } = ways[w];
+      for (let i = 0; i < steps.length; i++) {
+        if (sum[i] - TRACK_QUIT <= most) continue;
+        most = sum[i] - TRACK_QUIT;
+        due = i + 1 < steps.length ? at[i] + 1.3 * (times[steps[i + 1]] - times[steps[i]]) * Math.exp(Number.isNaN(pace[i]) ? 0 : pace[i]) : -Infinity;
+      }
+    });
+    now.none = most;
+    const early = t < due ? START_IN_TIME : 0;
+    let [top, topPace] = [TRACK_NEVER, NaN];
+    ways.forEach(({ steps }, w) => {
+      const [before, after] = [was.accounts[w], now.accounts[w]];
+      const alone = w && was.alone !== w ? START_ALONE : 0;
+      for (let i = 0; i < steps.length; i++) {
+        const a = steps[i];
+        let sum = most - startAt(a) - early - alone;
+        let [run, from, pace, prev] = [1, a, NaN, -1];
+        if (before.sum[i] > TRACK_NEVER / 2) {
+          const again = before.sum[i] - (t - before.at[i] < TRACK_SPREAD ? 1 : TRACK_AGAIN);
+          if (again > sum) [sum, run, from, pace, prev] = [again, before.run[i], before.from[i], before.pace[i], i];
+        }
+        for (let left = 0; left < TRACK_SKIP && left < i; left++) {
+          const j = i - 1 - left;
+          const least = before.sum[j] - left * TRACK_LEFT;
+          if (least <= sum) continue;
+          const gap = Math.log(Math.max(0.02, t - before.at[j]) / Math.max(0.02, times[a] - times[steps[j]]));
+          const known = !Number.isNaN(before.pace[j]);
+          const [usual, sway] = known ? [before.pace[j], TRACK_SWAY] : [was.tempo, 2 * TRACK_SWAY];
+          const off = Number.isNaN(usual) || !Number.isFinite(gap) ? 0 : gap - usual;
+          const most1 = off > 0 ? (left ? TRACK_LATER : TRACK_LATE) : TRACK_EARLY;
+          const paid = Math.min(most1, (0.5 * off * off) / (sway * sway + (0.03 / Math.max(0.05, t - before.at[j])) ** 2));
+          if (least - paid <= sum) continue;
+          [sum, run, from, prev] = [least - paid, before.run[j] + 1, before.from[j], j];
+          pace = !Number.isFinite(gap) ? NaN : known ? before.pace[j] + TRACK_LEARN * clip(off, -0.5, 0.5)
+            : Number.isNaN(was.tempo) ? gap : was.tempo + 0.6 * clip(gap - was.tempo, -0.7, 0.7);
+        }
+        sum += says[w][i];
+        const stays = before.sum[i] - TRACK_EXTRA > sum;
+        after.sum[i] = stays ? before.sum[i] - TRACK_EXTRA : sum;
+        after.at[i] = stays ? before.at[i] : t;
+        after.pace[i] = stays ? before.pace[i] : pace;
+        after.run[i] = stays ? before.run[i] : run;
+        after.from[i] = stays ? before.from[i] : from;
+        after.prev[i] = stays ? i : prev;
+        if (after.sum[i] > top) [top, topPace, now.alone] = [after.sum[i], after.pace[i], w];
+      }
+    });
+    // (The pace of whoever is surely somewhere is the player's.)
+    if (top > now.none + 2 && !Number.isNaN(topPace)) now.tempo = Number.isNaN(was.tempo) ? topPace : was.tempo + 0.2 * (topPace - was.tempo);
+    now.base = matched ? top - TRACK_QUIT : was.base;
+    return now;
+  }
+
+  // Whoever has started somewhere will start there again.
+  function startedAt(a) {
+    homes = [a, ...homes.filter((home) => Math.abs(home - a) > 1)].slice(0, 4);
+    taken = -1;
+  }
+
+  function again(from) {
+    states.length = from + 1;
+    for (let i = from; i < trail.length; i++) states.push(weigh(states[i], trail[i]));
+  }
+
+  const latest = () => states[states.length - 1];
+  // Calls `look(step, sum, account, i, way)` for every step of every way.
+  function overAll(state, look) {
+    state.accounts.forEach((account, w) => piece.ways[w].steps.forEach((a, i) => look(a, account.sum[i], account, i, w)));
+  }
+
+  // The steps before the one struck last (the i-th of way w) that the player has struck whole on the way there, as far as the strikes on
+  // record tell.
+  function struckTo(w, last) {
+    const struck = [];
+    const { steps } = piece.ways[w];
+    for (let [n, i] = [states.length - 1, last]; n > 0 && i >= 0; n--) {
+      const { t, accounts } = states[n];
+      const { at, prev } = accounts[w];
+      const [from, held] = piece.ends[steps[i]];
+      const isWhole = piece.keys.slice(from, held).every((k) => trail[n - 1].odds[k] > 0);
+      if (i !== last && at[i] === t && isWhole && !struck.includes(steps[i])) struck.push(steps[i]);
+      i = prev[i];
+    }
+    return struck;
+  }
+
+  return {
+    /** The piece, as the packed list of all its steps: the id of a step is its place there. `bars`: 1 for the first step of each bar. */
+    lay(list, bars, hands) {
+      // (It comes with every target, as a copy: the same numbers are the same piece.)
+      if (given === list || (given && list && given.length === list.length && given.every((x, i) => x === list[i]))) return;
+      given = list ?? null;
+      piece = given && given.length ? lay(given, bars, hands) : null;
+      let bar = 0;
+      barOf = piece ? piece.times.map((_, a) => (piece.bars[a] ? ++bar : bar)) : [];
+      [trail, states, homes, returned, been] = [[], piece ? [blank()] : [], [], [], new Uint8Array(piece ? piece.count : 0)];
+    },
+    ready: () => piece !== null,
+    /** The page waits at step `at`; it may go to steps from `from` on, had come to `far`, and the stretch ends with `to`. */
+    page(at, from, far, to) {
+      [page, first, front, last] = [at, from ?? 0, Math.max(at, far ?? at), to ?? (piece ? piece.count - 1 : at)];
+    },
+    /** The player has taken the page to step `at`: they will most likely start there. */
+    put(at) {
+      if (!piece) return;
+      const state = blank(latest().tempo);
+      piece.ways.forEach(({ steps, index }, w) => {
+        let i = at > 0 ? index[at - 1] : -1;
+        for (let a = at - 1; i < 0 && a >= 0; a--) i = index[a];
+        if (i < 0) return;
+        const account = state.accounts[w];
+        [account.sum[i], account.from[i]] = [2 - (w ? START_ALONE : 0), steps[i]];
+      });
+      state.base = 2 - TRACK_QUIT;
+      [trail, states, taken] = [[], [state], at];
+    },
+    /** A strike at t with the log-odds of every key; `at`: the step it has moved the page on from. */
+    hear(t, odds, at = -1) {
+      if (!piece) return;
+      const said = Float64Array.from(odds ?? new Float64Array(KEYS).fill(unlikely));
+      if (at >= 0) been[at] = 1;
+      if (at >= 0 && taken >= 0) startedAt(taken);
+      const known = trail.findIndex((x) => Math.abs(x.t - t) < 0.001);
+      if (known >= 0) {
+        trail[known] = { t, odds: said, matched: at >= 0 || trail[known].matched };
+        again(known);
+        return;
+      }
+      let place = trail.length;
+      while (place > 0 && trail[place - 1].t > t) place--;
+      trail.splice(place, 0, { t, odds: said, matched: at >= 0 });
+      again(place);
+      if (trail.length > TRACK_KEPT) {
+        trail.shift();
+        states.shift();
+      }
+    },
+    /** The strike at t was part of a chord that is told of by its last strike. */
+    drop(t) {
+      const known = trail.findIndex((x) => Math.abs(x.t - t) < 0.001);
+      if (known < 0) return;
+      trail.splice(known, 1);
+      again(known);
+    },
+    forget() {
+      if (piece) [trail, states] = [[], [blank()]];
+    },
+    /** What the best account comes to that ends before the page's place, less the best of all others. */
+    behind() {
+      if (!piece) return TRACK_NEVER;
+      let [before, on] = [TRACK_NEVER, latest().base];
+      overAll(latest(), (a, sum) => {
+        if (a < page - 1) before = Math.max(before, sum);
+        else on = Math.max(on, sum);
+      });
+      return before - on;
+    },
+    /**
+     * May the page not go on from its place for now? Not while the best account that ends before it is better by `limit`; and at the first
+     * strikes of a new start there, up to `strikes` of them, not until the page's own is better by as much as `fresh`. That is for places
+     * the player has gone back to before: nobody who plays right on is kept waiting.
+     */
+    holds(limit, fresh, strikes) {
+      if (!piece) return false;
+      const state = latest();
+      let [best, young, on] = [TRACK_NEVER, TRACK_NEVER, state.base];
+      const isKnown = (a) => !1 || returned.some((home) => Math.abs(home - a) <= 1);
+      overAll(state, (a, sum, { run, at, from }, i) => {
+        if (a >= page - 1) on = Math.max(on, sum);
+        else best = Math.max(best, sum);
+        if (a < page - 1 && run[i] <= strikes && at[i] === state.t && isKnown(from[i])) young = Math.max(young, sum);
+      });
+      return best - on > limit || young - on > -fresh;
+    },
+    /**
+     * Where is the player, if not where the page is? { at: the step struck last, by: how much better the account is than any that ends
+     * at the page's place (its last match, itself, the next two), ahead of what has been played, or nowhere; clear: ... than any of another
+     * place where other keys come next; strikes: how many since the start there, apart: how many different steps, from: where they
+     * started, alone: the hand that plays alone (1 left, 2 right) or 0 }. Null when that is before the first step the page may go to.
+     */
+    place() {
+      if (!piece || !trail.length) return null;
+      const state = latest();
+      let [at, top, account, index, way] = [-1, TRACK_NEVER, null, -1, 0];
+      overAll(state, (a, sum, x, i, w) => {
+        if (sum > top) [at, top, account, index, way] = [a, sum, x, i, w];
+      });
+      const isPage = (a) => a >= page - 1 && a <= page + 2;
+      if (isPage(at) || at < first || at > Math.min(front + 2, last) || account.at[index] !== state.t) return null;
+      const asks = (a) => (a < piece.count ? piece.keys.slice(piece.ends[a][0], piece.ends[a][1]).join() : '');
+      const alike = (a) => asks(a + 1) === asks(at + 1) && asks(a + 2) === asks(at + 2);
+      let [rest, rival] = [state.base, TRACK_NEVER];
+      overAll(state, (a, sum) => {
+        if (isPage(a) || a > front + 2 || a < first) rest = Math.max(rest, sum);
+        else if (sum > rival && sum > top - 8 && Math.abs(a - at) > 2 && !alike(a)) rival = sum;
+      });
+      const apart = new Set();
+      for (let i = index; i >= 0 && i > index - 8 && piece.ways[way].steps[i] >= account.from[index]; i--) apart.add(piece.ways[way].notes[i].join());
+      const strikes = account.run[index];
+      return { at, struck: () => struckTo(way, index), by: top - rest, clear: top - rival, strikes, apart: Math.min(apart.size, strikes), from: account.from[index], alone: piece.ways[way].hand % 3, t: state.t };
+    },
+    /** The page has gone to the player, who had started at step `from`. */
+    went(from) {
+      startedAt(from);
+      returned = [from, ...returned.filter((home) => Math.abs(home - from) > 1)].slice(0, 4);
+    },
+    /** What is known of step a: { keys, held, also }. */
+    step(a) {
+      const [from, held, also] = piece.ends[a];
+      return { keys: piece.keys.slice(from, held), held: piece.keys.slice(held, also), also: piece.keys.slice(also, piece.ends[a + 1][0]) };
+    },
+    last: () => last,
+    state: latest,
+    // (For looking inside: the best places.)
+    best(n) {
+      const all = [];
+      overAll(latest(), (a, sum, x, i, w) => all.push([sum, `${a}${['', 'l', 'r'][w]}<${x.from[i]} ${sum.toFixed(1)} n${x.run[i]}`]));
+      return all.sort((x, y) => y[0] - x[0]).slice(0, n).map((x) => x[1]).join(' | ');
+    },
+  };
+}
 // ================================================================================================= the committee
 
 // ---- strikes
@@ -3192,6 +3575,7 @@ export function createEngine(options) {
     judgeAgain();
   });
   const finder = createFinder(() => octaves);
+  const tracker = createTracker(() => octaves);
   let octaves = !!octaveTolerant;
   let stored = null; // cents: how far off an earlier session found the piano, as long as nothing speaks against it
   let untried = false; // whether what an earlier session learned has yet to be borne out by a strike
@@ -3204,7 +3588,9 @@ export function createEngine(options) {
   const makeStrike = (t) => ({
     t, // s: when it was made
     templates: null, partials: null, // the same strike as these members have it
-    traced: 0, // the stage at which the finder got it
+    traced: 0, // the stage at which the finder got it ...
+    tracked: 0, // ... and the tracker
+    keys: null, // the log-odds of all keys, with the stage at which they were found
     byTemplates: false, byPartials: false, // whether they found it by themselves
     opinions: new Map(), // what was said of the keys of a target, by the target's `asks`
     told: false, // whether everything has been said about it ...
@@ -3269,6 +3655,8 @@ export function createEngine(options) {
   let target = null; // what the app waits for, as makeTarget gives it
   let queue = []; // the targets after it
   let fresh = true; // whether the target is new, so that the strikes on record have to be looked at once more
+  let trackerRange = { first: 0, front: 0, last: 0 };
+  let mayGo = false; // whether the page may go along with the player among the steps already played
   let owed = []; // ids of targets the engine moved on to by itself and the app has yet to answer
   let lastMatched = null; // id of the last match
   let since = -1; // s: only strikes later than this count for the target
@@ -3680,6 +4068,13 @@ export function createEngine(options) {
     templates.tune(strikeOf(hits[0].s).templates, hits.map(({ x }) => x.key));
     before = { t: last, keys: hits.map(({ x }) => x.key) };
     finder.hear(last, before.keys, null, t.id);
+    if (tracker.ready()) {
+      const main = hits.reduce((x, y) => (y.s.t > x.s.t ? y : x)).s;
+      for (const { s } of hits) if (s !== main) tracker.drop(s.t);
+      tracker.hear(main.t, oddsOf(main), t.id);
+      main.tracked = STAGES + 1;
+      tracker.page(t.id + 1, trackerRange.first, trackerRange.front, trackerRange.last);
+    }
     untried = false;
     since = last + GUARD;
     lastMatched = t.id;
@@ -3704,10 +4099,14 @@ export function createEngine(options) {
       if (fresh) continue; // (one of them has told where the piano lies: all of them once more, before anything is decided)
       if (!news) return;
       const found = completed();
-      if (found) {
+      for (const s of strikes) if (s.t > since) track(s, found && found.hits.some((hit) => hit.s === s) ? 1 : 2);
+      const over = true && found && mayGo && tracker.holds(3, 2.5, 3);
+      if (found && !over) {
         match(found, [], events);
         continue;
       }
+      // (It counts for the target no more, and nothing is said of it.)
+      if (found) for (const { s } of found.hits) [s.over, s.told] = [true, true];
       for (const s of strikes) leaveTrace(s, STAGES);
       if (queue.length) {
         // (No account gets far ahead on few strikes: what cannot be reached need not be asked about.)
@@ -3720,7 +4119,7 @@ export function createEngine(options) {
         const played = movedOn();
         // (Or does the same come before the target, and the player has gone back there? The strikes that say so are asked, too.)
         if (played) for (const s of strikes) leaveTrace(s, 2);
-        const over = played ? finder.goesOver(target.id) : false;
+        const over = !played ? false : tracker.ready() && mayGo && tracker.holds(3, 3, 3) ? true : finder.goesOver(target.id);
         // (The finder has more strikes to weigh than one decision may: the next one goes on, and nothing is said before.)
         if (over === null) {
           fresh = true;
@@ -3737,8 +4136,57 @@ export function createEngine(options) {
         }
       }
       for (const s of strikes) judge(s, events);
-      if (!goneOn(events)) return;
+      if (!goesAlong(events) && !goneOn(events)) return;
     }
+  }
+  // Is the player somewhere else among the steps already played? The page goes there, and waits for the step after the one struck last.
+  function goesAlong(events) {
+    if (!mayGo || !tracker.ready()) return false;
+    const found = tracker.place();
+    if (false) { const st = tracker.state(); globalThis.__log.push({ t: +st.t.toFixed(2), page: target.id, none: +(st.base).toFixed(1), behind: +tracker.behind().toFixed(1), tempo: +st.tempo.toFixed(2), ...(found ? { at: found.at, by: +found.by.toFixed(1), n: found.strikes, apart: found.apart, from: found.from } : {}) }); }
+    if (!found || found.by < 4 || found.clear < 2 || found.strikes < 3 || found.apart < 3) return false;
+    if (!1 && found.at > target.id) return false;
+    const s = strikes.find(({ t }) => Math.abs(t - found.t) < 0.001);
+    if (!s || s.t <= since) return false;
+    const { keys, held, also } = tracker.step(found.at);
+    const there = makeTarget(found.at, keys, held, also);
+    mixes = MIXES;
+    consult(s, there);
+    const rows = rowsOf(there);
+    const end = rows.findIndex((row) => row.s === s);
+    let one = end >= 0 ? together(there, rows, end) : null;
+    const isSure = one !== null && one.odds >= SURE;
+    if (!isSure && (found.strikes < 5 || found.by < 6)) return false;
+    if (!isSure) one = { t: there, chance: 0.5, hits: [] };
+    const from = target.id;
+    const struck = found.struck();
+    queue = [];
+    for (let a = found.at + 1; a <= tracker.last() && queue.length < QUEUE; a++) {
+      const step = tracker.step(a);
+      queue.push(makeTarget(a, step.keys, step.held, step.also));
+    }
+    if (!queue.length) return false;
+    if (isSure) match(one, [], events);
+    else goesTo(there, s, events);
+    const event = events[events.length - 1];
+    event.back = true;
+    event.struck = struck;
+    event.why = found.at < from ? 'back' : 'front';
+    event.sure = { by: +found.by.toFixed(1), strikes: found.strikes, from: found.from, sure: isSure };
+    tracker.went(found.from);
+    return true;
+  }
+  // The page goes on from target t without a match: a strike there was heard, and not all of its keys.
+  function goesTo(t, s, events) {
+    events.push({ type: 'match', id: t.id, time: count / fs, onsetTime: Math.max(0, s.t), confidence: 0.5, unsure: true });
+    since = s.t + GUARD;
+    s.told = true;
+    s.tracked = STAGES + 1;
+    lastMatched = t.id;
+    [target, queue, fresh] = [queue[0], queue.slice(1), true];
+    target.then = queue;
+    owed.push(target.id);
+    tracker.page(target.id, trackerRange.first, trackerRange.front, trackerRange.last);
   }
   // Has the player gone on without the page, farther than `movedOn` looks? The finder says where to, and the members have the last
   // word: one of the last strikes on the way there must have been its target for sure. That one is matched, and none of those before.
@@ -3804,6 +4252,21 @@ export function createEngine(options) {
     });
   }
 
+  // ... and once for each stage.
+  function oddsOf(s) {
+    const stage = s.templates.ev[2] ? 2 : 1;
+    if (!s.keys || s.keys.stage < stage) s.keys = { stage, odds: keysAt(s) };
+    return s.keys.odds;
+  }
+  // Hands strike s to the tracker as soon as all short windows are in, and once more when everything is.
+  function track(s, least = 2) {
+    if (!tracker.ready() || s.tracked > STAGES || !s.templates || !s.partials) return;
+    const stage = s.opinions.get(target.asks)?.stage ?? 0;
+    const known = stage >= STAGES ? STAGES : stage >= least ? 2 : 0;
+    if (known <= s.tracked || s.partials.doubt >= DOUBTFUL || mirage(s)) return;
+    s.tracked = known;
+    tracker.hear(s.t, oddsOf(s));
+  }
   // Strike s has completed nothing: hands it to the finder, as it is known by now, if it has come to stage `least`.
   function leaveTrace(s, least) {
     const stage = s.opinions.get(target.asks)?.stage ?? 0;
@@ -3859,12 +4322,13 @@ export function createEngine(options) {
     const tried = confidence >= TRIED;
     if (s.t < before.t + ONE_STRIKE && (wrong || !tried)) return;
     const event = { type: 'unclear', id: target.id, time: count / fs, onsetTime: Math.max(0, s.t) };
+    if (mayGo && tracker.behind() > 0) event.behind = true;
     if (wrong) {
       [event.type, event.notes] = ['wrong', [foreign.key + LOW]];
     } else {
       if (chord && !tried && own >= HAVE) {
         lastTold = s.t;
-        events.push(progress(s));
+        events.push(mayGo && tracker.behind() > 0 ? { ...progress(s), behind: true } : progress(s));
         return;
       }
       if (anyKey < SOME_KEY && confidence < PERHAPS) return;
@@ -3944,7 +4408,11 @@ export function createEngine(options) {
           finder.forget();
           return;
         }
+        tracker.lay(next.piece, next.bars, next.hands);
         take(line.filter(Boolean));
+        mayGo = Number.isInteger(next.back);
+        trackerRange = { first: next.back ?? 0, front: next.front, last: next.last };
+        tracker.page(target ? target.id : next.id, trackerRange.first, trackerRange.front, trackerRange.last);
         finder.place(next.past, [next, ...then], next.far, tidy, next.old);
       } catch {
         [target, queue, owed] = [null, [], []];
@@ -3985,6 +4453,7 @@ export function createEngine(options) {
       struckAt = struckAt.map(() => []);
       before = { t: -10, keys: [] };
       finder.forget();
+      tracker.forget();
     },
     /**
      * What was learned about the piano, for the next session: null, or an object with `tuningCents`, off A = 440 by so much: measured
@@ -4021,7 +4490,10 @@ export function createEngine(options) {
         owed.push(target.id);
       }
     } else {
-      if (!queue.some((t) => t.id === first.id)) finder.forget(); // (the page was taken elsewhere: what was struck so far tells nothing)
+      if (!queue.some((t) => t.id === first.id)) { // (the page was taken elsewhere: what was struck so far tells nothing)
+        finder.forget();
+        tracker.put(first.id);
+      }
       [target, queue] = [first, line.slice(1)];
       since = Math.max(since, count / fs - BACK);
       // (A strike that was refused while the same keys were asked for was a try at that target: it is none at this one.)

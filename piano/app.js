@@ -1240,7 +1240,7 @@ export function startApp({ root, createView, env = {} }) {
     if (believed && (wall() > believed.until || !session || session.state.position > believed.to)) believed = null;
     if (screen === 'summary' && onward) target = onward.session.target();
     // (Nobody is looked for far ahead who has said that the page was wrong, nor from a summary: there only step after step counts.)
-    if ((believed || onward) && target?.far) target = { ...target, far: [] };
+    if ((believed || onward) && target?.far) target = { ...target, far: [], back: onward ? range.from : null };
     const told = target ? [target, ...target.then, ...(target.far ?? [])] : []; // (a stretch that ends elsewhere may change `far` alone)
     const key = target ? `${epoch}:${moves}:${told.map((step) => step.id).join()}` : '';
     if (key === pushed) return;
@@ -1458,7 +1458,8 @@ export function startApp({ root, createView, env = {} }) {
     // waiting for, it has found the player again, and nobody has tried the steps on the way. (Behind the last step of the song it
     // waits for nothing: that one alone was let go after its tries.)
     let jumped = events.filter(({ type, status }) => type === 'advance' && status === 'unconfirmed').map(({ step }) => step);
-    const isFound = jumped.length > Math.max(queue, 1) && !along();
+    let wentTo = null;
+    const isFound = jumped.length > Math.max(queue, 1) && !along() && !events.some(({ type }) => type === 'back');
     if (isFound) for (const step of jumped) pass.leapt.add(step);
     for (const event of events) {
       if (event.type === 'advance' || event.type === 'miss') {
@@ -1489,6 +1490,15 @@ export function startApp({ root, createView, env = {} }) {
           const built = progress && progress.step === event.step ? progress : {};
           verdictOf('wrong', { ...built, wrong: Array.isArray(event.notes) ? [...event.notes] : [] });
         }
+      } else if (event.type === 'back') {
+        // The player is elsewhere among the steps already played, and the page goes with them.
+        wentTo = { from: event.from, at: event.step, marks: pass.results.map((result) => ({ ...result })) };
+        if (event.step < event.from) forgetFrom(event.step);
+        moves += 1;
+        lastAdvance = null;
+        flash = null;
+        askAfresh();
+        verdictOf('waiting');
       } else if (event.type === 'again') {
         moves += 1; // the source has gone on to the next step: it is given this one once more
       } else if (event.type === 'unclear') {
@@ -1523,7 +1533,11 @@ export function startApp({ root, createView, env = {} }) {
         return;
       }
     }
-    if (isFound && jumped.length) {
+    if (wentTo) {
+      found = { from: wentTo.from, to: session.state.position, until: wall() + FOUND_SECONDS, steps: Infinity, before: found, marks: wentTo };
+      flash = { ...passingLine(wayBack()), jump: 'far' };
+      withdrawOffer();
+    } else if (isFound && jumped.length) {
       // Said in bars, with the way back, and for longer than a few steps caught up with.
       const [from, to, steps] = [jumped[0], session.state.position, jumped.length];
       found = { from, to, until: wall() + FOUND_SECONDS, steps, before: found };
@@ -1664,7 +1678,13 @@ export function startApp({ root, createView, env = {} }) {
   // next one is listened to: a session of its own takes what the source hears of that section's first steps (pushTarget), and
   // nothing shows of it until the page goes on. (Nobody plays on with the keys of the screen: each is a tap, and ends it.)
   function listenOn(counted, now) {
-    if (settings.mode !== 'follow' || !source || starting || !counted.next) return;
+    if (settings.mode !== 'follow' || !source || starting) return;
+    if (!counted.next) {
+      // (Behind the last section there is nothing to play on into: the source waits for its last step, and hears whether it is begun again.)
+      const target = () => ({ ...session.target(), ...asTarget(range.to), then: [], far: [], past: [] });
+      onward = { session: { target }, only: true, range: { from: range.to, to: range.to }, strays: 0, until: Infinity };
+      return;
+    }
     const { firstStep: from, lastStep: to } = chart.sections[counted.next.section];
     // Where the next section is the one just played once more, all of it or its end, nothing could ever tell that this one is not being
     // played again from there; and nothing need, for the page shows the right keys in either.
@@ -1724,6 +1744,15 @@ export function startApp({ root, createView, env = {} }) {
   // What the source hears while the page listens on from a summary. Of what is wrong or unclear nothing is said there, and nothing
   // moves on by itself.
   function playsOn(event) {
+    if (event.back) {
+      playAgain(event);
+      return;
+    }
+    if (onward.only) {
+      if (event.type === 'match') moves += 1; // (the source has gone on from the last step: it is given that one once more)
+      if (event.type === 'match') pushTarget();
+      return;
+    }
     if (event.type === 'wrong' || event.type === 'unclear') onward.strays++;
     if (event.type !== 'match') return;
     const now = clock();
@@ -1751,6 +1780,33 @@ export function startApp({ root, createView, env = {} }) {
     }
     waitOn(at - 1);
     pushTarget();
+  }
+
+  // What a source is told of one step.
+  function asTarget(step) {
+    const [one] = [chart.steps[step]];
+    return { id: step, notes: keysOf(one), held: [...(one.held || [])], also: [...(one.also || [])], time: one.time };
+  }
+
+  // The section is played once more: the page goes back into it with the player, as a tap on the button for that would.
+  function playAgain(event) {
+    const now = clock();
+    const left = { session, summary, passed, pass, range };
+    onward = null;
+    summary = null;
+    pass = { results: chart.steps.map(untouched), range, timed: false, unheard: false, over: false, leapt: new Set() };
+    session.resume(now);
+    screen = 'practice';
+    playState = 'playing';
+    askAfresh();
+    onSessionEvents(session.handle(event, now), now);
+    if (screen !== 'practice') return;
+    playFrom = session.state.position;
+    found = { from: range.from, to: session.state.position, until: wall() + FOUND_SECONDS, left, again: true };
+    flash = { ...passingLine(wayBack()), jump: 'far' };
+    verdictOf('waiting');
+    savePlace(true);
+    touch();
   }
 
   // The player has played on: the page goes with them into the section it listened on to. What the summary said is told in short,
@@ -1789,9 +1845,10 @@ export function startApp({ root, createView, env = {} }) {
 
   // What the sign says for as long as Back undoes a jump: where that leads, and the bar the page is at by now.
   function wayBack() {
+    if (found.again) return `Press Back to return. ${backLine(chart.steps[position()].bar)}`;
     if (found.left) return onwardLine();
     const [from, at] = [found.from, position()].map((step) => chart.steps[step].bar);
-    return foundLine(from, at, found.steps);
+    return found.marks && from === at ? 'Press Back to return.' : foundLine(from, at, found.steps);
   }
 
   // The page is no longer where a jump took it, or the player works on there: Back has nothing to undo, and nothing says it had.
@@ -1880,6 +1937,7 @@ export function startApp({ root, createView, env = {} }) {
     if (settings.mode === 'follow') {
       moveTo(to, { within: true });
       if (undo) {
+        if (undo.marks) undo.marks.marks.slice(0, to).forEach((result, i) => Object.assign(pass.results[i], result));
         const { before } = undo;
         if (before && wall() < before.until) found = before; // (so the next tap undoes that one)
         believed = { to: to + queue, until: wall() + BELIEVED_SECONDS };
