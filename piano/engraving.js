@@ -8,7 +8,8 @@
 //
 // The work has two halves. What goes up and down (stems, beams, rests, how far the ink reaches) depends on the
 // staff alone, never on the width: it is worked out once for a measure and kept, and barReach is true for every
-// width. What goes left and right is worked out for the width that is asked for.
+// width. What goes left and right is worked out for the width that is asked for. The numbers of the fingers, where
+// they are asked for, are laid over a staff that is finished: nothing moves for them and no bar gets wider.
 
 import { GLYPHS, UNITS, WEIGHTS } from './music-glyphs.js';
 
@@ -29,16 +30,16 @@ import { GLYPHS, UNITS, WEIGHTS } from './music-glyphs.js';
  * filled.
  *
  * What an item belongs to: `step` is the step of the chart that is struck with it, -1 for what is not struck (rests,
- * notes held on, the hand that is not practised, clefs); `midi` the key, for heads, signs, dots and ties; `at` its
- * place in time, in the units of notation.js from the start of the full bar, null for what belongs to the whole bar;
+ * notes held on, the hand that is not practised, clefs); `midi` the key, for heads, signs, dots, ties and the numbers of
+ * fingers; `at` its place in time, in the units of notation.js from the start of the full bar, null for what belongs to the whole bar;
  * `end` where its value is over, in the same units (where two voices strike at one place, it tells whose a stem is).
  * A beam comes in pieces, one from each stem to the next, so that what has been played can step back: a piece
  * belongs to the note at its left end. The number of a tuplet, with its bracket, is over when all of the tuplet is.
  * @typedef {object} Item
  * @property {'glyph' | 'line' | 'shape'} kind
  * @property {'head' | 'stem' | 'flag' | 'beam' | 'sign' | 'dot' | 'staccato' | 'rest' | 'ledger' | 'tie' | 'roll' | 'clef' | 'key'
- *   | 'metre' | 'tuplet' | 'octave'} role  a `dot` stands beside a note or a rest and makes it longer, a `staccato` is the dot over or
- *   under what is struck short
+ *   | 'metre' | 'tuplet' | 'octave' | 'finger'} role  a `dot` stands beside a note or a rest and makes it longer, a `staccato` is the
+ *   dot over or under what is struck short. A `finger` says which one strikes a head, whose step, key and times it has
  * @property {number} step
  * @property {number | null} midi
  * @property {number | null} at
@@ -92,7 +93,16 @@ import { GLYPHS, UNITS, WEIGHTS } from './music-glyphs.js';
  */
 
 /**
- * What stands around a bar. All of it may be left out, but barNeeds, barReach and engraveBar have to be told the same.
+ * The numbers of the fingers that are written with the notes of a song. They stand over the staff of the right hand and under that of
+ * the left.
+ * @typedef {object} Fingers
+ * @property {(step: number, midi: number) => number} of  the finger that is written with a key that is struck in a step of the chart: 1 to
+ *   5, or 0 where none is to be written
+ * @property {number} high  how high a number is at the least, in spaces
+ */
+
+/**
+ * What stands around a bar, and with its notes. All of it may be left out, but barNeeds, barReach and engraveBar have to be told the same.
  * @typedef {object} Beside
  * @property {Measure | null} [previous]  the measure before it in the same row, null at the head of a row, where clef, metre and 8va are
  *   written anew
@@ -101,6 +111,8 @@ import { GLYPHS, UNITS, WEIGHTS } from './music-glyphs.js';
  *   metre behind the bar line (see `right` of Bar), the new clef before it
  * @property {Measure[] | null} [row]  all measures of the row in their order, this one among them. With them the line of an 8va is
  *   level over all of its bars; else a bar only knows its neighbours, and the line may rise or fall a little on its way
+ * @property {Fingers | null} [fingers]  the numbers of its fingers; null for none. Nothing else moves for them, but an 8va goes on beyond
+ *   them. The object must not be changed afterwards (what is worked out is kept for it)
  */
 
 // ------------------------------------------------------------------------------------- measures
@@ -226,7 +238,7 @@ export function barReach(measure, beside = {}) {
  * @returns {Bar}
  */
 export function engraveBar(measure, { width, hands = HANDS, ...beside }) {
-  const { previous = null, next = null } = beside;
+  const { previous = null, next = null, fingers = null } = beside;
   const spaced = columnsOf(measure, hands, beside);
   const { lead, tail, notice } = spaced;
   const right = notice ? round(width - notice.width) : width;
@@ -258,6 +270,7 @@ export function engraveBar(measure, { width, hands = HANDS, ...beside }) {
     if (octave) drawOctave(octave, octave.begins ? from : left, octave.ends ? to : right, items);
     if (tail?.items[hand]) items.push(moved(tail.items[hand], right));
     if (notice) for (const item of notice.items) items.push(moved(item, right));
+    if (fingers) drawNumbers(layout, hand === 'R', fingers, numbersOf(measure, hand, fingers), x, items);
     staves[hand] = { items, reach: reachOf(measure, hand, beside) };
   }
   return { width, left: round(left), right, columns: spaced.columns.flatMap((column, i) => stepsAt(column, xs[i])), staves };
@@ -370,6 +383,10 @@ function moved(item, dx) {
 const point = (x, y) => `${round(x)} ${round(y)}`;
 const block = (l, t, r, b) => `M${point(l, t)}L${point(r, t)}L${point(r, b)}L${point(l, b)}Z`;
 
+// How wide and how high the ink of a glyph is.
+const widthOf = (name) => (GLYPHS[name].box[2] - GLYPHS[name].box[0]) / UNITS;
+const heightOf = (name) => (GLYPHS[name].box[3] - GLYPHS[name].box[1]) / UNITS;
+
 // The box of a glyph where it stands.
 function boxOf(name, x, y, size = 1) {
   const [l, t, r, b] = GLYPHS[name].box;
@@ -403,8 +420,8 @@ const topLine = (clef, octave) => TOP_LINE[clef] + 7 * (octave || 0);
 
 // How far the ink of a staff reaches, the clef of the next bar at its end and the 8va included.
 function reachOf(measure, hand, beside) {
-  let { top, bottom } = staffOf(measure, hand).reach;
-  const { next = null } = beside;
+  const { next = null, fingers = null } = beside;
+  let { top, bottom } = (fingers ? numbersOf(measure, hand, fingers) : staffOf(measure, hand)).reach;
   if (next && next.staves[hand].clef !== measure.staves[hand].clef) {
     const { name, y } = CLEF[next.staves[hand].clef];
     const { t, b } = boxOf(name, 0, y, CHANGE);
@@ -422,12 +439,13 @@ function reachOf(measure, hand, beside) {
  * does. `begins`: its letters stand in this bar, `ends`: its hook does; y1 and y2 are the baseline of the letters at the beginning
  * of the bar and at its end. Over all bars it is as far out as the one that needs most, as far as they are known.
  */
-function octaveOf(measure, hand, { previous = null, next = null, last = false, row = null }) {
-  const { octave } = staffOf(measure, hand);
+function octaveOf(measure, hand, { previous = null, next = null, last = false, row = null, fingers = null }) {
+  const octaveIn = (bar) => (fingers ? numbersOf(bar, hand, fingers) : staffOf(bar, hand)).octave;
+  const octave = octaveIn(measure);
   if (!octave) return null;
   const { up } = octave;
   const goesOn = (other) => other?.staves[hand].octave === measure.staves[hand].octave;
-  const outermost = (bars) => (up ? Math.min : Math.max)(...bars.map((bar) => staffOf(bar, hand).octave.y));
+  const outermost = (bars) => (up ? Math.min : Math.max)(...bars.map((bar) => octaveIn(bar).y));
   const [begins, ends] = [!goesOn(previous), !goesOn(next)];
   const here = row ? row.indexOf(measure) : -1;
   if (here >= 0) {
@@ -538,14 +556,14 @@ function layStaff(staff, { start, length, den }) {
   const layout = { places, beams, barRests, ties: tiesOf(chords, alone, start, length), tuplets: [], octave: null };
   layout.tuplets = [...tuplets.values()].map((tuplet) => layTuplet(tuplet, chords, places, alone));
   layout.reach = inkOf(layout);
-  if (staff.octave) {
-    // Where the letters would stand if this bar were alone: see octaveOf. The reach is that of all the rest.
-    const up = staff.octave > 0;
-    const { top: over, bottom: under } = layout.reach;
-    layout.octave = { up, y: up ? Math.min(over - 0.45, -1) : Math.max(under + 0.45, BOTTOM + 1) + OCTAVE_LETTERS };
-  }
+  if (staff.octave) layout.octave = beyond(layout.reach, staff.octave > 0);
   return layout;
 }
+
+// Where the letters of an 8va would stand if a bar were alone: see octaveOf. The reach is that of all the rest.
+const beyond = ({ top, bottom }, up) => (
+  { up, y: up ? Math.min(top - 0.45, -1) : Math.max(bottom + 0.45, BOTTOM + 1) + OCTAVE_LETTERS }
+);
 
 // The stem points to the middle of the staff: the head that is farthest from the middle line decides. When two are as
 // far, what lies on either side is counted, and when that ties too the stem goes down.
@@ -1305,6 +1323,13 @@ function isInner(chord, y, up) {
   }));
 }
 
+// Whether a tie may bend up (or down): the bar on the other side of its line may have half a one bend the other way.
+const mayBend = ({ from, to, up }, way) => !from || !to || up === way;
+
+// How far from the middle of its head a tie goes. It may be 0.3 farther out than usual: to keep off a staff line, or over the dot of a
+// note on a line, but never for both.
+const tieReach = ({ from, to }) => TIE_FROM_HEAD + (from && to ? TIE_HIGHEST : TIE_HALF) + 0.3 + WEIGHTS.tieMiddle / 2;
+
 // Whether a chord that is struck while a note goes on has a head where the tie of that note, from y, passes.
 function isInWay({ notes }, y, up, beside) {
   return notes.some((head) => {
@@ -1364,15 +1389,185 @@ function inkOf({ places, beams, ties, tuplets, barRests }) {
     const beyond = (BEAM / 2) * size + Math.abs(y2 - y1) * STEM; // it goes on to the outer edges of its stems
     take(Math.min(y1, y2) - beyond, Math.max(y1, y2) + beyond);
   }
-  for (const { from, to, y, up } of ties) {
-    const whole = from && to;
-    // It may be 0.3 farther out than usual: to keep off a staff line, or over the dot of a note on a line, but never for both.
-    const far = TIE_FROM_HEAD + (whole ? TIE_HIGHEST : TIE_HALF) + 0.3 + WEIGHTS.tieMiddle / 2;
-    take(whole && !up ? y : y - far, whole && up ? y : y + far); // the bar on the other side may have it bend the other way
+  for (const tie of ties) {
+    const { y } = tie;
+    const far = tieReach(tie);
+    take(mayBend(tie, true) ? y - far : y, mayBend(tie, false) ? y + far : y);
   }
   for (const { box } of tuplets) take(box.t, box.b);
   for (const { name, y } of barRests) take(boxOf(name, 0, y).t, boxOf(name, 0, y).b);
   return { top, bottom };
+}
+
+// ------------------------------------------------------------------------------------- the numbers of the fingers
+
+const FIGURE = Math.min(...[1, 2, 3, 4, 5].map((finger) => heightOf(`fingering${finger}`))); // the lowest of them as it comes
+const FINGER_CLEAR = 0.3; // from a number to what it stands over
+const FINGER_BESIDE = 0.12; // and to what it stands beside
+const FINGER_TO_FINGER = 0.22; // from one number of a chord to the next
+const TIE_AT_HEAD = 1; // from the middle of a head to the outer edge of its tie where that is still over the head
+const TIE_RISES = 0.75; // and how far to the side it is over it: as far as its number goes
+
+const numbered = new WeakMap(); // Fingers -> measure -> { R, L }: what layNumbers made of its staves in the narrowest bar
+
+// The numbers of a staff where its notes stand as close as they ever may: nowhere do they reach farther, and as they stand there they
+// are clear of everything in a wider bar too.
+function numbersOf(measure, hand, fingers) {
+  let measures = numbered.get(fingers);
+  if (!measures) numbered.set(fingers, (measures = new WeakMap()));
+  let staves = measures.get(measure);
+  if (!staves) measures.set(measure, (staves = {}));
+  if (!staves[hand]) {
+    const layout = staffOf(measure, hand);
+    const xs = [];
+    layout.places.forEach((place, i, all) => xs.push(i ? xs[i - 1] + rod(all[i - 1], place, TIGHT) : 0));
+    staves[hand] = layNumbers(layout, hand === 'R', fingers, xs);
+    if (layout.octave) staves[hand].octave = beyond(staves[hand].reach, layout.octave.up);
+  }
+  return staves[hand];
+}
+
+/**
+ * The numbers of a staff, over it or under it (`up`), where its places stand at `xs`: { numbers: [{ place, ink }], reach }, the x of
+ * each from its place, and how far the staff reaches with them.
+ *
+ * A number stands over the middle of its head, outside of everything at its place, and as near to the staff as that allows. If something
+ * at the places beside it would touch it, it goes on until it is clear of that. Those of a chord stand one over the other in the order
+ * of its keys.
+ */
+function layNumbers(layout, up, { of, high }, xs) {
+  const size = high / FIGURE;
+  const stood = layout.places.map(() => []); // the boxes of the numbers at each place
+  const numbers = [];
+  let { top, bottom } = layout.reach;
+  layout.places.forEach((place, i) => {
+    const heads = numberedHeads(place, up, of);
+    if (!heads.length) return;
+    const walls = wallsAt(i, layout, xs, stood, up);
+    let last = -Infinity; // where the number before it ends
+    for (const { event, note, x, finger } of heads) {
+      const name = `fingering${finger}`;
+      const [l, t, r, b] = GLYPHS[name].box.map((value) => (value / UNITS) * size);
+      const from = firstRoom(walls, x, r - l, b - t, last + FINGER_TO_FINGER);
+      last = from + b - t;
+      const ink = glyph('finger', name, x - (l + r) / 2, up ? -from - b : from - t, size, event, note.midi);
+      const box = boxOf(name, ink.x, ink.y, size);
+      numbers.push({ place, ink });
+      stood[i].push(box);
+      top = Math.min(top, box.t);
+      bottom = Math.max(bottom, box.b);
+    }
+  });
+  return { numbers, reach: { top, bottom } };
+}
+
+// The heads of a place that have a number, from the staff outward. What is tied to a note before it is not struck again.
+function numberedHeads({ chords }, up, of) {
+  const heads = [];
+  for (const { event, notes, wide } of chords) {
+    if (event.step < 0) continue;
+    for (const { note, x } of notes) {
+      const finger = note.tieFrom ? 0 : of(event.step, note.midi);
+      if (finger > 0) heads.push({ event, note, x: x + wide / 2, finger });
+    }
+  }
+  return heads.sort((a, b) => (up ? a.note.midi - b.note.midi : b.note.midi - a.note.midi));
+}
+
+// Where a number over `x` begins, outward from `least` on: outside of the walls that are `inside`, and clear of those that stand `beside`.
+function firstRoom({ inside, beside }, x, wide, high, least) {
+  const half = wide / 2 + FINGER_BESIDE;
+  const isAt = ({ l, r }) => l < x + half && r > x - half;
+  let from = least;
+  for (const wall of inside) if (isAt(wall)) from = Math.max(from, wall.to + FINGER_CLEAR);
+  for (const wall of beside) {
+    if (isAt(wall) && wall.from < from + high + FINGER_CLEAR && wall.to > from - FINGER_CLEAR) from = wall.to + FINGER_CLEAR;
+  }
+  return from;
+}
+
+/**
+ * What the numbers of a place keep off: { inside, beside }, walls { l, r, from, to } whose x is from the middle of its heads and whose
+ * heights grow outward, so that over the staff and under it are one. Those beside it come from the staff outward.
+ */
+function wallsAt(i, layout, xs, stood, up) {
+  const { places, barRests } = layout;
+  const inside = [wallOf({ l: -Infinity, r: Infinity, t: LINES.top, b: LINES.bottom }, up)];
+  // The thumb's has room beside a stem and the others have not: they all go beyond it.
+  for (const box of places[i].boxes) inside.push(wallOf(box.kind === 'stem' || box.kind === 'flag' ? acrossAll(box) : box, up));
+  const beside = barRests.map(({ name, y }) => wallOf(acrossAll(boxOf(name, 0, y)), up));
+  for (let k = Math.max(0, i - 3); k < Math.min(places.length, i + 4); k++) {
+    if (k === i) continue;
+    const dx = xs[k] - xs[i];
+    // In a wider bar it is farther away: what ends short of the number now may pass over it there, and what is past it may not.
+    const wallBeside = (box, more = 0) => (
+      wallOf({ ...box, l: k < i ? -Infinity : dx + box.l - more, r: k < i ? dx + box.r + more : Infinity }, up)
+    );
+    for (const box of places[k].boxes) beside.push(wallBeside(box, box.kind === 'ledger' ? WEIGHTS.ledgerOut - LEDGER_LEAST : 0));
+    for (const box of stood[k]) beside.push(wallBeside(box));
+  }
+  beamWalls(i, layout, xs, up, inside, beside);
+  tieWalls(i, layout, up, inside, beside);
+  tupletWalls(i, layout, xs, up, beside);
+  return { inside, beside: beside.sort((a, b) => a.from - b.from) };
+}
+
+const acrossAll = ({ t, b }) => ({ l: -Infinity, r: Infinity, t, b });
+const wallOf = ({ l, t, r, b }, up) => ({ l, r, from: up ? -b : t, to: up ? -t : b });
+
+function beamWalls(i, { places, beams }, xs, up, inside, beside) {
+  const out = up ? -1 : 1;
+  const across = { l: -Infinity, r: Infinity };
+  for (const { chords, up: stemsUp, y1, y2, size, pieces } of beams) {
+    const [first, last] = [chords[0], chords[chords.length - 1]];
+    const [begins, ends] = [places.indexOf(first.place), places.indexOf(last.place)];
+    if (i < begins || i > ends) continue;
+    const heights = [out * y1, out * y2];
+    const half = (BEAM / 2) * size;
+    const own = chords.find(({ place }) => place === places[i]);
+    if (own) {
+      // The number stands beside the stem, where the beam may be farther out than there. A stem in the middle is nearer to one end of it
+      // in some widths than in others.
+      const steep = (y2 - y1) / (xs[ends] + last.stemX - xs[begins] - first.stemX);
+      const lean = Math.max(0, out * steep * (stemsUp ? -HEAD_WIDTH : HEAD_WIDTH));
+      const play = own === first || own === last ? 0 : 0.15 * Math.abs(y2 - y1);
+      inside.push({ ...across, from: -Infinity, to: Math.min(Math.max(...heights), out * own.tip + lean + play) + half });
+    } else {
+      const inner = Math.max(...pieces.map(({ level }) => level)) * BEAM_PITCH * size;
+      beside.push({ ...across, from: Math.min(...heights) - inner - half, to: Math.max(...heights) + half });
+    }
+  }
+}
+
+function tieWalls(i, { places, ties }, up, inside, beside) {
+  for (const tie of ties) {
+    if (!mayBend(tie, up)) continue;
+    const { from, to } = tie;
+    const [begins, ends] = [from ? places.indexOf(from.place) : -1, to ? places.indexOf(to.place) : places.length];
+    if (i < begins || i > ends) continue;
+    const y = up ? -tie.y : tie.y;
+    const full = { l: -Infinity, r: Infinity, from: y, to: y + tieReach(tie) };
+    if (i !== begins && i !== ends) {
+      beside.push(full);
+      continue;
+    }
+    // Over its own head it has only begun to rise, or is nearly down; over one that stands beside that it may be at its highest.
+    const chord = i === begins ? from : to;
+    const middle = chord.notes.find(({ note }) => note.midi === tie.note.midi).x + chord.wide / 2;
+    const low = y + TIE_AT_HEAD + (from && isAtDot(from, tie.y, up) ? TIE_OVER_DOT : 0);
+    inside.push({ ...full, to: low }, i === begins ? { ...full, l: middle + TIE_RISES } : { ...full, r: middle - TIE_RISES });
+  }
+}
+
+function tupletWalls(i, { places, tuplets }, xs, up, beside) {
+  for (const { box, whole, first, last, name, places: own } of tuplets) {
+    const [begins, ends] = [places.indexOf(own[0]), places.indexOf(own[own.length - 1])];
+    if (i < begins || i > ends) continue;
+    // The number at a beam stands over the middle of that, a bracket over all of it.
+    const middle = (xs[begins] + first.stemX + xs[ends] + last.stemX) / 2 - xs[i];
+    const half = whole ? tupletWidth(name) / 2 : Infinity;
+    beside.push(wallOf({ ...box, l: middle > 0.5 ? middle - half : -Infinity, r: middle < -0.5 ? middle + half : Infinity }, up));
+  }
 }
 
 // ------------------------------------------------------------------------------------- the columns of both staves
@@ -1431,9 +1626,6 @@ function tailOf({ staves }, hands) {
   }
   return { items, width };
 }
-
-// The width of the ink of a glyph.
-const widthOf = (name) => (GLYPHS[name].box[2] - GLYPHS[name].box[0]) / UNITS;
 
 // The figures of a metre from x on: one number over the other, both in the middle of what the wider one takes.
 function metreAt([num, den], x) {
@@ -1826,10 +2018,21 @@ function bow(x1, x2, y, out, halves, lift = 0) {
   return `M${at(a)}C${at(b)} ${at(c)} ${at(d)}L${at(h)}C${at(g)} ${at(f)} ${at(e)}Z`;
 }
 
+// The numbers by where the notes stand in this width. If one would go beyond the reach, as in a bar that is narrower than it may be, they
+// stand as in the narrowest one.
+function drawNumbers(layout, up, fingers, narrowest, x, items) {
+  const { numbers, reach } = layNumbers(layout, up, fingers, layout.places.map((place) => x.get(place)));
+  const isWithin = reach.top >= narrowest.reach.top && reach.bottom <= narrowest.reach.bottom;
+  for (const { place, ink } of isWithin ? numbers : narrowest.numbers) items.push(moved(ink, x.get(place)));
+}
+
+const digitsOf = (name) => [...name].map((digit) => `tuplet${digit}`);
+const tupletWidth = (name) => digitsOf(name).reduce((sum, digit) => sum + widthOf(digit) * TUPLET_SIZE, 0);
+
 function drawTuplets(layout, x, items) {
   for (const { up, whole, first, last, name, y, height, places, events } of layout.tuplets) {
-    const digits = [...name].map((digit) => `tuplet${digit}`);
-    const wide = digits.reduce((sum, digit) => sum + widthOf(digit) * TUPLET_SIZE, 0);
+    const digits = digitsOf(name);
+    const wide = tupletWidth(name);
     let from;
     let to;
     if (whole) {
