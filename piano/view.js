@@ -19,6 +19,8 @@
 //   where there can be no sheet the start page and the menu are told why;
 // - whether the words of the song stand under it: where they are wanted, somebody sings in the section or the bars that are
 //   practised, and the Layout has a band for them;
+// - a replay (`model.replay`), which is the practice screen as it was then: with the input it was played on, whatever listens
+//   now, under a name of its own, and with Escape and the system's Back as ways out of it;
 // - the sheet over it, which is the menu or the songs it leads to: the scrim, the focus going in and coming back, Tab kept
 //   inside, Escape and the system's Back, the rest of the page made inert. Going from one to the other the sheet stays open;
 // - files dropped on the page, which are opened like those that were chosen among the songs;
@@ -71,7 +73,8 @@ const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabi
 /**
  * What every part's `update` is handed, a new object on every render.
  * @typedef {object} PartState
- * @property {import('./model.js').Model} model  exactly as the controller made it; never changed here
+ * @property {import('./model.js').Model} model  exactly as the controller made it; never changed here. In a replay the parts of
+ *   the practice screen have another one with the input of then (asPlayed), and the sheets the Model itself
  * @property {import('./view-layout.js').Layout} layout  the same object until the size of the view, the facts of the
  *   chart, what the notes are called, the mode, the way the part is shown or whether anybody sings in the stretch change
  *   (compare by identity)
@@ -80,11 +83,19 @@ const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabi
  *   chart ('loading', 'empty')
  * @property {{ shift: number, low: number, high: number, byCode: Map<string, number>, byMidi: Map<number, string> } | null} letters
  *   view-data.js letterKeys while the screen keys are the input (`model.input.source === 'keys'`) and once a key of
- *   the letter rows has been pressed, so that the keys can carry the letters that play them; null before that and with
- *   any other input. The menu, which explains the rows, is always told them. A new object when the rows have moved.
+ *   the letter rows has been pressed, so that the keys can carry the letters that play them; null before that, with any
+ *   other input and in a replay. The menu, which explains the rows, is always told them. A new object when the rows have moved.
  * @property {string} lack  why the names of the notes are shown though sheet music has been chosen, for the pages and the menu:
  *   a sentence of view-text.js, '' where it is shown or on its way
  */
+
+// What the practice screen is drawn for: in a replay what was played on then, which was heard. Nothing that the present input is, or
+// has to complain of, is any matter there.
+const sourceOf = ({ replay, input }) => (replay ? replay.input : input.source);
+const asPlayed = (model) => (model.replay ? {
+  ...model,
+  input: { source: sourceOf(model), status: 'listening', warnings: [], device: '', midiAvailable: model.input.midiAvailable },
+} : model);
 
 /**
  * Makes the view inside `root` (model.js View). The root element is emptied, gets the class `view`, and
@@ -95,18 +106,19 @@ const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabi
  * Nothing is asked of the browser that a sandboxed frame may refuse: no storage, no MIDI, no wake lock, no
  * network. What it may use where it can: ResizeObserver (the window's resize event otherwise), the browser's list of
  * what is printed on the keys (the keys say it themselves otherwise), and, where the page is the whole window, an entry
- * in the history while the menu or the songs are open, so that the system's Back closes them.
+ * in the history while the menu, the songs or a replay are open, so that the system's Back closes them.
  *
  * @param {HTMLElement} root  an element in a document
  * @param {{ onAction: (action: import('./model.js').Action) => void }} hooks  the actions come from the parts and from
  *   the keyboard. On the practice screen Space sends `{ type: 'pause' }`; ArrowRight, ArrowDown and PageDown
  *   `{ type: 'forward' }`; ArrowLeft, ArrowUp and PageUp `{ type: 'back' }`. On the summary Space and the forward keys
  *   send `{ type: 'main' }` and the back keys `{ type: 'again' }`, once it has shown for a second. Escape and a tap
- *   beside the menu or the songs send `{ type: 'menu', open: false }`. Files let go over the page open the songs, where what
+ *   beside the menu or the songs send `{ type: 'menu', open: false }`, and Escape in a replay without them
+ *   `{ type: 'replay', open: false }`. Files let go over the page open the songs, where what
  *   comes of them is not said already, and are sent as `{ type: 'import', files }`. While `model.input.source` is 'keys' the
- *   letter rows send `{ type: 'key', midi, down, velocity }` on the practice screen; they lie where the hands of the section play
- *   (view-data.js letterStarts), and the two keys right of the 0 move them by an octave. No shortcut is taken while the
- *   menu is open (but Escape), while a text field or a select has focus, with Ctrl, Alt or Meta held, or from a key
+ *   letter rows send `{ type: 'key', midi, down, velocity }` on the practice screen, but not in a replay; they lie where the hands
+ *   of the section play (view-data.js letterStarts), and the two keys right of the 0 move them by an octave. No shortcut is taken
+ *   while the menu is open (but Escape), while a text field or a select has focus, with Ctrl, Alt or Meta held, or from a key
  *   that repeats. Space and Enter are left to a button only when it was reached with Tab.
  * @returns {{ render: (model: import('./model.js').Model) => void, frame: (time: { songTime: number }) => void,
  *   heard: (event: { level: number, notes: Array<{ midi: number, strength: number }> }) => void,
@@ -242,6 +254,7 @@ export function createView(root, { onAction }) {
   let placed = null; // `model.practice` of the render before
   let clock = null; // the last frame's time, until play is put elsewhere
   let screen = '';
+  let inReplay = false; // the practice screen shows what was played then
   let menuOpen = false;
   let sheetEl = sheets.menu; // the sheet that is open, or was last
   let opener = null; // what had focus when it opened
@@ -344,11 +357,15 @@ export function createView(root, { onAction }) {
     else el.removeAttribute('aria-hidden');
   };
 
-  // The system's Back closes the sheet instead of leaving the page: while one is open the page has an entry more in the
-  // history. Not in a frame, whose history is that of the page around it.
+  // What lies over the page: a sheet, a replay, or a sheet over a replay. Escape and the system's Back take away what is on top.
+  const isOver = () => menuOpen || Boolean(model && model.replay);
+  const closeTop = () => send(menuOpen ? { type: 'menu', open: false } : { type: 'replay', open: false });
+
+  // The system's Back does that instead of leaving the page: while anything is open the page has an entry more in the
+  // history, one for all of it. Not in a frame, whose history is that of the page around it.
   const past = win && win.top === win ? win.history : null;
   const inMenu = (state) => Boolean(state && state.menu);
-  let leaving = false; // the menu is closed and its entry on the way out, for which the browser takes a moment
+  let leaving = false; // nothing is open any more and the entry is on its way out, for which the browser takes a moment
   function holdBack(open) {
     if (!past || leaving) return;
     try {
@@ -366,8 +383,12 @@ export function createView(root, { onAction }) {
   function onPopState(event) {
     const own = leaving;
     leaving = false;
-    if (own) holdBack(menuOpen); // it may have been opened again meanwhile
-    else if (menuOpen && !inMenu(event.state)) send({ type: 'menu', open: false });
+    if (own) {
+      holdBack(isOver()); // something may have been opened again meanwhile
+    } else if (isOver() && !inMenu(event.state)) {
+      closeTop();
+      holdBack(isOver()); // a replay is still there under the sheet that has gone
+    }
   }
 
   // Someone who works by keyboard goes on at the top of what has come up: the heading of a page, or practice as a whole.
@@ -384,7 +405,6 @@ export function createView(root, { onAction }) {
     const from = menuOpen ? sheetEl : null;
     menuOpen = open;
     change = changed();
-    holdBack(open);
     if (open) {
       if (!from) {
         const active = doc.activeElement;
@@ -478,8 +498,8 @@ export function createView(root, { onAction }) {
     const { mode, names, chordNames } = model.settings;
     const score = music ? 'staff' : 'names';
     const asked = {
-      ...facts, screenKeys: model.input.source === 'keys', names, pause: mode === 'follow', score, chordNames: Boolean(music) && chordNames,
-      lyrics: wantsLyrics(),
+      ...facts, screenKeys: sourceOf(model) === 'keys', names, pause: mode === 'follow', score, chordNames: Boolean(music) && chordNames,
+      lyrics: wantsLyrics(), fingers: Boolean(music) && model.settings.fingers,
     };
     const key = `${size.w}x${size.h}@${size.k}|${Object.values(asked).join('|')}`;
     const last = made[score];
@@ -536,6 +556,7 @@ export function createView(root, { onAction }) {
           // screen behind it follows when that is written down.
           call(model.menu.at, 'update', { model, layout, display, letters: screenKeys ? letterRows() : null, lack: '' });
           showMenu(model.menu.at);
+          holdBack(true);
           drawNotice();
           return;
         }
@@ -556,19 +577,23 @@ export function createView(root, { onAction }) {
       displayFor = wanted;
       display = chart ? buildDisplay(chart, layout, { names, chordNames }) : null;
     }
-    if (!screenKeys) releaseLetters();
+    const { replay } = model;
+    if (!screenKeys || replay) releaseLetters();
 
     const onPractice = model.screen === 'practice' && display !== null && Boolean(model.practice);
-    const arrived = model.screen !== screen || practiceEl.hidden === onPractice;
+    const arrived = model.screen !== screen || practiceEl.hidden === onPractice || Boolean(replay) !== inReplay;
     if (arrived) {
       shownAt = now();
-      // The last key of a stretch brings up the summary while the hands are still at it, which no press has asked for.
+      // The last key of a stretch brings up the summary while the hands are still at it, which no press has asked for. (Whoever
+      // comes from a replay has none at the keys.)
       // What comes up behind the open menu, a song that has been loaded, comes up under nobody's finger.
-      const played = !practiceEl.hidden && !onPractice;
+      const played = !practiceEl.hidden && !onPractice && !inReplay;
       if (!menuOpen) change = played ? { at: shownAt, until: shownAt + STILL_PLAYING, by: null } : changed();
       screen = model.screen;
+      inReplay = Boolean(replay);
       root.dataset.screen = screen;
       practiceEl.hidden = !onPractice;
+      practiceEl.setAttribute('aria-label', inReplay ? 'Replay' : 'Practice');
       pagesEl.hidden = onPractice;
       if (!onPractice) releaseLetters();
       meaning = '';
@@ -576,7 +601,8 @@ export function createView(root, { onAction }) {
     const counting = onPractice && model.practice.state === 'countin' && model.practice.countIn !== null;
     if (countEl.hidden === counting) countEl.hidden = !counting;
     const lack = onPractice && !model.menu ? '' : lackOf(chart);
-    const state = { model, layout, display, letters: screenKeys && lettersUsed ? letterRows() : null, lack };
+    const seen = screenKeys && lettersUsed && !replay;
+    const state = { model: asPlayed(model), layout, display, letters: seen ? letterRows() : null, lack };
     if (onPractice) {
       const { offer } = model.practice;
       const label = offer || mainButton(model).label;
@@ -612,11 +638,12 @@ export function createView(root, { onAction }) {
     } else {
       call('pages', 'update', state);
     }
-    if (model.menu) call(model.menu.at, 'update', { ...state, letters: screenKeys ? letterRows() : null });
+    if (model.menu) call(model.menu.at, 'update', { ...state, model, letters: screenKeys ? letterRows() : null });
     showMenu(model.menu && model.menu.at);
+    holdBack(isOver());
     if (arrived) {
       const h1 = pagesEl.querySelector('h1');
-      const heading = onPractice ? 'Practice' : h1 ? h1.textContent : '';
+      const heading = onPractice ? practiceEl.getAttribute('aria-label') : h1 ? h1.textContent : '';
       doc.title = titled.includes(heading) ? titled : `${heading} \u00b7 ${titled}`;
       if (byKeyboard && !menuOpen) focusScreen();
     }
@@ -711,11 +738,10 @@ export function createView(root, { onAction }) {
     }
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === 'Escape') {
-      if (menuOpen) {
-        event.preventDefault();
-        press = null; // no finger has closed it: what is tapped next is meant
-        send({ type: 'menu', open: false });
-      }
+      if (event.repeat || !isOver()) return; // held down it does not take away what lay under the sheet as well
+      event.preventDefault();
+      press = null; // no finger has closed it: what is tapped next is meant
+      closeTop();
       return;
     }
     const onSummary = model.screen === 'summary';
@@ -732,7 +758,7 @@ export function createView(root, { onAction }) {
       else send({ type: space ? 'pause' : forward ? 'forward' : 'back' });
       return;
     }
-    if (model.input.source === 'keys' && !practiceEl.hidden) onLetter(event);
+    if (model.input.source === 'keys' && !practiceEl.hidden && !model.replay) onLetter(event);
   }
 
   function onKeyUp(event) {

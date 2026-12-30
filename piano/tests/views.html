@@ -120,7 +120,19 @@ async function show() {
     return fixture.draw(root);
   }
 
-  const withSettings = (model, some) => ({ ...model, theme: some.theme || model.theme, settings: { ...model.settings, ...some } });
+  // What can be set by hand here. (Whether what is played is recorded hangs on more than its setting in the app.)
+  const SET = ['theme', 'score', 'names', 'chordNames', 'lyrics', 'fingers', 'replay'];
+  const withSettings = (model, some) => ({
+    ...model,
+    theme: some.theme || model.theme,
+    settings: { ...model.settings, ...some },
+    recording: !('replay' in some) ? model.recording : some.replay ? 'device' : 'off',
+  });
+  // A replay is held and goes on. What the app said then stays, and so does what was made of the step.
+  const heldOrNot = ({ practice, ...model }) => ({
+    ...model,
+    practice: { ...practice, state: ['playing', 'countin'].includes(practice.state) ? 'paused' : 'playing', countIn: null },
+  });
   const view = createView(root, {
     onAction(action) {
       state.actions.push(action);
@@ -128,8 +140,12 @@ async function show() {
       if (action.type === 'menu') {
         const menu = action.open ? { ...(fixture.model.menu || menuOver(model)), at: action.at || 'menu' } : null;
         state.show({ ...model, menu });
-      } else if (action.type === 'set' && ['theme', 'score', 'names', 'chordNames', 'lyrics'].includes(action.key)) {
+      } else if (action.type === 'set' && SET.includes(action.key)) {
         state.show(withSettings(model, { [action.key]: action.value }));
+      } else if (action.type === 'replay' && !action.open) {
+        state.show({ ...model, replay: null });
+      } else if (model.replay) {
+        if (['pause', 'main'].includes(action.type)) state.show(heldOrNot(model));
       } else if (model.practice && (action.type === 'pause' || (action.type === 'main' && model.practice.state === 'paused'))) {
         const held = model.practice.state !== 'paused';
         const verdict = { ...model.practice.verdict, kind: held ? 'none' : 'waiting', have: [], missing: [], wrong: [] };
@@ -143,9 +159,10 @@ async function show() {
     state.model = model;
     const { mode, names, chordNames, score } = model.settings;
     const lyrics = Boolean(model.settings.lyrics && model.chart && model.chart.lyrics.length);
-    const facts = { ...chartFacts(model.chart), screenKeys: model.input.source === 'keys', names, pause: mode === 'follow', lyrics };
+    const screenKeys = (model.replay ? model.replay.input : model.input.source) === 'keys';
+    const facts = { ...chartFacts(model.chart), screenKeys, names, pause: mode === 'follow', lyrics };
     const sheet = score === 'staff' && model.screen === 'practice'; // the pages are the same either way
-    const staff = sheet ? { score, staff: scoreFacts(model.chart), scoreFor, chordNames } : {};
+    const staff = sheet ? { score, staff: scoreFacts(model.chart), scoreFor, chordNames, fingers: model.settings.fingers } : {};
     state.layout = layoutFor(root.clientWidth, root.clientHeight, { ...facts, ...staff });
     state.display = model.chart ? buildDisplay(model.chart, state.layout, { names, chordNames }) : null;
     view.render(model);
