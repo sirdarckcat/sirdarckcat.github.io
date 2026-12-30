@@ -352,7 +352,7 @@ export function startApp({ root, createView, env = {} }) {
   let beats = []; // count-in beats announced and still to fall
   let playFrom = 0; // the step play was last started, resumed or moved to: where its count-in leads
   let playSince = -Infinity; // and when that was, by the clock: what was struck before it is no playing
-  let letGoBy = -Infinity; // when the strike was made that was the last try at a step the page has let go
+  let letGo = { keys: [], by: -Infinity }; // the step the page has let go last: its keys, and when the last try at it was struck
   let sleepAt = -Infinity; // on the wall: until then a pause keeps the screen on
   let listenStep = 0;
   let summary = null;
@@ -2032,8 +2032,8 @@ export function startApp({ root, createView, env = {} }) {
         onProgress(event);
         return;
       }
-      const asked = chart.steps[event.id]; // none for an answer that comes late from the sound check
-      const weighed = along() ? event : loudness.weigh(event, asked ? keysOf(asked) : []);
+      const asked = chart.steps[event.id] ? keysOf(chart.steps[event.id]) : []; // none for an answer that comes late from the sound check
+      const weighed = along() ? event : loudness.weigh(event, asked);
       const told = event.type === 'progress' ? { ...weighed, onsetTime: event.time - PROGRESS_LATE } : weighed;
       if (moving() && told.onsetTime < playSince - WITH_THE_TAP) {
         passOver(told);
@@ -2042,15 +2042,17 @@ export function startApp({ root, createView, env = {} }) {
       if (told.type === 'progress') onProgress(told);
       const now = clock();
       const events = session.handle(told, now);
-      if (told.type !== 'match' && events.some(({ type }) => type === 'advance')) letGoBy = told.onsetTime;
+      if (told.type !== 'match' && events.some(({ type }) => type === 'advance')) letGo = { keys: asked, by: told.onsetTime };
       onSessionEvents(events, now, told.drowned);
     });
   }
 
   // Whether an answer takes the last try at a step that was let go for the step after it, or for one of those behind that: the page
-  // would go on twice for one strike. (Whoever is found far ahead was found by more strikes than this one.)
-  function isSpent({ type, onsetTime, skipped = [] }) {
-    return type === 'match' && onsetTime <= letGoBy + ONE_STRIKE && skipped.length <= queue;
+  // would go on twice for one strike. But where that one has a key of its own, the strike was none at the step let go: somebody has
+  // given the chord up and plays on. (And whoever is found far ahead was found by more strikes than this one.)
+  function isSpent({ type, id, onsetTime, skipped = [] }) {
+    if (type !== 'match' || onsetTime > letGo.by + ONE_STRIKE || skipped.length > queue) return false;
+    return keysOf(chart.steps[id]).every((midi) => letGo.keys.includes(midi));
   }
 
   // A detector that is given a new step listens back over the last half second, since in play most steps reach it late. Given
