@@ -76,6 +76,7 @@ const ROUND_SECONDS = 2.5; // the notice of a round: a looped bar takes no longe
 const CLOCK_SECONDS = 2; // how long the audio clock may take to begin to run: opening a wireless headphone is not done at once
 const ASKING_SECONDS = 2; // an input allowed already has started by then, on a slow phone too: one that has not waits for an answer
 const WITH_THE_TAP = 0.1; // s: what was struck so shortly before play went on was struck with the tap or the pedal that did it
+const ONE_STRIKE = 0.15; // s: two answers that put their strikes no farther apart are about the same one (one of them may guess)
 const PAUSED_AWAKE_SECONDS = 600; // how long a pause keeps the screen on, for whoever tries the passage or reads on meanwhile
 const BLANK_SECONDS = 0.25; // how long nothing is drawn after the start, so that no page comes up only to give way to the next
 // Troubles that asking again cannot cure: the page itself has to be opened another way.
@@ -351,6 +352,7 @@ export function startApp({ root, createView, env = {} }) {
   let beats = []; // count-in beats announced and still to fall
   let playFrom = 0; // the step play was last started, resumed or moved to: where its count-in leads
   let playSince = -Infinity; // and when that was, by the clock: what was struck before it is no playing
+  let letGoBy = -Infinity; // when the strike was made that was the last try at a step the page has let go
   let sleepAt = -Infinity; // on the wall: until then a pause keeps the screen on
   let listenStep = 0;
   let summary = null;
@@ -2016,6 +2018,10 @@ export function startApp({ root, createView, env = {} }) {
         return;
       }
       loudness.answer(event);
+      if (isSpent(event)) {
+        passOver(event);
+        return;
+      }
       if (screen === 'summary' && onward) {
         playsOn(event);
         return;
@@ -2035,13 +2041,22 @@ export function startApp({ root, createView, env = {} }) {
       }
       if (told.type === 'progress') onProgress(told);
       const now = clock();
-      onSessionEvents(session.handle(told, now), now, told.drowned);
+      const events = session.handle(told, now);
+      if (told.type !== 'match' && events.some(({ type }) => type === 'advance')) letGoBy = told.onsetTime;
+      onSessionEvents(events, now, told.drowned);
     });
   }
 
+  // Whether an answer takes the last try at a step that was let go for the step after it, or for one of those behind that: the page
+  // would go on twice for one strike. (Whoever is found far ahead was found by more strikes than this one.)
+  function isSpent({ type, onsetTime, skipped = [] }) {
+    return type === 'match' && onsetTime <= letGoBy + ONE_STRIKE && skipped.length <= queue;
+  }
+
   // A detector that is given a new step listens back over the last half second, since in play most steps reach it late. Given
-  // one because play goes on, it finds what was struck in the pause. That was no playing: nothing is said of it, and the step
-  // the detector takes for done is asked for once more, from its beginning.
+  // one because play goes on, it finds what was struck in the pause; given one because the page has let a step go, what was struck
+  // at that. Neither is playing on: nothing is said of it, and the step the detector takes for done is asked for once more, from
+  // its beginning.
   function passOver(event) {
     loudness.afresh();
     if (event.type !== 'match') return;

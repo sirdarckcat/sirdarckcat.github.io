@@ -1233,6 +1233,7 @@ describe('follow mode: wrong and unsure strikes, pass or skip', () => {
     world.mic.wrong([65]);
     assert.deepEqual(world.practice.verdict.wrong, [65]);
     assert.equal(world.practice.message, 'That was F. Play E. It is the white key just to the left.');
+    world.run(1);
     world.mic.match();
     assert.deepEqual(world.practice.lastAdvance, { step: 2, status: 'hit' });
     assert.equal(world.practice.verdict.kind, 'waiting');
@@ -1253,6 +1254,50 @@ describe('follow mode: wrong and unsure strikes, pass or skip', () => {
     const summary = world.model.summary;
     assert.deepEqual([summary.steps, summary.confirmed, summary.unconfirmed, summary.moved, summary.wrong], [106, 102, 3, 1, 1]);
     assert.equal(summary.spots[0].text, '1 moved on \u00b7 3 not confirmed');
+    world.end();
+  });
+
+  test('the strike by which a step was let go moves nothing else on, whatever a source takes it for that listens back', async () => {
+    // How long after the strike each is told: at the soonest for the second, which does not say when that was.
+    const lastTries = {
+      'not sure of any key': [0.3, ({ audioTime: time }, id) => ({ type: 'unclear', id, time, onsetTime: time - 0.3, notes: [] })],
+      'the same keys of the chord as before': [0.15, (world, id) => {
+        const [low, ...have] = world.keys();
+        return { type: 'progress', id, time: world.audioTime, have, missing: [low] };
+      }],
+    };
+    for (const [name, [late, answer]] of Object.entries(lastTries)) {
+      const world = await started('mic', { storage: createStorage({ [`${STORE}checked`]: 'true' }) });
+      const { step } = world.practice;
+      while (world.practice.step === step) {
+        world.run(1);
+        world.mic.emit(answer(world, step));
+      }
+      const letGo = structuredClone(world.practice);
+      const { length } = world.mic.targets;
+      const again = (more) => world.mic.match({ onsetTime: world.audioTime - late, ...more });
+      again();
+      again({ id: step + 3, skipped: [step + 1, step + 2] });
+      assert.deepEqual(world.practice, letGo, name);
+      const [asked] = world.mic.targets.slice(length - 1);
+      assert.deepEqual(world.mic.targets.slice(length), [asked, asked], 'it is asked again for what it took for done');
+      // The next strike is one at the next step, soon as it may come.
+      world.run(0.2);
+      world.mic.match();
+      assert.deepEqual([world.practice.step, world.practice.lastAdvance], [step + 2, { step: step + 1, status: 'hit' }], name);
+      world.end();
+    }
+  });
+
+  test('but a player whom that strike shows to be far ahead is followed: it was not the only one', async () => {
+    const world = await started('mic', { storage: createStorage({ [`${STORE}checked`]: 'true' }) });
+    for (let i = 0; i < 3; i++) {
+      world.run(1);
+      world.mic.unclear();
+    }
+    assert.equal(world.practice.step, 1);
+    world.mic.match({ id: 30, skipped: Array.from({ length: 29 }, (_, i) => i + 1) });
+    assert.deepEqual([world.practice.step, world.practice.lastAdvance], [31, { step: 30, status: 'hit' }]);
     world.end();
   });
 
@@ -1960,6 +2005,22 @@ describe('follow mode: one hand played where both are asked for', () => {
     }
   });
 
+  test('but the step it goes to was played: with both hands, that ends the row', async () => {
+    const world = await listening();
+    world.run(1);
+    for (let i = 0; i < 2; i++) pass(world, 'R');
+    let to = world.practice.step + 20;
+    while (new Set(world.chart.steps[to].notes.map((note) => note.hand)).size < 2) to += 1;
+    find(world, to);
+    world.run(20.1);
+    skipTo(world, 'R');
+    for (let i = 0; i < 2; i++) pass(world, 'R');
+    assert.equal(world.practice.offer, '', 'two since then');
+    for (let i = 0; i < 2; i++) strike(world, partOf(world, 'R'));
+    assert.deepEqual(said(world), ['right', OFFER]);
+    world.end();
+  });
+
   test('a step that the player leaves behind with one hand heard is one of the row, as far as the source was waiting', async () => {
     const world = await listening();
     world.run(1);
@@ -1988,6 +2049,25 @@ describe('follow mode: one hand played where both are asked for', () => {
     assert.deepEqual(said(world), ['', 'Press Back to return. On to the next section.']);
     world.run(20.1);
     assert.equal(world.practice.offer, '');
+    world.end();
+  });
+
+  test('and so is the row: steps left before the summary say nothing of whoever plays on from it', async () => {
+    const world = await listening();
+    const { lastStep } = world.chart.sections[3];
+    await world.act({ type: 'seek', step: lastStep - 10 });
+    world.run(1);
+    strike(world, world.keys());
+    pass(world, 'R');
+    for (let i = 0; i < 4; i++) strike(world, partOf(world, 'R')); // (the last step for both, left like the one before)
+    while (world.model.screen === 'practice') world.mic.match();
+    while (world.model.screen === 'summary') world.mic.match();
+    world.run(20.1);
+    skipTo(world, 'R');
+    for (let i = 0; i < 2; i++) pass(world, 'R');
+    assert.equal(world.practice.offer, '', 'two in this section');
+    for (let i = 0; i < 2; i++) strike(world, partOf(world, 'R'));
+    assert.deepEqual(said(world), ['right', OFFER]);
     world.end();
   });
 
@@ -2356,7 +2436,9 @@ describe('follow mode: the sign keeps still', () => {
     assert.deepEqual([world.practice.step, world.practice.message], [15, 'Moved on. I could not be sure of that one.']);
     // One who does play on from there ends it as ever: by as many steps, however they are known to be played.
     world.view.send({ type: 'main' });
-    for (let i = 0; i < 7; i++) world.mic.match();
+    world.run(1);
+    world.mic.match({ id: 18, skipped: [16, 17] });
+    for (let i = 0; i < 4; i++) world.mic.match();
     assert.deepEqual([world.practice.step, isLookedForAhead()], [23, false]);
     world.mic.match();
     assert.deepEqual([world.practice.step, isLookedForAhead()], [24, true]);
@@ -2795,7 +2877,7 @@ describe('follow mode: the sign keeps still', () => {
     goesOn(early, 19);
   });
 
-  test('a strike that has brought some keys of the step speaks for neither: it is answered once, and not counted again as a try', async () => {
+  test('a strike that has brought some keys of the step speaks for neither: it is answered once, and is no try besides', async () => {
     const again = (part, bar, i) => [own(part ? [4, 5, 6, 7, 8, 9, 8, 9][bar] : bar, i), 120 - bar];
     const world = await started('mic', await twoParts('Halves_of_two.mid', () => 4, again), { hands: 'right' });
     toTheEnd(world);
@@ -2847,7 +2929,9 @@ describe('follow mode: the sign keeps still', () => {
     await world.act({ type: 'seek', step: lastStep });
     threeTries(world);
     assert.deepEqual([world.model.screen, world.model.summary.unconfirmed], ['summary', 1]);
-    assert.equal(world.mic.target.id, third.firstStep);
+    world.mic.match();
+    assert.equal(world.mic.target.id, third.firstStep, 'the last of the three is not the first of the next section as well');
+    world.run(1);
     while (world.model.screen === 'summary') world.mic.match();
     assert.deepEqual([world.practice.step, world.practice.message], [third.firstStep + stepsOn(world.chart, third.firstStep), ONWARD]);
     // The chord just taken is forgiven here too: the page has listened to that one as well.
@@ -2857,6 +2941,21 @@ describe('follow mode: the sign keeps still', () => {
     world.run(1);
     world.mic.unclear(taken, { confidence: 0.4 });
     assert.deepEqual([world.practice.verdict.kind, world.practice.verdict.tries, world.practice.message], ['waiting', 0, ONWARD]);
+    world.end();
+  });
+
+  test('the way back to the summary is said for its time where the next chord is begun at once', async () => {
+    const world = await secondDone();
+    while (world.model.screen === 'summary') world.mic.match();
+    world.mic.match();
+    while (world.keys().length < 2) world.mic.match();
+    world.run(0.5);
+    const [first, ...rest] = world.keys();
+    world.mic.emit({ type: 'progress', id: world.practice.step, time: world.audioTime, have: [first], missing: rest });
+    world.run(3.4);
+    assert.equal(world.practice.message, ONWARD);
+    world.run(0.2);
+    assert.match(world.practice.message, / (more: |so far\.$)/);
     world.end();
   });
 
