@@ -168,3 +168,18 @@
   text-align: center;
   pointer-events: none;
 }
+/* PROPOSAL (scratch) */
+.part-takes .tk-song { font-size: calc(var(--page-text) * 1.08); }
+.part-takes .tk-day { display: flex; flex-wrap: wrap; gap: 0 10px; margin-top: 14px; margin-bottom: 4px; }
+.part-takes .tk-note { margin: 6px 0 0; }
+.part-takes .tk-own { grid-column: 1 / -1; }
+.part-takes .tk-none { margin: 14px 0; }
+.part-takes .tk-ways { margin: 10px 0; }
+.part-takes .tk-ways .btn { padding: 4px 6px; --fs: calc(var(--label) * 0.66); }
+.part-takes .sn-edited .mn-note { margin: 0; }
+
+/* tried: the mark that says what a press does, in the line of the title */
+.part-takes .mn-t > b { display: flex; gap: 0.35em; align-items: start; }
+.part-takes .mn-t > b .sn-title { flex: 1 1 0; min-width: 0; }
+.part-takes .tk-mark { flex: none; display: grid; place-items: center; height: 1.2em; }
+.part-takes .tk-mark .ic { width: 1em; height: 1em; }

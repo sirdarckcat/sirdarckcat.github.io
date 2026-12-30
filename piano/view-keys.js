@@ -267,15 +267,15 @@ export function keyMarks({ step, next, verdict, hands, practised, shows = () => 
   const mine = hands.filter((hand) => practised.includes(hand));
   if (next) {
     for (const hand of mine) {
-      if (next[hand]) for (const key of next[hand].keys) marks.set(key, { kind: 'next', hand });
+      if (next[hand]) next[hand].keys.forEach((key, i) => marks.set(key, { kind: 'next', hand, finger: next[hand].fingers?.[i] }));
     }
   }
-  for (const hand of mine) for (const key of step.holds[hand]) marks.set(key, { kind: 'hold', hand });
+  for (const hand of mine) for (const key of step.holds[hand]) marks.set(key, { kind: 'hold', hand, finger: step.holdFingers?.[key] });
   for (const hand of mine) {
     if (!step[hand]) continue;
-    for (const key of step[hand].keys) {
-      marks.set(key, { kind: have.includes(key) ? 'ok' : missing.includes(key) ? 'miss' : 'strike', hand });
-    }
+    step[hand].keys.forEach((key, i) => {
+      marks.set(key, { kind: have.includes(key) ? 'ok' : missing.includes(key) ? 'miss' : 'strike', hand, finger: step[hand].fingers?.[i] });
+    });
   }
   if (kind === 'wrong') {
     for (const key of verdict.wrong || []) {
@@ -407,7 +407,7 @@ function leanOf(flag) {
  * @param {number} [input.wrongSize]  the size of the wrong flags, when those of the other keyboard have set it
  * @returns {FlagPlan[]} from left to right
  */
-export function planFlags({ layout, panel, low, marks, names, counts = {}, edge = null, nudge = 0, wrongSize = Infinity }) {
+export function planFlags({ layout, panel, low, marks, names, counts = {}, edge = null, nudge = 0, wrongSize = Infinity, numeral = 0 }) {
   const rowW = panel.flags.w;
   const { keyW, white } = panel;
   const shows = (hand) => panel.hand === 'B' || panel.hand === hand;
@@ -417,7 +417,7 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
     const side = beyondWindow(midi, low, white);
     const centre = keyBox(midi, low, keyW).centre + nudge;
     const order = side * 1e6 + centre; // what lies beyond the window stands at that end of the row
-    items.push({ midi, kind: mark.kind, hand: mark.hand, name: names[midi] || '', side, centre, order, way: 0, rank: 0 });
+    items.push({ midi, kind: mark.kind, hand: mark.hand, finger: mark.finger || 0, name: names[midi] || '', side, centre, order, way: 0, rank: 0 });
   }
   if (!items.length) return [];
   items.sort((a, b) => a.order - b.order || a.midi - b.midi);
@@ -533,6 +533,7 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
         kind: item.kind,
         hand: item.hand,
         midi: item.midi,
+        finger: item.finger,
         name: item.name,
         size: block.size,
         pad: block.pad,
@@ -623,7 +624,23 @@ export function planFlags({ layout, panel, low, marks, names, counts = {}, edge 
     }
   }
 
-  return stand();
+  // PROPOSAL: the number of the finger over the beginning of a name, on the edge of its block. Its lower edge is where the capitals
+  // begin, so that it lies on no letter; it is as large as the row allows over its largest names, at every step the same, and at
+  // least as large as the numbers on the keys (`numeral`), or the row has none.
+  const flags = stand();
+  if (!numeral) return flags;
+  const clear = (size) => FLAG.border + (FLAG.padY + NAME_HEIGHT - CAP_HEIGHT) * size - 1; // from the top of a block to a px over its capitals
+  const asked = flags.filter((flag) => STRIKE_KINDS.has(flag.kind));
+  const room = Math.floor(Math.min(
+    FLAG.badge + clear(layout.flag.single), ...asked.map((flag) => panel.flags.h - flag.stand - flag.height + clear(flag.size)),
+  ));
+  const tall = Math.min(18, Math.floor(0.75 * (room - 4)));
+  if (tall < numeral) return flags;
+  const box = Math.ceil(tall / 0.75) + 4;
+  for (const flag of asked) {
+    if (flag.kind === 'strike' && flag.finger) flag.number = { box, numeral: tall, top: floor1(clear(flag.size) - box) };
+  }
+  return flags;
 }
 
 /**
@@ -638,7 +655,8 @@ export function flagLabel(flag) {
   if (flag.kind === 'wrong') return `Wrong key: ${name}${flag.count ? `, and ${flag.count} more` : ''}`;
   if (flag.kind === 'context') return `${HAND_WORD[flag.hand]}, not practised: ${name}`;
   const state = { hold: ', held', ok: ', heard', miss: ', not heard' }[flag.kind] || '';
-  return `${HAND_WORD[flag.hand]}: ${name}${state}${flag.count ? `, ${flag.count} times` : ''}`;
+  const finger = flag.finger && flag.kind !== 'hold' ? `, finger ${flag.finger}` : '';
+  return `${HAND_WORD[flag.hand]}: ${name}${finger}${state}${flag.count ? `, ${flag.count} times` : ''}`;
 }
 
 /**
@@ -724,6 +742,7 @@ const FLAG_HTML =
   `<div class="fh"><div class="fb" role="img"><span class="fm">${iconSvg('cross')}</span><span class="fn"></span></div>` +
   `<span class="fq">${iconSvg('tick', 'i-ok')}${iconSvg('q', 'i-miss')}</span>` +
   '<span class="fx"><b class="lbl"></b></span>' +
+  '<span class="ffn" aria-hidden="true" hidden></span>' +
   `<span class="fw">${iconSvg('next')}</span></div>` +
   '<svg class="ft" aria-hidden="true" focusable="false"><polyline class="ts"/><polygon class="tf"/><line class="tl"/></svg>';
 
@@ -751,6 +770,7 @@ export function createKeys(root, { onAction }) {
   let alive = true;
   let inputWas = ''; // the source and its status at the last update
   let hushed = false; // play is paused with a microphone: what it hears lights nothing
+  let fingersOn = true; // PROPOSAL: settings.fingers
   const held = new Map(); // pointer id -> { midi, el, captured, and where in its key the finger went down }
   const pressed = new Map(); // key -> how many pointers are on it
 
@@ -794,7 +814,6 @@ export function createKeys(root, { onAction }) {
     const markB = Math.min(2 * Math.max(3.4, black.w * 0.3), black.w - 2 * (1 + Math.min(2, keyW * 0.04)));
     const markAtB = Math.min(Math.max(black.w * 0.72, 8), Math.max(markB / 2 + 2, black.h - markB / 2 - 2));
     const lettersW = lettered && keyW >= LABEL.white && zone >= LABEL.zone;
-    const lettersB = lettersW && black.w >= LABEL.black && black.h >= markAtB + markB / 2 + LABEL.cap + 10;
     const octaves = !lettered && keyW >= LABEL.octave && zone >= LABEL.zone;
     // What the keys are called shows in their names: D is called D in every key a song can have.
     const nameOfC = display.names[62] === 'Re'
@@ -805,6 +824,22 @@ export function createKeys(root, { onAction }) {
       markW = Math.min(markW, zone - LABEL.cap - 9);
       markAtW = markW / 2 + 4;
     }
+    // PROPOSAL: a mark that holds a number. The numeral is 11 px high at least, 14 px from tablets up (both sides of the
+    // window 600 px or more), 18 at most; its mark is as wide as its key less a px at most, and as high as the stretch of
+    // the white key that the black keys leave free. On a black key the mark may be wider than the key.
+    const tablet = layout.width >= 600 && layout.height >= 600;
+    const least = tablet ? 14 : 11;
+    const room = Math.min(keyW - 1, zone - (lettersW ? LABEL.cap + 6 : 1.5));
+    const numW = clamp(Math.floor(Math.min(keyW * 0.62, room - 4)), least, 18);
+    const figW = Math.max(markW, Math.min(room, numW + (numW >= 14 ? 8 : 5)));
+    const figAtW = lettersW ? figW / 2 + 2 : Math.max(figW / 2 + 1, Math.min(markAtW, zone - figW / 2 - 0.5));
+    const numB = clamp(Math.floor(Math.min(numW, black.w * 0.9)), least, 18);
+    const figB = Math.max(markB, Math.min(keyW - 1, numB + (numB >= 14 ? 6 : 4)));
+    const figAtB = Math.max(markAtB, figB / 2 + 1.5);
+    // The caps of the computer keyboard stand over the larger of the two shapes, so that they never move from step to step.
+    const topW = Math.max(markAtW + markW / 2, fingersOn ? figAtW + figW / 2 : 0);
+    const topB = Math.max(markAtB + markB / 2, fingersOn ? figAtB + figB / 2 : 0);
+    const lettersB = lettersW && black.w >= LABEL.black && black.h >= topB + LABEL.cap + 10;
     const feltGap = panel.lamps.h >= 10 ? 2 : 1;
     const feltH = Math.max(0, panel.lamps.h - feltGap);
     const lampFull = Math.max(1, feltH - 2);
@@ -812,8 +847,9 @@ export function createKeys(root, { onAction }) {
       '--kw': px(keyW), '--kh': px(keyH), '--bh': px(black.h),
       '--mw': px(markW), '--mb': px(markB), '--myw': px(markAtW), '--myb': px(markAtB),
       '--daw': `${dashAngle(markW)}deg`, '--dab': `${dashAngle(markB)}deg`,
-      '--lw': px(lettersW ? markAtW + markW / 2 + 3 + LABEL.cap / 2 : markAtW), '--lb': px(markAtB + markB / 2 + 3 + LABEL.cap / 2),
+      '--lw': px(lettersW ? topW + 3 + LABEL.cap / 2 : markAtW), '--lb': px(topB + 3 + LABEL.cap / 2),
       '--felt-y': px(panel.keys.h + feltGap), '--felt-h': px(feltH),
+      '--fgw': px(figW), '--fgb': px(figB), '--fgyw': px(figAtW), '--fgyb': px(figAtB), '--fnw': px(numW), '--fnb': px(numB),
     };
     for (const [name, value] of Object.entries(vars)) el.style.setProperty(name, value);
 
@@ -865,7 +901,7 @@ export function createKeys(root, { onAction }) {
     const edgeLamps = { l: make(board, 'i', 'lamp-edge l'), r: make(board, 'i', 'lamp-edge r') };
     const keys = new Map();
     for (const key of slide.querySelectorAll('.k')) {
-      keys.set(Number(key.dataset.midi), { el: key, base: key.className, mark: '', down: false });
+      keys.set(Number(key.dataset.midi), { el: key, base: key.className, mark: '', finger: '', down: false });
     }
     const lampOf = new Map();
     for (const lamp of slide.querySelectorAll('.lamp')) lampOf.set(Number(lamp.dataset.lamp), { el: lamp, cls: lamp.className, state: '' });
@@ -873,7 +909,7 @@ export function createKeys(root, { onAction }) {
     const built = {
       panel, hands, practised, plan, from, keyW, keyH, lampFull, lettersW, lettersB,
       slide, keys, lamps: lampOf, edgeLamps, edgeLit: { l: false, r: false }, lit: new Map(),
-      low: NaN, shift: 0, nudge: 0, marked: new Map(), asked: new Set(), wrong: new Set(), letterEls: [],
+      numeral: Math.max(numW, numB), low: NaN, shift: 0, nudge: 0, marked: new Map(), asked: new Set(), wrong: new Set(), letterEls: [],
       flagsEl: null, flags: new Map(), edgeEl: null, edge: null, locator: null,
     };
 
@@ -944,7 +980,7 @@ export function createKeys(root, { onAction }) {
     p.flagsEl.append(el);
     const node = {
       el, cls: 'fg', off: true, size: 0, pad: 0, name: '', names: new Map(), label: '', x: '', stand: 0, tail: '', count: 0, countSize: 0,
-      block: el.querySelector('.fb'), nameEl: el.querySelector('.fn'),
+      block: el.querySelector('.fb'), nameEl: el.querySelector('.fn'), fingerEl: el.querySelector('.ffn'), finger: '',
       countEl: el.querySelector('.fx'), countText: el.querySelector('.fx .lbl'),
       fill: el.querySelector('.tf'), edge: el.querySelector('.ts'), stem: el.querySelector('.tl'),
     };
@@ -1019,8 +1055,14 @@ export function createKeys(root, { onAction }) {
     for (const [midi, mark] of marks) {
       const key = p.keys.get(midi);
       if (!key) continue;
-      const cls = `on ${MARK_CLASS[mark.kind]} hand-${mark.hand}`;
+      const finger = fingersOn && mark.finger && ['strike', 'miss', 'next', 'hold'].includes(mark.kind) ? String(mark.finger) : '';
+      const cls = `on ${MARK_CLASS[mark.kind]} hand-${mark.hand}${finger ? ' fing' : ''}`;
       next.set(midi, cls);
+      if (key.finger !== finger) {
+        key.finger = finger;
+        if (finger) key.el.dataset.f = finger;
+        else delete key.el.dataset.f;
+      }
       if (key.mark === cls) continue;
       key.mark = cls;
       key.el.className = classOf(key);
@@ -1029,6 +1071,8 @@ export function createKeys(root, { onAction }) {
       if (next.has(midi)) continue;
       const key = p.keys.get(midi);
       key.mark = '';
+      key.finger = '';
+      delete key.el.dataset.f;
       key.el.className = classOf(key);
     }
     p.marked = next;
@@ -1061,6 +1105,19 @@ export function createKeys(root, { onAction }) {
       }
       if (drawn) node.nameEl.replaceChildren(drawn);
       else node.nameEl.replaceChildren();
+    }
+    const finger = flag.number ? String(flag.finger) : '';
+    const seat = flag.number ? `${flag.number.box} ${flag.number.top}` : '';
+    if (seat && node.seat !== seat) {
+      node.seat = seat;
+      node.fingerEl.style.setProperty('--fb', px(flag.number.box));
+      node.fingerEl.style.setProperty('--fn', px(flag.number.numeral));
+      node.fingerEl.style.setProperty('--ft', px(flag.number.top));
+    }
+    if (node.finger !== finger) {
+      node.finger = finger;
+      node.fingerEl.textContent = finger;
+      node.fingerEl.hidden = !finger;
     }
     const label = flagLabel(flag);
     if (node.label !== label) {
@@ -1170,7 +1227,9 @@ export function createKeys(root, { onAction }) {
       if (step) {
         for (const hand of p.practised) counts[hand] = step[hand] ? step[hand].run.length - step[hand].run.index : 0;
       }
-      rows.push({ p, input: { layout, panel: p.panel, low, marks, names: display.names, counts, edge, nudge: p.nudge } });
+      rows.push({
+        p, input: { layout, panel: p.panel, low, marks, names: display.names, counts, edge, nudge: p.nudge, numeral: fingersOn ? p.numeral : 0 },
+      });
     });
     // Every wrong flag in sight has one size, that of the fuller row: two sizes would look like two kinds of mistake.
     let plans = rows.map(({ input }) => planFlags(input));

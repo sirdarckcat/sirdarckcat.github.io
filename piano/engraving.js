@@ -202,7 +202,8 @@ export function barNeeds(measure, hands = HANDS, beside = {}) {
  * @returns {{ R: Reach, L: Reach }}
  */
 export function barReach(measure, beside = {}) {
-  return { R: reachOf(measure, 'R', beside), L: reachOf(measure, 'L', beside) };
+  const reach = { R: reachOf(measure, 'R', beside), L: reachOf(measure, 'L', beside) };
+  return globalThis.planNumbers ? globalThis.planNumbers(measure, reach) : reach; // PROPOSAL (scratch): what numbers would take
 }
 
 /**

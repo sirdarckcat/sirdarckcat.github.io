@@ -46,6 +46,7 @@ import { createMenu } from './view-menu.js';
 import { captionEm, createPages, linesOf } from './view-pages.js';
 import { createSign, mainButton } from './view-sign.js';
 import { createDrop, createSongs } from './view-songs.js';
+import { createTakes } from './view-takes.js';
 import { createStrip, wasMoved } from './view-strip.js';
 import { SCORE_FULL, SCORE_LOST, SCORE_NEVER, SCORE_TURN } from './view-text.js';
 
@@ -176,7 +177,7 @@ export function createView(root, { onAction }) {
     el.tabIndex = -1;
     return el;
   };
-  const sheets = { menu: makeSheet('', 'Menu'), songs: makeSheet('part-songs ', 'Songs') };
+  const sheets = { menu: makeSheet('', 'Menu'), songs: makeSheet('part-songs ', 'Songs'), takes: makeSheet('part-songs part-takes ', 'Recordings') };
   const dropEl = make(stage, 'div', 'view-drop');
   dropEl.hidden = true;
   practiceEl.hidden = true;
@@ -196,6 +197,7 @@ export function createView(root, { onAction }) {
     sign: createSign({ place: placeEl, sign: signEl, controls: controlsEl, count: countEl }, { onAction: send }),
     pages: createPages(pagesEl, { onAction: send }),
     menu: createMenu(sheets.menu, { onAction: send }),
+    takes: createTakes(sheets.takes, { onAction: send }),
     songs: createSongs(sheets.songs, {
       onAction: send,
       onTurn() {
@@ -343,8 +345,9 @@ export function createView(root, { onAction }) {
     else el.removeAttribute('aria-hidden');
   };
 
-  // The system's Back closes the sheet instead of leaving the page: while one is open the page has an entry more in the
-  // history. Not in a frame, whose history is that of the page around it.
+  // The system's Back closes the sheet, or the replay, instead of leaving the page: while one is open the page has an entry more
+  // in the history. Not in a frame, whose history is that of the page around it.
+  const isOver = () => menuOpen || Boolean(model && model.replay);
   const past = win && win.top === win ? win.history : null;
   const inMenu = (state) => Boolean(state && state.menu);
   let leaving = false; // the menu is closed and its entry on the way out, for which the browser takes a moment
@@ -365,8 +368,11 @@ export function createView(root, { onAction }) {
   function onPopState(event) {
     const own = leaving;
     leaving = false;
-    if (own) holdBack(menuOpen); // it may have been opened again meanwhile
-    else if (menuOpen && !inMenu(event.state)) send({ type: 'menu', open: false });
+    if (own) holdBack(isOver()); // it may have been opened again meanwhile
+    else if (isOver() && !inMenu(event.state)) {
+      send(menuOpen ? { type: 'menu', open: false } : { type: 'replay', open: false });
+      holdBack(isOver()); // a replay is still there under the menu that has gone
+    }
   }
 
   // Someone who works by keyboard goes on at the top of what has come up: the heading of a page, or practice as a whole.
@@ -383,7 +389,6 @@ export function createView(root, { onAction }) {
     const from = menuOpen ? sheetEl : null;
     menuOpen = open;
     change = changed();
-    holdBack(open);
     if (open) {
       if (!from) {
         const active = doc.activeElement;
@@ -535,6 +540,7 @@ export function createView(root, { onAction }) {
           // screen behind it follows when that is written down.
           call(model.menu.at, 'update', { model, layout, display, letters: screenKeys ? letterRows() : null, lack: '' });
           showMenu(model.menu.at);
+          holdBack(true);
           drawNotice();
           return;
         }
@@ -611,6 +617,7 @@ export function createView(root, { onAction }) {
     }
     if (model.menu) call(model.menu.at, 'update', { ...state, letters: screenKeys ? letterRows() : null });
     showMenu(model.menu && model.menu.at);
+    holdBack(isOver());
     if (arrived) {
       const h1 = pagesEl.querySelector('h1');
       const heading = onPractice ? 'Practice' : h1 ? h1.textContent : '';

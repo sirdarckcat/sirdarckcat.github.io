@@ -128,6 +128,8 @@ async function show() {
       if (action.type === 'menu') {
         const menu = action.open ? { ...(fixture.model.menu || menuOver(model)), at: action.at || 'menu' } : null;
         state.show({ ...model, menu });
+      } else if (action.type === 'replay') {
+        state.show(action.open !== false ? { ...set.replay.model, menu: null } : state.from || set.summary.model);
       } else if (action.type === 'set' && ['theme', 'score', 'names', 'chordNames', 'lyrics'].includes(action.key)) {
         state.show(withSettings(model, { [action.key]: action.value }));
       } else if (model.practice && (action.type === 'pause' || (action.type === 'main' && model.practice.state === 'paused'))) {

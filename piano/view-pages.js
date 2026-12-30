@@ -611,8 +611,8 @@ const HOW = {
   follow: 'It shows which keys to strike and moves on when they are right.',
   along: 'It shows which keys to strike and marks what was in time.',
 };
-const PRIVATE = 'Nothing is recorded and nothing is sent anywhere.';
-const PRIVATE_SHORT = 'Nothing is recorded or sent anywhere.'; // in the run of a text
+const PRIVATE = 'What the microphone hears while you play is recorded and kept in this browser on this device, so that you can hear it again. Nothing is sent anywhere.';
+const PRIVATE_SHORT = 'Recorded on this device only. Nothing is sent anywhere.'; // in the run of a text
 const LIMITS = 'It may miss a chord: strike it once more and let it ring.';
 // 'It' is the page, named in the sentence before. Behind the other ways in that sentence is out of sight.
 const onItsOwn = (said) => said.replace(/^It /, 'This page ');
@@ -812,16 +812,22 @@ export function askPlan(texts, layout) {
  * @returns {{ said: number, board: number }} px: `said` for the sentence with the space round it; `board` the most the
  *   keyboard may take, 0 where it has to go
  */
-export function checkPlan(layout, lines, found = 0, pick = 0, noted = 0) {
+export function checkPlan(layout, lines, found = 0, pick = 0, noted = 0, rec = 0) {
   const { band, footer, low, columns } = layout.page;
   const said = Math.ceil(lines * layout.type.text * 1.16) + (low ? 10 : 24);
   const room = layout.height - band - footer - said;
   if (found) return { said, board: room - found < 170 ? 0 : room - found };
   // Under the keyboard the level; in a wide window, which has the height, all else there is to read; in a small one the
   // line under the level whole, or not at all, and the choice of the names under that where the keyboard stays large.
-  const all = room - 130 - (pick + 10);
-  if (pick && !low && all >= 200) return { said, board: all };
-  const under = noted ? 86 + Math.ceil(noted * layout.page.text * 1.3) : room < 380 ? 70 : 130;
+  const read = noted ? 86 + Math.ceil(noted * layout.page.text * 1.3) : 130;
+  if (rec) {
+    // The switch in sight under the level, and the choice of the names as well where the keyboard stays large.
+    const most = [read + rec + (pick ? pick + 16 : 0), read + rec].find((under, at) => room - under >= (at ? 140 : 200));
+    if (most) return { said, board: room - most };
+  } else if (pick && !low && room - 130 - (pick + 10) >= 200) {
+    return { said, board: room - 130 - (pick + 10) };
+  }
+  const under = noted ? read : room < 380 ? 70 : 130;
   return { said, board: room - (low ? 40 : columns === 2 ? 200 : under) };
 }
 
@@ -1308,6 +1314,28 @@ function troubleLead(trouble, heading) {
 
 // ---- summary
 
+// px of the switch: what is said under it in the width beside its state.
+function recHeight(layout) {
+  const { pad, text } = layout.page;
+  const wide = layout.width - 2 * pad - 2 * 15 - 12 - 62;
+  return Math.ceil(14 + 8 + text * 1.08 * 1.15 + 1 + linesOf(recLine(layout), wide, text * 0.86) * text * 0.86 * 1.2);
+}
+const recLine = (layout) => (layout.width >= 600 && !layout.page.low && layout.page.columns !== 2 ? PRIVATE : PRIVATE_SHORT);
+const recHtml = (layout) => (
+  '<button type="button" class="btn mn-row" role="switch" aria-checked="true" data-set="replay" data-value="false" data-id="sw-replay">' +
+  `<span class="mn-t"><b>Record what I play</b><span>${recLine(layout)}</span></span>` +
+  `<span class="mn-state">${lab('On')}</span></button>`
+);
+function hearHtml({ replay = 0, takes = 0 }, layout) {
+  const marks = !replay || !takes || (layout.page.columns === 2 && !layout.page.low);
+  if (!replay && !takes) return '';
+  const min = Math.floor(replay / 60);
+  const long = [min && `${min} min`, (replay % 60 || !min) && `${replay % 60} s`].filter(Boolean).join(' ');
+  const one = replay ? `<button type="button" class="btn alt" data-act="replay" data-id="replay"><b>Hear it again</b><span>${long}</span>${marks ? iconSvg('listen') : ''}</button>` : '';
+  const two = takes ? `<button type="button" class="btn alt" data-act="takes" data-id="takes"><b>Recordings</b><span>${takes} of this song</span>${marks ? iconSvg('next') : ''}</button>` : '';
+  return `<div class="alts sm-hear${marks ? '' : ' plain'}" style="--alts:${replay && takes ? 2 : 1}">${one}${two}</div>`;
+}
+
 function countsHtml(summary, layout) {
   const cells = tallyOf(summary);
   const { low, text } = layout.page;
@@ -1331,7 +1359,7 @@ function countsHtml(summary, layout) {
     : 'No wrong keys heard on the way.';
   return (
     `<div class="tally${plan.stacked ? ' tight' : ''}" style="--fs:${plan.size}px;--cap:${plan.caption}px">${rows.join('')}</div>` +
-    `<div class="sm-side"><p>${esc(said)}${left}</p><p class="wrongline">${wrongline}</p>` +
+    `${hearHtml(summary, layout)}<div class="sm-side"><p>${esc(said)}${left}</p><p class="wrongline">${wrongline}</p>` +
     `${best ? `<p class="sm-best">Best earlier pass: ${best.confirmed} of ${best.steps}.</p>` : ''}</div>`
   );
 }
@@ -1520,13 +1548,14 @@ export function createPages(root, { onAction }) {
       soundcheck:
         `${slot('now', 'p', 'txt sc-now')}${slot('keys', 'p', 'vh')}${picture}<div class="sc">` +
         `<div class="sc-play"><div class="sc-level">${lab('Level')}${ladderHtml()}${slot('zones', 'span', 'sc-zones')}</div>` +
-        `${slot('note', 'p', 'sc-note')}` +
-        `${slot('picks', 'div', 'st-picks')}</div>` +
+        `${slot('note', 'p', 'sc-note')}</div>` +
+        `<div class="sc-rec">${recHtml(layout)}</div>` +
+        `${slot('picks', 'div', 'st-picks')}` +
         `${slot('found', 'section', 'sc-report')}<section class="sc-mic"><h2 class="vh">Microphone</h2>` +
         // The state and the choice are written apart: a word from the microphone (starting, coming back) does not write
         // the list anew, which would close it under the finger.
         `${slot('mic', 'p', 'sc-in')}${slot('pick', 'div', 'sc-pick')}` +
-        '<p class="sc-note">Nothing is recorded and nothing is sent anywhere.</p></section></div>',
+        '</section></div>',
       trouble:
         `<div class="pg-in two" style="${two}">${slot('lead', 'section', 'tr-lead')}${slot('ways', 'section', 'tr-ways')}` +
         `${slot('detail', 'p', 'tr-detail')}</div>`,
@@ -1659,7 +1688,8 @@ export function createPages(root, { onAction }) {
     const note = (noisy) => checkNote({ noisy, chord: chordNow });
     const noted = check.noisy && !low && columns === 1 ? linesOf(note(true), layout.width - 2 * pad, text) : 0;
     const found = finished ? foundHeight(check.findings, layout) : 0;
-    const plan = checkPlan(layout, lines, found, choice ? 0 : waysPlan(layout).pick, noted);
+    const rec = low || columns === 2 ? 0 : 16 + recHeight(layout);
+    const plan = checkPlan(layout, lines, found, choice ? 0 : waysPlan(layout).pick, noted, rec);
     const counts = finished ? [] : [`${heard.length} of ${keys.length} heard`, `${heard.length} of ${keys.length}`];
     put(slots.band, bandHtml(band(counts.find((count) => fits(count, choice)), choice), layout));
     put(slots.now, `<span>${sentenceHtml(words)}</span>`);

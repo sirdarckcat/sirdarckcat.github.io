@@ -176,6 +176,7 @@ export const ICONS = Object.freeze({
   tri: 'M5 2.5 21 12 5 21.5z',
   pause: 'M4.5 3h5.4v18H4.5zM14.1 3h5.4v18h-5.4z',
   back: 'M3 3h4.2v18H3zM21 3v18L8.6 12z',
+  forward: 'M16.8 3H21v18h-4.2zM3 3v18l12.4-9z',
   next: 'M2 9.6h10.5V3.2L22 12l-9.5 8.8v-6.4H2z',
   menu: 'M3 4h18v4H3zM3 10h18v4H3zM3 16h18v4H3z',
   again: 'M12 3a9 9 0 1 0 8.7 11.3l-3.9-1A5 5 0 1 1 12 7v3.6l6.4-5.3L12 0z',

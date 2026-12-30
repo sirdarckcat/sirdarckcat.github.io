@@ -797,3 +797,88 @@
 .part-keys.play .k {
   cursor: pointer;
 }
+
+/* ---------------------------------------------------------------- PROPOSAL (scratch): the finger in the hand's mark */
+
+/* A mark that holds a number is as large as the number needs: --fgw / --fgb, its middle --fgyw / --fgyb above the front
+   edge of its key, the numeral --fnw / --fnb px high (view-keys.js buildPanel). */
+.part-keys .k.w.fing {
+  --m: var(--fgw);
+  --my: var(--fgyw);
+  --fn: var(--fnw);
+}
+
+.part-keys .k.b.fing {
+  --m: var(--fgb);
+  --my: var(--fgyb);
+  --fn: var(--fnb);
+}
+
+.part-keys .k.fing::after {
+  content: attr(data-f);
+  --bw: 0px;
+  font: 700 calc(var(--fn) / 0.716) / calc(var(--m) - 2 * var(--bw)) var(--font-plain);
+  font-variant-numeric: lining-nums tabular-nums;
+  text-align: center;
+  letter-spacing: 0;
+}
+
+/* To strike: the number in the hand's colour on the solid shape. */
+.part-keys .k.s-strike.fing::after {
+  color: var(--hand);
+}
+
+/* Not heard when the app was not sure: the shape dashed, the number whole. */
+.part-keys .k.s-miss.fing::after {
+  --bw: min(2px, calc(var(--m) * 0.14));
+  border: var(--bw) dashed var(--hand-ink);
+  color: var(--hand-ink);
+  -webkit-mask: none;
+  mask: none;
+}
+
+/* The next step: the outline of the shape, the number in what shows on the key. */
+.part-keys .k.s-next.fing::after {
+  --bw: min(2px, calc(var(--m) * 0.14));
+  border: var(--bw) solid var(--hand);
+  color: var(--ko);
+}
+
+/* A finger is still on it: the hollow shape, the number in ink. */
+.part-keys .k.s-hold.fing::after {
+  --bw: min(2px, calc(var(--m) * 0.14));
+  border: var(--bw) solid var(--key-edge);
+  color: var(--key-edge);
+}
+
+/* PROPOSAL (scratch), second step */
+
+/* A mark that may be wider than its key keeps a line of the key's edge round it. */
+.part-keys .k.s-strike.fing::after {
+  box-shadow: 0 0 0 1px var(--key-edge);
+}
+
+.part-keys .k.s-next.fing::after {
+  background: var(--kc);
+}
+
+/* The finger at the corner of a flag, where the tick stands once the key is heard: the hand's shape, the number in it. */
+.part-keys .ffn {
+  position: absolute;
+  top: var(--ft);
+  left: -2px;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: var(--fb);
+  height: var(--fb);
+  border: 2px solid var(--ground);
+  border-radius: var(--hand-mark);
+  background: var(--ink) padding-box;
+  color: var(--ground);
+  font: 700 calc(var(--fn) / 0.716) / 1 var(--font-plain);
+}
+
+.part-keys .ffn[hidden] {
+  display: none;
+}

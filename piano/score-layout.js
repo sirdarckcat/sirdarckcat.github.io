@@ -285,7 +285,7 @@ function cellsOf({ cell }, cols) {
   return { wide: cols * cell.wide + (cols - 1) * GUTTER, high: all > nearly * ASIDE ? nearly : all, most: all };
 }
 
-function gridFor(w, h, facts, { like, chordNames, rows, cols }) {
+export function gridFor(w, h, facts, { like, chordNames, rows, cols }) {
   const { wide, high, most: highest = high } = rows > 1 ? facts.rows[cols] : cellsOf(facts, cols);
   const pad = clamp(Math.round(w * 0.012), 4, 16);
   const number = clamp(Math.round(like * 1.5), 15, 20);

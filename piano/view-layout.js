@@ -1184,6 +1184,8 @@ function arranged(W, H, known, scale, column) {
     }
   }
 
+  controls.replay = replaySeats(controls);
+
   // ---- the screens used with the hands free, the menu, the passing notice
   const low = H < LOW_WINDOW;
   const head = clamp(Math.round(scale.label * 1.25), 34, 56);
@@ -1327,4 +1329,43 @@ export function layoutProperties(layout) {
  */
 export function rectIn(rect, parent) {
   return { x: rect.x - parent.x, y: rect.y - parent.y, w: rect.w, h: rect.h };
+}
+
+// PROPOSAL (scratch): the block of the controls seated for a replay: Back, the big button, Forward, Done, Menu, in this order
+// along the row or down the column. Where five controls of 64 px do not fit, Back and Forward are left out.
+const DONE_W = 70; // "Done" at 25 px in its button
+function replaySeats(controls) {
+  const { back, menu } = controls;
+  const rect = (x, y, w, h) => ({ x, y, w, h });
+  const seats = (five, place) => ({ back: place(), main: place(true), forward: place(), done: place(), menu: five ? place() : null });
+  if (controls.direction === 'column') {
+    const room = controls.h - 16;
+    const five = room >= 5 * MIN_CONTROL + 4 * 6;
+    const n = five ? 4 : 3;
+    const gap = clamp(Math.floor((room - (n + 1) * MIN_CONTROL) / n), 6, 14);
+    const small = clamp(Math.floor((room - n * gap) / (n + 1.5)), MIN_CONTROL, 76);
+    let y = 8;
+    return seats(five, (main) => {
+      const h = main ? room - n * (small + gap) : small;
+      const at = rect(back.x, y, back.w, h);
+      y += h + gap;
+      return at;
+    });
+  }
+  const room = menu.x + menu.w - back.x;
+  const five = room >= 5 * MIN_CONTROL + 4 * 6;
+  const n = five ? 4 : 3;
+  const gap = clamp(Math.floor((room - (n + 1) * MIN_CONTROL) / 6), 6, 16);
+  const small = clamp(Math.floor((room - n * gap - 200) / n), MIN_CONTROL, back.h);
+  const doneW = Math.max(small, Math.min(DONE_W, room - n * (small + gap) - MIN_CONTROL + small));
+  let x = back.x;
+  let at4 = 0;
+  return seats(five, (main) => {
+    at4 += 1;
+    const done = at4 === 4;
+    const w = main ? room - n * (small + gap) - (doneW - small) : done ? doneW : small;
+    const at = rect(x, back.y, w, back.h);
+    x += w + gap;
+    return at;
+  });
 }

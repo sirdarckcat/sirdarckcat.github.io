@@ -1780,3 +1780,70 @@
     position: relative;
   }
 }
+
+/* PROPOSAL (scratch) */
+.part-pages .sm-hear { margin-top: 14px; }
+.part-pages:not(.pg-narrow):not(.pg-low) .sm-hear { grid-column: 1; grid-row: 2; align-self: end; max-width: 560px; }
+.part-pages:not(.pg-narrow):not(.pg-low) .sm-side { grid-column: 2; grid-row: 1 / span 2; }
+/* sc-rec-row (scratch) */
+.part-pages .sc-rec { --mn-air: 8px; }
+
+.part-pages .btn.mn-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 12px;
+  align-items: center;
+  justify-content: stretch;
+  width: 100%;
+  padding: calc(4px + var(--mn-air) / 2) 12px;
+  text-align: left;
+}
+
+.part-pages .mn-t {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+}
+
+.part-pages .mn-t b {
+  font-size: calc(var(--page-text) * 1.08);
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.part-pages .mn-t > span {
+  font-size: calc(var(--page-text) * 0.86);
+  line-height: 1.2;
+  color: var(--ink-2);
+}
+
+.part-pages .mn-state {
+  display: grid;
+  place-items: center;
+  min-width: 62px;
+  height: 38px;
+  padding: 0 8px;
+  border: 3px dashed currentColor;
+  --fs: calc(var(--label) * 0.66);
+}
+
+.part-pages .btn[aria-checked="true"] .mn-state {
+  border-style: solid;
+  border-color: var(--sheet);
+  background: var(--sheet);
+  color: var(--ink);
+}
+.part-pages .btn[aria-checked="true"].mn-row { background: var(--ink); color: var(--ground); }
+.part-pages .btn[aria-checked="true"] .mn-t > span { color: inherit; }
+.part-pages.pg-cols2:not(.pg-done) .sc { grid-template-rows: auto auto 1fr; }
+.part-pages.pg-cols2:not(.pg-done) .sc-mic { grid-column: 1; grid-row: 3; }
+.part-pages.pg-cols2 .sc-rec { grid-column: 1; grid-row: 2; align-self: start; }
+.part-pages .sc .st-picks { margin-top: 0; }
+.part-pages.pg-cols2 .sc-report { grid-column: 2; grid-row: 1 / span 3; }
+.part-pages.pg-done .sc-rec { order: 2; }
+.part-pages.pg-done .sc-mic { order: 3; }
+.part-pages.pg-done.pg-cols2 .sc-report { grid-column: 1; grid-row: 1 / span 2; }
+.part-pages.pg-done.pg-cols2 .sc-mic { grid-column: 2; grid-row: 1; }
+.part-pages.pg-done.pg-cols2 .sc-rec { grid-column: 2; grid-row: 2; align-self: start; }
+.part-pages .sm-hear.plain .alt { grid-template-columns: minmax(0, 1fr); }
+.part-pages.pg-low .sm-hear { margin-top: 8px; }

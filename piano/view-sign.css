@@ -800,3 +800,6 @@
 .part-sign-count .sg-beats i.on {
   background: var(--brass-ink);
 }
+
+/* "Done" has less room at its ends than the words of the other buttons: its focus ring runs along the edge, clear of the letters. */
+.part-sign-controls .sg-done:focus-visible { outline-offset: -3px; border-color: transparent; }

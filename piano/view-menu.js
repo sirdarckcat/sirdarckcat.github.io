@@ -251,6 +251,16 @@ function songsBlock({ model }) {
   });
 }
 
+const long = (n) => `${n >= 60 ? `${Math.floor(n / 60)} min ` : ''}${n % 60} s`;
+function hearBlock({ model }) {
+  if (!model.menu.replay) return '';
+  return row({ id: 'replay', attrs: 'data-act="replay"', title: 'Hear what you played', sub: long(model.menu.replay), tail: iconSvg('listen') });
+}
+function takesBlock({ model }) {
+  if (!model.menu.takesSaid) return '';
+  return row({ id: 'takes', attrs: 'data-act="takes"', title: 'Recordings', sub: model.menu.takesSaid, tail: iconSvg('next') });
+}
+
 const MODES = [
   ['follow', 'Follow', 'The song waits for the right keys.'],
   ['along', 'Play along', 'The song keeps time. You keep up.'],
@@ -283,8 +293,17 @@ function notesBlock({ model, layout, lack = '' }) {
   return (
     `${head('Notes')}${scoreHtml(score, 'mn-seg', 2)}${note(lack)}${namesHtml(names, 'mn-seg')}` +
     `<div class="mn-list">${toggle('chordNames', Boolean(chordNames), 'Chord names', such)}` +
-    `${lyricsSwitch(Boolean(lyrics), model, layout)}</div>`
+    `${lyricsSwitch(Boolean(lyrics), model, layout)}` +
+    `${fingersSwitch(model.settings.fingers !== false, layout)}</div>`
   );
+}
+
+// The numbers stand on the keyboard, and on the sheet where the notes leave them room. Where neither is there the switch says why
+// nothing is seen of them.
+function fingersSwitch(on, layout) {
+  const seen = layout.panels.length > 0 || Boolean(layout.score && layout.score.finger);
+  const about = '1 is the thumb, 5 the little finger. A suggestion: yours may be better.';
+  return toggle('fingers', on, 'Finger numbers', on && !seen ? 'There is no room for them here.' : about);
 }
 
 // A song without words has none to show, whatever is wanted. Where they are wanted and not to be seen it says why: a window that is very
@@ -376,7 +395,8 @@ function listeningBlock({ model }) {
   const { octaves, autoAdvance } = model.settings;
   return (
     `${head('Listening')}<div class="mn-list">` +
-    `${toggle('octaves', Boolean(octaves), 'Accept other octaves', 'The right note counts in any octave.')}</div>` +
+    `${toggle('octaves', Boolean(octaves), 'Accept other octaves', 'The right note counts in any octave.')}` +
+    `${toggle('replay', true, 'Record what I play', 'So that you can hear it again. Kept in this browser on this device, sent nowhere. The microphone hears voices in the room too.')}</div>` +
     `<p class="mn-name">Move on by itself</p>` +
     `${stepper('autoAdvance', autoAdvance, {
       name: 'Move on by itself', text: advanceWords(autoAdvance), less: 'Fewer tries', more: 'More tries',
@@ -445,7 +465,9 @@ function aboutBlock({ model }) {
 }
 
 const BLOCKS = {
+  hear: hearBlock,
   songs: songsBlock,
+  takes: takesBlock,
   mode: modeBlock,
   hands: handsBlock,
   notes: notesBlock,
@@ -489,7 +511,7 @@ export function createMenu(root, { onAction }) {
 
   function build() {
     const names = Object.keys(BLOCKS).filter((name) => name !== 'notice');
-    const section = (name) => `<section class="${name === 'songs' ? 'mn-songs' : 'mn-sec'}" data-slot="${name}"></section>`;
+    const section = (name) => `<section class="${['songs', 'hear', 'takes'].includes(name) ? 'mn-songs' : 'mn-sec'}" data-slot="${name}"></section>`;
     root.innerHTML = sheetHtml('Menu', names.map(section).join(''));
     slots = {};
     for (const el of root.querySelectorAll('[data-slot]')) slots[el.dataset.slot] = el;
