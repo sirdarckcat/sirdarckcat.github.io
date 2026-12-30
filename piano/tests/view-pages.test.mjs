@@ -37,10 +37,11 @@ import {
 } from '../view-pages.js';
 import {
   fileHtml, inTwo, keptHtml, leadOf, NAMES_TITLE, namesEm, namesHtml, SCORE_FULL, SCORE_LOST, SCORE_NEVER, SCORE_TITLE, SCORE_TURN,
-  scoreHtml, segment, sentenceHtml, sentenceName, whereIsKey,
+  scoreHtml, segment, sentenceHtml, sentenceName, toggle, whereIsKey,
 } from '../view-text.js';
-import { barsTitle, checkNote, INPUT_ABOUT, listOf, titleFromFileName } from '../words.js';
+import { barsTitle, checkNote, INPUT_ABOUT, lengthWords, listOf, RECORDED, takesLine, titleFromFileName } from '../words.js';
 import { ACCENTED, cutAway } from './fixtures/cut-away.js';
+import { checkModel } from './fixtures/fake-view.js';
 import { fixtures as givenFixtures, fixtureTools, MIC_ERROR_CODES } from './fixtures/models.js';
 import { fixtures as ownFixtures, PAGES_FIXTURE_NAMES } from './fixtures/models-pages.js';
 import { fixtures as songsFixtures } from './fixtures/models-songs.js';
@@ -98,7 +99,10 @@ const lackIn = (model, width, height) => {
 
 test('the fixtures of this part: every one is a page or the menu, and the names are the ones listed', () => {
   assert.deepEqual(Object.keys(own), [...PAGES_FIXTURE_NAMES]);
-  for (const [name, fixture] of Object.entries(own)) assert.ok(isMine(fixture), `${name} shows neither a page nor the menu`);
+  for (const [name, fixture] of Object.entries(own)) {
+    assert.ok(isMine(fixture), `${name} shows neither a page nor the menu`);
+    assert.deepEqual(checkModel(fixture.model), [], name);
+  }
   for (const screen of ['loading', 'empty', 'start', 'soundcheck', 'trouble', 'summary']) {
     assert.ok([...FIXTURES.values()].some((fixture) => fixture.model.screen === screen), `no fixture for the ${screen} page`);
   }
@@ -462,13 +466,17 @@ test('startWays and picksPlan: the two choices of the start page, one under the 
   }
 });
 
-// What the start page says of itself: what it does, what becomes of the sound, and how far its ear can be trusted.
+// What the start page says of itself: what it does, what becomes of the sound (one of the sentences of RECORDED), and how far its
+// ear can be trusted.
 const SAID = {
   how: /(It|This page) shows which keys to strike/,
-  private: /Nothing is recorded (and nothing is|or) sent anywhere\./,
+  private: /sent anywhere\./,
   limits: /(It|This page) may miss a chord: strike it once more and let it ring\./,
 };
-const saidIn = ({ how, notes }) => Object.keys(SAID).filter((one) => [how, ...notes].some((text) => SAID[one].test(text))).join(' ');
+const saidIn = ({ how, sound, limits }) => Object.keys(SAID).filter((one) => SAID[one].test([how, sound, limits].join(' '))).join(' ');
+const marksOf = ({ sound, limits }) => [sound, limits].filter(Boolean).length;
+/** The same visit where nothing is recorded: the sentence that says so is the shortest there is. */
+const quiet = (model) => ({ ...model, recording: 'off' });
 
 test('leadPlan: the choices, the place and the other ways in are in sight on every visit', () => {
   const visits = {
@@ -485,39 +493,41 @@ test('leadPlan: the choices, the place and the other ways in are in sight on eve
     keys: { '320x568': 23, '360x540': 43, '375x553': 7, '640x360': 4, '740x340': 2, '750x320': 22 },
   };
   const sizes = [[320, 568], [360, 540], [360, 592], [375, 667], [412, 915], [740, 340], [1280, 720], [1920, 1080], ...CHECK_SIZES];
-  for (const [visit, model] of Object.entries(visits)) {
-    for (const [width, height] of sizes) {
-      const { spare } = leadPlan(model, layoutAt(width, height, model));
-      const where = `${width}x${height}`;
-      assert.ok(spare >= -((MISSING[visit] || {})[where] || 0), `${visit} ${where}: ${-spare} px too few`);
-    }
-  }
-  // Nor is there a height between those at which something is missing, or a keyboard too low to be a picture of one.
-  for (const [visit, from] of Object.entries({ first: 500, changed: 537, later: 500, inSharps: 568, keys: 591 })) {
-    const model = visits[visit];
-    for (const width of [360, 375, 390, 412, 430, 768, 1024, 1280, 1440]) {
-      for (let height = from; height <= 1100; height += 3) {
-        const { spare, board } = leadPlan(model, layoutAt(width, height, model));
-        assert.ok(spare >= 0, `${visit} ${width}x${height}: ${-spare} px too few`);
-        assert.ok(board === 0 || board >= 130, `${visit} ${width}x${height}: a keyboard of ${board} px`);
+  for (const recording of Object.keys(RECORDED)) { // whatever becomes of the sound, and however long the sentence is that says so
+    for (const [visit, model] of Object.entries(visits)) {
+      for (const [width, height] of sizes) {
+        const { spare } = leadPlan({ ...model, recording }, layoutAt(width, height, model));
+        const where = `${width}x${height}`;
+        assert.ok(spare >= -((MISSING[visit] || {})[where] || 0), `${recording} ${visit} ${where}: ${-spare} px too few`);
       }
     }
-  }
-  // Beside the lead of a low window the other ways lose their sentences where there is no room for them, and the page keeps its own.
-  for (const width of [600, 640, 740, 768, 844, 1024]) {
-    for (let height = 480; height < 520; height += 3) {
-      const { spare, what, how } = leadPlan(visits.first, layoutAt(width, height));
-      assert.ok(spare >= 0 && what && how, `${width}x${height}: ${spare} px to spare, "${what} ${how}"`);
+    // Nor is there a height between those at which something is missing, or a keyboard too low to be a picture of one.
+    for (const [visit, from] of Object.entries({ first: 500, changed: 537, later: 500, inSharps: 568, keys: 591 })) {
+      const model = { ...visits[visit], recording };
+      for (const width of [360, 375, 390, 412, 430, 768, 1024, 1280, 1440]) {
+        for (let height = from; height <= 1100; height += 3) {
+          const { spare, board } = leadPlan(model, layoutAt(width, height, model));
+          assert.ok(spare >= 0, `${recording} ${visit} ${width}x${height}: ${-spare} px too few`);
+          assert.ok(board === 0 || board >= 130, `${recording} ${visit} ${width}x${height}: a keyboard of ${board} px`);
+        }
+      }
+    }
+    // Beside the lead of a low window the other ways lose their sentences where there is no room for them, and the page keeps its own.
+    for (const width of [600, 640, 740, 768, 844, 1024]) {
+      for (let height = 480; height < 520; height += 3) {
+        const { spare, what, how } = leadPlan({ ...visits.first, recording }, layoutAt(width, height));
+        assert.ok(spare >= 0 && what && how, `${recording} ${width}x${height}: ${spare} px to spare, "${what} ${how}"`);
+      }
     }
   }
 });
 
 test('leadPlan: what the page says of itself gives way to that, its limits first and what becomes of the sound last', () => {
-  const { model } = given.start;
+  const { model } = own['start-off'];
   // `opens`: the lead begins with the first sentence of the page.
   const at = (width, height, one = model) => {
     const plan = leadPlan(one, layoutAt(width, height, one));
-    return { opens: Boolean(plan.what), lead: saidIn(plan), later: saidIn(plan.later), marks: plan.notes.length };
+    return { opens: Boolean(plan.what), lead: saidIn(plan), later: saidIn(plan.later), marks: marksOf(plan) };
   };
   assert.deepEqual(at(1440, 900), { opens: true, lead: 'how private limits', later: '', marks: 2 }, 'all of it where it has room');
   assert.deepEqual(at(1024, 768), { opens: true, lead: 'how private', later: 'limits', marks: 1 });
@@ -533,7 +543,7 @@ test('leadPlan: what the page says of itself gives way to that, its limits first
     );
   }
   // The place that practice goes on from takes more of it: then even the first sentence of the page goes before that one.
-  const placed = own['start-changed'].model;
+  const placed = quiet(own['start-changed'].model);
   assert.deepEqual(at(390, 844, placed), { opens: true, lead: 'how private limits', later: '', marks: 2 });
   for (const [width, height] of [[393, 727], [375, 667]]) {
     assert.deepEqual(at(width, height, placed), { opens: true, lead: 'how private', later: 'limits', marks: 0 }, `${width}x${height}`);
@@ -546,10 +556,29 @@ test('leadPlan: what the page says of itself gives way to that, its limits first
   for (const [width, height, opens] of [[640, 360, true], [320, 568, false], [750, 320, false], [375, 553, false], [360, 540, false]]) {
     assert.deepEqual(at(width, height, placed), { opens, lead: '', later: 'how private', marks: 0 }, `none: ${width}x${height}`);
   }
+  // What is recorded takes a longer sentence, and it is the same that goes for it, a window earlier: in the smallest the first
+  // sentence of the page, but not that one.
+  for (const recording of ['device', 'page']) {
+    const here = (width, height, one = model) => at(width, height, { ...one, recording });
+    for (const [width, height, expected] of [
+      [1440, 900, { opens: true, lead: 'how private limits', later: '', marks: 2 }],
+      [768, 1024, { opens: true, lead: 'how private limits', later: '', marks: 2 }],
+      [1024, 768, { opens: true, lead: 'how private', later: 'limits', marks: 0 }],
+      [1280, 720, { opens: true, lead: 'how private', later: 'limits', marks: 0 }],
+      [844, 390, { opens: true, lead: 'how private', later: '', marks: 0 }],
+      [740, 360, { opens: true, lead: 'how private', later: '', marks: 0 }],
+      [360, 640, { opens: true, lead: 'how private', later: 'limits', marks: 0 }],
+      [640, 360, { opens: true, lead: 'private', later: 'how', marks: 0 }],
+      [320, 568, { opens: false, lead: 'private', later: 'how', marks: 0 }],
+      [360, 540, { opens: false, lead: 'private', later: 'how', marks: 0 }],
+    ]) assert.deepEqual(here(width, height), expected, `${recording} ${width}x${height}`);
+    assert.deepEqual(here(360, 640, placed), { opens: false, lead: 'private', later: 'how limits', marks: 0 }, recording);
+    assert.deepEqual(here(390, 844, placed), { opens: true, lead: 'how private limits', later: '', marks: 1 }, recording);
+  }
   // Whatever goes is said behind the other ways in, and nothing twice.
-  for (const one of [model, placed]) {
+  for (const one of [model, placed, given.start.model, own['start-changed'].model, own['start-page'].model]) {
     for (const [width, height] of [[320, 568], [360, 540], ...CHECK_SIZES]) {
-      const where = `${one === placed ? 'with a place, ' : ''}${width}x${height}`;
+      const where = `${one.recording}, ${one.start.place ? 'with a place, ' : ''}${width}x${height}`;
       const { lead, later } = at(width, height, one);
       const all = `${lead} ${later}`.split(' ').filter(Boolean);
       assert.equal(new Set(all).size, all.length, `${where}: ${all}`);
@@ -557,25 +586,34 @@ test('leadPlan: what the page says of itself gives way to that, its limits first
       // "It" is the page the first sentence names. What stands behind the other ways names it again, once: with that sentence,
       // where it has gone there too, and else by itself.
       const plan = leadPlan(one, layoutAt(width, height, one));
-      const [first, ...rest] = [plan.later.how, ...plan.later.notes].filter((said) => said && !SAID.private.test(said));
+      const [first, ...rest] = [plan.later.how, plan.later.limits].filter(Boolean);
       const named = plan.what ? /^This page (shows|may) / : /^This page listens to your piano\. It shows /;
       assert.ok(first ? named.test(first) : plan.what, `${where}: ${first}`);
-      for (const said of [plan.how, ...plan.notes, ...rest]) assert.doesNotMatch(said, /This page/, where);
-      if (!plan.what) for (const said of [plan.how, ...plan.notes]) assert.doesNotMatch(said, /^It /, where);
+      for (const said of [plan.how, plan.limits, ...rest]) assert.doesNotMatch(said, /This page/, where);
+      if (!plan.what) for (const said of [plan.how, plan.limits]) assert.doesNotMatch(said, /^It /, where);
+      // What becomes of the sound: a note of its own says it in full, the run of a text in short, and each of the two once.
+      const { long, short } = RECORDED[one.recording];
+      const sounds = [plan.sound, plan.later.sound].filter(Boolean);
+      const inText = plan.how.endsWith(short);
+      assert.deepEqual([sounds, plan.later.how.includes(short)], [inText ? [] : [long], false], `${where}: ${plan.how}`);
+      checkRecorded([plan.how, plan.later.how, ...sounds].join(' '), [inText ? short : long], where);
     }
   }
   // Who has been here before is told only what becomes of the sound, and that only before the microphone is asked for.
   const back = given['start-returning'].model;
   assert.deepEqual(at(390, 844, back), { opens: false, lead: '', later: '', marks: 0 }, 'a MIDI keyboard');
-  const byEar = { ...back, settings: { ...back.settings, input: 'mic' } };
-  assert.deepEqual(at(430, 932, byEar), { opens: false, lead: 'private', later: '', marks: 1 });
+  const byEar = own['start-returning-off'].model;
+  for (const recording of Object.keys(RECORDED)) {
+    assert.deepEqual(at(430, 932, { ...byEar, recording }), { opens: false, lead: 'private', later: '', marks: 1 }, recording);
+  }
+  assert.deepEqual(at(390, 844, { ...byEar, recording: 'device' }), { opens: false, lead: 'private', later: '', marks: 0 }, 'in short');
 });
 
 test('leadPlan: on a phone nothing of that goes out of sight as long as the rest can stand closer', () => {
-  const { model } = given.start;
+  const { model } = own['start-off'];
   const at = (width, height, one = model) => {
     const plan = leadPlan(one, layoutAt(width, height, one));
-    return { said: saidIn(plan), marks: plan.notes.length, brief: plan.brief, tight: plan.tight, spare: plan.spare };
+    return { said: saidIn(plan), marks: marksOf(plan), brief: plan.brief, tight: plan.tight, spare: plan.spare };
   };
   const whole = 'how private limits';
   for (const [width, height, marks, brief, tight] of [
@@ -590,19 +628,33 @@ test('leadPlan: on a phone nothing of that goes out of sight as long as the rest
     assert.deepEqual(seen, { said: whole, marks, brief, tight }, `${width}x${height}`);
     assert.ok(spare >= 0, `${width}x${height}: ${spare}`);
   }
+  // The longer sentence, of what is recorded, comes to each of these a little taller.
+  for (const [width, height, marks, brief, tight] of [
+    [412, 915, 1, false, false], [430, 932, 1, false, false], [390, 870, 1, false, false],
+    [393, 852, 2, true, false], [390, 844, 2, true, false], [390, 830, 2, true, false],
+    [360, 740, 1, true, false], [393, 727, 1, true, false], [360, 700, 1, true, true],
+  ]) {
+    const { spare, ...seen } = at(width, height, given.start.model);
+    assert.deepEqual(seen, { said: whole, marks, brief, tight }, `recorded, ${width}x${height}`);
+    assert.ok(spare >= 0, `recorded, ${width}x${height}: ${spare}`);
+  }
   // Only for that: who has been here before has nothing to read, and gets the other ways with their sentences.
   const back = given['start-returning'].model;
   assert.deepEqual([at(390, 844, back).brief, at(375, 580, back).tight, at(375, 553, back).tight], [false, false, true]);
   // Where it is all in sight in two columns, everything stays as it is; and so low a window has no height to give away.
   const wide = ({ said, brief, tight }) => [said, brief, tight];
-  assert.deepEqual(wide(at(1024, 768)), ['how private', false, false]);
-  for (const size of [[844, 390], [560, 320]]) assert.deepEqual(wide(at(...size)).slice(1), [true, true], size.join('x'));
+  for (const one of [model, given.start.model]) {
+    assert.deepEqual(wide(at(1024, 768, one)), ['how private', false, false]);
+    for (const size of [[844, 390], [560, 320]]) assert.deepEqual(wide(at(...size, one)).slice(1), [true, true], size.join('x'));
+  }
 });
 
 test('leadPlan: a title larger than the headings gives way before something goes, by no more than is missing', () => {
   let windows = 0;
   let partly = 0; // those in which it keeps some of what it is larger by
-  for (const { model } of [given.start, given['start-returning'], own['start-changed'], own['start-keys'], own['start-long-title']]) {
+  for (const { model } of [
+    given.start, given['start-returning'], own['start-off'], own['start-changed'], own['start-keys'], own['start-long-title'],
+  ]) {
     for (const width of [320, 360, 375, 390, 412, 430, 640, 740, 844]) {
       for (let height = 340; height <= 940; height += 12) {
         const layout = layoutAt(width, height, model);
@@ -636,10 +688,10 @@ test('leadPlan: key and tempo stand on one line in every window, and that there 
 });
 
 test('leadPlan: a keyboard at the foot of the page gives a quarter of its height before a sentence goes', () => {
-  const at = (name, width, height) => {
+  const at = (name, width, height, recording = 'off') => {
     const { model } = given[name] || own[name];
     const layout = layoutAt(width, height, model);
-    const plan = leadPlan(model, layout);
+    const plan = leadPlan({ ...model, recording }, layout);
     return { board: plan.board, room: firstRoom(layout, plan.title.lines.length), said: saidIn(plan), fold: plan.fold };
   };
   const later = at('start-returning', 1440, 900);
@@ -658,6 +710,16 @@ test('leadPlan: a keyboard at the foot of the page gives a quarter of its height
     assert.equal(at('start', width, height).fold, true, 'and what has gone begins under the edge there');
   }
   assert.deepEqual([first.fold, lower.fold], [false, false], 'over a keyboard, and where one just had to go, it is reckoned with');
+  // The same with the longer sentence, of what is recorded.
+  for (const recording of ['device', 'page']) {
+    for (const [width, height, said] of [
+      [1024, 768, 'how private'], [1280, 720, 'how private'], [768, 1024, 'how private limits'], [1440, 900, 'how private limits'],
+    ]) {
+      const { board, room, said: seen } = at('start', width, height, recording);
+      assert.ok(board < room && board >= room * 0.75 && seen === said, `${recording} ${width}x${height}: ${board} of ${room} px, ${seen}`);
+    }
+    assert.ok(at('start-changed', 1024, 720, recording).board >= 130, recording);
+  }
 });
 
 test('the ladder: thirteen steps of 5 dB whose zones are the sound check\'s own (quiet below -45 dBFS, loud above -10)', () => {
@@ -874,6 +936,18 @@ test('segment and namesHtml: one of a few values, pressed when it is in force; t
   }
   const widths = ['C', 'D', 'E', 'Do', 'Re', 'Mi'].reduce((sum, name) => sum + nameWidth(name), 0);
   assert.ok(Math.abs(namesEm() - widths - 4 * 0.3) < 1e-9, `${namesEm()} em`);
+});
+
+test('toggle: a switch that has its state in a word at its end, and what a press makes of it', () => {
+  assert.equal(
+    toggle('fingers', true, 'Keys & fingers', '<i>1 to 5</i>'),
+    '<button type="button" class="btn mn-row" data-id="sw-fingers" role="switch" aria-checked="true" data-set="fingers" data-value="false">'
+      + '<span class="mn-t"><b>Keys &amp; fingers</b><span><i>1 to 5</i></span></span>'
+      + '<span class="mn-state"><span class="lbl">On</span></span></button>',
+  );
+  const off = toggle('lyrics', false, 'Lyrics', 'None.', true);
+  assert.match(off, / role="switch" aria-checked="false" data-set="lyrics" data-value="true" aria-disabled="true">/);
+  assert.match(off, /<span class="mn-state"><span class="lbl">Off<\/span><\/span>/);
 });
 
 test('fileHtml: the field offers every kind of file the page reads, also one that is wrapped as .rmi files are', () => {
@@ -1370,19 +1444,22 @@ test('the words of the menu for its numbers', () => {
   assert.equal(advanceWords(undefined), 'Never');
 });
 
-test('inputWords: the running input says its state and its device, any other what it is', () => {
-  assert.equal(
-    inputWords('mic', { source: 'mic', status: 'listening', device: 'Built-in microphone' }), 'Listening \u00b7 Built-in microphone',
-  );
-  assert.equal(inputWords('mic', { source: 'mic', status: 'paused', device: '' }), 'Paused');
-  assert.equal(inputWords('mic', { source: 'mic', status: 'recovering', device: '' }), 'Coming back');
-  assert.equal(
-    inputWords('midi', { source: 'midi', status: 'listening', device: 'Digital Piano MIDI 1' }), 'Listening \u00b7 Digital Piano MIDI 1',
-  );
-  assert.equal(inputWords('midi', { source: 'mic', status: 'listening', device: 'x' }), INPUT_ABOUT.midi);
-  assert.equal(inputWords('mic', { source: 'none', status: 'off' }), INPUT_ABOUT.mic);
-  assert.equal(inputWords('keys', { source: 'keys', status: 'listening' }), `On. ${INPUT_ABOUT.keys}`);
-  assert.equal(inputWords('mic', { source: 'mic', status: 'who-knows' }), 'Off');
+test('inputWords: the running input says its state and its device, any other what it is; the microphone what becomes of the sound', () => {
+  for (const recording of Object.keys(RECORDED)) {
+    const words = (way, input) => inputWords(way, input, recording);
+    assert.equal(
+      words('mic', { source: 'mic', status: 'listening', device: 'Built-in microphone' }), 'Listening \u00b7 Built-in microphone',
+    );
+    assert.equal(words('mic', { source: 'mic', status: 'paused', device: '' }), 'Paused');
+    assert.equal(words('mic', { source: 'mic', status: 'recovering', device: '' }), 'Coming back');
+    assert.equal(
+      words('midi', { source: 'midi', status: 'listening', device: 'Digital Piano MIDI 1' }), 'Listening \u00b7 Digital Piano MIDI 1',
+    );
+    assert.equal(words('midi', { source: 'mic', status: 'listening', device: 'x' }), INPUT_ABOUT.midi);
+    assert.equal(words('mic', { source: 'none', status: 'off' }), RECORDED[recording].mic);
+    assert.equal(words('keys', { source: 'keys', status: 'listening' }), `On. ${INPUT_ABOUT.keys}`);
+    assert.equal(words('mic', { source: 'mic', status: 'who-knows' }), 'Off');
+  }
 });
 
 test('lettersWords: where the letter rows of a computer keyboard play, and no letter by its name', () => {
@@ -1821,7 +1898,10 @@ function inspect() {
   };
 
   const out = {
-    layout: { width: layout.width, height: layout.height, margin: layout.margin, page: { ...layout.page }, menu: { ...layout.menu } },
+    layout: {
+      width: layout.width, height: layout.height, margin: layout.margin, page: { ...layout.page }, menu: { ...layout.menu },
+      fingers: layout.panels.length > 0 || Boolean(layout.score && layout.score.finger), // there is a place for their numbers
+    },
   };
   out.errors = fx.errors.slice();
   out.menuOpen = menuOpen;
@@ -2031,6 +2111,7 @@ function inspect() {
     }
     marked.ways = all(root, '.alts button').map((el) => (el.dataset.act === 'listen' ? 'listen' : el.dataset.input));
     marked.wayNames = all(root, '.alts button b').map(text);
+    marked.waySaid = Object.fromEntries(all(root, '.alts button').map((el) => [el.dataset.id.slice(4), text(el.querySelector('span'))]));
     marked.words = text(root.querySelector('.pg-body'));
     marked.tokens = Object.fromEntries(
       ['sheet', 'ink', 'bad'].map((one) => [one, getComputedStyle(stage).getPropertyValue(`--${one}`).trim().toLowerCase()]),
@@ -2075,8 +2156,8 @@ function inspect() {
         facts: text(root.querySelector('.st-facts')),
         waiting: text(root.querySelector('.st-wait')),
         what: text(root.querySelector('.st-what')),
-        // What becomes of the sound may stand there as well, in a sentence of its own.
-        how: text([...root.querySelectorAll('.st-how')].find((el) => !el.textContent.startsWith('Nothing is recorded'))),
+        // What becomes of the sound can stand in such a paragraph alone.
+        how: text([...root.querySelectorAll('.st-how')].find((el) => /which keys to strike/.test(el.textContent))),
         later: Boolean(root.querySelector('.st-later .st-how')),
         behind: root.querySelectorAll('.st-later > *').length,
         place: text(root.querySelector('.st-setup .boxed')),
@@ -2187,7 +2268,7 @@ function inspect() {
       const found = all(root, '.mn-sec').find((el) => text(el.querySelector('.mn-h')) === heading);
       return found ? text(found) : null;
     };
-    const songs = root.querySelector('[data-id="songs"]');
+    const ways = all(root, '.mn-songs .btn');
     const loopBar = root.querySelector('[data-id="loop-bar"]');
     const check = root.querySelector('[data-id="check"]');
     const notice = root.querySelector('.mn-notice');
@@ -2230,13 +2311,16 @@ function inspect() {
       mapColumns: new Set(map.map((el) => Math.round(box(el).x))).size,
       mapOrder: map.every((el, at) => !at || box(el).y > box(map[at - 1]).y + 1 || box(el).x > box(map[at - 1]).x),
       meters: all(root, '.mn-meter').map((el) => Math.round(box(el).w * 10) / 10),
-      // The way to the songs: right under the band, from edge to edge, its words in line with the headings, on one line each.
-      songs: {
-        first: root.querySelector('.mn-body .btn') === songs, title: text(songs.querySelector('b')),
-        sub: text(songs.querySelector('.mn-t > span')), low: box(songs).h < 5 * parseFloat(getComputedStyle(songs).fontSize),
-        under: Math.abs(box(songs).y - box(root.querySelector('.mn-band')).b) < TOL && Math.abs(box(songs).w - box(root).w) < TOL,
-        aligned: Math.abs(box(songs.querySelector('.mn-t')).x - box(root.querySelector('[data-slot="hands"] .mn-h')).x) < TOL,
-      },
+      // The rows at the top: right under the band and under one another, from edge to edge, their words in line with the headings.
+      // The title of the song has one line, whatever its length.
+      ways: ways.map((el) => [el.dataset.id, text(el.querySelector('b')), text(el.querySelector('.mn-t > span'))]),
+      waysFirst: all(root, '.mn-body .btn').slice(0, ways.length).every((el, at) => el === ways[at]),
+      waysStacked: ways.every((el, at) => (
+        Math.abs(box(el).y - box(at ? ways[at - 1] : root.querySelector('.mn-band')).b) < TOL && Math.abs(box(el).w - box(root).w) < TOL)),
+      waysAligned: ways.every((el) => (
+        Math.abs(box(el.querySelector('.mn-t')).x - box(root.querySelector('[data-slot="hands"] .mn-h')).x) < TOL)),
+      waysWhole: ways.every((el) => el.dataset.id === 'songs' || !all(el, 'b, .mn-t > span').some(clipped)),
+      songsLow: box(root.querySelector('[data-id="songs"]')).h < 65,
       files: root.querySelectorAll('input').length,
       check: { off: check.getAttribute('aria-disabled') === 'true', text: text(check) },
       warnings: all(root, '.mn-warn').map(text),
@@ -2345,6 +2429,32 @@ function footCuts() {
   return found;
 }
 
+/**
+ * What is said of recording is exactly this, once each, and nothing else.
+ * @param {string} words  all that a page or the menu says
+ * @param {string[]} said  what may stand there of it, a longer text before one that it holds
+ */
+function checkRecorded(words, said, where) {
+  let rest = words;
+  for (const one of said) {
+    assert.ok(rest.includes(one), `${where}: "${one}" is not said`);
+    rest = rest.replace(one, '');
+  }
+  assert.doesNotMatch(rest, /\brecord(ed|ings?|s)?\b/i, `${where}: something else is said of recording`);
+}
+
+/**
+ * The other ways in say what they are, each in its sentence, or none does. That of the microphone says what becomes of the sound.
+ * @returns {string[]} what is said there of recording
+ */
+function checkWays({ waySaid }, model, chosen, where) {
+  const said = { ...INPUT_ABOUT, mic: RECORDED[model.recording].mic };
+  const own_ = Object.entries(waySaid).filter(([way]) => way !== 'mic' || chosen !== 'mic'); // from one microphone to another is told so
+  const brief = Object.values(waySaid).every((one) => one === null);
+  assert.deepEqual(own_, own_.map(([way]) => [way, brief ? null : said[way]]), `${where}: what the ways are`);
+  return own_.filter(([way, words]) => way === 'mic' && words).map(([, words]) => words);
+}
+
 /** Holds what the pages show against the Model. */
 function checkPage(seen, fixture, where) {
   const { model } = fixture;
@@ -2409,8 +2519,11 @@ function checkPage(seen, fixture, where) {
       // Behind the other ways in it stands on its own, or after the first sentence where that has gone there too.
       const it = !s.later ? 'It' : s.what ? 'This page' : `${what} It`;
       assert.ok(s.how.startsWith(`${it} shows which keys to strike and ${does}.`), `${where}: what the app does`);
-      assert.match(marked.words, SAID.private, `${where}: said before the microphone is asked for`);
     }
+    // What becomes of the sound is said to whoever is about to be asked for the microphone, once and in full where that has room.
+    const { long, short } = RECORDED[model.recording];
+    const sound = plan.returning && plan.main !== 'mic' ? [] : [s.notes.includes(long) ? long : short];
+    checkRecorded(marked.words, [...sound, ...checkWays(marked, model, plan.main, where)], where);
     assert.equal(
       /MIDI/.test(`${marked.words} ${main.text}`), model.input.midiAvailable, `${where}: a MIDI keyboard only where the browser has one`,
     );
@@ -2572,6 +2685,7 @@ function checkPage(seen, fixture, where) {
     );
     assert.deepEqual(acts, trouble.canRetry ? ['retry'] : [], `${where}: try again only when it can help`);
     assert.match(marked.words, /Or carry on without it/i);
+    checkRecorded(marked.words, checkWays(marked, model, model.settings.input, where), where);
   }
 
   if (page === 'summary') {
@@ -2715,8 +2829,8 @@ function checkMenu(seen, fixture, where) {
   assert.deepEqual(m.offered.score, ['names', 'staff']);
   assert.deepEqual(m.offered.names, ['letters', 'solfege']);
   assert.deepEqual(
-    m.notesBlock, ['score-names', 'score-staff', 'names-letters', 'names-solfege', 'sw-chordNames', 'sw-lyrics'],
-    `${where}: how the part is shown, what the notes are called, the chords, and the words`,
+    m.notesBlock, ['score-names', 'score-staff', 'names-letters', 'names-solfege', 'sw-chordNames', 'sw-lyrics', 'sw-fingers'],
+    `${where}: how the part is shown, what the notes are called, the chords, the words, and the fingers`,
   );
   assert.equal(m.lack, lackIn(model, seen.layout.width, seen.layout.height), `${where}: why there is no sheet music`);
   assert.deepEqual(
@@ -2731,7 +2845,9 @@ function checkMenu(seen, fixture, where) {
   assert.equal(m.hands.includes('This song has no'), Boolean(menu.noHand));
   if (menu.noHand) assert.ok(m.hands.endsWith(`This song has no ${menu.noHand} hand.`), where);
   // The switches: the state as a word, and the press that would turn it.
-  const switches = ['chordNames', 'lyrics', 'loop', 'through', 'octaves', 'accompany', 'keySounds', 'clicks', 'headphones'];
+  const switches = [
+    'chordNames', 'lyrics', 'fingers', 'loop', 'through', 'octaves', 'replay', 'accompany', 'keySounds', 'clicks', 'headphones',
+  ];
   assert.deepEqual(Object.keys(m.switches), switches);
   const states = { ...settings, lyrics: settings.lyrics && !menu.noLyrics }; // a song without words shows none, whatever is wanted
   for (const key of switches) {
@@ -2741,6 +2857,11 @@ function checkMenu(seen, fixture, where) {
     );
   }
   assert.equal(m.switches.lyrics[3], menu.noLyrics || 'The words, under the music.', `${where}: why there are no words`);
+  // Where the numbers are wanted and nothing is seen of them, it is said why.
+  let fingers = '1 is the thumb, 5 the little finger. A suggestion: yours may be better.';
+  if (settings.fingers && chart && !chart.fingered) fingers = 'This song is too long for them.';
+  else if (settings.fingers && !seen.layout.fingers) fingers = 'There is no room for them here.';
+  assert.equal(m.switches.fingers[3], fingers, `${where}: the numbers of the fingers`);
   // The loop: what it goes round, and the bar one is at as another choice.
   const loop = loopPlan(model);
   assert.equal(
@@ -2806,7 +2927,9 @@ function checkMenu(seen, fixture, where) {
   }
   // The input: its state, its warnings, the letter rows, and how to hear a MIDI keyboard.
   if (m.pressed.input.length && model.input.source === settings.input) {
-    assert.equal(m.inputSubs[settings.input], inputWords(settings.input, model.input), `${where}: the state of the input`);
+    assert.equal(
+      m.inputSubs[settings.input], inputWords(settings.input, model.input, model.recording), `${where}: the state of the input`,
+    );
   }
   assert.deepEqual(m.warnings, model.input.warnings.map((warning) => spoken(warning.message)), `${where}: the warnings of the input`);
   const letters = model.input.source === 'keys' && model.practice ? letterKeys(0, letterStarts(chart, model.practice.section)) : null;
@@ -2818,10 +2941,16 @@ function checkMenu(seen, fixture, where) {
     m.input.includes('If your keyboard makes no sound itself, turn on \u201cSound the keys I press\u201d below.'),
     settings.input === 'midi' && !settings.keySounds, where,
   );
-  // The way to the songs says which one is on the stand. The list and the opening of files are there.
+  // At the top what was just played, where there is any of it; the way to the songs, which says which one is on the stand (the list
+  // and the opening of files are there); and that to the recordings, as soon as there is one of any song.
+  const hasTakes = Boolean(chart) && (menu.takes.length > 0 || menu.room.count > 0);
+  assert.deepEqual(m.ways, [
+    ...(menu.replay ? [['replay', 'Hear what you played', spoken(lengthWords(menu.replay))]] : []),
+    ['songs', 'Songs', spoken(model.song.title) || 'Open a MIDI file.'],
+    ...(hasTakes ? [['takes', 'Recordings', takesLine(menu)]] : []),
+  ], `${where}: the rows at the top`);
   assert.deepEqual(
-    m.songs, { first: true, title: 'Songs', sub: spoken(model.song.title) || 'Open a MIDI file.', low: true, under: true, aligned: true },
-    `${where}: the way to the songs`,
+    [m.waysFirst, m.waysStacked, m.waysAligned, m.waysWhole, m.songsLow], [true, true, true, true, true], `${where}: how they stand`,
   );
   assert.equal(m.files, 0, where);
   // The lines the controller hands over, as they are.
@@ -2837,7 +2966,12 @@ function checkMenu(seen, fixture, where) {
     m.notice, model.notice ? { text: spoken(model.notice.text), inside: true, clicks: 'none' } : null,
     `${where}: a notice under the sheet would not be seen`,
   );
-  assert.match(m.words, /Your playing is analysed on this device\. Nothing is recorded and nothing is sent anywhere\./);
+  const { mic, about, why } = RECORDED[model.recording];
+  const title = 'Record what I play';
+  assert.equal(m.switches.replay[3], why, `${where}: what the switch is for`);
+  checkRecorded(
+    m.words, [...(hasTakes ? ['Recordings'] : []), ...(model.input.source === 'mic' ? [] : [mic]), title, why, about], where,
+  );
   assert.ok(!m.words.split(model.song.title).join('').includes('!'), `${where}: an exclamation mark in the menu`);
 }
 
@@ -3020,27 +3154,33 @@ describe('in the browser', { concurrency: false }, () => {
     // Which sentences are wholly in sight without scrolling: on all but the small phones the advice for a missed chord as well.
     // (Without a MIDI keyboard there is one way in less, and on the least of those the room for it.)
     const all = ['how', 'private', 'limits'];
+    const [sound, both] = [['private'], ['how', 'private']];
+    // That nothing is recorded is said in less than what is: on two of the small phones the advice has room under it alone, and so has
+    // the first sentence of the page on the smallest.
     const SEEN = {
-      '320x568': ['private'], '360x540': ['private'], '375x553': ['private'], '360x640': ['how', 'private'], '375x667': all,
-      '390x664': all, '360x740': all, '393x727': all, '360x800': all, '390x844': all, '412x915': all,
+      '320x568': [sound], '360x540': [sound], '375x553': [sound], '360x640': [both], '375x667': [both, all], '390x664': [both, all],
+      '360x740': [all], '393x727': [all], '360x800': [all], '390x844': [all], '412x915': [all],
     };
-    for (const [size, seenThere] of Object.entries(SEEN)) {
-      for (const name of ['start', 'pages:start-solfege', 'pages:start-no-midi', 'pages:start-staff']) {
-        const expected = name === 'pages:start-no-midi' && size === '360x640' ? all : seenThere;
+    for (const [size, [recorded, nothing = recorded]] of Object.entries(SEEN)) {
+      for (const name of [
+        'start', 'pages:start-solfege', 'pages:start-no-midi', 'pages:start-staff', 'pages:start-page', 'pages:start-off',
+      ]) {
+        const more = name === 'pages:start-no-midi' && ['375x667', '390x664'].includes(size);
+        const expected = more ? all : name === 'pages:start-off' ? nothing : recorded;
         await open(name, size.split('x').map(Number));
         const seen = await page.evaluate(() => {
           const said = (where) => [...document.querySelectorAll(`.part-pages ${where} .st-how, .part-pages ${where} .st-notes li`)]
             .map((el) => ({ text: el.textContent, bottom: el.getBoundingClientRect().bottom }));
           return {
             lead: said('[data-slot="about"]'), later: said('.st-later'),
-            what: document.querySelector('.part-pages .st-what').getBoundingClientRect().bottom,
+            what: [...document.querySelectorAll('.part-pages .st-what')].map((el) => ({ bottom: el.getBoundingClientRect().bottom })),
             edge: document.querySelector('.part-pages .pg-foot').getBoundingClientRect().top,
           };
         });
         const where = `${name} ${size}: ${JSON.stringify(seen)}`;
         const text = (list) => Object.keys(SAID).filter((one) => list.some((said) => SAID[one].test(said.text)));
         assert.deepEqual(text(seen.lead), expected, where);
-        for (const { bottom } of [...seen.lead, { bottom: seen.what }]) assert.ok(bottom <= seen.edge, where);
+        for (const { bottom } of [...seen.lead, ...seen.what]) assert.ok(bottom <= seen.edge, where);
         // Nothing is lost, and nothing said twice. (The smallest windows are told no limits.)
         const rest = all.filter((one) => !expected.includes(one) && (one !== 'limits' || Number(size.split('x')[1]) >= 640));
         assert.deepEqual(text(seen.later), rest, where);
@@ -3053,8 +3193,9 @@ describe('in the browser', { concurrency: false }, () => {
     for (const [size, opens] of [
       [[320, 590], 1], [[640, 360], 1], // here the first sentence of the page still has a place in the lead
       [[320, 568], 0], [[360, 540], 0], [[375, 553], 0], [[740, 340], 0], [[750, 320], 0],
-    ]) {
+    ]) for (const recording of Object.keys(RECORDED)) {
       await open('pages:start-changed', size);
+      await page.evaluate((what) => window.fixture.show({ ...window.fixture.model, recording: what }), recording);
       const seen = await page.evaluate(() => {
         const later = document.querySelector('.part-pages .st-later');
         const [first] = later.querySelectorAll('li');
@@ -3067,8 +3208,8 @@ describe('in the browser', { concurrency: false }, () => {
           under: later.lastElementChild.getBoundingClientRect().bottom - reach - body.getBoundingClientRect().bottom,
         };
       });
-      const where = `${size.join('x')}: ${JSON.stringify(seen)}`;
-      assert.deepEqual([seen.text, seen.first, seen.said], ['Nothing is recorded and nothing is sent anywhere.', true, opens], where);
+      const where = `${recording} ${size.join('x')}: ${JSON.stringify(seen)}`;
+      assert.deepEqual([seen.text, seen.first, seen.said], [RECORDED[recording].long, true, opens], where);
       const how = opens ? /^This page shows which keys to strike/ : /^This page listens to your piano\. It shows which keys to strike/;
       assert.match(seen.rest, how, where);
       assert.ok(seen.under <= 0.5, `its end can be scrolled to, ${where}`);
@@ -3096,7 +3237,7 @@ describe('in the browser', { concurrency: false }, () => {
     // On a phone from the height of the smallest with the bars of a browser to that of the tallest, and on its side.
     const tall = [320, 360, 375, 390, 412].flatMap((width) => Array.from({ length: 24 }, (_, i) => [width, 540 + 7 * i]));
     const low = [600, 640, 740, 844].flatMap((width) => Array.from({ length: 12 }, (_, i) => [width, 324 + 17 * i]));
-    for (const name of ['start', 'pages:start-no-midi', 'pages:start-asking']) {
+    for (const name of ['start', 'pages:start-off', 'pages:start-no-midi', 'pages:start-asking']) {
       await open(name);
       for (const [width, height] of [...tall, ...low, [768, 1024], [1024, 768], [1200, 608], [1440, 900]]) {
         await resize(width, height);
@@ -4023,9 +4164,115 @@ describe('in the browser', { concurrency: false }, () => {
       // Whoever cannot read the part looks for another way to show it where the sheet opens, and for other names right under
       // that. (A phone on its side shows no more than what to do.)
       if (size[1] >= 600) assert.ok(under(part) <= 0 && under(names) <= 0, where);
-      if (size[1] >= 600) assert.ok(under(tempo) < 0.46 && under(loop) < 0.8, where);
-      if (size[1] >= 900) assert.ok(under(tempo) <= 0, `the tempo is in sight in a tall window, ${where}`);
+      if (size[1] >= 600) assert.ok(under(tempo) < 0.53 && under(loop) < 0.8, where);
+      if (size[1] >= 900) assert.ok(under(tempo) < 0.06, `the tempo is hardly out of sight in a tall window, ${where}`);
     }
+  });
+
+  test('the menu, once something has been recorded: what to do and with which hands is still in sight where it opens', async () => {
+    for (const size of [[320, 568], [375, 667], [412, 732], ...CHECK_SIZES]) {
+      await open('pages:menu-both', size);
+      const at = Object.values(await places(
+        '.part-menu [data-id="replay"]', '.part-menu [data-id="songs"]', '.part-menu [data-id="takes"]',
+        '.part-menu [data-id="mode-listen"]', '.part-menu [data-id="hands-both"]', '.part-menu .mn-step',
+      ));
+      const where = `${size.join('x')}: ${JSON.stringify(at)}`;
+      const [, , takes, mode, hands, tempo] = at;
+      assert.ok(at.every((one, i) => !i || one.top >= at[i - 1].bottom - 0.5), where);
+      assert.ok(takes.bottom <= size[1] && at.slice(0, 3).every((one) => one.bottom - one.top >= 64), where);
+      if (size[1] >= 620) assert.ok(mode.bottom <= size[1] && hands.bottom <= size[1], where);
+      if (size[1] >= 600) assert.ok((tempo.bottom - size[1]) / size[1] < 0.75, where);
+    }
+  });
+
+  test('the menu: what was played is heard again, and the recordings are opened, also over a replay', async () => {
+    for (const name of ['pages:menu-both', 'pages:menu-over-replay']) {
+      await open(name);
+      // The sheet with the recordings is another part's: here it is looked at what is sent, and not at what comes of it.
+      await page.evaluate(() => {
+        window.fixture.show = () => {};
+      });
+      assert.deepEqual(await tap('.part-menu [data-id="replay"]'), [{ type: 'replay', open: true }], name);
+      assert.deepEqual(await tap('.part-menu [data-id="takes"]'), [{ type: 'menu', open: true, at: 'takes' }], name);
+    }
+    // Reached with the keyboard in the order in which they are read.
+    await open('pages:menu-both');
+    await page.evaluate(() => document.querySelector('.part-menu [data-id="close"]').focus());
+    const order = [];
+    for (let i = 0; i < 4; i += 1) {
+      await page.keyboard.press('Tab');
+      order.push(await page.evaluate(() => document.activeElement.dataset.id));
+    }
+    assert.deepEqual(order, ['replay', 'songs', 'takes', 'mode-follow']);
+  });
+
+  test('the menu: how many recordings there are, and of when the last one is, is said whole on every phone', async () => {
+    for (const width of [320, 360, 390]) {
+      await open('pages:menu-both', [width, 640]);
+      for (const [many, ...moment] of [[1, 2026, 11, 27, 18, 42], [12, 2026, 11, 26, 18, 42], [300, 2025, 8, 30, 18, 42]]) {
+        const seen = await page.evaluate(([count, at]) => {
+          const { model, show } = window.fixture;
+          const [last] = model.menu.takes;
+          const takes = Array.from({ length: count }, (_, i) => ({ ...last, id: `take-${i}`, at: new Date(...at).getTime() - i }));
+          show({ ...model, menu: { ...model.menu, takes } });
+          const row = document.querySelector('.part-menu [data-id="takes"]');
+          const [text, line] = [row.querySelector('.mn-t'), row.querySelector('.mn-t > span')];
+          return { said: line.textContent, cut: line.scrollWidth > line.clientWidth, out: text.scrollHeight > row.clientHeight };
+        }, [many, moment]);
+        assert.deepEqual([seen.cut, seen.out], [false, false], `${width}: ${seen.said}`);
+        assert.ok(seen.said.startsWith(`${many} of this song, `), seen.said);
+      }
+    }
+  });
+
+  test('the menu: the numbers of the fingers and the recordings are switched on and off, and the switch keeps the focus', async () => {
+    await open('menu', [390, 664]);
+    for (const [key, more] of [['fingers', () => ({})], ['replay', (on) => ({ recording: on ? 'device' : 'off' })]]) {
+      const control = `.part-menu [data-id="sw-${key}"]`;
+      for (const value of [false, true, false]) {
+        assert.deepEqual(await tap(control), [{ type: 'set', key, value }], `${key} ${value}`);
+        const seen = await page.evaluate(([selector, name, on, also]) => {
+          const { model, show } = window.fixture;
+          const el = document.querySelector(selector);
+          el.focus();
+          show({ ...model, ...also, settings: { ...model.settings, [name]: on } });
+          const now = document.querySelector(selector);
+          const said = now.querySelector('.mn-state').textContent;
+          return [now.getAttribute('role'), now.getAttribute('aria-checked'), said, now === document.activeElement];
+        }, [control, key, value, more(value)]);
+        assert.deepEqual(seen, ['switch', String(value), value ? 'On' : 'Off', true], `${key} ${value}`);
+      }
+    }
+    // Another tab of the app has turned it, or the room for recordings is full: the menu that is open says so.
+    const words = await page.evaluate(() => {
+      const { model, show } = window.fixture;
+      show({ ...model, recording: 'page', settings: { ...model.settings, replay: true } });
+      return document.querySelector('.part-menu [data-id="sw-replay"]').textContent;
+    });
+    assert.equal(words, `Record what I play${RECORDED.page.why}On`);
+  });
+
+  test('the menu: where there is no place for the numbers of the fingers their switch says so, and can still be turned', async () => {
+    const line = () => page.locator('.part-menu [data-id="sw-fingers"] .mn-t > span').textContent();
+    const ABOUT = '1 is the thumb, 5 the little finger. A suggestion: yours may be better.';
+    const NO_ROOM = 'There is no room for them here.';
+    // Sheet music leaves no keyboard on most phones. A window that has one has the numbers on it.
+    for (const [size, said] of [[[390, 664], NO_ROOM], [[740, 360], NO_ROOM], [[1280, 720], ABOUT]]) {
+      await open('pages:menu-staff-no-keys', size);
+      assert.equal(await line(), said, size.join('x'));
+      assert.deepEqual(await tap('.part-menu [data-id="sw-fingers"]'), [{ type: 'set', key: 'fingers', value: false }], size.join('x'));
+      await page.evaluate(() => {
+        const { model, show } = window.fixture;
+        show({ ...model, settings: { ...model.settings, fingers: false } });
+      });
+      assert.equal(await line(), ABOUT, `switched off it says what they are, ${size.join('x')}`);
+    }
+    for (const size of CHECK_SIZES) {
+      await open('menu', size);
+      assert.equal(await line(), ABOUT, `by the names of the notes there is a keyboard, ${size.join('x')}`);
+    }
+    await open('pages:menu-no-fingers');
+    assert.equal(await line(), 'This song is too long for them.');
   });
 
   test('the menu: both rows that say how the notes are shown are in sight where it opens, and something of the next one', async () => {
@@ -4062,9 +4309,11 @@ describe('in the browser', { concurrency: false }, () => {
       'input-keys': { settings: { input: 'keys', mode: 'follow' }, warnings: 0 },
       'theme-light': { settings: { mode: 'along' }, warnings: 1 },
       check: { menu: { noHand: '' } },
+      'sw-fingers': { settings: { fingers: false }, menu: { replay: 84 } }, // the pass has just been written down
+      'sw-replay': { settings: { replay: false }, menu: { replay: 0 }, more: { recording: 'off' } }, // what was in memory is gone
     };
     for (const [id, answer] of Object.entries(answers)) {
-      const moved = await page.evaluate(([used, { settings = {}, menu = {}, warnings = 0 }]) => {
+      const moved = await page.evaluate(([used, { settings = {}, menu = {}, warnings = 0, more = {} }]) => {
         const fx = window.fixture;
         const find = () => document.querySelector(`.part-menu [data-id="${used}"]`);
         const body = document.querySelector('.part-menu .mn-body');
@@ -4075,7 +4324,7 @@ describe('in the browser', { concurrency: false }, () => {
         const before_ = { top: place(), height: body.scrollHeight };
         const words = 'Your browser is filtering the microphone for speech. Held notes may fade and be missed.';
         const input = { ...fx.model.input, warnings: Array.from({ length: warnings }, () => ({ code: 'processing-on', message: words })) };
-        fx.show({ ...fx.model, input, settings: { ...fx.model.settings, ...settings }, menu: { ...fx.model.menu, ...menu } });
+        fx.show({ ...fx.model, ...more, input, settings: { ...fx.model.settings, ...settings }, menu: { ...fx.model.menu, ...menu } });
         return { by: Math.abs(place() - before_.top), grew: body.scrollHeight - before_.height, focus: document.activeElement === find() };
       }, [id, answer]);
       assert.ok(moved.by < 1 && moved.focus, `${id}: ${JSON.stringify(moved)}`);

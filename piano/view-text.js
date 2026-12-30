@@ -2,7 +2,8 @@
  * view-text.js: what the pages (view-pages.js), the menu (view-menu.js) and the songs (view-songs.js) share: what all do to a
  * text before they show it, the choice of what the notes are called, which stands on the start page, in the sound check and in
  * the menu, that of how the part is shown, which stands on the start page and in the menu, the opening of MIDI files, which
- * stands on the first page and among the songs, and what the two sheets are made of. No function keeps anything.
+ * stands on the first page and among the songs, what the two sheets are made of, and the switch, which stands in the menu and in
+ * the sound check. No function keeps anything.
  */
 
 import { nameIn, NOTE_NAMES, noteName } from './theory.js';
@@ -197,6 +198,25 @@ export function row({ id, attrs, title, sub = '', tail = '' }) {
     `<button type="button" class="btn mn-row" data-id="${esc(id)}" ${attrs}>` +
     `<span class="mn-t"><b>${title}</b>${sub ? `<span>${sub}</span>` : ''}</span>${tail}</button>`
   );
+}
+
+/**
+ * A switch: a row with its state at the end, as the word On or Off. A click on it means the other one.
+ * @param {string} key  the setting it turns; the control is found by `sw-` and this
+ * @param {boolean} on
+ * @param {string} title  text
+ * @param {string} sub  the line under it, markup
+ * @param {boolean} [cannot=false]  it cannot be turned now: `sub` says why
+ * @returns {string} markup
+ */
+export function toggle(key, on, title, sub, cannot = false) {
+  return row({
+    id: `sw-${key}`,
+    attrs: `role="switch" aria-checked="${on}" data-set="${key}" data-value="${!on}"${cannot ? ' aria-disabled="true"' : ''}`,
+    title: esc(title),
+    sub,
+    tail: `<span class="mn-state">${lab(on ? 'On' : 'Off')}</span>`,
+  });
 }
 
 /**

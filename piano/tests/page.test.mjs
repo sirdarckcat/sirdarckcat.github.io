@@ -1046,7 +1046,7 @@ describe('the page', () => {
 
       // The other way to the songs leads through the menu.
       await tap('menu');
-      await page.locator('.part-menu .mn-songs .btn').tap();
+      await page.locator('.part-menu [data-id="songs"]').tap();
       assert.equal((await songs()).length, were + 1);
       await page.locator('.part-songs li', { hasText: 'Morning tune' }).locator('.sn-edit').tap();
       await tap('ask');

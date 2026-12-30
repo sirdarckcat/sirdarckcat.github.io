@@ -38,7 +38,7 @@
 .part-pages .pg-row .btn .lbl,
 .part-menu .mn-h .lbl,
 .part-menu .mn-val .lbl,
-.part-menu .mn-songs .mn-t > span {
+.part-menu [data-slot="songs"] .mn-t > span {
   max-width: 100%;
   padding-block: 0.4em;
   margin-block: -0.4em;
@@ -1453,13 +1453,14 @@
   pointer-events: none;
 }
 
-/* The way to the songs: one row right under the band, from edge to edge, with its words where the headings have theirs. */
+/* The way to the songs, and what was played over it and under it: rows right under the band, from edge to edge, with their words where
+   the headings have theirs. */
 .part-menu .mn-songs .btn.mn-row {
   border-width: 0 0 3px;
   padding-inline: var(--mn-pad);
 }
 
-.part-menu .mn-songs .mn-t > span {
+.part-menu [data-slot="songs"] .mn-t > span {
   white-space: nowrap;
 }
 
