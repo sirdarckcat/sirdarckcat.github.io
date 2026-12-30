@@ -6,6 +6,8 @@
      --mw, --mb  size of the hand's shape on a white and on a black key
      --myw, --myb  height of the middle of that shape above the front edge of its key
      --daw, --dab  the angle one dash of a dashed shape takes with its gap
+     --nw, --nb, --nyw, --nyb  the size and the place of that shape where the number of a finger stands in it
+     --figw, --figb  height of that number
      --lw, --lb  height of the middle of a key's label above the front edge of its key
      --felt-y, --felt-h  where the strip of the lamps lies under the keys */
 
@@ -281,6 +283,83 @@
 .part-keys .k.b.s-ctx::after {
   border: 0;
   background: var(--hand-tint);
+}
+
+/* The number of a finger in the hand's shape: on the keys to strike, to hold and to strike next, and on the flags. The shape is --m wide,
+   its line --rim. 0.716 em is the height of a figure in the plain face. A taller line moves the figure down by half of what it is
+   taller: by --cap-dy, as a label (style.css) has its letters moved to the middle, and half a pixel, for browsers round down. */
+.part-keys .k.num::after,
+.part-keys .ffn {
+  font: 700 calc(var(--fig) / 0.716) / calc(var(--m) - 2 * var(--rim) + 2em * var(--cap-dy) / var(--cnd-y) + 1px) var(--font-plain);
+  text-align: center;
+}
+
+/* On a key the shape is as large as the number needs. */
+.part-keys .k.w.num {
+  --m: var(--nw);
+  --my: var(--nyw);
+  --fig: var(--figw);
+}
+
+.part-keys .k.b.num {
+  --m: var(--nb);
+  --my: var(--nyb);
+  --fig: var(--figb);
+}
+
+.part-keys .k.num::after {
+  --rim: min(2px, calc(var(--m) * 0.1));
+}
+
+.part-keys .k.f1::after {
+  content: "1";
+}
+
+.part-keys .k.f2::after {
+  content: "2";
+}
+
+.part-keys .k.f3::after {
+  content: "3";
+}
+
+.part-keys .k.f4::after {
+  content: "4";
+}
+
+.part-keys .k.f5::after {
+  content: "5";
+}
+
+/* On a black key the shape may be wider than the key: a line of the key's edge shows where it ends on the white ones. */
+.part-keys .k.s-strike.num::after,
+.part-keys .k.s-miss.num::after {
+  box-shadow: 0 0 0 1px var(--key-edge);
+}
+
+.part-keys .k.s-strike.num::after {
+  --rim: 0px;
+  color: var(--hand);
+}
+
+/* Its line alone is dashed, not the number: so the dashes are those of the line, and no mask. */
+.part-keys .k.s-miss.num::after {
+  border: var(--rim) dashed var(--hand-ink);
+  background: var(--hand);
+  color: var(--hand-ink);
+  -webkit-mask: none;
+  mask: none;
+}
+
+.part-keys .k.s-next.num::after {
+  border: var(--rim) solid var(--hand);
+  background: var(--kc);
+  color: var(--ko);
+}
+
+.part-keys .k.s-hold.num::after {
+  border: var(--rim) solid var(--key-edge);
+  color: var(--key-edge);
 }
 
 /* Middle C: a wedge at the front edge of the key, where no mark is in its place. */
@@ -606,6 +685,26 @@
   left: 50%;
   display: flex;
   transform: translateX(-50%);
+}
+
+/* The number of the finger, over the beginning of the name: the hand's shape at the upper left corner of the block, as the verdict is
+   at the right one. view-keys.js says how large it is and where it begins (--top). */
+.part-keys .ffn {
+  --rim: 2px;
+  position: absolute;
+  top: var(--top);
+  left: calc(-1 * var(--rim));
+  display: none;
+  width: var(--m);
+  height: var(--m);
+  border: var(--rim) solid var(--ground);
+  border-radius: var(--hand-mark);
+  background: var(--ink) padding-box;
+  color: var(--ground);
+}
+
+.part-keys .fg.num .ffn {
+  display: block;
 }
 
 /* From the wrong key towards the key that was wanted. */

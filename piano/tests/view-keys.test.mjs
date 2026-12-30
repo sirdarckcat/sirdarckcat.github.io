@@ -21,7 +21,9 @@ import {
   touchVelocity, wrongHand,
 } from '../view-keys.js';
 import { FLAG, flagFloorFor, flagPadFor, flagSizeFor, layoutFor, MIN_TEXT, TIGHT_PAD } from '../view-layout.js';
+import { checkModel } from './fixtures/fake-view.js';
 import { fixtureTools } from './fixtures/models.js';
+import { fixtures as fingersFixtures, FINGERS_FIXTURE_NAMES } from './fixtures/models-fingers.js';
 import { EDGE_WINDOW, fixtures as keysFixtures, KEYS_FIXTURES } from './fixtures/models-keys.js';
 import { chartOf } from './fixtures/models-score.js';
 import { SONG_FILE, songFrom } from './fixtures/song.js';
@@ -271,6 +273,37 @@ test('keyMarks: what a keyboard marks, and what wins where a key could be two th
   assert.equal(keyMarks({ step: null, next, verdict: wrong, hands: both, practised: both }).size, 0);
 });
 
+test('keyMarks: which finger is meant goes with the mark that wins, and only where fingers are wanted and known', () => {
+  const hand = (keys, fingers) => ({ ...handView(keys), fingers });
+  const step = {
+    ...stepOf({ R: hand([70, 73], [2, 4]), L: hand([46], [5]), holds: { R: [65], L: [41, 46] } }), holdFingers: { 65: 1, 41: 3, 46: 2 },
+  };
+  const next = stepOf({ R: hand([73, 75], [1, 3]), L: hand([41, 44], [4, 2]) });
+  const both = ['L', 'R'];
+  const asked = { step, next, verdict: null, hands: both, practised: both };
+  const fingersOf = (marks) =>
+    Object.fromEntries([...marks].sort((a, b) => a[0] - b[0]).map(([midi, { kind, finger }]) => [midi, `${kind} ${finger}`]));
+  assert.deepEqual(fingersOf(keyMarks(asked)), {
+    41: 'hold 3', 44: 'next 2', 46: 'strike 5', 65: 'hold 1', 70: 'strike 2', 73: 'strike 4', 75: 'next 3',
+  });
+  const unsure = { kind: 'unsure', have: [70], missing: [73], wrong: [] };
+  const doubted = fingersOf(keyMarks({ ...asked, verdict: unsure }));
+  assert.deepEqual([doubted[70], doubted[73]], ['ok 2', 'miss 4']);
+  const wrong = { kind: 'wrong', have: [], missing: [], wrong: [44, 72] };
+  const mistaken = fingersOf(keyMarks({ ...asked, verdict: wrong }));
+  assert.deepEqual([mistaken[44], mistaken[72]], ['wrong 0', 'wrong 0'], 'no finger strikes a wrong key');
+  const other = { ...step, L: null, holds: { R: [65], L: [] }, context: [46] };
+  assert.equal(fingersOf(keyMarks({ ...asked, step: other, next: null, practised: ['R'] }))[46], 'context 0', 'nor does the other hand');
+  // Not wanted, or a step that does not say them, as those of the keyboards on a page: the same marks without.
+  const marked = keyMarks(asked);
+  const bare = ({ R, L, holds, context }) => stepOf({ R: R && handView(R.keys), L: L && handView(L.keys), holds, context });
+  for (const given of [{ ...asked, fingers: false }, { ...asked, step: bare(step), next: bare(next) }]) {
+    const marks = keyMarks(given);
+    assert.deepEqual(kinds(marks), kinds(marked));
+    assert.ok([...marks.values()].every(({ finger }) => finger === 0), JSON.stringify(fingersOf(marks)));
+  }
+});
+
 test('nextStep: the step after, as far as the keyboards show it', () => {
   const range = { from: 10, to: 20 };
   assert.equal(nextStep({ step: 12, range }, 100, false), 13);
@@ -308,6 +341,12 @@ test('flagLabel, lampShare, touchVelocity', () => {
   assert.equal(flagLabel(flag({ kind: 'wrong', name: 'A' })), 'Wrong key: A');
   assert.equal(flagLabel(flag({ kind: 'wrong', name: 'A', count: 2 })), 'Wrong key: A, and 2 more');
   assert.equal(flagLabel(flag({ kind: 'context', name: 'Db' })), 'Left hand, not practised: D flat');
+  // Which finger strikes the key comes after its name, as long as the key is asked for.
+  assert.equal(flagLabel(flag({ finger: 2 })), 'Left hand: D flat, finger 2');
+  assert.equal(flagLabel(flag({ hand: 'R', name: 'Bb', count: 5, finger: 4 })), 'Right hand: B flat, finger 4, 5 times');
+  assert.equal(flagLabel(flag({ kind: 'miss', name: 'Ab', finger: 1 })), 'Left hand: A flat, finger 1, not heard');
+  assert.equal(flagLabel(flag({ finger: 0 })), 'Left hand: D flat');
+  for (const kind of ['ok', 'hold', 'wrong', 'context']) assert.equal(flagLabel(flag({ kind, finger: 3 })), flagLabel(flag({ kind })), kind);
 
   assert.equal(lampShare(1, 10), 1);
   assert.ok(Math.abs(lampShare(0, 10) - 0.35) < 1e-9, 'the faintest sound: about a third');
@@ -717,6 +756,60 @@ test('planFlags: in a row that is too full, what matters least gives way first a
   assert.equal(eight.length, 8);
   assert.ok(eight.every((flag) => flag.size >= layout.flag.min - TINY && flag.size === eight[0].size));
   assert.ok(eight[0].left >= -TINY);
+});
+
+test('planFlags: the number of the finger stands over the beginning of every name to strike in a row, or of none', (t) => {
+  const chart = tools.chart('both');
+  // From the upper edge of a block to a px over the capitals of its name.
+  const clear = (size) => FLAG.border + (FLAG.padY + NAME_HEIGHT - CAP_HEIGHT) * size - 1;
+  const seen = { rows: 0, without: 0, tallest: new Set(), beside: Infinity };
+  for (const names of ['letters', 'solfege']) {
+    for (const size of ['320x568', '390x844', '740x360', '1280x720']) {
+      const [width, height] = sizeOf(size);
+      walk(chart, width, height, { names }, ({ layout, display, panel, at, step, next, window, shown, mine, practised, shows }) => {
+        if (!panel.flags.h) return;
+        const keys = [...(step.L ? step.L.keys : []), ...(step.R ? step.R.keys : [])];
+        const verdicts = [null, { kind: 'building', have: keys.slice(0, 1) }, { kind: 'unsure', have: keys.slice(1, 2), missing: keys.slice(2) }];
+        for (const verdict of verdicts.slice(0, at % 5 ? 1 : 3)) {
+          const marks = keyMarks({ step, next, verdict, hands: shown, practised, shows });
+          const edge = edgeSide(next, mine, window.low, window.count);
+          const counts = Object.fromEntries(mine.map((hand) => [hand, step[hand] ? step[hand].run.length - step[hand].run.index : 0]));
+          const input = { layout, panel, low: window.low, marks, names: display.names, counts, edge };
+          const where = `${names} ${size} step ${at} ${panel.hand} ${verdict ? verdict.kind : ''}`;
+          const plain = planFlags(input);
+          assert.ok(plain.every(({ number }) => number === null), `${where}: none is asked for`);
+          const row = plain.filter(isStrike);
+          const room = Math.floor(Math.min(
+            FLAG.badge + clear(layout.flag.single), ...row.map((flag) => panel.flags.h - flag.stand - flag.height + clear(flag.size)),
+          ));
+          const tall = Math.min(18, Math.floor(0.75 * (room - 4)));
+          for (const numeral of [11, 14, 18]) {
+            const flags = planFlags({ ...input, numeral });
+            assert.deepEqual(flags.map((flag) => ({ ...flag, number: null })), plain, `${where}: nothing else of a flag depends on it`);
+            const numbered = flags.filter(({ number }) => number);
+            const strikes = flags.filter(({ kind }) => kind === 'strike');
+            assert.deepEqual(numbered, tall >= numeral ? strikes : [], `${where}: ${tall} px on the flags for ${numeral} on the keys`);
+            seen.rows += 1;
+            if (strikes.length && !numbered.length) seen.without += 1;
+            for (const { name, size: of, pad, number, stand, height: block } of numbered) {
+              const { box, numeral: drawn, top } = number;
+              assert.deepEqual([drawn, box], [tall, Math.ceil(tall / 0.75) + 4], where);
+              assert.ok(Math.abs(top - (clear(of) - box)) <= 0.1, `${where}: ${name} begins at ${top}`);
+              assert.ok(panel.flags.h - stand - block + top >= -TINY, `${where}: it leaves the row`);
+              // A flat or a sharp stands higher than the capitals, and beside the number.
+              const letters = name.replace(/[b#]+$/, '');
+              seen.tallest.add(drawn);
+              if (letters !== name) seen.beside = Math.min(seen.beside, FLAG.border + (pad + nameWidth(letters)) * of - (box - 2));
+            }
+          }
+        }
+      });
+    }
+  }
+  assert.ok(seen.rows > 20000 && seen.without > 1000, JSON.stringify(seen));
+  assert.ok(seen.beside > 0, `${seen.beside} px between a number and the flat of its name`);
+  t.diagnostic(`${seen.rows} rows, ${seen.without} without numbers, ${[...seen.tallest].sort((a, b) => a - b)} px high, ` +
+    `${Math.round(seen.beside * 10) / 10} px from a number to the flat of its name`);
 });
 
 test('tailPoints: the pointer runs from the block into its key', () => {
@@ -1289,9 +1382,10 @@ test('the fixtures of models-keys.js show the states they are named for', () => 
       return centre >= 0 && centre <= panel.keys.w;
     });
   };
-  for (const [name, fixture] of Object.entries(all)) {
-    assert.equal(fixture.model.screen, 'practice', name);
-    assert.ok(fixture.model.practice.step >= 0 && fixture.model.practice.step < fixture.model.chart.steps.length, name);
+  for (const [name, { model }] of Object.entries(all)) {
+    assert.deepEqual(checkModel(model), [], `${name} is a sound Model`);
+    assert.equal(model.screen, 'practice', name);
+    assert.equal(model.practice.step < model.chart.steps.length, name !== 'over', name);
   }
 
   let { step } = stepOfModel(all['run-chord'].model);
@@ -1467,6 +1561,7 @@ async function openFixture(size, { fixture = 'follow-chord', touch = false, moti
 async function inspectFixtures({ themes, score = 'names' }) {
   const { fixtures: given } = await import('/tests/fixtures/models.js');
   const { fixtures: own } = await import('/tests/fixtures/models-keys.js');
+  const { fixtures: ofFingers } = await import('/tests/fixtures/models-fingers.js');
   const part = await import('/view-keys.js');
   const { NAME_HEIGHT, CAP_HEIGHT } = await import('/view-glyphs.js');
   const { flagFloorFor } = await import('/view-layout.js');
@@ -1477,6 +1572,7 @@ async function inspectFixtures({ themes, score = 'names' }) {
   const fx = window.fixture;
   const all = { ...given(fx.tools) };
   for (const [name, fixture] of Object.entries(own(fx.tools))) all[`keys:${name}`] = fixture;
+  for (const [name, fixture] of Object.entries(ofFingers(fx.tools))) all[`fingers:${name}`] = fixture;
   const view = document.getElementById('view');
   const problems = [];
   const errors = [];
@@ -1595,8 +1691,8 @@ async function inspectFixtures({ themes, score = 'names' }) {
         say(`${panelEls.length} keyboards are drawn for ${layout.panels.length} panels`);
         continue;
       }
-      if (root.classList.contains('play') !== (model.input.source === 'keys')) {
-        say('the keys are an instrument only while the screen keys are the input');
+      if (root.classList.contains('play') !== (model.input.source === 'keys' && !model.replay)) {
+        say('the keys are an instrument only while the screen keys are the input, and not in a replay');
       }
       const paused = model.practice.state === 'paused';
       if (root.classList.contains('paused') !== paused) say('the flags are outlines only while play is paused');
@@ -1633,7 +1729,7 @@ async function inspectFixtures({ themes, score = 'names' }) {
         const exact = (low - Math.min(...display.windows[index].list.map((one) => one.low))) * panel.keyW;
         return {
           layout, panel, low, names: display.names, counts, nudge: Math.round(exact) - exact,
-          marks: part.keyMarks({ step, next, verdict, hands, practised, shows }),
+          marks: part.keyMarks({ step, next, verdict, hands, practised, shows, fingers: model.settings.fingers }),
           edge: panel.context ? null : part.edgeSide(next, mine, low, whites),
         };
       });
@@ -2261,11 +2357,15 @@ async function inspectSteps({ sizes, handsList, names, sheet = false }) {
           const strike = new Map();
           const hold = new Map();
           const after = new Map();
+          const fingers = { 's-strike': new Map(), 's-next': new Map() };
           for (const hand of mine) {
             for (const key of step[hand] ? step[hand].keys : []) strike.set(key, hand);
             for (const key of step.holds[hand]) hold.set(key, hand);
             for (const key of next && next[hand] ? next[hand].keys : []) after.set(key, hand);
+            if (step[hand]) step[hand].keys.forEach((key, i) => fingers['s-strike'].set(key, step[hand].fingers[i]));
+            if (next && next[hand]) next[hand].keys.forEach((key, i) => fingers['s-next'].set(key, next[hand].fingers[i]));
           }
+          fingers['s-hold'] = new Map(Object.entries(step.holdFingers).map(([key, finger]) => [Number(key), finger]));
           const context = mine.length < shown.length ? step.context : [];
           const want = { 's-strike': sorted(strike.keys()), 's-hold': sorted([...hold.keys()].filter((key) => !strike.has(key))) };
           want['s-next'] = sorted([...after.keys()].filter((key) => !strike.has(key) && !hold.has(key)));
@@ -2273,9 +2373,13 @@ async function inspectSteps({ sizes, handsList, names, sheet = false }) {
           const drawn = { 's-strike': [], 's-hold': [], 's-next': [], 's-ctx': [] };
           for (const key of el.querySelectorAll('.k.on')) {
             const kind = [...key.classList].find((cls) => cls.startsWith('s-'));
-            if (!drawn[kind]) say(`step ${at} ${panel.hand}: key ${key.dataset.midi} is drawn "${kind}"`);
-            else drawn[kind].push(Number(key.dataset.midi));
+            const midi = Number(key.dataset.midi);
+            if (!drawn[kind]) say(`step ${at} ${panel.hand}: key ${midi} is drawn "${kind}"`);
+            else drawn[kind].push(midi);
             seen.marked += 1;
+            const number = key.classList.contains('num') ? getComputedStyle(key, '::after').content : '';
+            const finger = fingers[kind] ? `"${fingers[kind].get(midi)}"` : '';
+            if (number !== finger) say(`step ${at} ${panel.hand}: key ${midi} (${kind}) has the number ${number}, its finger is ${finger}`);
           }
           for (const kind of Object.keys(want)) {
             const onBoard = want[kind].filter((midi) => keyEls[index].has(midi));
@@ -2325,7 +2429,8 @@ async function inspectSteps({ sizes, handsList, names, sheet = false }) {
           }
           named.sort((a, b) => a.left - b.left);
           const handOf = (midi) => (strike.get(midi) === 'L' ? 'Left' : 'Right');
-          const expected = want['s-strike'].map((midi) => `${handOf(midi)} hand: ${spokenName(display.names[midi])}`);
+          const expected = want['s-strike'].map((midi) =>
+            `${handOf(midi)} hand: ${spokenName(display.names[midi])}, finger ${fingers['s-strike'].get(midi)}`);
           const labels = named.map((flag) => flag.label.replace(/, \d+ times$/, ''));
           if (JSON.stringify(labels) !== JSON.stringify(expected)) {
             say(`step ${at} ${panel.hand}: the flags read ${labels.join(' / ')}, and the step asks for ${expected.join(' / ')}`);

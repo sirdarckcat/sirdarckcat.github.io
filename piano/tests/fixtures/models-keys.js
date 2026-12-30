@@ -25,7 +25,7 @@ export const EDGE_WINDOW = Object.freeze({ width: 360, height: 640 });
  * @returns {Record<string, { model: object, heard?: { level: number, notes: Array<{ midi: number, strength: number }> } }>}
  */
 export function fixtures(tools) {
-  const { chart, rewritten, model, practice, input, stepIn } = tools;
+  const { chart, rewritten, model, practice, input, replay, stepIn } = tools;
   const both = chart('both');
   const right = chart('right');
   const left = chart('left');
@@ -151,10 +151,11 @@ export function fixtures(tools) {
   const range = sectionOf(both, 0);
   all['loop-end'] = { model: model({ settings: { loop: true }, practice: practice(both, { step: range.to, range }) }) };
   // The stretch has been played to its end: nothing is asked, and the keyboards stay where its last step left them.
-  all.over = { model: model({ practice: practice(both, { step: range.to + 1, range, state: 'finished', verdict: { kind: 'none' } }) }) };
-  // Paused in the middle of a chord.
+  all.over = { model: model({ practice: practice(both, { step: range.to + 1, range, finished: true }) }) };
+  // A replay that is paused in the middle of a chord: what was heard of it by then stays on show. (Practice that is paused has no
+  // verdict.)
   const building = { kind: 'building', have: sixKeys.slice(0, 2), missing: sixKeys.slice(2) };
-  all['paused-chord'] = { model: model({ practice: practice(both, { step: six, state: 'paused', verdict: building }) }) };
+  all['paused-chord'] = { model: replay(both, { step: six, state: 'paused', verdict: building }) };
 
   // ---- lamps
 
