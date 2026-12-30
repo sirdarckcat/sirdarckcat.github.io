@@ -1,7 +1,9 @@
-/* The rules of view-songs.js. The sheet with the songs is made like the menu and takes the menu's rules (view-pages.css,
-   .part-menu): here is what only the songs need. Every selector starts under .part-songs, or it is .view-drop, what lies over
-   the page while a file hangs over it. Nothing here is decided by a media query: what depends on the width of the sheet is
-   told by the attribute data-words, which view-songs.js sets from the Layout. */
+/* The rules of view-songs.js, and of view-list.js, which makes the list the songs and the recordings are in. Their sheets are made
+   like the menu and take the menu's rules (view-pages.css, .part-menu): here is what the two need beside those, and what only the
+   songs do. The sheet with the recordings has the class .part-songs too, and what is its own in view-takes.css. Every selector
+   starts under .part-songs, or it is .view-drop, what lies over the page while a file hangs over it. Nothing here is decided by a
+   media query: what depends on the width of the sheet is told by the attribute data-words, which view-list.js sets from the
+   Layout. */
 
 /* The list is long anyway: it does not stand as close as the menu does in the lowest windows. */
 .part-songs {
@@ -44,13 +46,14 @@
 /* ---------------------------------------------------------------- the list */
 
 .part-songs .sn-list,
-.part-songs .sn-list li {
+.part-songs .sn-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
-.part-songs .sn-list li:not(.sn-edited) {
+/* In the list an item is a large button with Edit beside it. */
+.part-songs li:not(.sn-edited) > .sn-item {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
@@ -75,9 +78,9 @@
   margin-top: 14px;
 }
 
-/* ---------------------------------------------------------------- a song that is being edited */
+/* ---------------------------------------------------------------- what is being edited */
 
-.part-songs .sn-list .sn-edited {
+.part-songs .sn-edited > .sn-item {
   gap: 12px;
   padding: 12px;
   border: 3px solid var(--ink);
@@ -85,7 +88,7 @@
 }
 
 /* The title stands as it does in the list. */
-.part-songs .sn-edited > b {
+.part-songs .sn-edited .sn-item > b {
   font-size: calc(var(--page-text) * 1.08);
   line-height: 1.15;
 }

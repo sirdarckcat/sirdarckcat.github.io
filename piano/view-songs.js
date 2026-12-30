@@ -15,15 +15,11 @@
  * WHAT IT SENDS (`onAction`, model.js): 'menu' (back to the menu, or closed), 'import' with the Files, 'song', 'rename-song',
  * 'forget-song'.
  *
- * WHAT IT PROMISES
- * - The sheet is built anew for every opening and starts at its top. After that a song is written again only when what is said
- *   of it has changed, and never while it is being edited: another render, or another tab that adds songs and puts them in
- *   another order, takes neither the text nor the focus away, and what is in sight stays where it is.
+ * WHAT IT PROMISES, beside what view-list.js promises of every sheet with a list that is edited in place
  * - A song is one large button that puts it on the stand. The title has two lines at most: the whole of it is in the field
  *   under Edit. What else is known of a song is said in words, also which one is on the stand.
- * - Which song is being edited is known here and nowhere else, and forgotten when the sheet closes. Enter in the field saves.
- *   Escape goes back one step, and only from the list on it closes the sheet. A song is deleted at the second of two buttons,
- *   and Keep stands where the first was.
+ * - Before a song is deleted it is said what goes with it: the copy that is kept here, and its recordings. Keep stands where
+ *   the first Delete was.
  * - What came of files is said in a live region of its own and announced politely; so is a passing notice (sheetHtml).
  *   Another file can be chosen while the last ones are being read: the controller takes them in turn.
  * - It reads no file and stores nothing: the Files go to the controller.
@@ -32,11 +28,10 @@
  */
 
 import { iconSvg, textHtml } from './view-glyphs.js';
-import { labelEm, wordRoom } from './view-pages.js';
-import { cameHtml, esc, fileHtml, filesOf, lab, row, sheetHtml } from './view-text.js';
-import { MAX_TITLE } from './words.js';
+import { askHtml, createList, editHtml, fieldHtml, put, sheetBand, show } from './view-list.js';
+import { cameHtml, fileHtml, filesOf, row } from './view-text.js';
 
-const REVEAL_EDGE = 12; // px round a song that is scrolled into sight
+const NAME = 'Songs';
 
 // ---------------------------------------------------------------- pure: words and widths
 
@@ -83,19 +78,22 @@ export const keptLine = (songs) => (songs.some((song) => song.kept)
  * @param {import('./view-layout.js').Layout} layout
  * @returns {'none' | 'close' | 'both'}
  */
-export function bandWords({ menu, page }) {
-  const room = menu.w - Math.min(page.pad, 24) - 12 - labelEm('Songs') * page.head - 2 * 64;
-  const [close, back] = ['Close', 'Menu'].map((word) => wordRoom(word, page));
-  if (room < close) return 'none';
-  return room < close + back ? 'close' : 'both';
+export const bandWords = (layout) => sheetBand(NAME, layout).words;
+
+/**
+ * What else is to be known before a song is deleted.
+ * @param {import('./model.js').SongEntry} song
+ * @returns {string} 'The copy in this browser may be the only one you have. Its 5 recordings go too.'
+ */
+export function lossLine({ kept, takes }) {
+  const why = kept ? 'The copy in this browser may be the only one you have.' : 'It would stay only until this page is closed.';
+  if (!takes) return why;
+  return `${why} ${takes === 1 ? 'Its recording goes too.' : `Its ${takes} recordings go too.`}`;
 }
 
 // ---------------------------------------------------------------- markup
 
 const title = (song) => `<span class="sn-title" dir="auto">${textHtml(song.title)}</span>`;
-const button = (act, text, cls = '', more = '') => (
-  `<button type="button" class="btn${cls && ` ${cls}`}" data-act="${act}" data-id="${act}"${more}>${lab(text)}</button>`
-);
 
 function songHtml(song) {
   const pick = row({
@@ -104,29 +102,13 @@ function songHtml(song) {
     title: title(song),
     sub: songLine(song),
   });
-  return (
-    `${pick}<button type="button" class="btn sn-edit" data-act="edit" data-id="edit-${esc(song.id)}" ` +
-    `aria-label="Edit ${esc(song.title)}">${lab('Edit')}</button>`
-  );
+  return `${pick}${editHtml(song.id, song.title)}`;
 }
 
 // A song that is being edited, in its place in the list.
-function editHtml(song, { text, asks }) {
-  if (asks) {
-    const why = song.kept ? 'The copy in this browser may be the only one you have.' : 'It would stay only until this page is closed.';
-    // It is read with both buttons, for the focus passes it by.
-    const read = ' aria-describedby="sn-why"';
-    return (
-      `<b>${title(song)}</b><p id="sn-why"><b>Delete this song?</b> ${why}</p>` +
-      `<div class="sn-ways">${button('forget', 'Delete', 'sn-wide', read)}${button('keep', 'Keep', '', read)}</div>`
-    );
-  }
-  return (
-    `<label class="sn-field"><span>Title</span><input type="text" data-id="title" value="${esc(text)}" maxlength="${MAX_TITLE}" ` +
-    'dir="auto" enterkeyhint="done" autocomplete="off" spellcheck="false"></label>' +
-    `<div class="sn-ways">${button('save', 'Save', 'main')}${button('cancel', 'Cancel')}${button('ask', 'Delete')}</div>`
-  );
-}
+const editedHtml = (song, { text, asks }) => (
+  asks ? `<b>${title(song)}</b>${askHtml('sn-why', 'Delete this song?', lossLine(song))}` : fieldHtml('Title', text)
+);
 
 const saidHtml = ({ importBusy, imported, importError }) => (
   (importBusy ? `<p class="mn-busy">${iconSvg('ring')}<span>Reading MIDI files.</span></p>` : '') + cameHtml(imported, importError)
@@ -147,145 +129,21 @@ const BODY =
  * @returns {{ update: (state: import('./view.js').PartState) => void, destroy: () => void }}
  */
 export function createSongs(root, { onAction, onTurn }) {
-  const doc = root.ownerDocument;
-  let slots = {};
-  let body = null; // the element that scrolls
-  let items = new Map(); // id of a song -> { song, li, html }: its place in the list, and the markup that stands there
-  let editing = null; // { id, text, asks }: the song being edited, its title as typed so far, and whether Delete is being asked about
+  const list = createList(root, {
+    name: NAME,
+    body: BODY,
+    kind: 'song',
+    last: 'file',
+    needsName: true,
+    acts: { song: (id) => onAction({ type: 'song', id }) },
+    onSave: (id, text) => onAction({ type: 'rename-song', id, title: text }),
+    onForget: (id) => onAction({ type: 'forget-song', id }),
+    onAction,
+    onTurn,
+  });
+  const { slots } = list;
   let said = ''; // markup of what came of files
   let busy = false;
-  let laid = null; // the Layout the band was made for
-  let byFinger = false; // the sheet is used by touch: a field that took the focus would bring up a keyboard over half of it
-
-  const control = (id) => [...root.querySelectorAll('[data-id]')].find((el) => el.dataset.id === id) || null;
-
-  function build() {
-    root.innerHTML = sheetHtml('Songs', BODY, true);
-    slots = {};
-    for (const el of root.querySelectorAll('[data-slot]')) slots[el.dataset.slot] = el;
-    body = root.querySelector('.mn-body');
-    items = new Map();
-    editing = null;
-    said = '';
-    busy = false;
-    laid = null;
-  }
-
-  const show = (el, on) => {
-    if (el.hidden === on) el.hidden = !on;
-  };
-  const put = (el, text) => {
-    if (el.textContent !== text) el.textContent = text;
-    show(el, Boolean(text));
-  };
-
-  // ---- the list
-
-  function write(item) {
-    const { song, li } = item;
-    const edited = Boolean(editing) && editing.id === song.id;
-    const html = edited ? editHtml(song, editing) : songHtml(song);
-    if (item.html === html) return;
-    item.html = html;
-    li.className = edited ? 'sn-edited' : '';
-    li.innerHTML = html;
-  }
-
-  // Puts the items in their order. The one that holds the focus is not moved, for it would lose it: the others go round it.
-  function arrange() {
-    const { list } = slots;
-    const order = [...items.values()].map((item) => item.li);
-    if (order.length === list.children.length && order.every((li, at) => li === list.children[at])) return;
-    const held = order.findIndex((li) => li.contains(doc.activeElement));
-    order.forEach((li, at) => {
-      if (at !== held) list.insertBefore(li, at < held ? order[held] : null);
-    });
-  }
-
-  // Draws what has changed in the list. The focus that was on something that is gone goes to what stands there now.
-  function drawList(songs) {
-    const { list } = slots;
-    const active = doc.activeElement;
-    const place = [...list.children].findIndex((li) => li.contains(active));
-    const { id = '' } = place < 0 ? {} : active.dataset;
-    const known = items;
-    items = new Map(songs.map((song) => [song.id, { li: null, html: '', ...known.get(song.id), song }]));
-    if (editing && !items.has(editing.id)) editing = null;
-    for (const [song, item] of known) if (!items.has(song)) item.li.remove();
-    for (const item of items.values()) {
-      if (!item.li) {
-        item.li = doc.createElement('li');
-        item.li.dataset.song = item.song.id;
-      }
-      if (!editing || editing.id !== item.song.id) write(item);
-    }
-    arrange();
-    if (place < 0 || list.contains(doc.activeElement)) return;
-    const there = list.children[Math.min(place, list.children.length - 1)];
-    const next = control(id) || (there && there.querySelector('[data-act]')) || control('file');
-    next.focus({ preventScroll: true });
-  }
-
-  // The song that has to stay where it is on the screen when something above it comes or goes.
-  function inSight() {
-    if (editing && items.has(editing.id)) return items.get(editing.id).li;
-    if (!body.scrollTop) return null;
-    return [...slots.list.children].find((li) => li.offsetTop + li.offsetHeight > body.scrollTop) || null;
-  }
-
-  // ---- editing
-
-  // Scrolls no farther than it takes to have the whole of an item in sight.
-  function reveal({ offsetTop, offsetHeight }) {
-    const end = offsetTop + offsetHeight + REVEAL_EDGE - body.clientHeight;
-    body.scrollTop = Math.min(Math.max(body.scrollTop, end), offsetTop - REVEAL_EDGE);
-  }
-
-  // Begins to edit a song, goes on to another step of that, or ends it (null). `then`: what gets the focus, by its data-id.
-  function edit(next, then) {
-    const both = [editing, next].filter(Boolean).map((one) => items.get(one.id));
-    editing = next;
-    both.forEach(write);
-    onTurn();
-    if (next) reveal(items.get(next.id).li);
-    const to = byFinger ? root : control(then);
-    to.focus({ preventScroll: true });
-    if (to.type === 'text') to.select();
-  }
-
-  // Back to the list: the focus goes to the button that led away from it.
-  const leave = () => edit(null, `edit-${editing.id}`);
-  const typed = () => editing.text.trim();
-
-  const ACTS = {
-    menu: () => onAction({ type: 'menu', open: true, at: 'menu' }),
-    close: () => onAction({ type: 'menu', open: false }),
-    song: (id) => onAction({ type: 'song', id }),
-    edit: (id) => edit({ id, text: items.get(id).song.title, asks: false }, 'title'),
-    save(id) {
-      const text = typed();
-      if (!text) return;
-      const { song } = items.get(id);
-      leave();
-      if (text !== song.title) onAction({ type: 'rename-song', id, title: text });
-    },
-    cancel: leave,
-    ask: () => edit({ ...editing, asks: true }, 'keep'),
-    keep: () => edit({ ...editing, asks: false }, 'ask'),
-    forget(id) {
-      leave();
-      onAction({ type: 'forget-song', id });
-    },
-  };
-
-  // ---- what is done with it
-
-  function onClick(event) {
-    const el = event.target.closest('[data-act]');
-    if (!el || el.getAttribute('aria-disabled') === 'true') return;
-    const li = el.closest('li');
-    ACTS[el.dataset.act](li ? li.dataset.song : '');
-  }
 
   function onChange(event) {
     if (event.target.type !== 'file') return;
@@ -293,64 +151,29 @@ export function createSongs(root, { onAction, onTurn }) {
     if (files.length) onAction({ type: 'import', files });
   }
 
-  function onInput(event) {
-    if (event.target.type !== 'text') return;
-    editing.text = event.target.value;
-    control('save').setAttribute('aria-disabled', String(!typed()));
-  }
-
-  // (An Enter that ends the composing of a character is none.)
-  function onKeyDown(event) {
-    if (event.key === 'Tab') byFinger = false;
-    if (!editing || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      if (editing.asks) ACTS.keep();
-      else leave();
-    } else if (event.key === 'Enter' && event.target.type === 'text') {
-      event.preventDefault();
-      ACTS.save(editing.id);
-    }
-  }
-
-  const onPointerDown = (event) => {
-    byFinger = event.pointerType !== 'mouse';
-  };
-
-  const listeners = { click: onClick, change: onChange, input: onInput, keydown: onKeyDown, pointerdown: onPointerDown };
-  for (const [type, listener] of Object.entries(listeners)) root.addEventListener(type, listener);
+  root.addEventListener('change', onChange);
 
   return {
-    update({ model, layout }) {
-      const { menu, notice } = model;
+    update(state) {
+      const { menu } = state.model;
       if (!menu) return;
-      // A sheet that is not on the screen yet is being opened.
-      const opened = !body || !root.getClientRects().length;
-      if (opened) build();
-      if (layout !== laid) root.dataset.words = bandWords(layout);
-      laid = layout;
-      put(slots.notice, notice ? notice.text : '');
+      if (list.open(state)) [said, busy] = ['', false];
+      const news = saidHtml(menu);
+      const isNews = news !== said;
+      if (isNews) slots.said.innerHTML = news;
       put(slots.kept, keptLine(menu.songs));
       show(slots.all, menu.songs.length > 0);
-      const news = saidHtml(menu);
-      const order = [...items.keys()];
-      const moved = order.length !== menu.songs.length || menu.songs.some((song, at) => song.id !== order[at]);
-      const steady = opened ? null : inSight();
-      const above = steady ? steady.offsetTop - body.scrollTop : 0;
-      if (news !== said) slots.said.innerHTML = news;
-      drawList(menu.songs);
-      if (steady && steady.isConnected) body.scrollTop = steady.offsetTop - above;
+      list.draw(menu.songs.map((song) => ({
+        id: song.id, text: song.title, html: songHtml(song), edit: (editing) => editedHtml(song, editing),
+      })), { turned: isNews });
       // What comes of files is said at the top. Whoever has scrolled away while they were read is left where they are.
-      if (news && news !== said && !busy && !editing) body.scrollTop = 0;
-      if (!opened && (moved || news !== said)) onTurn();
+      if (news && isNews && !busy && !list.isEditing()) slots.body.scrollTop = 0;
       said = news;
       busy = menu.importBusy;
     },
     destroy() {
-      for (const [type, listener] of Object.entries(listeners)) root.removeEventListener(type, listener);
-      root.replaceChildren();
-      slots = {};
-      body = null;
+      root.removeEventListener('change', onChange);
+      list.destroy();
     },
   };
 }

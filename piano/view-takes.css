@@ -1,0 +1,85 @@
+/* The rules of view-takes.js: what the sheet with the recordings has for itself. It is made like the one with the songs, whose rules it
+   takes (view-songs.css, .part-songs), and like the menu (view-pages.css, .part-menu). Every selector starts under .part-takes. */
+
+/* ---------------------------------------------------------------- over the list */
+
+.part-takes .tk-song {
+  font-size: calc(var(--page-text) * 1.08);
+  line-height: 1.15;
+}
+
+.part-takes .tk-note {
+  margin-top: 6px;
+}
+
+.part-takes .tk-none {
+  margin: 14px 0;
+}
+
+/* ---------------------------------------------------------------- the days */
+
+/* The day and the year stand beside each other or under one another. */
+.part-takes .tk-day {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  margin: 14px 0 4px;
+}
+
+.part-takes li + li > .tk-day {
+  margin-top: 6px; /* with the space between two items */
+}
+
+/* ---------------------------------------------------------------- a recording */
+
+/* The mark that says what a press does stands in the first line of the title, as large as its letters. */
+.part-takes .mn-t > b {
+  display: flex;
+  gap: 0.35em;
+}
+
+.part-takes .mn-t .sn-title {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.part-takes .tk-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  height: 1.15em;
+}
+
+.part-takes .tk-mark .ic {
+  width: 1em;
+  height: 1em;
+}
+
+/* What a stretch is called is not always short. */
+.part-takes .mn-t > span {
+  overflow-wrap: anywhere;
+}
+
+/* While it is being read its line says so, in the room of what is known of it. */
+.part-takes .tk-reading {
+  position: absolute;
+}
+
+.part-takes .tk-facts {
+  opacity: 0;
+}
+
+.part-takes .sn-edited .mn-note {
+  margin: 0;
+}
+
+/* ---------------------------------------------------------------- under the list */
+
+.part-takes [data-slot="foot"] {
+  margin: 10px 0;
+}
+
+.part-takes [data-slot="foot"]:not(.sn-edited) .btn {
+  padding: 4px 6px;
+  --fs: calc(var(--label) * 0.66);
+}

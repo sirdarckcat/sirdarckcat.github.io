@@ -46,6 +46,7 @@ import { createMenu } from './view-menu.js';
 import { captionEm, createPages, linesOf } from './view-pages.js';
 import { createSign, mainButton } from './view-sign.js';
 import { createDrop, createSongs } from './view-songs.js';
+import { createTakesSheet } from './view-takes.js';
 import { createStrip, wasMoved } from './view-strip.js';
 import { SCORE_FULL, SCORE_LOST, SCORE_NEVER, SCORE_TURN } from './view-text.js';
 
@@ -176,7 +177,9 @@ export function createView(root, { onAction }) {
     el.tabIndex = -1;
     return el;
   };
-  const sheets = { menu: makeSheet('', 'Menu'), songs: makeSheet('part-songs ', 'Songs') };
+  const sheets = {
+    menu: makeSheet('', 'Menu'), songs: makeSheet('part-songs ', 'Songs'), takes: makeSheet('part-songs part-takes ', 'Recordings'),
+  };
   const dropEl = make(stage, 'div', 'view-drop');
   dropEl.hidden = true;
   practiceEl.hidden = true;
@@ -197,6 +200,12 @@ export function createView(root, { onAction }) {
     pages: createPages(pagesEl, { onAction: send }),
     menu: createMenu(sheets.menu, { onAction: send }),
     songs: createSongs(sheets.songs, {
+      onAction: send,
+      onTurn() {
+        change = changed();
+      },
+    }),
+    takes: createTakesSheet(sheets.takes, {
       onAction: send,
       onTurn() {
         change = changed();
@@ -397,7 +406,8 @@ export function createView(root, { onAction }) {
       setInert(pagesEl, true);
       // From the keyboard the focus goes to the sheet's first control, or to the row that led to the other sheet, from where
       // one has come back; after a tap to the sheet itself, so that a key pressed next presses nothing.
-      const start = from === sheets.songs ? '[data-id="songs"]' : '[data-focus-first]';
+      const led = ['songs', 'takes'].find((name) => from === sheets[name]);
+      const start = led ? `[data-id="${led}"]` : '[data-focus-first]';
       const first = byKeyboard ? sheetEl.querySelector(start) : null;
       (first || sheetEl).focus({ preventScroll: true });
     } else {
