@@ -41,7 +41,7 @@ import {
 } from '../view-text.js';
 import { barsTitle, checkNote, INPUT_ABOUT, listOf, titleFromFileName } from '../words.js';
 import { ACCENTED, cutAway } from './fixtures/cut-away.js';
-import { fixtures as givenFixtures, fixtureTools, MIC_ERROR_CODES } from './fixtures/models.js';
+import { fixtures as givenFixtures, fixtureTools, HOST_ERROR_CODES, MIC_ERROR_CODES } from './fixtures/models.js';
 import { fixtures as ownFixtures, PAGES_FIXTURE_NAMES } from './fixtures/models-pages.js';
 import { fixtures as songsFixtures } from './fixtures/models-songs.js';
 import { SONG_FILE, songFrom } from './fixtures/song.js';
@@ -50,6 +50,13 @@ import { startServer } from './serve.mjs';
 
 const pianoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+// What the start page says over its button of the microphone: while the browser asks for it, while the page around asks, and once
+// that has allowed it.
+const ASKED = Object.freeze({
+  browser: 'The browser is asking. Choose Allow when it asks for the microphone.',
+  asks: 'Claude is asking. Choose Allow, then press the button once more.',
+  allowed: 'Claude allows it now. Press the button once more.',
+});
 // Phones upright and on their side, tablets, a laptop.
 const SIZES = [[360, 640], [390, 664], [390, 844], [844, 390], [640, 360], [768, 1024], [1024, 768], [1200, 608], [1440, 900]];
 // The same, and the smallest windows a phone leaves between the bars of its browser. (One of 750 x 319 is drawn as this,
@@ -284,6 +291,12 @@ test('startPlan: the way in chosen last is the big button; a first visit gets th
   // The setting says MIDI, the browser has none: the microphone, not a button that cannot work.
   const lost = startPlan({ ...given['start-returning'].model, input: { source: 'none', status: 'off', midiAvailable: false } });
   assert.deepEqual([lost.main, lost.others, lost.returning], ['mic', ['keys', 'listen'], true]);
+  // Nor the microphone where the page around gives none: the way to it says why, and stays among the others.
+  const never = own['start-claude-never'].model;
+  assert.equal(never.settings.input, 'mic');
+  assert.deepEqual([startPlan(never).main, startPlan(never).others], ['keys', ['mic', 'listen']]);
+  const played = { ...never, input: { ...never.input, midiAvailable: true }, settings: { ...never.settings, input: 'midi' } };
+  assert.deepEqual([startPlan(played).main, startPlan(played).others], ['midi', ['mic', 'keys', 'listen']]);
 
   const keys = startPlan(own['start-keys'].model);
   assert.deepEqual([keys.main, keys.others], ['keys', ['mic', 'midi', 'listen']]);
@@ -902,8 +915,8 @@ test('scoreHtml: the part by the names of its notes or as sheet music, which has
   assert.deepEqual(['Show', 'Note names', 'one two three four'].map(inTwo), [['Show'], ['Note', 'names'], ['one two', 'three four']]);
 });
 
-test('troubleHeading: every error code of mic.js and of the MIDI keyboard has a heading of its own kind', () => {
-  for (const code of MIC_ERROR_CODES) {
+test('troubleHeading: every error code of mic.js, of host.js and of the MIDI keyboard has a heading of its own kind', () => {
+  for (const code of [...MIC_ERROR_CODES, ...HOST_ERROR_CODES]) {
     const heading = troubleHeading(code);
     assert.equal(heading.kind, 'mic', code);
     assert.equal(heading.icon, 'micoff', code);
@@ -922,7 +935,7 @@ test('troubleHeading: every error code of mic.js and of the MIDI keyboard has a 
   );
   // The longest heading fits the band of the narrowest phone beside its mark.
   const narrow = layoutAt(360, 640);
-  for (const code of [...MIC_ERROR_CODES, 'midi-refused', 'midi-unsupported', 'midi-x']) {
+  for (const code of [...MIC_ERROR_CODES, ...HOST_ERROR_CODES, 'midi-refused', 'midi-unsupported', 'midi-x']) {
     const { title } = troubleHeading(code);
     // Above the least size, so nothing of it is cut.
     assert.ok(
@@ -1850,7 +1863,7 @@ function inspect() {
     if (Math.abs(bandBox.h - layout.page.band) > TOL || Math.abs(bandBox.y) > TOL || Math.abs(bandBox.w - layout.width) > TOL) {
       bad(`the band is ${bandBox.w} x ${bandBox.h} at ${bandBox.y}, not ${layout.width} x ${layout.page.band} at the top`);
     }
-    const buttons = all(foot, 'button');
+    const buttons = all(foot, '.btn');
     const footShown = shown(foot);
     if (footShown !== buttons.length > 0) bad('a footer without a button, or a button without its footer');
     const footBox = box(foot);
@@ -2001,8 +2014,8 @@ function inspect() {
       titleColour: getComputedStyle(root.querySelector('.pg-title .lbl')).color,
       bandInk: getComputedStyle(root.querySelector('.pg-band')).color,
     };
-    marked.buttons = all(root, '.pg-row button').map((el) => ({
-      act: el.dataset.act, input: el.dataset.input || null, text: text(el), brass: el.matches('.brass'), main: el.matches('.main'),
+    marked.buttons = all(root, '.pg-row .btn').map((el) => ({
+      act: el.dataset.act, href: el.getAttribute('href'), input: el.dataset.input || null, text: text(el), brass: el.matches('.brass'), main: el.matches('.main'),
       foot: Boolean(el.closest('.pg-foot')), fill: hex(parse(getComputedStyle(el).backgroundColor)),
     }));
     marked.names = all(root, '[data-set="names"]')
@@ -2029,7 +2042,7 @@ function inspect() {
         scrolls: scroller.scrollHeight - scroller.clientHeight,
       };
     }
-    marked.ways = all(root, '.alts button').map((el) => (el.dataset.act === 'listen' ? 'listen' : el.dataset.input));
+    marked.ways = all(root, '.alts button').map((el) => (el.dataset.act === 'start' ? el.dataset.input : el.dataset.act));
     marked.wayNames = all(root, '.alts button b').map(text);
     marked.words = text(root.querySelector('.pg-body'));
     marked.tokens = Object.fromEntries(
@@ -2117,7 +2130,7 @@ function inspect() {
     if (marked.page === 'trouble') {
       marked.trouble = {
         what: text(root.querySelector('.tr-what')), fine: text(root.querySelector('.tr-fine')), hint: text(root.querySelector('.tr-hint')),
-        detail: text(root.querySelector('.tr-detail')),
+        detail: text(root.querySelector('.tr-detail')), link: text(root.querySelector('.tr-link')),
       };
     }
     if (marked.page === 'summary') {
@@ -2390,10 +2403,9 @@ function checkPage(seen, fixture, where) {
     // (The key says what the choice of the names does.)
     const facts = [spoken(model.song.keyName), `${model.song.bpm} BPM`, model.song.lyrics && 'with lyrics'];
     assert.equal(s.facts, facts.filter(Boolean).join(' \u00b7 '), where);
-    assert.equal(
-      s.waiting, plan.waiting === 'mic' ? 'The browser is asking. Choose Allow when it asks for the microphone.' : null,
-      `${where}: the browser is asking`,
-    );
+    const { host } = model.start;
+    const waits = plan.waiting === 'mic' ? ASKED[host === 'asks' ? 'asks' : 'browser'] : null;
+    assert.equal(s.waiting, plan.main === 'mic' && host === 'allowed' ? ASKED.allowed : waits, `${where}: what is asked, and by whom`);
     assert.equal(s.setup, plan.setup.length ? plan.setup.join(' \u00b7 ') : null);
     assert.equal(s.place, model.start.place || null);
     // How the part is shown comes first: only then are names asked for by their name. Why that cannot be stands under both.
@@ -2561,7 +2573,8 @@ function checkPage(seen, fixture, where) {
       marked.band.titleColour, marked.band.bandInk, `${where}: the heading is in the ink of the band, not in the red of a wrong key`,
     );
     assert.equal(marked.trouble.what, spoken(trouble.message));
-    assert.equal(marked.trouble.fine, heading.kind === 'midi' ? 'Your keyboard is fine.' : 'Your piano is fine.');
+    const fine = heading.kind === 'midi' ? 'Your keyboard is fine.' : 'Your piano is fine.';
+    assert.equal(marked.trouble.fine, trouble.code === 'host-never' ? null : fine, where); // there it has never been in question
     assert.equal(marked.trouble.hint, spoken(trouble.hint));
     assert.equal(marked.trouble.detail, trouble.detail ? `For a bug report: ${trouble.detail}` : '');
     assert.deepEqual(marked.ways, trouble.ways, `${where}: the ways on`);
@@ -2570,7 +2583,12 @@ function checkPage(seen, fixture, where) {
     assert.deepEqual(
       another, trouble.ways.filter((way) => way === 'mic' && model.settings.input === 'mic'), `${where}: ${marked.wayNames}`,
     );
-    assert.deepEqual(acts, trouble.canRetry ? ['retry'] : [], `${where}: try again only when it can help`);
+    const helps = { permissions: 'permissions', copy: 'copy-link', open: undefined }; // the last is a link, and nothing that acts
+    const does = trouble.fix ? [helps[trouble.fix]] : trouble.canRetry ? ['retry'] : [];
+    assert.deepEqual(acts, does, `${where}: what helps, and to try again only when that can`);
+    if (acts.length) assert.equal(main.href, trouble.fix === 'open' ? trouble.link : null, where);
+    const address = trouble.fix === 'copy' ? trouble.link.replace('https://', '') : null;
+    assert.equal(marked.trouble.link, address, `${where}: the address, for who has to mark it by hand`);
     assert.match(marked.words, /Or carry on without it/i);
   }
 
@@ -3125,18 +3143,19 @@ describe('in the browser', { concurrency: false }, () => {
         const { x, y, width, height } = el.getBoundingClientRect();
         return [el.tagName, el.getAttribute('class'), x, y, width, height].join(' ');
       }));
-    const asks = (way) => page.evaluate((source) => {
+    const asks = (way, host = '') => page.evaluate(([source, say]) => {
       const fx = window.fixture;
-      fx.show({ ...fx.model, input: { ...fx.model.input, source, status: source === 'none' ? 'off' : 'starting' } });
-    }, way);
+      const input = { ...fx.model.input, source, status: source === 'none' ? 'off' : 'starting' };
+      fx.show({ ...fx.model, input, start: { ...fx.model.start, host: say } });
+    }, [way, host]);
     for (const name of ['start', 'pages:start-changed', 'pages:start-staff', 'pages:start-solfege']) {
       await open(name);
       for (const size of [[320, 568], [360, 640], [375, 553], [390, 844], [844, 390], [750, 320], [768, 1024], [1024, 768], [1440, 900]]) {
         await resize(...size);
         const before = await laid();
-        for (const way of ['mic', 'midi']) {
-          await asks(way);
-          const where = `${name} ${size.join('x')} ${way}`;
+        for (const [way, host] of [['mic', ''], ['midi', ''], ['mic', 'asks'], ['none', 'allowed']]) {
+          await asks(way, host);
+          const where = `${name} ${size.join('x')} ${way} ${host}`;
           assert.deepEqual(await laid(), before, where);
           const seen = await page.evaluate(() => {
             const box = (one) => document.querySelector(`.part-pages ${one}`).getBoundingClientRect();
@@ -3591,6 +3610,25 @@ describe('in the browser', { concurrency: false }, () => {
     const first = page.locator('.part-pages .alts button').first();
     assert.match(await first.innerText(), /^Use another microphone\nThe one this device normally uses\./);
     assert.deepEqual(await tap('.part-pages .alts button'), [{ type: 'start', input: 'mic' }]);
+  });
+
+  test('trouble: what the page can do about it is its big button; an address is there to be marked, or to be opened', async () => {
+    await open('pages:trouble-claude-refused');
+    assert.deepEqual(await tap('.part-pages .pg-foot button'), [{ type: 'permissions' }]);
+    await open('pages:trouble-claude-first');
+    assert.deepEqual(await tap('.part-pages .pg-foot button'), [{ type: 'copy-link' }]);
+    assert.deepEqual(await tap('.part-pages .alts button'), [{ type: 'stay' }]);
+    // Marked whole at a touch, and taken along as it is.
+    const { trouble } = own['trouble-claude-first'].model;
+    await page.locator('.part-pages .tr-link').click();
+    assert.equal(`https://${await page.evaluate(() => String(getSelection()))}`, trouble.link);
+    await open('pages:trouble-claude-elsewhere');
+    const away = page.locator('.part-pages .pg-foot a');
+    assert.deepEqual(
+      await away.evaluate((el) => [el.href, el.target, el.rel, getComputedStyle(el).textDecorationLine]),
+      [own['trouble-claude-elsewhere'].model.trouble.link, '_blank', 'noopener', 'none'],
+    );
+    assert.equal(await page.locator('.part-pages .tr-link').count(), 0);
   });
 
   const midi = (name) => ({ name, mimeType: 'audio/midi', buffer: Buffer.from([0x4d, 0x54, 0x68, 0x64]) });
@@ -4275,13 +4313,14 @@ describe('in the browser', { concurrency: false }, () => {
       ['pages:soundcheck-loud', 'light'],
       ['pages:soundcheck-solfege', 'light', [844, 390]],
       ['pages:soundcheck-solfege', 'dark', [844, 390]], ['pages:summary-mixed', 'light'], ['pages:summary-mixed', 'dark'],
+      ['pages:trouble-claude-first', 'light'], ['pages:trouble-claude-elsewhere', 'dark'],
       ['menu', 'light'], ['songs:edit', 'light'], ['songs:delete', 'dark'],
     ];
     for (const [name, theme, size = [390, 844]] of shown) {
       await open(name, size, theme);
       await page.keyboard.press('Tab');
       const root = name === 'menu' ? '.part-menu' : name.startsWith('songs:') ? '.part-songs' : '.part-pages';
-      const controls = await page.$$(`${root} :is(button, select, input, [tabindex="0"])`);
+      const controls = await page.$$(`${root} :is(button, select, input, a[href], [tabindex="0"])`);
       assert.ok(controls.length >= 3, name);
       for (const control of controls) {
         // Brought into sight by the browser itself, as with Tab. (The field of the file is not seen: its row is.)

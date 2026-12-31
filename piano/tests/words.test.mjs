@@ -11,7 +11,7 @@ import { buildChart } from '../chart.js';
 import { keyFromSignature, noteName } from '../theory.js';
 import {
   addedLine, askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, checkedLine, checkNote, chordAsk,
-  chordFinding, cleanTitle, darkLine, darkNotice, deafLine, emptyBarsNotice, emptyHandNotice, importErrorLine, INPUT_ABOUT,
+  chordFinding, cleanTitle, copiedNotice, darkLine, darkNotice, deafLine, emptyBarsNotice, emptyHandNotice, importErrorLine, INPUT_ABOUT,
   keyLabel, keyTitle, levelFinding, listOf, lowNotesFinding, midiTrouble, missedLine, movedOnLine, namesFor, noiseLine,
   noKeyboardWarning, noLyricsLine, oneHandLine, oneHandNotice, openedNotice, placeTitle, refusedLine, repeatLine, roomFinding, roundNotice,
   silentNotice, spotText, stateLine, storageLine, titleFromFileName, transposedFinding, tuningFinding, tuningLine, unopenedNotice,
@@ -248,6 +248,7 @@ describe('the one line of the sign', () => {
     assert.equal(caughtUpLine(12), 'Caught up: 12 steps on.');
     assert.equal(askingLine('mic'), 'Allow the microphone. The browser is asking.');
     assert.equal(askingLine('midi'), 'Allow the MIDI keyboard. The browser is asking.');
+    assert.equal(askingLine('mic', true), 'Allow the microphone. Claude is asking.');
     assert.equal(deafLine(noKeyboardWarning().code), 'No keyboard. Plug one in. It is used at once.');
     assert.equal(deafLine('no-sound'), 'No sound. It may be muted. More in the menu.');
     assert.equal(deafLine('interrupted'), 'Interrupted. Muted, or in a call. It goes on when that ends.');
@@ -331,7 +332,7 @@ describe('the one line of the sign', () => {
     check(oneHandLine(), plain, 'one hand');
     check(noiseLine(), plain, 'a loud room');
     for (const steps of [2, 3, 8, 12]) check(caughtUpLine(steps), plain, 'caught up');
-    for (const input of ['mic', 'midi']) check(askingLine(input), plain, 'asking');
+    for (const input of ['mic', 'midi']) for (const byClaude of [false, true]) check(askingLine(input, byClaude), plain, 'asking');
     for (const code of ['no-midi-keyboard', 'no-sound', 'interrupted', 'recovering']) check(deafLine(code), plain, code);
     check(darkLine(), plain, 'dark');
     // (Seventeen lines at least for each step of each chart, in either naming.)
@@ -381,6 +382,8 @@ describe('the summary, the song map and the notices', () => {
     const says = [
       [roundNotice({ pass: 2, confirmed: 14, steps: 16 }), 'Round 2: 14 of 16 confirmed.', 'Round 2: 14 of 16.'],
       [silentNotice(), 'This browser gives no sound. The rest works.', 'No sound in this browser.'],
+      [copiedNotice(true), 'Copied. Now paste it into your browser.', 'Copied. Now paste it.'],
+      [copiedNotice(false), 'It could not be copied. Select the address and copy it.', 'Not copied. Select it below.'],
       [emptyHandNotice('left'), 'This song has no left hand. Showing both.', 'No left hand in this song.'],
       [emptyHandNotice('right'), 'This song has no right hand. Showing both.', 'No right hand in this song.'],
       [oneHandNotice('right'), 'Right hand only. For both hands again: in the menu.', 'Both hands: in the menu.'],

@@ -387,16 +387,18 @@ const HANDS_WORDS = { both: 'Both hands', right: 'Right hand', left: 'Left hand'
  * @returns {{ main: 'mic' | 'midi' | 'keys', others: Array<'mic' | 'midi' | 'keys' | 'listen'>, returning: boolean,
  *   setup: string[], waiting: '' | 'mic' | 'midi' | 'keys' }}
  *   `main`: the way in of the big button: `settings.input` (the way chosen last), or the microphone when that
- *   one cannot be offered (a MIDI keyboard in a browser without Web MIDI). `others`: every other way in, the
+ *   one cannot be offered (a MIDI keyboard in a browser without Web MIDI), and never a microphone where the page around
+ *   gives none (`start.host` 'never'): that is among the others, and says why. `others`: every other way in, the
  *   microphone first and 'listen' last; a MIDI keyboard only with `input.midiAvailable`. `returning`: they
  *   have practised here before (`start.returning`) and need no explanation. `setup`: the settings the big button
  *   starts with, in words ('Right hand', 'Play along', '70%'); empty on a first visit on which nothing has been
  *   changed yet. `waiting`: the input the browser is being asked for right now (`input.status` 'starting'), or ''.
  */
 export function startPlan({ settings, input, start }) {
-  const { returning, place } = start || { returning: false, place: '' };
+  const { returning, place, host } = start || { returning: false, place: '', host: '' };
   const can = { mic: true, midi: input.midiAvailable, keys: true };
-  const main = can[settings.input] ? settings.input : 'mic';
+  const last = can[settings.input] ? settings.input : 'mic';
+  const main = last === 'mic' && host === 'never' ? 'keys' : last;
   const others = ['mic', 'midi', 'keys'].filter((way) => can[way] && way !== main);
   others.push('listen');
   // The big button starts an input, and an input after listening means Follow (app.js): 'listen' is no set-up here.
@@ -429,6 +431,7 @@ const WAYS = {
   midi: { icon: 'midi', title: 'Use a MIDI keyboard', name: 'MIDI keyboard' },
   keys: { icon: 'keys', title: 'Use the screen keys', name: 'Screen keys' },
   listen: { icon: 'listen', title: 'Just listen', name: 'Just listen' },
+  stay: { icon: 'keys', title: 'Stay here', name: 'Stay here', about: 'To play the keys on the screen, or just listen.' },
 };
 // The way on from a microphone that was picked and does not start: the one the browser chooses.
 const ANOTHER_MIC = {
@@ -871,6 +874,9 @@ const TROUBLE_TITLES = {
   unsupported: 'No microphone here',
   'permission-denied': 'Microphone blocked',
   'blocked-by-embedder': 'Microphone blocked',
+  'host-refused': 'Microphone blocked',
+  'host-never': 'No microphone here',
+  'host-late': 'Reload the page',
   'no-microphone': 'No microphone found',
   'microphone-busy': 'Microphone busy',
   'context-failed': 'Sound did not start',
@@ -881,8 +887,15 @@ const TROUBLE_TITLES = {
   'midi-unsupported': 'No MIDI here',
 };
 
+// What the big button of that page is where it is not to try again (model.js Trouble `fix`).
+const FIXES = {
+  permissions: { act: 'permissions', words: ['Open the permissions', 'Permissions'] },
+  copy: { act: 'copy-link', words: ['Copy the link', 'Copy link'] },
+  open: { act: '', words: ['Open in your browser', 'Open in browser', 'Browser'] },
+};
+
 /**
- * The heading of the trouble page for an error code of mic.js (or of the MIDI keyboard), and what it is about.
+ * The heading of the trouble page for an error code of mic.js or host.js (or of the MIDI keyboard), and what it is about.
  * @param {string} code  `trouble.code`
  * @returns {{ title: string, icon: 'micoff' | 'midi', kind: 'mic' | 'midi' }} a code this list does not know is
  *   'Microphone trouble', or 'MIDI keyboard trouble' when it starts with 'midi'
@@ -1154,11 +1167,12 @@ function bandHtml(band, layout) {
 // A line of buttons, each in the form footerPlan chose for it. `after`: the mark stands behind the word.
 function buttonsHtml(buttons, width, layout) {
   const plan = footerPlan(buttons, width, layout.type.label);
-  const row = buttons.map(({ act, cls, id, data = '', after = false }, at) => {
+  const row = buttons.map(({ act, cls, id, data = '', after = false, href = '' }, at) => {
     const { text, icon } = plan.forms[at];
     const mark = icon ? iconSvg(icon) : '';
     const word = lab(text);
     const held = after ? word + mark : mark + word;
+    if (href) return `<a class="btn ${cls}" href="${esc(href)}" target="_blank" rel="noopener" data-id="${id}">${held}</a>`;
     return `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${id}"${data}>${held}</button>`;
   });
   return `<div class="pg-row" style="--fs:${plan.size}px">${row.join('')}</div>`;
@@ -1174,7 +1188,7 @@ const forms = (texts, icon) => texts.flatMap((text) => [{ text, icon }, { text }
 function waysHtml(heading, ways, chosen, plan, layout) {
   const { cols, cards } = waysCards(ways, chosen, plan, layout);
   const card = ({ way, icon, name, about }) => {
-    const data = way === 'listen' ? 'data-act="listen"' : `data-act="start" data-input="${way}"`;
+    const data = way === 'listen' || way === 'stay' ? `data-act="${way}"` : `data-act="start" data-input="${way}"`;
     const words = `<b>${esc(name)}</b>${about ? `<span>${esc(about)}</span>` : ''}`;
     return `<button type="button" class="btn alt" ${data} data-id="way-${way}">${words}${iconSvg(icon)}</button>`;
   };
@@ -1247,11 +1261,16 @@ function aboutHtml(model, start, said, layout) {
   return setup + what + saidHtml(said);
 }
 
-// What the browser is asking for: said in the place of the two choices while it does, so that nothing else on the page moves.
-const waitingHtml = (way) => (way === 'mic' || way === 'midi'
-  ? `<p class="st-wait">${iconSvg('ring')}<span><b>The browser is asking.</b> Choose Allow when it asks for the ` +
-    `${way === 'mic' ? 'microphone' : 'MIDI keyboard'}.</span></p>`
-  : '');
+// What the browser is asking for, or the page around this one (host.js): said in the place of the two choices while it does, so that
+// nothing else on the page moves. A yes to the latter is not the end of it: the button has to be pressed once more, and that is said too.
+function waitingHtml({ waiting, main }, host) {
+  const said = (icon, first, next) => `<p class="st-wait">${iconSvg(icon)}<span><b>${first}</b> ${next}</span></p>`;
+  if (waiting === 'mic' && host === 'asks') return said('ring', 'Claude is asking.', 'Choose Allow, then press the button once more.');
+  if (waiting === 'mic') return said('ring', 'The browser is asking.', 'Choose Allow when it asks for the microphone.');
+  if (waiting === 'midi') return said('ring', 'The browser is asking.', 'Choose Allow when it asks for the MIDI keyboard.');
+  if (main === 'mic' && host === 'allowed') return said('tick', 'Claude allows it now.', 'Press the button once more.');
+  return '';
+}
 
 // ---- sound check
 
@@ -1299,10 +1318,14 @@ function pickHtml(devices) {
 // ---- trouble
 
 function troubleLead(trouble, heading) {
-  const fine = heading.kind === 'midi' ? 'Your keyboard is fine.' : 'Your piano is fine.';
+  // Where there is no microphone for any page nothing has gone wrong.
+  const fine = trouble.code === 'host-never' ? '' : `<p class="tr-fine">Your ${heading.kind === 'midi' ? 'keyboard' : 'piano'} is fine.</p>`;
+  // The address is there to be marked and copied by hand as well. Where it is too long for a line it is parted at a slash.
+  const address = esc(trouble.link.replace(/^https:\/\//, '')).replaceAll('/', '/<wbr>');
+  const link = trouble.fix === 'copy' ? `<p class="tr-link">${address}</p>` : '';
   return (
-    `<p class="txt tr-what">${textHtml(trouble.message)}</p><p class="tr-fine">${fine}</p>` +
-    `<h2>${lab('What to do')}</h2><p class="tr-hint">${textHtml(trouble.hint)}</p>`
+    `<p class="txt tr-what">${textHtml(trouble.message)}</p>${fine}` +
+    `<h2>${lab('What to do')}</h2><p class="tr-hint">${textHtml(trouble.hint)}</p>${link}`
   );
 }
 
@@ -1592,7 +1615,7 @@ export function createPages(root, { onAction }) {
     const wide = layout.page.columns === 2;
     put(slots.band, bandHtml({ title: 'Piano', menu: true, songs: true }, layout));
     put(slots.song, songHtml(said));
-    put(slots.picks, waitingHtml(start.waiting) + picksHtml(model.settings, layout, lack));
+    put(slots.picks, waitingHtml(start, model.start.host) + picksHtml(model.settings, layout, lack));
     put(slots.about, aboutHtml(model, start, said, layout));
     put(slots.go, wide ? buttonsHtml([main], plan.lead, layout) : '');
     put(slots.ways, waysHtml(start.main === 'mic' ? 'Or start another way' : 'Other ways in', start.others, start.main, plan, layout));
@@ -1736,8 +1759,16 @@ export function createPages(root, { onAction }) {
     put(slots.lead, troubleLead(trouble, heading));
     put(slots.ways, waysHtml('Or carry on without it', trouble.ways, model.settings.input, waysPlan(layout), layout));
     put(slots.detail, trouble.detail ? `<span>For a bug report:</span> ${esc(trouble.detail)}` : '');
-    const retry = { act: 'retry', id: 'main', cls: 'main', forms: forms(['Try again'], heading.kind), main: true };
-    put(slots.foot, footHtml(trouble.canRetry ? [retry] : [], layout));
+    const button = trouble.fix ? FIXES[trouble.fix] : trouble.canRetry ? { act: 'retry', words: ['Try again'] } : null;
+    const main = button && {
+      act: button.act,
+      href: trouble.fix === 'open' ? trouble.link : '',
+      id: 'main',
+      cls: 'main',
+      forms: trouble.fix ? button.words.map((text) => ({ text })) : forms(button.words, heading.kind),
+      main: true,
+    };
+    put(slots.foot, footHtml(main ? [main] : [], layout));
   }
 
   function drawSummary(model, layout) {

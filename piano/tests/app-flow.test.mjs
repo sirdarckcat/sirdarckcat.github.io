@@ -540,10 +540,12 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
     await withPage(async (page) => {
       await page.evaluate(() => {
         T.refusals = 0;
+        T.answerMs = 600; // nobody who reads the question can be faster
         T.realGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-        navigator.mediaDevices.getUserMedia = () => {
+        navigator.mediaDevices.getUserMedia = async () => {
           T.refusals += 1;
-          return Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
+          if (T.answerMs) await new Promise((resolve) => setTimeout(resolve, T.answerMs));
+          throw new DOMException('Permission denied', 'NotAllowedError');
         };
       });
       await page.evaluate((stub) => T.boot({ mic: { urls: { engine: stub } } }), STUB);
@@ -560,7 +562,16 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       assert.deepEqual([model.input.source, model.input.status], ['none', 'off']);
       assert.equal(await page.evaluate(() => T.refusals), 1);
 
-      // Try again, now allowed: the tap asks again, and the sound check comes up.
+      // Try again: now the browser refuses at once, and nobody has been asked.
+      await page.evaluate(() => (T.answerMs = 0));
+      await page.click('#retry');
+      await page.waitForFunction(() => T.refusals === 2 && T.view.last.screen === 'trouble', null, WAIT);
+      model = await look(page);
+      assert.deepEqual([model.trouble.code, model.trouble.canRetry], ['permission-denied', true]);
+      assert.equal(model.trouble.message, 'The browser refused the microphone without asking you.');
+      assert.match(model.trouble.hint, /^Allow the microphone for this site .* open it in Safari or Chrome instead\.$/);
+
+      // And again, now allowed: the tap asks again, and the sound check comes up.
       await page.evaluate(() => (navigator.mediaDevices.getUserMedia = T.realGetUserMedia));
       await page.click('#retry');
       await untilListening(page, 'soundcheck', t);

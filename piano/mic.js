@@ -36,6 +36,7 @@ const RAW_AUDIO = { echoCancellation: false, noiseSuppression: false, autoGainCo
 const WORKER_MS = 3000; // a Worker that has not said that it runs by then cannot be used: the page's thread takes over
 const ENGINE_MS = 20000; // the engine gets this long to load and start, in the Worker or on the page's thread
 const MODULE_MS = 5000; // the worklet's file gets this long once all else is ready; then the ScriptProcessorNode is used
+const PERSON_MS = 500; // nobody reads the browser's question and answers it in less: refused sooner is refused unasked
 const ASK_MS = 5000; // a second request for the microphone, the permission being given, gets this long to answer
 const HANDSHAKE_MS = 1000; // the direct line from the worklet to the Worker gets this long to prove itself
 const FLOW_MS = 5000; // the first sound gets this long once all is connected; then 'listening' is said of a silent microphone
@@ -87,6 +88,11 @@ const ERRORS = {
     'The microphone was not allowed.',
     'Try again and choose Allow. If nothing asks you, allow the microphone for this site in the browser (the icon beside the ' +
       'address), and for the browser in the privacy settings of your device.',
+  ],
+  'permission-denied/unasked': [
+    'The browser refused the microphone without asking you.',
+    'Allow the microphone for this site (the icon beside the address), and for the browser in the privacy settings of your ' +
+      'device. If this page is open inside another app, open it in Safari or Chrome instead.',
   ],
   'permission-denied/framed': [
     'The microphone was not allowed.',
@@ -145,7 +151,7 @@ const WARNINGS = {
  * @param {string} code  one of the error codes listed at createMicInput(); anything else is reported as 'unknown'
  * @param {*} [cause]  the exception or the reason behind it; its text becomes `detail`
  * @param {string} [variant]  picks another wording for the same code ('ended' for device-lost, 'stopped' for
- *   engine-failed, 'framed' and 'policy' for permission-denied)
+ *   engine-failed, 'unasked', 'framed' and 'policy' for permission-denied)
  * @returns {{ code: string, message: string, hint: string, detail: string }}  message says what happened and hint what
  *   to do about it, both in plain sentences for the player; detail is for the console and for bug reports
  */
@@ -491,7 +497,8 @@ export function createMicInput(config = {}) {
   // Names a refusal by getUserMedia: [code, variant]. The player, the system, the site's own policy and a page
   // around this one all refuse with the same exception. Only Chromium says whether a policy did (featurePolicy);
   // where the browser does not say, nobody is blamed, and the hint names the page around this one as a possibility.
-  function refusal(error) {
+  // `waited`: ms that the answer took.
+  function refusal(error, waited = Infinity) {
     let framed = false; // shown inside another page ...
     let foreign = false; // ... of another site: its allow attribute decides, and cannot be read from inside
     let allowed = null; // what the policy says about the microphone here; null: the browser does not tell
@@ -509,7 +516,9 @@ export function createMicInput(config = {}) {
     const opaque = Boolean(error) && error.name === 'SecurityError' && (g('self') || {}).origin === 'null';
     const code = micErrorCode(error, opaque || (framed && allowed === false));
     if (code !== 'permission-denied') return [code, ''];
-    return [code, allowed === false ? 'policy' : allowed === null && foreign ? 'framed' : ''];
+    if (allowed === false) return [code, 'policy'];
+    if (allowed === null && foreign) return [code, 'framed'];
+    return [code, waited < PERSON_MS ? 'unasked' : ''];
   }
 
   const send = (s, message, transfer) => {
@@ -911,6 +920,7 @@ export function createMicInput(config = {}) {
     if (s.ctx.state === 'closed') throw problem('context-failed', 'the audio context that was passed in is closed');
     s.owned = !audioContext;
     wake(s.ctx);
+    const askedAt = now();
     const mic = openMic(s);
     const engine = loadEngine(s); // meanwhile the Worker fetches the engine
     engine.catch(() => {}); // looked at below; not an unhandled rejection if the microphone fails first
@@ -924,7 +934,7 @@ export function createMicInput(config = {}) {
     try {
       stream = await mic;
     } catch (error) {
-      const [code, variant] = refusal(error);
+      const [code, variant] = refusal(error, now() - askedAt);
       throw problem(code, error, variant);
     }
     if (s !== session) {

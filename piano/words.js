@@ -283,13 +283,25 @@ export function stateLine(mode, state, { tempo, bpm, cut = false } = {}) {
 }
 
 /**
+ * The notice when the address of the page was to be copied, for a browser that gives it a microphone.
+ * @param {boolean} done  it has been; otherwise the person has to do it by hand
+ * @returns {{ text: string, short: string }}
+ */
+export function copiedNotice(done) {
+  return done
+    ? { text: 'Copied. Now paste it into your browser.', short: 'Copied. Now paste it.' }
+    : { text: 'It could not be copied. Select the address and copy it.', short: 'Not copied. Select it below.' };
+}
+
+/**
  * The line of the sign while the browser asks the person whether the page may have the input. (On a phone the sign has
  * room for the first sentence only.)
  * @param {'mic' | 'midi'} input
+ * @param {boolean} [byClaude=false]  it is not the browser that asks, but the page around this one (host.js)
  * @returns {string}
  */
-export function askingLine(input) {
-  return `Allow the ${input === 'midi' ? 'MIDI keyboard' : 'microphone'}. The browser is asking.`;
+export function askingLine(input, byClaude = false) {
+  return `Allow the ${input === 'midi' ? 'MIDI keyboard' : 'microphone'}. ${byClaude ? 'Claude' : 'The browser'} is asking.`;
 }
 
 // Each begins with the word the sign shows for that state. The sign does not write it twice, but the line is also

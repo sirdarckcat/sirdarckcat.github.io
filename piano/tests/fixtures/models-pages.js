@@ -5,6 +5,8 @@
 // Built with the tools of models.js (see its head), on the chart of the song. The sentences are written
 // here in the manner of the controller's (words.js, mic.js, soundcheck.js).
 
+import { hostError } from '../../host.js';
+import { describeError } from '../../mic.js';
 import { OTHER_PARTS } from './models.js';
 import { chartOf } from './models-score.js';
 
@@ -16,14 +18,17 @@ const sung = (names) => names.replace(/[A-G]/g, (letter) => SYLLABLES[letter]);
 /** Every fixture of this file, in the order they are listed here. */
 export const PAGES_FIXTURE_NAMES = Object.freeze([
   'empty-solfege', 'empty-busy', 'empty-error', 'empty-errors',
-  'start-lyrics', 'start-no-midi', 'start-asking', 'start-keys', 'start-changed', 'start-along', 'start-long-title',
+  'start-lyrics', 'start-no-midi', 'start-asking', 'start-claude-asking', 'start-claude-allowed', 'start-claude-never',
+  'start-keys', 'start-changed', 'start-along', 'start-long-title',
   'start-solfege', 'start-solfege-returning', 'start-solfege-sharps',
   'start-staff', 'start-staff-returning', 'start-staff-solfege', 'start-staff-no-room',
   'soundcheck-first', 'soundcheck-loud', 'soundcheck-restarting', 'soundcheck-two-keys', 'soundcheck-one-lost', 'soundcheck-transposed',
   'soundcheck-solfege', 'soundcheck-solfege-finished', 'soundcheck-noisy', 'soundcheck-chord', 'soundcheck-chord-building',
   'soundcheck-chord-again', 'soundcheck-chord-noisy', 'soundcheck-chord-two', 'soundcheck-chord-through', 'soundcheck-chord-lost',
   'soundcheck-chord-hand', 'soundcheck-chord-solfege',
-  'trouble-unknown-code', 'trouble-two-ways', 'trouble-picked-mic',
+  'trouble-unknown-code', 'trouble-two-ways', 'trouble-picked-mic', 'trouble-unasked',
+  'trouble-claude-first', 'trouble-claude-never', 'trouble-claude-elsewhere', 'trouble-claude-refused', 'trouble-claude-by-hand',
+  'trouble-claude-asked', 'trouble-claude-late',
   'summary-clean', 'summary-last-section', 'summary-mixed', 'summary-long-names', 'summary-one-wrong', 'summary-keys', 'summary-along-keys',
   'summary-notice', 'summary-solfege',
   'menu-start', 'menu-summary', 'menu-empty', 'menu-keys', 'menu-busy', 'menu-along', 'menu-one-hand', 'menu-one-bar', 'menu-no-midi',
@@ -80,6 +85,14 @@ export function fixtures(tools) {
   all['start-no-midi'] = { model: model({ screen: 'start', input: input('none', 'off', { midiAvailable: false }) }) };
   // The big button was tapped and the browser is asking for the microphone.
   all['start-asking'] = { model: model({ screen: 'start', input: input('mic', 'starting') }) };
+  // The same on claude.ai, which asks before the browser does (host.js); and after a yes, when the page has been loaded again for it.
+  const framed = { midiAvailable: false }; // no page is given a MIDI keyboard there
+  all['start-claude-asking'] = { model: model({ screen: 'start', input: input('mic', 'starting', framed), start: { host: 'asks' } }) };
+  all['start-claude-allowed'] = {
+    model: model({ screen: 'start', input: input('none', 'off', framed), start: { returning: true, host: 'allowed' } }),
+  };
+  // In its app, for who has chosen to stay there: the big button is for what there is.
+  all['start-claude-never'] = { model: model({ screen: 'start', input: input('none', 'off', framed), start: { host: 'never' } }) };
   // Someone who plays on the screen keys, transposed, looping, through the song: the short page with many words. So that they are
   // many, the parts of the song have longer names here.
   all['start-keys'] = {
@@ -399,6 +412,27 @@ export function fixtures(tools) {
       },
     }),
   };
+
+  // Refused before anybody can have read a question.
+  const refusal = 'NotAllowedError: Permission denied';
+  all['trouble-unasked'] = {
+    model: model({ screen: 'trouble', input: noInput, trouble: tools.trouble(describeError('permission-denied', refusal, 'unasked')) }),
+  };
+  // On claude.ai (host.js). In its app: the first thing said on a first visit, what is said when the microphone is tried all the same, and
+  // the first of the two where a link leads to a page that gets a microphone. Then: it was told no, and its permissions open from here or
+  // do not; it has asked, and nobody has allowed it; and it was told yes, but has not loaded the page again.
+  const claude = (key, { ways, link = '', detail = refusal } = {}) => {
+    const trouble = tools.trouble(hostError(key, detail, link), 'mic', false);
+    return { model: model({ screen: 'trouble', input: input('none', 'off', framed), trouble: { ...trouble, ways: ways || trouble.ways } }) };
+  };
+  const link = 'https://claude.ai/artifact/A1b2C3d4E5f6G7h8J9k0Lm';
+  all['trouble-claude-first'] = claude('host-never/copy', { link, detail: '', ways: ['stay'] });
+  all['trouble-claude-never'] = claude('host-never/copy', { link });
+  all['trouble-claude-elsewhere'] = claude('host-never/open', { link: 'https://piano.example/', detail: '', ways: ['stay'] });
+  all['trouble-claude-refused'] = claude('host-refused');
+  all['trouble-claude-by-hand'] = claude('host-refused/by-hand');
+  all['trouble-claude-asked'] = claude('permission-denied/asks');
+  all['trouble-claude-late'] = claude('host-late');
 
   // ---- summary
 

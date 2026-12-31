@@ -32,7 +32,8 @@
  *   no song at all: the app comes without one
  * @property {'auto' | 'light' | 'dark'} theme  'auto' follows the system
  * @property {SongInfo} song
- * @property {import('./chart.js').Chart | null} chart  null on 'loading' and 'empty', and only there
+ * @property {import('./chart.js').Chart | null} chart  null on 'loading' and 'empty', and on 'trouble' where that comes before them
+ *   (`trouble.ways` is 'stay' alone); only there
  * @property {Settings} settings
  * @property {Input} input
  * @property {Start | null} start
@@ -106,6 +107,8 @@
  * @property {boolean} returning  the person has practised here before
  * @property {string} place  where practice will begin, 'Verse 1 \u00b7 Bar 12' (words.js placeTitle); '' for the beginning of
  *   the song
+ * @property {import('./host.js').Say} host  what the page around this one has to say about the microphone; '' where only the
+ *   browser asks for it
  */
 
 /**
@@ -228,8 +231,12 @@
  * @property {string} hint  what to do about it
  * @property {string} detail  for a bug report; may be empty
  * @property {boolean} canRetry  asking again can help
- * @property {Array<'mic' | 'midi' | 'keys' | 'listen'>} ways  how to go on without it. 'mic' where the trouble is with
- *   MIDI, and where it is with the microphone that was picked and not with all of them: there it means another one
+ * @property {'' | 'permissions' | 'copy' | 'open'} fix  what does help, before asking again: a tap that opens the permissions of the
+ *   page around this one, that copies `link`, or that opens it; '' for nothing of the kind
+ * @property {string} link  the address at which this page gets a microphone, for 'copy' and 'open'; '' otherwise
+ * @property {Array<'mic' | 'midi' | 'keys' | 'listen' | 'stay'>} ways  how to go on without it. 'mic' where the trouble is with
+ *   MIDI, and where it is with the microphone that was picked and not with all of them: there it means another one. 'stay' alone
+ *   where nothing has been tried yet, and it is the first thing said that this page gets no microphone where it is
  */
 
 /**
@@ -266,14 +273,16 @@
 
 /**
  * What the person did, as the view reports it (`onAction`). An action that makes no sense where the app is does
- * nothing. 'start', 'listen' and 'retry' must come straight from a tap: the browser gives sound and the microphone only
- * then.
+ * nothing. 'start', 'listen', 'retry' and 'permissions' must come straight from a tap: the browser gives sound and the
+ * microphone only then.
  *
  * @typedef {{ type: 'start', input: 'mic' | 'midi' | 'keys' }} StartAction  chooses an input and starts it. 'mic' on the
  *   trouble page of a picked microphone forgets the pick and starts the one the browser gives; the sound check, where the
  *   list is, follows. ('retry' asks for the picked one again)
  * @typedef {{ type: 'listen' }} ListenAction  "Just listen": plays the song without any input
  * @typedef {{ type: 'retry' }} RetryAction  tries the input of the trouble page again
+ * @typedef {{ type: 'permissions' } | { type: 'copy-link' } | { type: 'stay' }} WayOutAction  what `trouble.fix` and the way 'stay'
+ *   offer: to open the permissions, to copy the link, and to go on to the first page
  * @typedef {{ type: 'soundcheck-skip' } | { type: 'soundcheck-done' } | { type: 'soundcheck-again' }} CheckAction
  * @typedef {{ type: 'pick-mic', id: string }} PickMicAction  the microphone to use, from now on and on later visits
  *
@@ -303,8 +312,8 @@
  * @typedef {{ type: 'key', midi: number, down: boolean, velocity?: number }} KeyAction  a key on the screen or of the
  *   letter rows; heard while the input is 'keys'
  *
- * @typedef {StartAction | ListenAction | RetryAction | CheckAction | PickMicAction | MainAction | PauseAction |
- *   ForwardAction | BackAction | SeekAction | SectionAction | LoopSpotAction | SummaryAction | MenuAction | SetAction |
+ * @typedef {StartAction | ListenAction | RetryAction | WayOutAction | CheckAction | PickMicAction | MainAction |
+ *   PauseAction | ForwardAction | BackAction | SeekAction | SectionAction | LoopSpotAction | SummaryAction | MenuAction | SetAction |
  *   BothHandsAction | ImportAction | SongAction | RenameSongAction | ForgetSongAction | KeyAction} Action
  */
 

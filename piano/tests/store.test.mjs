@@ -9,7 +9,7 @@ import { decodeSong, encodeSong } from '../song.js';
 import { DEFAULT_SETTINGS, cleanSetting, cleanSettings, createStore, isSongId } from '../store.js';
 
 const PREFIX = 'piano-follow:v1:';
-const NAMES = ['settings', 'profile', 'places', 'moved', 'best', 'song', 'current', 'checked', 'device', 'noted'];
+const NAMES = ['settings', 'profile', 'places', 'moved', 'best', 'song', 'current', 'checked', 'device', 'noted', 'stays'];
 
 // The song an earlier version kept here: one that was opened from a file.
 const smallSong = (id = 'imported', title = 'A small song') => decodeSong({
@@ -168,6 +168,7 @@ describe('storage that works', () => {
     store.setChecked(true);
     store.setDevice('b2f0');
     store.setNoted(true);
+    store.setStays(true);
     assert.equal(store.status, 'ok');
     const written = NAMES.filter((name) => name !== 'song'); // which is the library's business
     assert.deepEqual([...storage.map.keys()].sort(), written.map((name) => PREFIX + name).sort());
@@ -366,6 +367,7 @@ describe('storage that works', () => {
       store.setCurrent('a-song');
       store.setDevice('b2f0');
       store.setNoted(true);
+      store.setStays(true);
     }), false);
   });
 
@@ -501,9 +503,13 @@ describe('storage that works', () => {
       assert.equal(store.checked, false, String(odd));
       assert.equal(storage.map.has(`${PREFIX}checked`), false);
     }
-    assert.equal(store.noted, false);
+    assert.deepEqual([store.noted, store.stays], [false, false]);
     store.setNoted(true);
-    assert.equal(createStore(storage).noted, true);
+    assert.deepEqual([createStore(storage).noted, createStore(storage).stays], [true, false]);
+    store.setStays(true);
+    assert.equal(createStore(storage).stays, true);
+    store.setStays(false);
+    assert.deepEqual([store.stays, storage.map.has(`${PREFIX}stays`)], [false, false]);
   });
 
   test('forgetting a song drops its place, its transposition and its best passes, and no other song\'s', () => {
@@ -616,6 +622,7 @@ describe('storage that is missing or throws', () => {
     store.setChecked(true);
     store.setDevice('b2f0');
     store.setNoted(true);
+    store.setStays(true);
     assert.deepEqual(
       [
         store.settings.mode,
@@ -627,8 +634,9 @@ describe('storage that is missing or throws', () => {
         store.checked,
         store.device,
         store.noted,
+        store.stays,
       ],
-      ['along', { tuningCents: 3 }, { tick: 960 }, { confirmed: 2, steps: 4 }, null, 'imported', true, 'b2f0', true],
+      ['along', { tuningCents: 3 }, { tick: 960 }, { confirmed: 2, steps: 4 }, null, 'imported', true, 'b2f0', true, true],
     );
     store.forget('a-song');
     assert.equal(store.place('a-song'), null);
@@ -792,7 +800,7 @@ describe('storage that holds rubbish', () => {
       assert.deepEqual(store.settings, DEFAULT_SETTINGS, JSON.stringify(text.slice(0, 20)));
       assert.equal(store.song, null);
       assert.equal(store.current, text === '"text"' ? 'text' : '', 'the name of a song is a name whatever song it was');
-      assert.deepEqual([store.checked, store.noted], [text === 'true', text === 'true']);
+      assert.deepEqual([store.checked, store.noted, store.stays], [text === 'true', text === 'true', text === 'true']);
       assert.equal(store.device, text === '"text"' ? 'text' : '');
       assert.equal(store.place('the-entertainer'), null);
       assert.equal(store.best('k'), null);

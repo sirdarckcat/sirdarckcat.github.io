@@ -13,7 +13,7 @@ import { decodeSong } from './song.js';
 import { NOTE_NAMES } from './theory.js';
 
 const PREFIX = 'piano-follow:v1:';
-const NAMES = ['settings', 'profile', 'places', 'moved', 'best', 'song', 'current', 'checked', 'device', 'noted'];
+const NAMES = ['settings', 'profile', 'places', 'moved', 'best', 'song', 'current', 'checked', 'device', 'noted', 'stays'];
 
 const MODES = ['follow', 'along', 'listen'];
 const HANDS = ['both', 'right', 'left'];
@@ -199,6 +199,7 @@ function remember(entries, key, value, max) {
  *   checked: boolean, setChecked: (done: boolean) => void,
  *   device: string, setDevice: (id: string) => void,
  *   noted: boolean, setNoted: (told: boolean) => void,
+ *   stays: boolean, setStays: (here: boolean) => void,
  *   returning: boolean,
  *   carry: (from: string, to: string) => void, forget: (songId: string) => void }}
  *
@@ -224,6 +225,7 @@ function remember(entries, key, value, max) {
  * - `checked`: whether a sound check has been finished or skipped once.
  * - `device`: the microphone the person picked, by the browser's id for it; '' leaves the choice to the browser.
  * - `noted`: whether the person has been told once that the screen may go dark here.
+ * - `stays`: whether they have been told once that there is no microphone here (host.js 'never'), and have chosen to stay.
  * - `returning`: whether an earlier visit practised here, that is, whether a place, a best pass or a finished
  *   sound check was stored when the store was opened. What this visit does to it changes nothing.
  * - `carry(from, to)` gives a song the place, the transposition and the best passes of another with the same notes. What it has of
@@ -305,6 +307,7 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
   let checked = read('checked') === true;
   let device = ((id) => (isDevice(id) ? id : ''))(read('device'));
   let noted = read('noted') === true;
+  let stays = read('stays') === true;
   const returning = checked || Object.keys(places).length > 0 || Object.keys(best).length > 0;
   const stretchesOf = (songId) => Object.keys(best).filter((key) => key.startsWith(`${songId}|`));
 
@@ -398,6 +401,13 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
     setNoted(told) {
       noted = told === true;
       write('noted', noted ? true : null);
+    },
+    get stays() {
+      return stays;
+    },
+    setStays(here) {
+      stays = here === true;
+      write('stays', stays ? true : null);
     },
     carry(from, to) {
       if (!isSongId(to)) return;

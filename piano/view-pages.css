@@ -980,6 +980,15 @@
   grid-row: 1 / span 2;
 }
 
+/* The address to go to: marked whole at a touch, for whoever has to copy it by hand. */
+.part-pages .tr-link {
+  margin-top: 8px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
 /* What is sent with a bug report comes last, and can be marked and copied (the view switches selection off everywhere
    else). */
 .part-pages .tr-detail {

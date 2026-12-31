@@ -32,6 +32,9 @@ export const MIC_ERROR_CODES = Object.freeze([
   'engine-failed', 'device-lost', 'unknown',
 ]);
 
+/** Those of host.js alone (hostError), which are shown by the fixtures `trouble-claude-…` of models-pages.js. */
+export const HOST_ERROR_CODES = Object.freeze(['host-refused', 'host-never', 'host-late']);
+
 /**
  * Other section marks for the song (`divided`, below), whose own parts have short names and at most nine bars each: ten parts, one of
  * them with a name of twelve letters and ten bars, and the last with 18. Each is a name and the bar it begins at.
@@ -59,7 +62,7 @@ const SETTINGS = Object.freeze({
   lyrics: true,
 });
 const NO_SONG = Object.freeze({ id: '', title: '', keyName: '', bpm: 0, lyrics: false });
-const NOT_RETRYABLE = ['insecure-context', 'unsupported', 'blocked-by-embedder', 'midi-unsupported'];
+const NOT_RETRYABLE = ['insecure-context', 'unsupported', 'blocked-by-embedder', 'midi-unsupported', 'host-never', 'host-late'];
 const CONFIRMED = ['hit', 'early', 'late'];
 const FILTERED =
   'Your browser is filtering the microphone for speech. Held notes may fade and be missed. Another browser or microphone may work better.';
@@ -157,15 +160,15 @@ export function fixtureTools(song) {
       song: one ? songInfo(one, settings.names) : NO_SONG,
       chart: one,
       input: input(),
-      start: overrides.screen === 'start' ? { returning: false, place: '' } : null,
       practice: null,
       soundcheck: null,
       summary: null,
-      trouble: null,
       opening: { busy, error, said },
       menu: null,
       notice: null,
       ...overrides,
+      start: overrides.screen === 'start' ? { returning: false, place: '', host: '', ...overrides.start } : null,
+      trouble: overrides.trouble ? { fix: '', link: '', ...overrides.trouble } : null,
       settings,
     };
   }
@@ -294,6 +297,8 @@ export function fixtureTools(song) {
     hint: error.hint,
     detail: error.detail,
     canRetry: !NOT_RETRYABLE.includes(error.code),
+    fix: error.fix || '',
+    link: error.link || '',
     ways: (kind === 'midi' ? ['mic', 'keys', 'listen'] : ['midi', 'keys', 'listen']).filter((way) => way !== 'midi' || midiAvailable),
   });
 

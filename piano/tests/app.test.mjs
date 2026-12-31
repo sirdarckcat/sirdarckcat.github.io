@@ -17,6 +17,7 @@ import { decodeSong, encodeSong, songFromMidi } from '../song.js';
 import { createKeysSource, createMicSource, createMidiSource } from '../sources.js';
 import { createTransport } from '../transport.js';
 import { createBox, noRoom } from './fixtures/boxes.js';
+import { createFakeClaude } from './fixtures/fake-claude.js';
 import { checkModel, createFakeView } from './fixtures/fake-view.js';
 import {
   REMARK, ascii, fileOf, midiFile, midiMeta, midiNote, midiTempo, midiTimeSignature, midiTrack, tuneBytes, u16, u32,
@@ -199,6 +200,11 @@ function createWorld(options = {}) {
       leaving.delete(listener);
     },
   };
+  // The frame of a site that has a say in the microphone (fixtures/fake-claude.js).
+  if (options.claude) {
+    Object.defineProperties(window, Object.getOwnPropertyDescriptors(options.claude.window));
+    Object.defineProperties(document, Object.getOwnPropertyDescriptors(options.claude.document));
+  }
 
   const wakeLock = {
     request(type) {
@@ -490,30 +496,30 @@ describe('starting up', () => {
   test('the start screen knows a first visit from a later one, and where practice will go on', async () => {
     const storage = createStorage();
     const first = await createWorld({ storage }).boot();
-    assert.deepEqual(first.model.start, { returning: false, place: '' });
+    assert.deepEqual(first.model.start, { returning: false, place: '', host: '' });
     // Settings are not practice: whoever only looked round still gets the explanation.
     await first.act({ type: 'set', key: 'hands', value: 'left' });
-    assert.deepEqual(first.model.start, { returning: false, place: '' });
+    assert.deepEqual(first.model.start, { returning: false, place: '', host: '' });
     first.end();
 
     const second = await createWorld({ storage }).boot();
     assert.equal(second.model.settings.hands, 'left');
-    assert.deepEqual(second.model.start, { returning: false, place: '' });
+    assert.deepEqual(second.model.start, { returning: false, place: '', host: '' });
     await second.act({ type: 'set', key: 'hands', value: 'both' });
     await second.act({ type: 'section', index: 1 });
     const { firstStep } = second.chart.sections[1];
     const { bar } = second.chart.steps[firstStep];
     const place = `Part A 2 \u00b7 Bar ${bar}`;
-    assert.deepEqual(second.model.start, { returning: false, place }, 'a place picked in the menu shows at once');
+    assert.deepEqual(second.model.start, { returning: false, place, host: '' }, 'a place picked in the menu shows at once');
     await second.act({ type: 'start', input: 'keys' });
     assert.equal(second.model.start, null, 'it belongs to the start screen alone');
     while (second.chart.steps[second.practice.step].bar === bar) second.play(1);
     second.end();
 
     const third = await createWorld({ storage }).boot();
-    assert.deepEqual(third.model.start, { returning: true, place: `Part A 2 \u00b7 Bar ${bar + 1}` });
+    assert.deepEqual(third.model.start, { returning: true, place: `Part A 2 \u00b7 Bar ${bar + 1}`, host: '' });
     await third.act({ type: 'section', index: 0 });
-    assert.deepEqual(third.model.start, { returning: true, place: '' }, 'the beginning of the song needs no saying');
+    assert.deepEqual(third.model.start, { returning: true, place: '', host: '' }, 'the beginning of the song needs no saying');
     third.end();
   });
 
@@ -5418,6 +5424,8 @@ describe('the microphone: asked for in a tap, one audio context, trouble with it
           hint: expected.hint,
           detail: 'NotAllowedError: the browser said no',
           canRetry: !NOT_RETRYABLE.includes(code),
+          fix: '',
+          link: '',
           ways: midi ? ['midi', 'keys', 'listen'] : ['keys', 'listen'],
         });
         assert.deepEqual(world.model.input, { source: 'none', status: 'off', warnings: [], device: '', midiAvailable: midi });
@@ -5505,6 +5513,8 @@ describe('the microphone: asked for in a tap, one audio context, trouble with it
         hint: lost.hint,
         detail: 'the track ended',
         canRetry: true,
+        fix: '',
+        link: '',
         ways: ['midi', 'keys', 'listen'],
       },
     );
@@ -5612,6 +5622,215 @@ function midiStandIn(inputs = ['Stage Piano'], { supported = true, granted = tru
 }
 
 // ------------------------------------------------------------------ the sound check
+
+describe('the microphone in the frame of claude.ai, which has a say in it (host.js)', () => {
+  const LINK = 'https://claude.ai/artifact/A1b2C3d4E5f6G7h8J9k0Lm';
+  const PRESS = { type: 'start', input: 'mic' };
+  const checked = () => createStorage({ [`${STORE}checked`]: 'true' });
+  // Presses the button and lets the person answer after `seconds`; the request itself fails, whatever they say.
+  async function answered(world, seconds, answer) {
+    let decide;
+    world.micAnswer = new Promise((resolve) => (decide = resolve));
+    world.micOutcome = 'blocked-by-embedder';
+    world.view.send(PRESS);
+    await world.turn();
+    world.run(seconds);
+    answer();
+    decide();
+    await world.settle();
+  }
+
+  test('it asks before the browser does; a yes loads the page again, which says that one press is left, and that one is the last', async () => {
+    const claude = createFakeClaude();
+    const storage = createStorage();
+    const world = await createWorld({ claude, storage }).boot();
+    assert.deepEqual(world.model.start, { returning: false, place: '', host: 'asks' });
+    world.micAnswer = new Promise(() => {});
+    world.view.send(PRESS);
+    await world.turn();
+    assert.deepEqual([world.model.screen, world.model.input.status, world.model.start.host], ['start', 'starting', 'asks']);
+    claude.stands = 'granted';
+    world.leave(); // all that this page hears of the yes
+    await world.turn();
+    world.end();
+
+    const load = () => createWorld({ claude: createFakeClaude({ stands: 'granted', given: true, session: claude.session }), storage }).boot();
+    const next = await load();
+    assert.deepEqual([next.model.screen, next.model.start.host], ['start', 'allowed']);
+    assert.equal(next.mics.length, 0, 'the microphone is asked for at a press, not by itself');
+    next.view.send(PRESS);
+    assert.equal(next.model.start.host, '', 'now it is the browser that asks');
+    await next.settle();
+    assert.equal(next.model.screen, 'soundcheck');
+    next.end();
+    const later = await load();
+    assert.equal(later.model.start.host, '', 'the next visit is like any other');
+    later.end();
+  });
+
+  test('asked from the practice screen: the line names who asks', async () => {
+    for (const [stands, line] of [['prompt', 'Claude is asking.'], ['granted', 'The browser is asking.']]) {
+      const world = await createWorld({ claude: createFakeClaude({ stands }), storage: checked() }).boot();
+      await world.act({ type: 'start', input: 'keys' });
+      world.micAnswer = new Promise(() => {});
+      world.view.send(PRESS);
+      await world.turn();
+      world.run(2.1);
+      assert.equal(world.practice.message, `Allow the microphone. ${line}`);
+      world.end();
+    }
+  });
+
+  test('told no, it asks no more: the way on is through its permissions, and from there to the start page', async () => {
+    const claude = createFakeClaude();
+    const world = await createWorld({ claude }).boot();
+    await answered(world, 4, () => (claude.stands = 'denied'));
+    const { trouble } = world.model;
+    assert.deepEqual([world.model.screen, trouble.code, trouble.fix, trouble.ways], ['trouble', 'host-refused', 'permissions', ['keys', 'listen']]);
+    // Closed as they were: the page stays.
+    await world.act({ type: 'permissions' });
+    assert.equal(claude.opened, 1);
+    assert.equal(world.model.trouble, trouble);
+    claude.panel = () => (claude.stands = 'granted');
+    await world.act({ type: 'permissions' });
+    assert.deepEqual([world.model.screen, world.model.trouble, world.model.start.host], ['start', null, 'allowed']);
+    // Loaded again or not, the button is what comes next. Here the frame still has no microphone.
+    await answered(world, 0, () => {});
+    assert.deepEqual([world.model.trouble.code, world.model.trouble.canRetry, world.model.trouble.fix], ['host-late', false, '']);
+    world.end();
+  });
+
+  test('told no, and its permissions do not open from here: the way there is told, and the button is to try again', async () => {
+    const claude = createFakeClaude({ stands: 'denied', panel: null });
+    const world = await createWorld({ claude }).boot();
+    await answered(world, 0, () => {});
+    await world.act({ type: 'permissions' });
+    const { code, hint, fix, canRetry } = world.model.trouble;
+    assert.deepEqual([code, fix, canRetry], ['host-refused', '', true]);
+    assert.match(hint, /then Permissions/);
+    await world.act({ type: 'permissions' });
+    assert.equal(claude.opened, 1, 'an action that is not offered does nothing');
+    world.end();
+  });
+
+  test('its question closed without an answer: it can be asked again', async () => {
+    const claude = createFakeClaude();
+    const world = await createWorld({ claude }).boot();
+    await answered(world, 4, () => {});
+    const { code, hint, fix, canRetry } = world.model.trouble;
+    assert.deepEqual([code, fix, canRetry], ['permission-denied', '', true]);
+    assert.equal(hint, 'Try again and choose Allow, or sign in if Claude asks for that. The page then starts again.');
+    world.end();
+  });
+
+  test('whoever has gone on meanwhile is not called back by what becomes of the request or of the permissions', async () => {
+    const claude = createFakeClaude({ stands: 'denied' });
+    const world = await createWorld({ claude }).boot();
+    await answered(world, 0, () => {});
+    let close;
+    claude.window.claude.use = async () => ({ manage: () => new Promise((resolve, reject) => (close = reject)), state: async () => 'denied' });
+    world.view.send({ type: 'permissions' });
+    await world.turn();
+    world.view.send({ type: 'start', input: 'keys' });
+    close(new Error('it did not open'));
+    await world.settle();
+    assert.deepEqual([world.model.screen, world.model.trouble, world.model.input.source], ['practice', null, 'keys']);
+    world.end();
+  });
+
+  test('where no page gets a microphone that is the first thing said, before a song is opened there, and once', async () => {
+    for (const kept of [[], [KEPT_SONG]]) {
+      const storage = createStorage();
+      const visit = () => createWorld({ claude: createFakeClaude({ stands: 'unavailable', link: LINK }), storage, box: createBox(kept) }).boot();
+      const world = await visit();
+      assert.deepEqual(world.view.models.map((model) => model.screen), world.view.models.map(() => 'trouble'), 'and nothing else before it');
+      const { trouble } = world.model;
+      assert.deepEqual([trouble.code, trouble.fix, trouble.link, trouble.canRetry, trouble.ways], ['host-never', 'copy', LINK, false, ['stay']]);
+      const first = kept.length ? 'start' : 'empty';
+      await world.act({ type: 'stay' });
+      assert.deepEqual([world.model.screen, world.model.trouble], [first, null]);
+      world.end();
+      const next = await visit();
+      assert.equal(next.model.screen, first, 'who has chosen to stay is not told again');
+      if (kept.length) {
+        // The button still leads to the way out, and past it by the ways there are with a song.
+        await answered(next, 0, () => {});
+        assert.deepEqual([next.model.trouble.code, next.model.trouble.fix, next.model.trouble.ways], ['host-never', 'copy', ['keys', 'listen']]);
+        await next.act({ type: 'stay' });
+        assert.equal(next.model.screen, 'trouble', 'not offered here');
+      }
+      next.end();
+    }
+  });
+
+  test('the link is copied at a press, and where that is refused the person is told to do it', async () => {
+    const claude = createFakeClaude({ stands: 'unavailable', link: LINK });
+    const world = await createWorld({ claude }).boot();
+    await world.act({ type: 'copy-link' });
+    assert.deepEqual([claude.copied, world.model.notice.text], [[LINK], 'Copied. Now paste it into your browser.']);
+    claude.clipboard = false;
+    await world.act({ type: 'copy-link' });
+    assert.equal(world.model.notice.text, 'It could not be copied. Select the address and copy it.');
+    await world.act({ type: 'stay' });
+    assert.equal(world.model.notice, null, 'it was about that page');
+    await world.act({ type: 'copy-link' });
+    assert.deepEqual([claude.copied, world.model.notice], [[LINK], null]);
+    world.end();
+  });
+
+  test('a site that answers late: the page comes after a quarter of a second all the same, and what it says takes its place', async () => {
+    // [how things stand, what the person has pressed by then, the page after the answer, what the start page knows of it]
+    const cases = [
+      ['prompt', null, 'start', 'asks'], ['unavailable', null, 'trouble', ''],
+      ['unavailable', { type: 'set', key: 'names', value: 'solfege' }, 'start', 'never'], // no page goes from under a hand
+    ];
+    for (const [stands, pressed, screen, say] of cases) {
+      const claude = createFakeClaude({ stands, link: LINK });
+      let speak;
+      const { use } = claude.window.claude;
+      claude.window.claude.use = (name) => new Promise((resolve) => (speak = resolve)).then(() => use(name));
+      const world = createWorld({ claude }).launch();
+      for (let i = 0; i < 3; i++) await world.turn(); // the songs have come
+      assert.equal(world.view.models.length, 0);
+      world.run(0.26);
+      assert.deepEqual([world.model.screen, world.model.start.host], ['start', '']);
+      if (pressed) world.view.send(pressed);
+      speak();
+      await world.settle();
+      assert.deepEqual([world.model.screen, world.model.start ? world.model.start.host : ''], [screen, say]);
+      if (screen === 'trouble') {
+        assert.deepEqual([world.model.trouble.code, world.model.trouble.ways], ['host-never', ['stay']]);
+        await world.act({ type: 'stay' });
+        assert.deepEqual([world.model.screen, world.model.start.host], ['start', 'never']);
+      }
+      world.end();
+    }
+  });
+
+  test('a site that never answers holds nothing up for good, and what it refuses unasked has a way out all the same', async () => {
+    // [seconds until the refusal, the trouble, what helps]
+    for (const [seconds, code, fix] of [[4, 'permission-denied', ''], [0, 'host-never', 'copy']]) {
+      const world = createWorld({ claude: createFakeClaude({ voice: 'silent', given: null, link: LINK }) }).launch();
+      await world.turn();
+      world.run(0.26);
+      assert.equal(world.model.screen, 'start');
+      let refuse;
+      world.micAnswer = new Promise((resolve) => (refuse = resolve));
+      world.micOutcome = 'permission-denied';
+      world.view.send(PRESS);
+      await world.turn();
+      world.run(seconds);
+      refuse();
+      for (let i = 0; i < 4; i++) {
+        await world.turn();
+        world.run(3.1);
+      }
+      await world.settle();
+      assert.deepEqual([world.model.screen, world.model.trouble.code, world.model.trouble.fix], ['trouble', code, fix]);
+      world.end();
+    }
+  });
+});
 
 describe('the sound check: on first use and from the menu', () => {
   // What the microphone reports of some moments, each a thirteenth of a second long.
@@ -7069,7 +7288,7 @@ describe('names or sheet music, what the notes are called, the chord names: chan
     call(world, 'letters');
     show(world, 'names');
     eachWay(world, 'D\u266d major', 'Re\u266d major', () => world.model.song.keyName);
-    assert.deepEqual(world.model.start, { returning: false, place: '' }, 'and it is no visit that was practised in');
+    assert.deepEqual(world.model.start, { returning: false, place: '', host: '' }, 'and it is no visit that was practised in');
     assert.deepEqual([world.contexts.length, world.mics.length], [0, 0], 'nothing is asked of the browser');
     let answer;
     world.micAnswer = new Promise((resolve) => (answer = resolve));

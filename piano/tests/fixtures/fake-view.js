@@ -17,7 +17,9 @@ const RESULTS = ['pending', 'hit', 'early', 'late', 'miss', 'skipped', 'unconfir
 const VERDICTS = ['waiting', 'building', 'wrong', 'unsure', 'none'];
 const KEY_STATES = ['done', 'now', 'todo', 'missed'];
 const LEVELS = ['none', 'quiet', 'good', 'loud'];
-const WAYS = ['mic', 'midi', 'keys', 'listen'];
+const WAYS = ['mic', 'midi', 'keys', 'listen', 'stay'];
+const SAYS = ['', 'asks', 'allowed', 'refused', 'never'];
+const FIXES = ['', 'permissions', 'copy', 'open'];
 const SETTING_KEYS = [
   'mode', 'hands', 'input', 'tempo', 'through', 'loop', 'octaves', 'autoAdvance', 'accompany', 'headphones', 'clicks', 'keySounds',
   'transpose', 'score', 'names', 'chordNames', 'lyrics', 'theme',
@@ -119,7 +121,9 @@ export function checkModel(model) {
     need(isObject(song) && song.id !== '' && song.title !== '', 'with a chart the song must be named');
   }
   const chartWanted = !['loading', 'empty'].includes(model.screen);
-  need(hasChart === chartWanted, `on screen "${screen}" the chart must be ${hasChart ? 'null' : 'there'}`);
+  // The first thing said may come before there is a song, and with one.
+  const isFirst = screen === 'trouble' && isObject(model.trouble) && listOf(model.trouble.ways).join() === 'stay';
+  need(isFirst || hasChart === chartWanted, `on screen "${screen}" the chart must be ${hasChart ? 'null' : 'there'}`);
 
   if (need(sameKeys(settings, SETTING_KEYS), 'settings must have exactly the keys of Settings')) {
     const tempo = Number.isFinite(settings.tempo) ? settings.tempo : NaN;
@@ -140,7 +144,8 @@ export function checkModel(model) {
 
   const { start } = model;
   need((start !== null) === (screen === 'start'), 'start must be there on its own screen and nowhere else');
-  if (start !== null && need(sameKeys(start, ['returning', 'place']), 'start must have returning and place')) {
+  if (start !== null && need(sameKeys(start, ['returning', 'place', 'host']), 'start must have returning, place and host')) {
+    need(SAYS.includes(start.host), `start.host is ${start.host}`);
     need(isFlag(start.returning), 'start.returning must be a boolean');
     need(isText(start.place), 'start.place must be text');
   }
@@ -301,15 +306,20 @@ export function checkModel(model) {
   }
 
   const trouble = model.trouble;
-  const troubleKeys = ['code', 'message', 'hint', 'detail', 'canRetry', 'ways'];
+  const troubleKeys = ['code', 'message', 'hint', 'detail', 'canRetry', 'fix', 'link', 'ways'];
   if (trouble !== null && need(sameKeys(trouble, troubleKeys), `trouble must have ${troubleKeys.join(', ')}`)) {
     need(isFilled(trouble.code), 'trouble.code must be text');
     need(isFilled(trouble.message) && isFilled(trouble.hint) && isText(trouble.detail), 'trouble must have a message and a hint');
     need(isFlag(trouble.canRetry), 'trouble.canRetry must be a boolean');
+    need(FIXES.includes(trouble.fix), `trouble.fix is ${trouble.fix}`);
+    need(['copy', 'open'].includes(trouble.fix) ? isFilled(trouble.link) : trouble.link === '', 'trouble.link must be there for copy and open alone');
     const ways = listOf(trouble.ways);
     const known = Array.isArray(trouble.ways) && ways.every((way) => WAYS.includes(way)) && new Set(ways).size === ways.length;
     need(known, 'trouble.ways must be ways on');
-    need(ways.includes('keys') && ways.includes('listen'), 'the screen keys and listening are always ways on');
+    need(
+      ways.join() === 'stay' || (ways.includes('keys') && ways.includes('listen') && !ways.includes('stay')),
+      'the screen keys and listening are always ways on, or it is the first thing said and there is only to stay',
+    );
     const midiThere = isObject(input) && input.midiAvailable;
     need(midiThere || !ways.includes('midi'), 'a MIDI keyboard is no way on where the browser has no MIDI');
   }

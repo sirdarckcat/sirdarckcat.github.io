@@ -16,6 +16,7 @@
 // - Nothing happens at import, and nothing is asked of the browser before a tap asks for it.
 
 import { buildChart } from './chart.js';
+import { createHost } from './host.js';
 import { createLibrary, indexedBox } from './library.js';
 import { createLoudness } from './loudness.js';
 import { describeError } from './mic.js';
@@ -28,14 +29,14 @@ import { createSynth as realSynth } from './synth.js';
 import { createTransport } from './transport.js';
 import { rehearsalLetter } from './view-data.js';
 import {
-  addedLine, askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, cleanTitle, darkLine, darkNotice,
-  deafLine, emptyBarsNotice, emptyHandNotice, keyLabel, keyTitle, missedLine, movedOnLine, namesFor, noiseLine, noLyricsLine,
+  addedLine, askingLine, backLine, barLabel, barsSpan, barsTitle, buildingLine, caughtUpLine, cleanTitle, copiedNotice, darkLine,
+  darkNotice, deafLine, emptyBarsNotice, emptyHandNotice, keyLabel, keyTitle, missedLine, movedOnLine, namesFor, noiseLine, noLyricsLine,
   oneHandLine, oneHandNotice, openedNotice, placeTitle, refusedLine, repeatLine, roundNotice, silentNotice, spotText, stateLine,
   storageLine, tuningLine, unopenedNotice, unsavedNotice, unsureLine, waitingLine, wrongLine,
 } from './words.js';
 
 /** The version the menu shows. */
-export const APP_VERSION = '1.3';
+export const APP_VERSION = '1.4';
 
 const OLD_ID = 'imported'; // what an earlier version, which kept one song and not in a library, has called that
 const VERDICT_SECONDS = 4; // how long a wrong or unsure verdict, or a passing line of the sign, stays
@@ -57,7 +58,7 @@ const WITH_THE_TAP = 0.1; // s: what was struck so shortly before play went on w
 const PAUSED_AWAKE_SECONDS = 600; // how long a pause keeps the screen on, for whoever tries the passage or reads on meanwhile
 const BLANK_SECONDS = 0.25; // how long nothing is drawn after the start, so that no page comes up only to give way to the next
 // Troubles that asking again cannot cure: the page itself has to be opened another way.
-const NOT_RETRYABLE = ['insecure-context', 'unsupported', 'blocked-by-embedder', 'midi-unsupported'];
+const NOT_RETRYABLE = ['insecure-context', 'unsupported', 'blocked-by-embedder', 'midi-unsupported', 'host-never', 'host-late'];
 // Troubles of the one microphone that was picked: another may well do. The rest are the same for all of them.
 const PICK_AT_FAULT = ['no-microphone', 'microphone-busy', 'device-lost', 'unknown'];
 const CONFIRMED = ['hit', 'early', 'late'];
@@ -230,6 +231,7 @@ export function startApp({ root, createView, env = {} }) {
   const permitted = (feature) => safely(() => (doc.permissionsPolicy || doc.featurePolicy).allowsFeature(feature)) !== false;
   const midiAvailable = Boolean(safely(() => nav && typeof nav.requestMIDIAccess === 'function')) && permitted('midi');
   const canLock = Boolean(safely(() => typeof wakeLock.request === 'function')) && permitted('screen-wake-lock');
+  const host = createHost({ win, doc, later, cancelLater, now: wall, onChange: () => enter(touch) });
 
   // ---------------------------------------------------------------- state
 
@@ -238,6 +240,8 @@ export function startApp({ root, createView, env = {} }) {
   let screen = 'loading';
   let isEarly = true; // nothing has been drawn yet, and for a moment nothing is but the page the library leads to
   let earlyId = null; // the timer that ends that moment
+  let isTold = !host.there; // the page around this one, if there is one that has a say, has said how things stand with the microphone
+  let isUsed = false; // the person has pressed something on this visit
   let song = null; // the one on the stand
   let oldSong = ''; // the id in the library of the song an earlier version has kept, as long as the storage has to keep it as well
   let wishes = 0; // how many songs have been asked for: of two that are on their way the last one goes on the stand
@@ -435,7 +439,7 @@ export function startApp({ root, createView, env = {} }) {
   function messageNow() {
     if (playState === 'finished' || playState === 'paused') return stateLine(settings.mode, playState, { cut: pausedBy === 'sound' });
     if (settings.mode !== 'listen') {
-      if (starting) return askingAt === Infinity ? askingLine(input.source) : '';
+      if (starting) return askingAt === Infinity ? askingLine(input.source, input.source === 'mic' && host.say === 'asks') : '';
       if (playState !== 'countin' && deafNow()) return deafNow();
     }
     if (playState === 'ready') return stateLine(settings.mode, playState, { tempo: settings.tempo, bpm: bpmAt(position()) });
@@ -489,7 +493,8 @@ export function startApp({ root, createView, env = {} }) {
   // that is not the beginning of the song.
   function startModel() {
     const step = chart.steps[place];
-    return { returning: store.returning, place: place === 0 ? '' : placeTitle(chart.sections[step.section].name, step.bar) };
+    const where = place === 0 ? '' : placeTitle(chart.sections[step.section].name, step.bar);
+    return { returning: store.returning, place: where, host: host.say };
   }
 
   const bestKey = (name, timed) => `${song.id}|${settings.hands}|${timed ? 'along' : 'follow'}|${name}`;
@@ -568,7 +573,7 @@ export function startApp({ root, createView, env = {} }) {
   }
 
   function flush() {
-    if (destroyed || (isEarly && screen === 'loading')) return;
+    if (destroyed || (isEarly && (screen === 'loading' || !isTold))) return;
     updateWakeLock();
     scheduleFrame();
     scheduleLapse();
@@ -1005,13 +1010,24 @@ export function startApp({ root, createView, env = {} }) {
     earlyId = later(() => enter(() => {
       isEarly = false;
     }), BLANK_SECONDS * 1000);
+    if (host.there) track(host.ready.then(() => enter(onTold)));
     return afterwards(library.begin(store.current), (first) => {
-      cancelLater(earlyId);
+      if (isTold) cancelLater(earlyId);
       if (oldSong) lookAgain(); // which writes it into the library
       if (song) return; // a file has been opened meanwhile
       if (first) useSong(first);
-      else screen = 'empty';
+      else if (screen === 'loading') screen = 'empty';
     });
+  }
+
+  // Where there is no microphone to be had, that is the first thing said, once: before a file is opened here that would have to be
+  // opened again where the page can listen. An answer that comes late still takes the place of the first page, as long as nobody has
+  // begun to use that.
+  function onTold() {
+    isTold = true;
+    if (screen !== 'loading') cancelLater(earlyId);
+    touch();
+    if (!isUsed && host.say === 'never' && !store.stays) showTrouble(host.never(), 'mic', ['stay']);
   }
 
   // Reads the library again: another tab may have changed it, and what could not be read or written before may be by now.
@@ -1710,25 +1726,54 @@ export function startApp({ root, createView, env = {} }) {
     else showTrouble(error, kind);
   }
 
-  function showTrouble(error, kind) {
+  // The ways to go on without the input that is in trouble.
+  function waysPast(error, kind) {
+    const ways = ['keys', 'listen'];
+    if (kind !== 'midi' && midiAvailable) ways.unshift('midi');
+    if (kind === 'midi' || (store.device && PICK_AT_FAULT.includes(error.code))) ways.unshift('mic');
+    return ways;
+  }
+
+  function showTrouble(error, kind, ways = waysPast(error, kind)) {
     endPractice();
     closeSource();
     dropCheck();
     shutSheet();
     failedKind = kind;
-    const ways = ['keys', 'listen'];
-    if (kind !== 'midi' && midiAvailable) ways.unshift('midi');
-    if (kind === 'midi' || (store.device && PICK_AT_FAULT.includes(error.code))) ways.unshift('mic');
     trouble = {
       code: String(error.code || 'unknown'),
       message: String(error.message || ''),
       hint: String(error.hint || ''),
       detail: String(error.detail || ''),
       canRetry: !NOT_RETRYABLE.includes(error.code),
+      fix: error.fix || '',
+      link: error.link || '',
       ways,
     };
     screen = 'trouble';
     touch();
+  }
+
+  // Leaves the trouble page for the one a visit begins with.
+  function toFirstPage() {
+    trouble = null;
+    screen = song ? 'start' : 'empty';
+    touch();
+  }
+
+  // What is switched on in the permissions of the page around loads this one again, as a rule. Until then, or where that does not
+  // happen, the first page says how to go on.
+  function openPermissions() {
+    const at = trouble;
+    track(host.openPermissions().then((error) => enter(() => {
+      if (trouble !== at) return; // the person has gone on meanwhile
+      if (error) showTrouble(error, failedKind);
+      else if (host.say === 'allowed') toFirstPage();
+    })));
+  }
+
+  function copyLink() {
+    track(host.copyLink().then((done) => enter(() => showNotice(copiedNotice(done)))));
   }
 
   function onSourceState(from, state) {
@@ -1876,6 +1921,16 @@ export function startApp({ root, createView, env = {} }) {
     begin(kind);
   }
 
+  // Starts a source, and says what has come of it. The page around this one may have to do with it that the microphone was refused.
+  async function outcome(made) {
+    if (made.kind !== 'mic') return made.start();
+    host.asking();
+    const state = await made.start();
+    if (state.status === 'error') return { ...state, error: await host.explain(state.error || describeError('unknown')) };
+    if (state.status !== 'off') host.answered(); // it is off when it was stopped before there was an answer: the page is loaded again
+    return state;
+  }
+
   // Starts an input. Always the direct result of a tap: the audio context is made and the microphone asked for
   // before anything here waits. `run` and `stay` are for the practice it leads to.
   function begin(kind, { run = false, stay = false } = {}) {
@@ -1922,7 +1977,7 @@ export function startApp({ root, createView, env = {} }) {
     input = { source: kind, status: 'starting', warnings: [], device: '', midiAvailable };
     touch();
     track(
-      made.start().then((state) => {
+      outcome(made).then((state) => {
         if (made !== source) return;
         enter(() => {
           starting = null;
@@ -2103,6 +2158,7 @@ export function startApp({ root, createView, env = {} }) {
     if (!action || typeof action !== 'object' || typeof action.type !== 'string') return;
     enter(() => {
       const hasChart = Boolean(chart);
+      isUsed = true;
       if (action.type !== 'key') lockRefused = false; // whoever plays on the screen would ask for the lock at every key
       switch (action.type) {
         case 'start':
@@ -2128,6 +2184,18 @@ export function startApp({ root, createView, env = {} }) {
           break;
         case 'retry':
           if (screen === 'trouble') choose(failedKind);
+          break;
+        case 'permissions':
+          if (screen === 'trouble' && trouble.fix === 'permissions') openPermissions();
+          break;
+        case 'copy-link':
+          if (screen === 'trouble' && trouble.fix === 'copy') copyLink();
+          break;
+        case 'stay':
+          if (screen !== 'trouble' || !trouble.ways.includes('stay')) break;
+          store.setStays(true);
+          dropNotice();
+          toFirstPage();
           break;
         case 'soundcheck-skip':
         case 'soundcheck-done':
