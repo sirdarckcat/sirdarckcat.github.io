@@ -1,6 +1,6 @@
 // Tests for the sign (view-sign.js): the place line, the listening sign, the controls and the block of a count-in.
 //
-// First everything that is decided without a document, as plain functions on the real chart of the song. Then
+// First everything that is decided without a document, as plain functions on the chart of a whole song. Then
 // the part in a real browser (Chromium through Playwright), on the fixture page, for every practice fixture of
 // tests/fixtures/models.js and of tests/fixtures/models-sign.js at the sizes people use, in both themes: no
 // script errors, no request that leaves the page, nothing of the part outside its block or over its neighbour, no
@@ -17,26 +17,28 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildChart } from '../chart.js';
-import { decodeSong } from '../song.js';
 import { buildDisplay, chartFacts } from '../view-data.js';
 import { ICONS, STATUS_ICON } from '../view-glyphs.js';
 import { layoutFor, MIN_TEXT } from '../view-layout.js';
 import {
-  barCells, buttonPlan, buttonPlans, cellsPlan, countPlan, fitButtonLabel, heardNames, lampScale, mainButton, mapStates, meterLit,
-  placePlan, sentences, sentencesFit, signFacts, signMetrics, signWord, SIGN_WORDS, WARNING_LINES, wordRowPlan,
+  answerSeats, barCells, buttonPlan, buttonPlans, cellsPlan, countPlan, fitButtonLabel, heardNames, lampScale, mainButton, mapStates,
+  meterLit, placePlan, sentences, sentencesFit, signFacts, signMetrics, signWord, SIGN_WORDS, WARNING_LINES, wordRowPlan,
 } from '../view-sign.js';
+import { ACCENTED, cutAway } from './fixtures/cut-away.js';
 import { checkModel } from './fixtures/fake-view.js';
-import { fixtures as baseFixtures, fixtureTools } from './fixtures/models.js';
+import { fixtures as baseFixtures, fixtureTools, OTHER_PARTS } from './fixtures/models.js';
+import { chartOf } from './fixtures/models-score.js';
 import { fixtures as signFixtures, SIGN_FIXTURE_NAMES } from './fixtures/models-sign.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 import { chromium } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
 const pianoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const songJson = JSON.parse(readFileSync(path.join(pianoDir, 'songs', 'where-is-my-husband.json'), 'utf8'));
-const song = decodeSong(songJson);
-const tools = fixtureTools(songJson);
-const both = buildChart(song, { hands: 'both' });
-const left = buildChart(song, { hands: 'left' });
+const song = songFrom(readFileSync(SONG_FILE));
+const tools = fixtureTools(song);
+const both = tools.chart('both');
+// The song in ten parts of other lengths than its own: one has a name of twelve letters, and the last has 18 bars (57 to 74).
+const inParts = tools.divided(OTHER_PARTS);
 const displayOf = (chart, width = 390, height = 844) => buildDisplay(chart, layoutFor(width, height, chartFacts(chart)));
 const display = displayOf(both);
 
@@ -53,7 +55,8 @@ const PRACTICE = ['follow-chord', 'follow-melody', 'building', 'wrong', 'unsure'
   'solfege-no-chord-names'];
 
 // What every fixture must show: the state word (`said`: what play-along says for a second in its place), what the big
-// button does, and whether it is a block of ink (the way on) or an outline (the way out).
+// button does, and whether it is a block of ink (the way on) or an outline (the way out); `offer`: the hand of which a button
+// takes its place, with one for both.
 const say = (word, does, more = {}) => ({ word, said: '', does, solid: !does.startsWith('played'), ...more });
 const EXPECTED = {
   'follow-chord': say('Listening', 'played'),
@@ -98,8 +101,13 @@ const EXPECTED = {
   'sign:unsure-2': say('Not sure', 'played-unsure', { solid: true }),
   'sign:unsure-never': say('Not sure', 'played-unsure', { solid: true }),
   'sign:unsure-5': say('Not sure', 'played-unsure', { solid: true }),
+  'sign:unsure-firmly': say('Not sure', 'played-unsure', { solid: true }),
+  'sign:unsure-room': say('Not sure', 'played-unsure', { solid: true }),
   'sign:follow-unsure-ring': say('Listening', 'played-unsure'),
   'sign:moved-unconfirmed': say('Listening', 'played'),
+  'sign:taken-again': say('Listening', 'played'),
+  'sign:offer-right': say('Not sure', 'played-unsure', { solid: true, offer: 'Right hand' }),
+  'sign:offer-left': say('Not sure', 'played-unsure', { solid: true, offer: 'Left hand' }),
   'sign:along-missed': say('Listening', 'pause', { said: 'Not heard' }),
   'sign:along-missed-midi': say('MIDI keyboard', 'pause', { said: 'Missed' }),
   'sign:along-early': say('Listening', 'pause', { said: 'Early' }),
@@ -150,12 +158,12 @@ const LABEL_OF = {
   played: 'I played it', 'played-unsure': 'I played it', pause: 'Pause', continue: 'Continue', start: 'Start', play: 'Play',
 };
 
-// A Model with only what the sign reads, for the tests of its words.
+// A Model with only what the sign reads, for the tests of its words: in the first section of the song, which has 106 steps.
 const practiceOf = (more = {}) => ({
   revision: 1, step: 10, results: both.steps.map(() => ({ status: 'pending', offset: null, wrong: 0, unclear: 0 })),
-  range: { from: 0, to: 70 }, section: 0,
+  range: { from: 0, to: 105 }, section: 0,
   state: 'playing', countIn: null, verdict: { kind: 'waiting', have: [], missing: [], wrong: [], tries: 0, of: 3 }, lastAdvance: null,
-  message: '', ...more,
+  offer: '', message: '', ...more,
 });
 const modelOf = ({ practice = {}, settings = {}, input = {} } = {}) => ({
   practice: practiceOf(practice),
@@ -272,18 +280,19 @@ test('signWord: one word for every state of the practice and of the input, in a 
 
 test('signFacts: chips, pending marks, try pips, the beat, the last step and the warning', () => {
   const facts = (how) => signFacts(modelOf(how), display);
-  // Step 1 of the chart: B flat, D flat, F in the left hand and a B flat above in the right.
-  assert.deepEqual(both.steps[1].notes.map((note) => `${note.midi}${note.hand}`), ['46L', '49L', '53L', '70R']);
+  // The third quarter of bar 23: A flat, D flat, F in the left hand and an A flat above in the right.
+  const step = 303;
+  assert.deepEqual(both.steps[step].notes.map((note) => `${note.midi}${note.hand}`), ['56L', '61L', '65L', '68R']);
   const unsure = facts({
     practice: {
-      step: 1, verdict: { kind: 'unsure', have: [70, 49, 53, 49], missing: [46], wrong: [], tries: 1, of: 3 }, message: 'Again?',
+      step, verdict: { kind: 'unsure', have: [68, 61, 65, 61], missing: [56], wrong: [], tries: 1, of: 3 }, message: 'Again?',
     },
   });
   assert.deepEqual(
     unsure.chips,
     [
-      { midi: 49, name: 'Db', kind: 'have', hand: 'L' }, { midi: 53, name: 'F', kind: 'have', hand: 'L' },
-      { midi: 70, name: 'Bb', kind: 'have', hand: 'R' },
+      { midi: 61, name: 'Db', kind: 'have', hand: 'L' }, { midi: 65, name: 'F', kind: 'have', hand: 'L' },
+      { midi: 68, name: 'Ab', kind: 'have', hand: 'R' },
     ],
     'the keys that count, each once, from the lowest up, with their hands',
   );
@@ -294,13 +303,13 @@ test('signFacts: chips, pending marks, try pips, the beat, the last step and the
   assert.equal(unsure.listens, true);
 
   const building = facts({
-    practice: { step: 1, verdict: { kind: 'building', have: [46], missing: [49, 53, 70], wrong: [], tries: 0, of: 3 } },
+    practice: { step, verdict: { kind: 'building', have: [56], missing: [61, 65, 68], wrong: [], tries: 0, of: 3 } },
   });
-  assert.deepEqual(building.chips.map((chip) => chip.name), ['Bb']);
+  assert.deepEqual(building.chips.map((chip) => chip.name), ['Ab']);
   assert.deepEqual(building.pending, ['L', 'L', 'R']);
   assert.equal(building.pips, null, 'pips only count unsure strikes');
 
-  const wrong = facts({ practice: { step: 1, verdict: { kind: 'wrong', have: [46], missing: [49], wrong: [64, 57], tries: 0, of: 3 } } });
+  const wrong = facts({ practice: { step, verdict: { kind: 'wrong', have: [56], missing: [61], wrong: [64, 57], tries: 0, of: 3 } } });
   assert.deepEqual(wrong.chips, [{ midi: 57, name: 'A', kind: 'wrong', hand: '' }, { midi: 64, name: 'E', kind: 'wrong', hand: '' }]);
   assert.deepEqual(wrong.pending, []);
 
@@ -444,11 +453,13 @@ test('sentencesFit: only whole sentences, as many as the lines hold when the wor
 // ============================================================================ where play is
 
 test('barCells: the bars of the section fill with the steps that lie behind', () => {
-  const chorus = display.sections[0];
-  assert.deepEqual([chorus.name, chorus.barFrom, chorus.barTo], ['Chorus 1', 0, 9]);
+  // Part A 1 is the beat before the first bar and eight bars, Part A 2 the eight bars after them.
+  const [opening, second] = display.sections;
+  assert.deepEqual([opening.name, opening.barFrom, opening.barTo], ['Part A 1', 0, 8]);
+  assert.deepEqual([second.name, second.barFrom, second.barTo], ['Part A 2', 9, 16]);
   const results = both.steps.map(() => ({ status: 'pending' }));
   const at = (step, more = {}) => ({
-    step, section: both.steps[Math.min(step, both.steps.length - 1)].section, results, range: { from: 0, to: 70 }, ...more,
+    step, section: both.steps[Math.min(step, both.steps.length - 1)].section, results, range: { from: 0, to: 105 }, ...more,
   });
 
   // Nothing played: the pickup bar is the place, every bar is empty, and a tap goes to a bar's first step.
@@ -456,9 +467,9 @@ test('barCells: the bars of the section fill with the steps that lie behind', ()
   assert.equal(start.section, 0);
   assert.equal(start.number, 0);
   assert.equal(start.current, 0);
-  assert.deepEqual(start.bars.map((bar) => bar.number), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-  assert.deepEqual(start.bars.map((bar) => bar.fill), new Array(10).fill(0));
-  assert.deepEqual(start.bars.map((bar) => bar.step), display.bars.slice(0, 10).map((bar) => bar.firstStep));
+  assert.deepEqual(start.bars.map((bar) => bar.number), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(start.bars.map((bar) => bar.fill), new Array(9).fill(0));
+  assert.deepEqual(start.bars.map((bar) => bar.step), display.bars.slice(0, 9).map((bar) => bar.firstStep));
   assert.ok(start.bars.every((bar) => bar.inRange));
 
   // Half-way through bar 2: what lies behind is full, bar 2 has the share of its steps that have a result.
@@ -470,51 +481,46 @@ test('barCells: the bars of the section fill with the steps that lie behind', ()
   assert.equal(mid.current, 2);
   assert.deepEqual(mid.bars.slice(0, 2).map((bar) => bar.fill), [1, 1], 'a step moved on from lies behind as well');
   assert.equal(mid.bars[2].fill, 3 / (bar2.lastStep - bar2.firstStep + 1));
-  assert.deepEqual(mid.bars.slice(3).map((bar) => bar.fill), new Array(7).fill(0));
+  assert.deepEqual(mid.bars.slice(3).map((bar) => bar.fill), new Array(6).fill(0));
 
-  // A looped spot: bars 7 and 8. The others are not part of the stretch.
-  const spot = { from: display.bars[7].firstStep, to: display.bars[8].lastStep };
-  const loop = barCells(display, at(display.bars[8].firstStep, { range: spot }), 'follow');
-  assert.deepEqual(loop.bars.map((bar) => bar.inRange), [false, false, false, false, false, false, false, true, true, false]);
-  assert.equal(loop.current, 8);
+  // A looped spot: bars 6 and 7. The others are not part of the stretch.
+  const spot = { from: display.bars[6].firstStep, to: display.bars[7].lastStep };
+  const loop = barCells(display, at(display.bars[7].firstStep, { range: spot }), 'follow');
+  assert.deepEqual(loop.bars.map((bar) => bar.inRange), [false, false, false, false, false, false, true, true, false]);
+  assert.equal(loop.current, 7);
 
-  // The stretch finished: no bar is the place; the number is that of the last bar.
+  // The stretch finished: no bar is the place; the number is that of the last bar. (Bars 67 to 74 are the last section.)
   const whole = barCells(
     display, { step: both.steps.length, section: 9, results, range: { from: 0, to: both.steps.length - 1 } }, 'follow',
   );
   assert.equal(whole.current, -1);
-  assert.equal(whole.number, 92);
-  assert.equal(whole.bars.length, 18);
-  const played = both.steps.map((_, index) => ({ status: index <= chorus.lastStep ? 'hit' : 'pending' }));
-  const chorusOnly = barCells(
-    display, { step: both.steps.length, section: 0, results: played, range: { from: 0, to: chorus.lastStep } }, 'follow',
+  assert.equal(whole.number, 74);
+  assert.equal(whole.bars.length, 8);
+  const played = both.steps.map((_, index) => ({ status: index <= opening.lastStep ? 'hit' : 'pending' }));
+  const openingOnly = barCells(
+    display, { step: both.steps.length, section: 0, results: played, range: { from: 0, to: opening.lastStep } }, 'follow',
   );
-  assert.equal(chorusOnly.current, -1);
-  assert.equal(chorusOnly.number, 9, 'the last bar of the stretch, wherever that is in the song');
-  assert.deepEqual(chorusOnly.bars.map((bar) => bar.fill), new Array(10).fill(1));
+  assert.equal(openingOnly.current, -1);
+  assert.equal(openingOnly.number, 8, 'the last bar of the stretch, wherever that is in the song');
+  assert.deepEqual(openingOnly.bars.map((bar) => bar.fill), new Array(9).fill(1));
 
   // Listen mode judges nothing: the bars fill with the steps before the one sounding, inside the stretch.
   const none = both.steps.map(() => ({ status: 'pending' }));
-  const verse = display.sections[1];
-  const hearing = barCells(
-    display, { step: display.bars[12].firstStep, section: 1, results: none, range: { from: verse.firstStep, to: verse.lastStep } },
-    'listen',
-  );
+  const inSecond = { from: second.firstStep, to: second.lastStep };
+  const third = display.bars[11].firstStep; // of the third bar of the eight
+  const hearing = barCells(display, { step: third, section: 1, results: none, range: inSecond }, 'listen');
   assert.deepEqual(hearing.bars.map((bar) => bar.fill), [1, 1, 0, 0, 0, 0, 0, 0]);
   assert.equal(hearing.current, 2);
   assert.deepEqual(
-    barCells(
-      display, { step: display.bars[12].firstStep, section: 1, results: none, range: { from: verse.firstStep, to: verse.lastStep } },
-      'follow',
-    ).bars.map((bar) => bar.fill),
+    barCells(display, { step: third, section: 1, results: none, range: inSecond }, 'follow').bars.map((bar) => bar.fill),
     new Array(8).fill(0), 'while a mode that judges shows only what was judged',
   );
 
   // A stretch that lies in another section leaves this one outside it; one that runs through holds it all.
-  const other = barCells(display, { step: 0, section: 0, results: none, range: { from: verse.firstStep, to: verse.lastStep } }, 'follow');
+  const other = barCells(display, { step: 0, section: 0, results: none, range: inSecond }, 'follow');
   assert.ok(other.bars.every((bar) => !bar.inRange));
   const through = barCells(
-    display, { step: verse.firstStep, section: 1, results: none, range: { from: 0, to: both.steps.length - 1 } }, 'follow',
+    display, { step: second.firstStep, section: 1, results: none, range: { from: 0, to: both.steps.length - 1 } }, 'follow',
   );
   assert.ok(through.bars.every((bar) => bar.inRange));
 
@@ -524,9 +530,13 @@ test('barCells: the bars of the section fill with the steps that lie behind', ()
 });
 
 test('barCells: a bar in which the practised hand rests is full once play is past it', () => {
+  // In the song both hands strike in every bar. The left hand of this piece rests in the third of its six bars, which is the
+  // second one of its other part.
+  const [R, L] = ['C5:24 D5:24 E5:24 D5:24', 'C3:48 G3:48'];
+  const left = chartOf({ R: `${R} `.repeat(6), L: `${L} ${L} r:96 ${L} ${L} ${L}`, key: [0, false], parts: [0, 1920] }, 'left');
   const shown = displayOf(left);
-  const empty = shown.bars.findIndex((bar) => bar.number > 1 && bar.lastStep < bar.firstStep);
-  assert.ok(empty > 0, 'the left hand has a bar without a step');
+  const empty = 2;
+  assert.deepEqual(shown.bars.map(({ firstStep, lastStep }) => lastStep - firstStep + 1), [2, 2, 0, 2, 2, 2]);
   const section = shown.sections.findIndex(({ barFrom, barTo }) => empty >= barFrom && empty <= barTo);
   const { barFrom, firstStep, lastStep } = shown.sections[section];
   const next = shown.bars[empty].firstStep; // the step after the rest
@@ -613,7 +623,7 @@ test('heardNames: the strongest keys by name, each name once, from the lowest up
 // ============================================================================ setting a line out
 
 // Widths as two label faces give them, in em for a character: the fallback this machine draws when no condensed
-// face is installed (the widest the labels come: 'Pre-Chorus 1' measures 0.535 em a character in Chromium here),
+// face is installed (the widest the labels come: 'Middle theme' measures 0.536 em a character in Chromium here),
 // and a real condensed face.
 const FACES = { fallback: 0.54, condensed: 0.42 };
 const textWidth = (text, size, face) => Math.ceil(text.length * size * FACES[face]) + 1;
@@ -635,6 +645,7 @@ const longest = (shown) => Math.max(...shown.sections.map((section) => section.b
 test('placePlan: nothing collides at any width, the name is there whole or not at all, the bars and the map keep their place', () => {
   const charts = {
     song: both,
+    parts: inParts,
     one: buildChart({ ...song, sections: [] }),
     wordy: buildChart({
       ...song,
@@ -699,16 +710,18 @@ test('placePlan: nothing collides at any width, the name is there whole or not a
       }
     }
   }
-  assert.ok(checked > 3000);
+  assert.ok(checked > 4000);
 });
 
-test('placePlan: the built-in song at the sizes the parts are checked at', (t) => {
+test('placePlan: a song of ten sections at the sizes the parts are checked at', (t) => {
+  const shown = displayOf(inParts);
+  assert.deepEqual([shown.sections.length, longest(shown)], [10, 18]);
   const seen = [];
   const named = new Set(SIZES.map(([width, height]) => `${width}x${height}`));
   for (const [width, height] of [...SIZES, ...MORE_SIZES, [390, 620]]) {
-    const layout = layoutFor(width, height, chartFacts(both));
+    const layout = layoutFor(width, height, chartFacts(inParts));
     for (const face of ['fallback', 'condensed']) {
-      const widths = placeWidths(display, layout.place.label, face);
+      const widths = placeWidths(shown, layout.place.label, face);
       const { w, rows, label } = layout.place;
       const plan = placePlan({ width: w, margin: layout.margin, rows, label, sections: 10, longest: 18, widths });
       seen.push(
@@ -1010,6 +1023,23 @@ test('fitButtonLabel, buttonPlan and buttonPlans: a label is made smaller, then 
   assert.deepEqual(mixed.map((plan) => plan.label && plan.label.size), [25, null]);
 });
 
+test('answerSeats: the two answers to an offer are alike, well apart, and the no lies where "I played it" was', () => {
+  for (const [w, h] of [...SIZES, ...MORE_SIZES, [568, 320], [1280, 720]]) {
+    const { controls } = layoutFor(w, h, { ...chartFacts(both), pause: true });
+    const { back, main, whole, direction } = controls;
+    const [yes, no] = answerSeats(controls);
+    const where = `${w}x${h}: ${JSON.stringify([yes, no])}`;
+    assert.deepEqual([yes.w, yes.h], [no.w, no.h], where);
+    assert.ok(yes.w >= 64 && yes.h >= 64, where);
+    assert.ok(Math.max(no.x - (yes.x + yes.w), no.y - (yes.y + yes.h)) >= 14, where);
+    // In a column Back stays where it is, and they have the room of Pause and the big button; in a row they need its place too.
+    const from = direction === 'column' ? whole : back;
+    assert.deepEqual([yes.x, yes.y, no.x + no.w, no.y + no.h], [from.x, from.y, whole.x + whole.w, whole.y + whole.h], where);
+    const [x, y] = [main.x + main.w / 2, main.y + main.h / 2];
+    assert.ok(x >= no.x && x <= no.x + no.w && y >= no.y && y <= no.y + no.h, `${where}: the middle of the big button, ${x},${y}`);
+  }
+});
+
 // ============================================================================ the files themselves
 
 test('the module keeps to what a part may do, and its style sheet to its own blocks', () => {
@@ -1096,8 +1126,9 @@ async function openFixture(width, height, theme, fixture = 'follow-chord') {
 
 /**
  * Runs in the page: shows every fixture in turn and looks at what the sign drew. Returns the problems found (one
- * sentence each) and a few numbers. It knows nothing of view-sign.js: what must be on show is worked out here
- * from the Model and the Display, and from the expectations it is handed. `score`: how the part is shown above it.
+ * sentence each) and a few numbers. It knows nothing of view-sign.js but where the answers to an offer go: what must be on show
+ * is worked out here from the Model and the Display, and from the expectations it is handed. `score`: how the part is shown
+ * above it.
  */
 async function auditInPage({ names, expected, labels, lines, score }) {
   const problems = [];
@@ -1111,6 +1142,7 @@ async function auditInPage({ names, expected, labels, lines, score }) {
   const base = (await import('./fixtures/models.js')).fixtures(window.fixture.tools);
   const { buildDisplay } = await import('../view-data.js');
   const { iconSvg } = await import('../view-glyphs.js');
+  const { answerSeats } = await import('../view-sign.js');
   const theme = document.documentElement.dataset.theme || 'auto';
   const music = score === 'staff' ? await import('../score-load.js') : null;
   if (music) await music.loadScore();
@@ -1410,9 +1442,14 @@ async function auditInPage({ names, expected, labels, lines, score }) {
       if (contrast < 3) say(`the ring of the lamp has a contrast of ${contrast.toFixed(2)}`);
     }
     const mainButton = q('.sg-main', roots.controls);
-    const mainFill = fillOf(mainButton);
-    const filled = Boolean(mainFill) && ratio(mainFill, behind(mainButton)) >= 3;
-    if (filled !== want.solid) say(`the big button is ${filled ? 'a block' : 'an outline'}`);
+    const [yes, no] = all('.sg-answer', roots.controls);
+    const blocks = [[mainButton, want.solid, 'the big button'], [yes, true, 'the yes to an offer'], [no, false, 'the no to an offer']];
+    for (const [button, solid, what] of blocks) {
+      if (!shown(button)) continue;
+      const fill = fillOf(button);
+      const filled = Boolean(fill) && ratio(fill, behind(button)) >= 3;
+      if (filled !== solid) say(`${what} is ${filled ? 'a block' : 'an outline'}`);
+    }
     if (counting) {
       const block = q('.sg-count', roots.count);
       const under = behind(block);
@@ -1735,6 +1772,7 @@ async function auditInPage({ names, expected, labels, lines, score }) {
     if (told.length && hushed(told[0]) !== repeats) say('the message says the state word again, or hides what does not');
     const read = told.slice(repeats ? 1 : 0);
     if (read.length && !shown(read[0])) say('the message has no sentence on show');
+    if (read.length && read[0].scrollWidth > read[0].clientWidth) say('the first sentence of the message is cut');
     const leaves = (line, list) => {
       const first = list.findIndex(hushed);
       if (first < 0) return;
@@ -1758,19 +1796,26 @@ async function auditInPage({ names, expected, labels, lines, score }) {
     }
 
     // ---- the controls: real buttons at the Layout's rectangles, 64 px or more. While Follow is on, Pause is one of its own
-    // beside the big one; in every other state that has the room of both.
+    // beside the big one; in every other state that has the room of both, and the two answers to an offer have it too.
     const follow = model.settings.mode === 'follow';
     if ((layout.controls.pause !== null) !== follow) say(`the Layout has ${follow ? 'no' : 'a'} place for Pause`);
-    const offered = follow && practice.state === 'playing';
+    const asked = Boolean(want.offer);
+    const offered = follow && practice.state === 'playing' && !asked;
     const pauseButton = q('.sg-pause', roots.controls);
+    const backButton = q('.sg-back', roots.controls);
     if (shown(pauseButton) !== offered) say(`Pause is ${offered ? 'not ' : ''}on show beside the big button`);
+    if (shown(mainButton) === asked) say(`the big button is ${asked ? '' : 'not '}on show`);
+    if (shown(yes) !== asked || shown(no) !== asked) say(`the answers to an offer are ${asked ? 'not ' : ''}on show`);
+    if (shown(backButton) !== (!asked || layout.controls.direction === 'column')) say('Back shows, or does not, beside the answers');
     const buttons = {
-      back: q('.sg-back', roots.controls), ...(offered && shown(pauseButton) ? { pause: pauseButton } : {}), main: mainButton,
-      menu: q('.sg-menu', roots.controls),
+      ...(shown(backButton) ? { back: backButton } : {}), ...(offered && shown(pauseButton) ? { pause: pauseButton } : {}),
+      ...(asked ? { yes, no } : { main: mainButton }), menu: q('.sg-menu', roots.controls),
     };
+    const [yesAt, noAt] = answerSeats(layout.controls);
+    const seats = { ...layout.controls, ...(offered ? {} : { main: layout.controls.whole }), yes: yesAt, no: noAt };
     for (const [which, button] of Object.entries(buttons)) {
       const rect = rectOf(button);
-      const at = layout.controls[which === 'main' && !offered ? 'whole' : which];
+      const at = seats[which];
       if (
         Math.abs(rect.left - at.x) > 0.6 || Math.abs(rect.top - at.y) > 0.6 || Math.abs(rect.width - at.w) > 0.6
         || Math.abs(rect.height - at.h) > 0.6
@@ -1783,11 +1828,11 @@ async function auditInPage({ names, expected, labels, lines, score }) {
       if (!hit || !button.contains(hit)) say(`the ${which} button is covered`);
       if (!button.querySelector('svg.ic') && !text(button)) say(`the ${which} button shows nothing`);
     }
-    if (buttons.back.getAttribute('aria-label') !== 'Back' || buttons.menu.getAttribute('aria-label') !== 'Menu') {
+    if (backButton.getAttribute('aria-label') !== 'Back' || buttons.menu.getAttribute('aria-label') !== 'Menu') {
       say('Back or Menu has lost its name');
     }
     // The small ones carry their word where the Layout has room for it, all of them in one size, or none does.
-    const small = Object.entries(buttons).filter(([which]) => which !== 'main');
+    const small = Object.entries(buttons).filter(([which]) => ['back', 'pause', 'menu'].includes(which));
     for (const [which, button] of small) {
       const word = `${which[0].toUpperCase()}${which.slice(1)}`;
       if (text(button) !== (layout.controls.captions ? word : '')) say(`the ${which} button reads "${text(button)}"`);
@@ -1818,25 +1863,26 @@ async function auditInPage({ names, expected, labels, lines, score }) {
         }
       }
     }
-    if (buttons.main.getAttribute('aria-label') !== labels[want.does]) {
-      say(`the big button is named "${buttons.main.getAttribute('aria-label')}", not "${labels[want.does]}"`);
+    const letters = (value) => value.replace(/\s+/g, '').toLowerCase();
+    const big = asked ? [[yes, want.offer], [no, 'Both hands']] : [[mainButton, labels[want.does]]];
+    for (const [button, label] of big) {
+      if (button.getAttribute('aria-label') !== label) say(`a big button is named "${button.getAttribute('aria-label')}", not "${label}"`);
+      // A tap on it is never lost, not even while the input is still starting: it must not look, or be said to be, out of order.
+      if (button.getAttribute('aria-disabled') === 'true' || getComputedStyle(button).borderTopStyle !== 'solid') {
+        say(`"${label}" looks as if it did nothing`);
+      }
+      const words = q('.sg-words', button);
+      if (!words && (offered ? layout.width >= 360 : asked && (layout.controls.direction === 'row' || layout.height >= 360))) {
+        say(`"${label}" is only a mark`);
+      }
+      if (words && letters(text(words)) !== letters(label)) say(`"${label}" reads "${text(words)}"`);
+      if (!shown(backButton)) continue;
+      const backRect = rectOf(backButton);
+      const rect = rectOf(button);
+      const gap = Math.max(rect.left - backRect.right, backRect.left - rect.right, rect.top - backRect.bottom, backRect.top - rect.bottom);
+      if (gap < (follow ? 12 : 16)) say(`only ${gap} px between Back and "${label}"`);
     }
-    if (buttons.main.dataset.does !== want.does) say(`the big button does "${buttons.main.dataset.does}", not "${want.does}"`);
-    // A tap on it is never lost, not even while the input is still starting: it must not look, or be said to be, out of order.
-    if (buttons.main.getAttribute('aria-disabled') === 'true' || getComputedStyle(buttons.main).borderTopStyle !== 'solid') {
-      say('the big button looks as if it did nothing');
-    }
-    const words = q('.sg-words', buttons.main);
-    if (!words && offered && layout.width >= 360) say('"I played it" is only a mark');
-    if (words && text(words).replace(/\s+/g, '').toLowerCase() !== labels[want.does].replace(/\s+/g, '').toLowerCase()) {
-      say(`the big button reads "${text(words)}"`);
-    }
-    const backRect = rectOf(buttons.back);
-    const mainRect = rectOf(buttons.main);
-    const gap = Math.max(
-      mainRect.left - backRect.right, backRect.left - mainRect.right, mainRect.top - backRect.bottom, backRect.top - mainRect.bottom,
-    );
-    if (gap < (follow ? 12 : 16)) say(`only ${gap} px between Back and the big button`);
+    if (!asked && mainButton.dataset.does !== want.does) say(`the big button does "${mainButton.dataset.does}", not "${want.does}"`);
     // The order of the Tab key is the order they are seen in.
     const order = [...q('.sg-controls', roots.controls).children].filter(shown);
     const along = layout.controls.direction === 'column' ? 'top' : 'left';
@@ -1948,7 +1994,7 @@ for (const [width, height] of [[360, 640], [390, 844]]) {
 test('in the browser: taps and keys reach the controls, and each sends its action', async () => {
   for (const [width, height] of [[390, 844], [844, 390], [1024, 768]]) {
     const column = width === 844;
-    const { context, page, trouble } = await openFixture(width, height, 'light');
+    const { context, page, trouble } = await openFixture(width, height, 'light', 'sign:long-name');
     try {
       const centre = async (selector, nth = 0) => {
         const box = await page.locator(selector).nth(nth).boundingBox();
@@ -1961,16 +2007,19 @@ test('in the browser: taps and keys reach the controls, and each sends its actio
         `${width}x${height}: the four controls`,
       );
       await page.evaluate(() => window.fixture.show({ ...window.fixture.model, menu: null }));
-      // The song map and the bar cells: the fourth section, the sixth bar of this one. A hand that brushes the edge of the
-      // screen must not lose the place: while play runs, what is narrower than 24 px does nothing (on a phone the map, on
-      // one on its side the bars as well).
+      // The song map and the bar cells: the fourth section, the sixth of the ten bars of this one, which is the third. A hand that
+      // brushes the edge of the screen must not lose the place: while play runs, what is narrower than 24 px does nothing (on a
+      // phone the map, on one on its side the bars as well).
       const tapBoth = async () => {
         await page.mouse.click(...(await centre('.part-sign-place .sg-sec', 3)));
         await page.mouse.click(...(await centre('.part-sign-place .sg-cell', 5)));
         return actions();
       };
       const toSection = { type: 'section', index: 3 };
-      const toBar = { type: 'seek', step: await page.evaluate(() => window.fixture.display.bars[5].firstStep) };
+      const toBar = { type: 'seek', step: await page.evaluate(() => {
+        const { display: { sections, bars }, model } = window.fixture;
+        return bars[sections[model.practice.section].barFrom + 5].firstStep;
+      }) };
       const running = { 390: [toBar], 844: [], 1024: [toSection, toBar] };
       assert.deepEqual(await tapBoth(), running[width], `${width}x${height}: the map and the cells while play runs`);
       await page.evaluate(() => {
@@ -2054,6 +2103,48 @@ test('in the browser: taps and keys reach the controls, and each sends its actio
   }
 });
 
+test('in the browser: an offer of one hand is answered with one tap, and nothing on the screen moves but the buttons', async () => {
+  for (const [width, height] of [[360, 640], [390, 844], [844, 390], [768, 1024], [1200, 608]]) {
+    const { context, page, trouble } = await openFixture(width, height, 'light');
+    try {
+      const { actions, moved, back } = await page.evaluate(() => {
+        const { model } = window.fixture;
+        const play = (more) => window.fixture.show({ ...model, practice: { ...model.practice, ...more } });
+        const places = () => [...document.querySelectorAll('.view-practice *')]
+          .filter((el) => !el.closest('.sg-controls .btn:not(.sg-menu), .sg-sign') && el.getClientRects().length > 0)
+          .map((el) => {
+            const { x, y, width: w, height: h } = el.getBoundingClientRect();
+            return `${el.tagName} ${(el.getAttribute('class') || '').split(' ')[0]} ${[x, y, w, h].map((value) => value.toFixed(1))}`;
+          });
+        play({});
+        const before = places();
+        const out = { moved: [] };
+        window.fixture.actions.length = 0;
+        for (const hand of ['right', 'left']) {
+          play({ offer: hand, message: 'Practise one hand? I hear only one.' });
+          const now = places();
+          out.moved.push(...before.filter((one) => !now.includes(one)), ...now.filter((one) => !before.includes(one)));
+          for (const button of document.querySelectorAll('.sg-answer')) button.click();
+        }
+        out.actions = window.fixture.actions.splice(0);
+        play({});
+        out.back = String(places()) === String(before);
+        return out;
+      });
+      const where = `${width}x${height}`;
+      const both = { type: 'both-hands' };
+      assert.deepEqual(
+        actions, [{ type: 'set', key: 'hands', value: 'right' }, both, { type: 'set', key: 'hands', value: 'left' }, both], where,
+      );
+      assert.deepEqual(moved, [], `${where}: what moves when one hand is offered`);
+      assert.ok(back, `${where}: and all is where it was when that is over`);
+      assert.deepEqual(trouble.errors.filter((error) => /view-sign/.test(error)), []);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
 test('in the browser: to pause and to go on are taps on one place, and nothing on the screen moves but the two buttons', async () => {
   for (const [width, height] of [[360, 640], [390, 844], [844, 390], [667, 375], [768, 1024], [1200, 608], [1440, 900]]) {
     const { context, page, trouble } = await openFixture(width, height, 'light');
@@ -2127,7 +2218,7 @@ test('in the browser: called by other names the keys heard have them at once, an
       const current = map.findIndex((one) => one.classList.contains('cur'));
       return { seen, same, current, marked: map.filter((one) => one.matches('.cur[aria-current="true"]')).length };
     });
-    const [letters, syllables] = [['B flat', 'G flat'], ['Si flat', 'Sol flat']];
+    const [letters, syllables] = [['A flat', 'D flat'], ['La flat', 'Re flat']];
     assert.deepEqual(out, { seen: [letters, syllables, syllables, letters], same: [true, true, true], current: 0, marked: 1 });
     assert.deepEqual(trouble.errors.filter((error) => /view-sign/.test(error)), []);
   } finally {
@@ -2136,9 +2227,10 @@ test('in the browser: called by other names the keys heard have them at once, an
 });
 
 // RUNS IN THE PAGE. A strike that was not sure at every fourth step with more than one key, all of them heard but the highest.
-// Returns how many chords that were, at how many the keys heard are named and the tries counted, whether the first is named, the
-// steps at which the names are not there although the row would hold them in the place of the level if everything stood closer,
-// and those at which it stands closer without need. (It is planned with widths that are rounded up: a few px do not count.)
+// Returns how many chords that were, at how many the keys heard are named and the tries counted, whether the first of four keys
+// is (step 8: A flat, B and D flat are named), the steps at which the names are not there although the row would hold them in the
+// place of the level if everything stood closer, and those at which it stands closer without need. (It is planned with widths that
+// are rounded up: a few px do not count.)
 const namedAfterUnsure = async ({ names }) => {
   const { nameSvg } = await import('../view-glyphs.js');
   const fx = window.fixture;
@@ -2163,7 +2255,7 @@ const namedAfterUnsure = async ({ names }) => {
     if (!pips.hidden) out.tries += 1;
     if (!chips.hidden && chips.querySelectorAll('.sg-chip').length === verdict.have.length) {
       out.named += 1;
-      if (index === 0) out.first = true;
+      if (index === 8 && keys.length === 4) out.first = true;
       if (!meter.hidden) out.withLevel += 1;
       const [first, second] = [...chips.children].map((el) => el.getBoundingClientRect());
       if (second.left - first.right < 4.9 && takes(9, 5) < row.clientWidth - 6) out.needless.push(index);
@@ -2241,6 +2333,22 @@ test('in the browser: play-along says early, late or missed for about a second, 
     assert.deepEqual(trouble.errors.filter((error) => /view-sign/.test(error)), []);
   } finally {
     await context.close();
+  }
+});
+
+test('in the browser: the name of a part keeps the accents of its capitals, though a longer one would be cut', async () => {
+  for (const [width, height] of [[390, 844], [740, 360]]) {
+    const { context, page } = await openFixture(width, height, 'light');
+    try {
+      await page.evaluate((name) => {
+        const { show, tools } = window.fixture;
+        const chart = tools.divided([[name, 1], ['Trio', 40]]);
+        show(tools.model({ chart, practice: tools.practice(chart, { step: 10 }) }));
+      }, ACCENTED);
+      assert.deepEqual(await cutAway(page, '.part-sign-place .sg-name .lbl'), { whole: [ACCENTED], cut: [] }, `${width}x${height}`);
+    } finally {
+      await context.close();
+    }
   }
 });
 

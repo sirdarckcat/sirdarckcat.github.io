@@ -54,7 +54,8 @@ describe('messages for the player', () => {
   const codes = ['insecure-context', 'unsupported', 'permission-denied', 'blocked-by-embedder', 'no-microphone', 'microphone-busy',
     'context-failed', 'engine-failed', 'device-lost', 'unknown'];
   const variants = [
-    ['device-lost', 'ended'], ['engine-failed', 'stopped'], ['permission-denied', 'framed'], ['permission-denied', 'policy'],
+    ['device-lost', 'ended'], ['engine-failed', 'stopped'], ['permission-denied', 'unasked'], ['permission-denied', 'framed'],
+    ['permission-denied', 'policy'],
   ];
   const sentence = /^[A-Z][^<>{}]*[.]$/;
 
@@ -2359,7 +2360,12 @@ describe('mic: every error has a code and words a player can act on', () => {
     const document = { visibilityState: 'visible', featurePolicy: { allowsFeature: () => allowed } };
     return Object.assign(b.env, { top: {}, self: {}, document });
   };
-  const refuse = (name, message) => (b) => (b.refuse = named(name, message));
+  const refuse = (name, message) => (b) => (b.refuse = named(name, message)); // at once: nobody has been asked
+  const sayNo = (b) => {
+    b.hold = true;
+    b.env.setTimeout(() => b.release(), 900); // the person reads the question, and answers it
+    b.refuse = named('NotAllowedError', 'Permission denied');
+  };
   const NO_ORIGIN = ['SecurityError', 'Invalid security origin']; // Chromium's answer to a page in a sandbox
   const NONE = [{}, {}];
   // [code, why, prepare(browser), part of the detail, setup, options, variant of the words]
@@ -2372,13 +2378,19 @@ describe('mic: every error has a code and words a player can act on', () => {
       'unsupported', 'the browser has neither AudioWorklet nor ScriptProcessorNode', (b) => (b.worklet = 'missing'),
       'createScriptProcessor', { noScriptProcessor: true },
     ],
+    ['permission-denied', 'the player says no', sayNo, 'NotAllowedError: Permission denied'],
     [
-      'permission-denied', 'the player or the system says no', refuse('NotAllowedError', 'Permission denied'),
-      'NotAllowedError: Permission denied',
+      'permission-denied', 'the browser or the system says no, and nobody has been asked: an earlier no, or a page inside another app',
+      refuse('NotAllowedError', 'Permission denied'), 'NotAllowedError: Permission denied', ...NONE, 'unasked',
     ],
     [
-      'permission-denied', 'a frame that was given the microphone is refused like any page',
-      (b) => frame(b, true) && refuse('NotAllowedError')(b), 'NotAllowedError',
+      'permission-denied', 'a frame that was given the microphone is refused like any page', (b) => {
+        frame(b, true);
+        sayNo(b);
+      }, 'NotAllowedError',
+    ],
+    [
+      'permission-denied', 'unasked too', (b) => frame(b, true) && refuse('NotAllowedError')(b), 'NotAllowedError', ...NONE, 'unasked',
     ],
     [
       'blocked-by-embedder', 'the page is in a frame without the microphone',
@@ -2406,12 +2418,12 @@ describe('mic: every error has a code and words a player can act on', () => {
     }, 'SecurityError'],
     ['permission-denied', 'a player who says no in such a frame has been asked: it is no matter of the sandbox', (b) => {
       frame(b, true).self = { origin: 'null' };
-      refuse('NotAllowedError')(b);
+      sayNo(b);
     }, 'NotAllowedError'],
     ['permission-denied', 'a SecurityError on a page that has its origin', (b) => {
       frame(b, true).self = { origin: 'https://example.test' };
       refuse('SecurityError')(b);
-    }, 'SecurityError'],
+    }, 'SecurityError', ...NONE, 'unasked'],
     // Only Chromium says what a frame may do. Elsewhere the player may just as well have said no: nobody is blamed,
     // and the hint names the page around this one as a possibility.
     ['permission-denied', 'a frame of another site, in a browser that does not say what the frame may do', (b) => {
@@ -2420,7 +2432,7 @@ describe('mic: every error has a code and words a player can act on', () => {
     }, 'NotAllowedError', ...NONE, 'framed'],
     ['permission-denied', 'a frame of the same site, in such a browser, is refused like any page', (b) => {
       Object.assign(b.env, { top: { location: { href: 'https://example.test/' } }, self: {} });
-      b.refuse = named('NotAllowedError');
+      sayNo(b);
     }, 'NotAllowedError'],
     ['permission-denied', 'the site\'s own policy takes the microphone away: pressing Allow cannot help', (b) => {
       b.env.document = { visibilityState: 'visible', featurePolicy: { allowsFeature: () => false } };

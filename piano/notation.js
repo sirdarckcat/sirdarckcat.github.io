@@ -14,12 +14,13 @@
 // 4. Every key is held up to a place (settleEnds, roundEnds), in one voice, or in two where something is held
 //    while something else is struck in the same hand (divide). There is never a third: what would need one is
 //    let go sooner, in broken chords in an order of its own (thinOut).
-// 5. Bar by bar each voice is cut into values and rests (writeVoice) and beamed (putBeams).
+// 5. Bar by bar each voice is cut into values and rests (writeVoice) and beamed (putBeams). What is struck short has a dot there in place
+//    of a rest.
 // 6. What can only be told by reading on comes last: the signs (putSigns) and the clefs (putClefs).
 
-import { AS_ONE, LATE, ORNAMENT, SMALL, whereStruck } from './chart.js';
+import { AS_ONE, inTurn, LATE, ORNAMENT, SMALL, whereStruck } from './chart.js';
 import { countUpTo, countWhile } from './song.js';
-import { keyFromSignature, noteName } from './theory.js';
+import { keyFromSignature, noteName, raisedDegrees } from './theory.js';
 
 /**
  * Units of a quarter note: a 32nd is 3 of them, a sixteenth 6, an eighth of a triplet 8.
@@ -57,6 +58,8 @@ export const QUARTER = 24;
  * @property {boolean} rolled  its keys are struck one after the other; each hand by itself
  * @property {boolean} grace  a small note before what follows at the same place. Where it is held on from there, its
  *   key follows as a chord of its own, tied to it
+ * @property {boolean} short  struck short: a staccato dot. It is held for about half of its value, which is an eighth at most, and is never
+ *   tied; the rest that would say the same is not written
  * @property {boolean} hidden  a rest that is there for the sum, not for the eye; it may be one of the voice that leads
  * @property {number} step  index into chart.steps of the step struck here; -1 for what is held, for a rest and for
  *   the hand that is not practised
@@ -511,7 +514,8 @@ const spreadOf = ({ tickToTime }, notes) => (notes.length > 1 ? tickToTime(lastT
 // written at all the same: in four against five some of it is that close. And so has each key where a hand strikes one after the
 // other and lets go of the first as the next comes: those are grace notes, and no chord. A rolled chord is where it begins, or else
 // where it ends or the other hand has a chord meanwhile, whichever is on a larger part of the beat (`gridOf` tells of a tick).
-function strikesApart(strikes, gridOf, barOf) {
+function strikesApart(strikes, { hands, steps, bars: [{ number: firstBar }] }, gridOf, barOf) {
+  const practised = { both: HANDS, right: ['R'], left: ['L'] }[hands];
   const apart = [];
   for (const strike of strikes) {
     const { tick: first, step, R, L } = strike;
@@ -522,36 +526,48 @@ function strikesApart(strikes, gridOf, barOf) {
     }
     const right = inTurn(R, LATE.written);
     const left = inTurn(L, LATE.written);
-    const placeOf = (notes, others) => {
+    // The steps keep their order: what is practised of one is not put in a later bar than the chart counts it to where the next step
+    // begins before that place. A small note that leads over the line would come before it.
+    const counted = step < 0 ? Infinity : steps[step].bar - firstBar + 1; // as `barOf` counts the bars, from one
+    const isLate = (tick) => barOf(tick) > counted && tick > steps[step + 1]?.tick;
+    const placeOf = (notes, others, hand) => {
       const [from, to] = [firstTick(notes), lastTick(notes)];
       if (from === to) return from;
-      const ticks = [from, to, ...(others.length ? [firstTick(others), lastTick(others)] : [])];
-      return ticks.reduce((best, tick) => (gridOf(tick) > gridOf(best) ? tick : best));
+      const ticks = [to, ...(others.length ? [firstTick(others), lastTick(others)] : [])];
+      const free = practised.includes(hand) ? ticks.filter((tick) => !isLate(tick)) : ticks;
+      return free.reduce((best, tick) => (gridOf(tick) > gridOf(best) ? tick : best), from);
     };
-    const parts = [...right.map((notes) => ({ tick: placeOf(notes, L), step, R: notes, L: [] }))];
+    const parts = [...right.map((notes) => ({ tick: placeOf(notes, L, 'R'), step, R: notes, L: [] }))];
     for (const notes of left) {
-      const tick = placeOf(notes, R);
-      const same = parts.find((part) => part.tick === tick);
+      const tick = placeOf(notes, R, 'L');
+      // A small note and the rolled chord after it may have one place. Each is a strike of its own.
+      const same = parts.find((part) => part.tick === tick && part.L.length === 0);
       if (same) same.L = notes;
       else parts.push({ tick, step, R: [], L: notes });
     }
-    // No bar line goes through a step: where one would, all of it is on the line, or as near to it as it comes.
-    const best = parts.reduce((one, { tick }) => (gridOf(tick) > gridOf(one) ? tick : one), parts[0].tick);
-    if (parts.length > 1 && barOf(parts[0].tick) !== barOf(parts[parts.length - 1].tick)) {
-      const whole = { tick: best, step, R: [], L: [] };
-      for (const part of parts) for (const hand of HANDS) whole[hand] = whole[hand].concat(part[hand]);
-      apart.push(whole);
-    } else apart.push(...parts);
+    // The chart counts a step to one bar, by the keys that are practised. What the other hand has in another bar is no part of it.
+    const bars = parts.filter((part) => practised.some((hand) => part[hand].length > 0)).map(({ tick }) => barOf(tick));
+    apart.push(...parts.map((part) => (bars.includes(barOf(part.tick)) ? part : { ...part, step: -1 })));
   }
   return apart.sort((a, b) => a.tick - b.tick);
 }
 
 // The same for a file that was played, where only what a hand strikes in turn is told apart: the hands are never quite together there.
 // What the other hand strikes goes with what is closest to it.
-function turnsApart(strikes) {
+function turnsApart(strikes, chart) {
+  // A hand does not strike the keys of a chord quite at once, and may let go of the first of a short one as the others come. So what is
+  // struck within the time of a chord is one, unless the keys that come last are down more than twice as long: those have a small note
+  // before them. A single key that comes last may itself be a small note, after another.
+  const turnsOf = (notes) => {
+    const turns = inTurn(notes, LATE.played);
+    const last = turns.slice(-1).flat();
+    const longest = Math.max(...turns.slice(0, -1).flat().map(({ dur }) => dur));
+    const isChord = last.length > 1 && spreadOf(chart, notes) <= AS_ONE && last.some(({ dur }) => dur <= 2 * longest);
+    return isChord ? [notes] : turns;
+  };
   return strikes.flatMap((strike) => {
     const { tick, step, R, L } = strike;
-    const turns = { R: inTurn(R, LATE.played), L: inTurn(L, LATE.played) };
+    const turns = { R: turnsOf(R), L: turnsOf(L) };
     const hand = turns.R.length > 1 ? 'R' : 'L';
     if (turns[hand].length < 2) return [strike];
     const other = strike[hand === 'R' ? 'L' : 'R'];
@@ -563,23 +579,6 @@ function turnsApart(strikes) {
     }
     return parts;
   });
-}
-
-// The keys that a hand strikes in one step: as one chord, or one after the other where each is let go as the next comes, or as `late`
-// after that as a share of the time between the two.
-function inTurn(notes, late) {
-  if (notes.length < 2) return notes.length ? [notes] : [];
-  const first = notes[0].tick;
-  if (notes.every(({ tick }) => tick === first)) return [notes];
-  const groups = new Map();
-  for (const note of notes) groups.set(note.tick, [...(groups.get(note.tick) ?? []), note]);
-  const list = [...groups].sort(([a], [b]) => a - b);
-  const isTurn = list.every(([tick, keys], i) => {
-    if (i === list.length - 1) return true;
-    const next = list[i + 1][0];
-    return keys.every(({ dur }) => tick + dur <= next + late * (next - tick));
-  });
-  return isTurn ? list.map(([, keys]) => keys) : [notes];
 }
 
 function firstTick(notes) {
@@ -1203,7 +1202,7 @@ function timingPlayed(chart, strikes, frames, placeOf, swing) {
     return habitsOf(heard, frames, starts);
   };
   let { spread, fine, extra, sixteenths } = habits(null);
-  const graces = playOrnaments(chart, strikes, raw, { mean, from, until, perSecond: even, spread, sixteenths, swing });
+  const graces = playOrnaments(chart, strikes, raw, { placeOf, from, until, perSecond: even, spread, sixteenths, swing });
   if (graces.some(Boolean)) ({ spread, fine, extra } = habits(graces, [spread]));
   const strength = perSecond.map((parts) => 1 / Math.min(Math.max(spread * parts, 0.2 * PARTS), 2.2 * PARTS));
   const plain = new Uint8Array(strikes.length);
@@ -1313,7 +1312,7 @@ const isOverLine = (strikes, first, main, until) => strikes[main].step >= 0 && u
 // share of all strikes). One that swings has none, as good as, but its late eighths are short as well.
 const OFTEN = 0.15;
 const SURE = 5; // so many times the spread away is something else for sure
-function playOrnaments(chart, strikes, raw, { mean, from, until, perSecond, spread, sixteenths, swing }) {
+function playOrnaments(chart, strikes, raw, { placeOf, from, until, perSecond, spread, sixteenths, swing }) {
   const { tickToTime } = chart;
   const doubt = Math.min(SURE, 2 * Math.sqrt(1.3 + Math.log(1 + (swing ? 0 : 100 * sixteenths))));
   const graces = new Uint8Array(strikes.length);
@@ -1352,7 +1351,9 @@ function playOrnaments(chart, strikes, raw, { mean, from, until, perSecond, spre
     for (const { first, main } of found) {
       if (isOverLine(strikes, first, main, until)) continue;
       const chord = strikes.slice(first, main + 1).flatMap((strike) => strike[other]);
-      const place = Math.max(mean([...chord, ...strikes[main][hand]]), from[main], first ? raw[first - 1] : 0);
+      const { place: struck } = whereStruck([...chord, ...strikes[main][hand]], placeOf, tickToTime);
+      // Not later than their note was at first: `raw` never goes back.
+      const place = Math.max(Math.min(struck, raw[main]), from[main], first ? raw[first - 1] : 0);
       for (let i = first; i <= main; i++) {
         if (i < main) graces[i] |= h + 1;
         raw[i] = place;
@@ -1458,9 +1459,10 @@ function habitsOf(heard, frames, starts = [0.008, 0.02, 0.035]) {
 
 // --------------------------------------------------------------------------------- strokes
 
-// What one hand strikes, in order: { at, raw, step, strike, grace, rolled, rings, notes }, each note as { midi, end, free, again }: where
-// it is let go, on the line of all places, whether that has still to be brought to the grid, and the place where the hand strikes the key
-// again, which it cannot be held beyond. `rings` is where the last of them stops to sound, which is later where the pedal is down.
+// What one hand strikes, in order: { at, raw, step, strike, grace, rolled, short, rings, notes }, each note as { midi, end, sounds, free,
+// again }: where it is let go, on the line of all places, how long it sounds, whether its end has still to be brought to the grid, and the
+// place where the hand strikes the key again, which it cannot be held beyond. `rings` is where the last of them stops to sound. What is
+// played sounds on where the pedal is down. `short` is known later (see roundEnds).
 function strokesOf(hand, practised, strikes, places, timing, placeOf, isRolled, pedal) {
   const strokes = [];
   const again = new Array(128).fill(null); // where each key is struck next, { raw, at }: it has to come up before that
@@ -1478,11 +1480,13 @@ function strokesOf(hand, practised, strikes, places, timing, placeOf, isRolled, 
     else main = placeOf(firstTick(struck));
     const notes = struck.map(({ midi, tick, dur }) => {
       const next = again[midi];
-      let end = next ? Math.min(placeOf(tick + dur), next.raw) : placeOf(tick + dur);
+      const letGo = placeOf(tick + dur);
+      let end = next ? Math.min(letGo, next.raw) : letGo;
       if (taken && end >= taken.from && end < taken.to) end = taken.to;
       // A small note that is let go by the time its main note is struck is not held into it, wherever on paper that is.
       if (isOrnament && end > raw && end <= main + PARTS) end = raw;
-      return { midi, end, free: true, again: next ? next.at : Infinity };
+      const sounds = Math.max(end, timing.exact ? letGo : placeOf(pedal(tick + dur))) - raw;
+      return { midi, end, sounds, free: true, again: next ? next.at : Infinity };
     });
     for (const { midi } of notes) again[midi] = { raw, at: places[i] };
     // What was let go when this was struck had all of its time.
@@ -1492,7 +1496,8 @@ function strokesOf(hand, practised, strikes, places, timing, placeOf, isRolled, 
     let grace = false;
     for (let j = i + 1; j < strikes.length && places[j] === places[i]; j++) if (strikes[j][hand].length > 0) grace = true;
     const rings = placeOf(pedal(struck.reduce((last, { tick, dur }) => Math.max(last, tick + dur), 0)));
-    strokes.push({ at: places[i], raw, step: practised ? strike.step : -1, strike: i, grace, rolled: isRolled(struck), rings, notes });
+    const step = practised ? strike.step : -1;
+    strokes.push({ at: places[i], raw, step, strike: i, grace, rolled: isRolled(struck), short: false, rings, notes });
   }
   return strokes.reverse();
 }
@@ -1851,18 +1856,61 @@ function earlyOf(strokes, { exact }) {
   return Math.min(MOST_EARLY, Math.max(LEAST_EARLY, 1.25 * usual + 0.06));
 }
 
+// Which strokes of a voice are struck short: those that are let go in the middle of an eighth, or of what else is their value. Where a
+// rest follows, that says as much by itself (see roundEnds). But a hand holds one key a little longer than the next and means them alike,
+// since a passage is played short or it is not: so each stroke goes with most of those around it, unless it is held for nearly all of its
+// time. A sixteenth leaves no room for a rest behind it; that it is short is told only where it is written so (see areCutAlike).
+const AROUND = 3;
+const SHORT = 0.6; // of the value
+const NEARLY_SHORT = 0.8;
+function struckShort(voice, to, eighthAt) {
+  const strokes = voice.map(({ at, grace, notes }, i) => {
+    const eighth = eighthAt(at);
+    const value = Math.min(eighth, (voice[i + 1]?.at ?? to) - at);
+    const share = grace ? 1 : Math.min(1, soundOf(notes) / value);
+    return { share, most: value === eighth ? NEARLY_SHORT : 2 * value === eighth ? SHORT : 0 };
+  });
+  const isShort = ({ share }) => share < SHORT;
+  return strokes.map(({ share, most }, i) => {
+    if (share >= most) return false;
+    const around = strokes.slice(Math.max(0, i - AROUND), i + AROUND + 1);
+    return around.filter(isShort).length > around.length / 2;
+  });
+}
+
+// Whether a program has written what a voice holds for half of a sixteenth or so: then most of it is cut to the same share, to the tick, as
+// no hand does it. Exact starts do not tell, since what was played is often put on the grid without its ends.
+function areCutAlike(voice, eighthAt) {
+  const shares = voice.map(({ at, notes }) => (2 * soundOf(notes)) / eighthAt(at));
+  const cut = shares.filter((share) => share < SHORT).sort((a, b) => a - b);
+  const usual = cut[cut.length >> 1];
+  return cut.filter((share) => Math.abs(share - usual) < 0.01).length > cut.length / 2;
+}
+
+const soundOf = (notes) => notes.reduce((most, { sounds }) => Math.max(most, sounds), 0);
+
 // Brings the ends that are still free to the grid: the sixteenths of the beat they are in, or the parts of the tuplet the hand
 // has there. An end that is only a little short of a stronger place is written up to it, the longer the note the more:
 // programs and people both let go of long notes early. In what was played, the last keys of a stroke that come up `early` are held up to
 // the next strike of their voice, or up to the bar line, whatever was struck meanwhile. A beat of silence is a rest in any case, unless
-// the pedal is down.
+// the pedal is down. What is struck short is a sixteenth, and `short` if it was written to be held for half of that only.
 function roundEnds(voice, frames, tuplets, timing, early) {
-  if (!early && !voice.some(({ notes }) => notes.some((note) => note.free))) return;
   const starts = tuplets.map(({ from }) => from);
   const tupletAt = (place) => {
     const tuplet = tuplets[countUpTo(starts, place) - 1];
     return tuplet && place < tuplet.to ? tuplet : null;
   };
+  // How long an eighth is at a place: 12 units, 8 in a triplet.
+  const eighthAt = (place) => {
+    const tuplet = tupletAt(place);
+    if (!tuplet) return EIGHTH;
+    let part = (tuplet.to - tuplet.from) / tuplet.num;
+    while (part > EIGHTH) part /= 2;
+    while (part <= SIXTEENTH) part *= 2;
+    return part;
+  };
+  const shorts = struckShort(voice, frames[frames.length - 1].to, eighthAt);
+  const cutAlike = timing.exact && areCutAlike(voice, eighthAt);
   // Where a note at `at` ends that has a rest before the next one: a sixteenth before that. In a tuplet it is the last of its own places
   // that leaves as much, or the first there is after the note.
   const beforeRest = (next, at) => {
@@ -1875,9 +1923,19 @@ function roundEnds(voice, frames, tuplets, timing, early) {
     return Math.min(next, placeOf(Math.max(Math.floor((end - tuplet.from) / part), Math.floor((at - tuplet.from) / part) + 1)));
   };
   let f = 0;
-  voice.forEach(({ at, raw, grace, rings, notes }, i) => {
+  voice.forEach((stroke, i) => {
+    const { at, raw, grace, rings, notes } = stroke;
     const next = voice[i + 1]?.at ?? frames[frames.length - 1].to;
     while (f + 1 < frames.length && frames[f + 1].from <= at) f++;
+    if (shorts[i]) {
+      const sixteenth = eighthAt(at) / 2;
+      // From an odd place, as the second 32nd of a beat, it would end where nothing can end.
+      if ((at - (tupletAt(at)?.from ?? frames[f].origin)) % sixteenth === 0) {
+        for (const note of notes) [note.end, note.free] = [Math.min(note.again, at + sixteenth), false];
+        stroke.short = cutAlike && soundOf(notes) < SHORT * sixteenth;
+        return;
+      }
+    }
     if (early && !grace) {
       const last = lastEnd(notes);
       let b = f;
@@ -2038,7 +2096,26 @@ function writeVoice(segments, { origin, metre, start, from: barFrom, to: barTo }
     return pieces;
   };
 
+  // What is struck short and has a rest as long as itself behind it becomes one piece of twice the value, wherever the metre has room for
+  // that. From an eighth on the rest stays: it says where the hand is free. What is tied, before or after, is not struck short, nor is a
+  // chord of which a key is held on, nor what the hand goes on from in its other voice before that rest is over: nothing is silent there.
+  // Behind a rest there has to be room for a rest of twice the value as well: strokes that come a sixteenth after every eighth are all
+  // written alike.
+  const goesOn = (from, to) => other.some((segment) => segment.struck && segment.from >= from && segment.from < to);
+  const shortPiece = ({ stroke: { notes, short }, from, to, struck }, next) => {
+    if (!struck || (!short && next <= to) || notes.some(({ end }) => end !== to)) return null;
+    const [piece, ...more] = cut(notePieces, from - origin, to - origin);
+    if (piece[2] < 16 || piece[3] || more.length) return null;
+    const rest = next > to ? cut(restPieces, to - origin, next - origin)[0] : null;
+    if (rest && rest[2] === piece[2] && !goesOn(to, rest[1] + origin)) {
+      const twice = cut(silentTo === from ? restPieces : notePieces, from - origin, rest[1]);
+      if (twice.length === 1) return twice[0];
+    }
+    return short ? piece : null;
+  };
+
   let at = barFrom;
+  let silentTo = null; // where the last rest ends
   const silence = (until, last) => {
     if (until <= at) return;
     // In a voice that comes and goes, only a short rest between two of its notes is worth showing. In the one that leads all are, but for
@@ -2048,8 +2125,10 @@ function writeVoice(segments, { origin, metre, start, from: barFrom, to: barTo }
     const hidden = aside ? events.length === 0 || last || !isShort : !isShort && isFilled();
     for (const piece of cut(restPieces, at - origin, until - origin)) events.push(restEvent(piece, hidden));
     at = until;
+    silentTo = until;
   };
-  for (const { stroke, from, to, struck } of segments) {
+  for (let i = 0; i < segments.length; i++) {
+    const { stroke, from, to, struck } = segments[i];
     const { notes } = stroke;
     silence(from, false);
     if (from === to) {
@@ -2061,6 +2140,7 @@ function writeVoice(segments, { origin, metre, start, from: barFrom, to: barTo }
       events.push(event);
       continue;
     }
+    const short = shortPiece(segments[i], segments[i + 1]?.from ?? barTo);
     let first = struck;
     for (let begin = from; begin < to; ) {
       // Where some keys of a chord are let go before the others, it is written up to there and the others are tied on.
@@ -2070,10 +2150,12 @@ function writeVoice(segments, { origin, metre, start, from: barFrom, to: barTo }
         sounding = notes.filter((note) => note.end > begin);
         for (const note of sounding) if (note.end < end) ({ end } = note);
       }
-      for (const piece of cut(notePieces, begin - origin, end - origin)) {
+      for (const piece of short ? [short] : cut(notePieces, begin - origin, end - origin)) {
         const until = piece[1] + origin;
         const isHeld = !first;
         const event = chordEvent(piece, sounding.map((note) => headOf(note.midi, spell, isHeld, note.end > until)));
+        // What the pedal holds, or the hand after all, is not heard short: it has the value and no dot.
+        event.short = short !== null && soundOf(notes) < NEARLY_SHORT * (short[1] - short[0]);
         if (first) {
           event.step = stroke.step;
           event.rolled = stroke.rolled;
@@ -2083,7 +2165,7 @@ function writeVoice(segments, { origin, metre, start, from: barFrom, to: barTo }
       }
       begin = end;
     }
-    at = to;
+    at = short ? short[1] + origin : to;
   }
   silence(barTo, true);
   for (const { mark } of spans) labelTuplet(mark, events);
@@ -2141,6 +2223,7 @@ const eventOf = (kind, piece, notes, hidden) => ({
   beam: -1,
   rolled: false,
   grace: false,
+  short: false,
   hidden,
   step: -1,
 });
@@ -2235,18 +2318,15 @@ const NATURAL = [0, 2, 4, 5, 7, 9, 11];
 const FLATS = [6, 2, 5, 1, 4, 0, 3]; // the letters in the order a signature flattens them: B E A D G C F
 const SIGNS = new Map([[-2, 'doubleFlat'], [-1, 'flat'], [0, 'natural'], [1, 'sharp'], [2, 'doubleSharp']]);
 
-// The raised degrees of a key, in semitones over its tonic: the first and the fourth; the third, fourth, sixth and seventh.
-const RAISED = { major: [1, 6], minor: [4, 6, 9, 11] };
-
 // Where a key stands and what is before it: { line, alter }. It goes by the name the page has for it, but for one thing: noteName
 // calls a white key outside the scale by its plain name, and in keys with sharps print keeps the letter of the degree that is raised.
 // The leading note of F sharp minor is E sharp, one line below the tonic; as an F it would stand on the line of the tonic,
 // and every step from the one to the other would take a new sign.
 function speller(key) {
   const signature = signatureOf(key);
-  const mode = key?.mode === 'minor' ? 'minor' : 'major';
-  const tonic = 7 * signature + (mode === 'minor' ? 9 : 0);
-  const isRaised = (midi) => signature > 0 && RAISED[mode].includes((midi - tonic + 120) % 12);
+  const tonic = 7 * signature + (key?.mode === 'minor' ? 9 : 0);
+  const raised = raisedDegrees(key);
+  const isRaised = (midi) => signature > 0 && raised.includes((midi - tonic + 120) % 12);
   const known = new Array(128).fill(null);
   return (midi) => {
     let spelled = known[midi];
@@ -2278,7 +2358,8 @@ function signatureOf(key) {
 /**
  * Where a key is written, and altered how: for whoever puts something on a staff that notate has not written.
  * @param {number} midi
- * @param {{ tonic: string, mode: 'major' | 'minor' } | null} key  that of the song (chart.song.key); null: as in C major
+ * @param {{ tonic: string, mode: 'major' | 'minor', raised?: number[] } | null} key  that of the song (chart.song.key); null: as in
+ *   C major
  * @returns {{ line: number, alter: number }} the line as in a Note; -1 is a flat, 1 a sharp
  */
 export function placeOnStaff(midi, key) {
@@ -2502,14 +2583,14 @@ export function notate(chart) {
   const starts = Float64Array.from(frames, (frame) => frame.from);
   const nearLine = nearnessOf(song.ppq);
   const barOf = (tick) => countUpTo(starts, placeOf(tick) + nearLine);
-  const apart = strikesApart(together, gridTest(frames, placeOf, song.ppq), barOf);
+  const apart = strikesApart(together, chart, gridTest(frames, placeOf, song.ppq), barOf);
   let found = lookAtGrid(apart, frames, placeOf, song.ppq);
   const swing = found.isExact ? null : swingOf(apart, frames, placeOf);
   if (swing) {
     placeOf = swing.placeOf;
     found = lookAtGrid(apart, frames, placeOf, song.ppq);
   }
-  const strikes = found.isWritten ? heldInFull(apart, chart) : turnsApart(together);
+  const strikes = found.isWritten ? heldInFull(apart, chart) : turnsApart(together, chart);
   const timing = found.isWritten ? timingWritten(chart, strikes, frames, found) : timingPlayed(chart, strikes, frames, placeOf, swing);
   const { places, tuplets } = placeStrikes(strikes, frames, timing);
   if (!timing.exact) bringTogether(chart, strikes, frames, timing, places);

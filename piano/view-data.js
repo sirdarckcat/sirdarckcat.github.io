@@ -29,8 +29,8 @@ const GIVES_WAY = 1 / 3; // the most a hand's next strike moves over for the nam
 /** px a name in the strip leaves free before the next one of its hand, at the least: the keyline of its block and 4 px of air. */
 export const NAME_CLEAR = 6;
 
-/** What a syllable is given there, as a share of its size: with less a run of them reads as one long word in a glance. */
-export const NAME_AIR = 0.25;
+// What a syllable is given there, as a share of its size: with less a run of them reads as one long word in a glance.
+const NAME_AIR = 0.25;
 
 /** Between two names side by side in the strip, as a share of their size. */
 export const NAME_GAP = 0.28;
@@ -422,7 +422,7 @@ function buildAxis(chart, { naming, views }, strip) {
   const lead = slots(countLead(strip));
   const gaps = new Float64Array(steps.length); // from the step before, in slots
   const least = new Float64Array(steps.length); // what a gap cannot do without
-  const struck = { R: -1, L: -1 }; // each hand's strike before
+  const struck = { R: views[0]?.R ? 0 : -1, L: views[0]?.L ? 0 : -1 }; // each hand's strike before
   for (let i = 1; i < steps.length; i++) {
     const [R, L] = [wide('R', i - 1, false), wide('L', i - 1, false)];
     // Two steps never share a slot, and a step after a bar line leaves room for the line. In letters every name fits into
@@ -433,32 +433,39 @@ function buildAxis(chart, { naming, views }, strip) {
       views[i].L ? aside(L + air) : 0,
     );
     gaps[i] = Math.max(least[i], Math.min(strip.gapCap, gapSlots((steps[i].tick - steps[i - 1].tick) / sixteenth)));
-    // The longest gap (gapCap) leaves room for a second step of two names side by side in letters. A chord in syllables may
-    // be twice as wide: the two gaps that lead to it give way, the longer first; and the last one by itself, so that the
-    // chord is in sight too while play is counted in to the step before it.
-    if (naming === 'letters') continue;
+    // The longest gap (gapCap) leaves room for a second step of two names side by side in letters. A chord of more of them, or in
+    // syllables, may be twice as wide: the two gaps that lead to it give way, the longer first; and the last one by itself, so that
+    // the chord is in sight too while play is counted in to the step before it.
     const room = slots(strip.ahead - Math.max(wide('R', i, true), wide('L', i, true))) - HAIR;
     gaps[i] = Math.max(least[i], Math.min(gaps[i], room - lead));
     if (i > 1 && gaps[i - 1] + gaps[i] > room) {
       gaps[i - 1] = Math.max(least[i - 1], Math.min(gaps[i - 1], Math.max(room / 2, room - gaps[i])));
       gaps[i] = Math.max(least[i], Math.min(gaps[i], room - gaps[i - 1]));
     }
-    // The names of a chord that stand side by side would often reach a little too far, and the strip would have to leave some
-    // out. So the next strike of that hand makes way for them (within bounds, see GIVES_WAY), and so does the bar line,
-    // which must not run through a name whichever hand is next. As far as the chord that is to come stays in sight. Room for
-    // the names comes first: where there is some for them but not for all of the air after them, they have what there is.
+    // A bar line must not run through a name, whichever hand is next: it makes way for the names of a chord that stand side by
+    // side. Syllables would often reach a little too far for the next strike of their hand as well, and the strip would have to
+    // leave some out: so that strike makes way for them too, within bounds (see GIVES_WAY). In letters it does not, and the line
+    // makes way for what the strip has room for. All this as far as the chord that is to come stays in sight. Room for the names
+    // comes first: where there is some for them but not for all of the air after them, they have what there is. What makes way
+    // for the one hand does for the other as well.
     const line = steps[i].bar !== steps[i - 1].bar;
+    const plain = naming === 'letters';
+    let more = 0;
     for (const hand of ['R', 'L']) {
       const from = struck[hand];
-      if (views[i][hand]) struck[hand] = i;
-      if (from < 0 || !(views[i][hand] || line)) continue;
+      const again = Boolean(views[i][hand]);
+      if (again) struck[hand] = i;
+      if (from < 0 || !(line || (again && !plain))) continue;
       let way = 0;
       for (let k = from + 1; k <= i; k++) way += gaps[k];
       const [need, good] = steps[i].bar !== steps[from].bar ? [LINE_CLEAR, LINE_CLEAR] : [NAME_CLEAR, air];
       const lack = slots(wide(hand, from, true) + need) + HAIR - way;
-      const most = Math.min(room - lead - gaps[i], room - gaps[i - 1] - gaps[i], line ? Infinity : way * GIVES_WAY);
-      if (lack <= most) gaps[i] += Math.max(0, Math.min(most, lack + slots(good - need)));
+      let most = Math.min(room - lead - gaps[i], room - gaps[i - 1] - gaps[i]);
+      if (!line) most = Math.min(most, way * GIVES_WAY);
+      else if (again && plain) most = Math.min(most, slots(LINE_CLEAR - NAME_CLEAR) + 2 * HAIR); // more: a name goes
+      if (lack <= most) more = Math.max(more, Math.min(most, lack + slots(good - need)));
     }
+    gaps[i] += more;
   }
   const x = new Float64Array(steps.length);
   for (let i = 1; i < steps.length; i++) x[i] = x[i - 1] + gaps[i];

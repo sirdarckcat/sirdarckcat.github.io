@@ -14,6 +14,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { openedSong } from './fixtures/opened.js';
+import { SONG_FILE } from './fixtures/song.js';
 import { chromium } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
@@ -22,6 +24,8 @@ const RATE = 44100;
 const STORE = 'piano-follow:v1:';
 const STUB = './piano/tests/fixtures/stub-engine.js'; // as seen from the page
 const WAIT = { timeout: 30000, polling: 50 };
+// The song these tests play. Its id is made of the bytes of its file, and is the same wherever that is opened.
+const { record: { id: SONG_ID } } = await openedSong(fs.readFileSync(SONG_FILE), 'The_Entertainer.mid');
 
 const PAGE_HTML = `<!doctype html>
 <meta charset="utf-8">
@@ -38,10 +42,11 @@ const PAGE_HTML = `<!doctype html>
 const PAGE_JS = `import { startApp } from './piano/app.js';
 import { indexedBox } from './piano/library.js';
 import { parseMidi } from './piano/midifile.js';
-import { decodeSong, encodeSong, songFromMidi } from './piano/song.js';
-import { keptSong } from './piano/tests/fixtures/boxes.js';
+import { encodeSong, songFromMidi } from './piano/song.js';
 import { createFakeView } from './piano/tests/fixtures/fake-view.js';
 import { tuneBytes } from './piano/tests/fixtures/midi-bytes.js';
+import { openedSong } from './piano/tests/fixtures/opened.js';
+import { SONG_FILE } from './piano/tests/fixtures/song.js';
 
 const T = (window.T = { view: null, app: null, contexts: [], midi: null, locks: [] });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -55,9 +60,10 @@ window.AudioContext = class extends RealContext {
   }
 };
 
-// What a visit before this one has left: the song these tests play.
+// What a visit before this one has left: the song these tests play, opened from its file.
 T.keep = async () => {
-  const { record, contents } = keptSong(decodeSong(await (await fetch('./piano/songs/where-is-my-husband.json')).json()));
+  const bytes = new Uint8Array(await (await fetch(SONG_FILE)).arrayBuffer());
+  const { record, contents } = await openedSong(bytes, 'The_Entertainer.mid');
   const box = indexedBox(indexedDB);
   await box.open();
   await box.put(record, contents, '');
@@ -312,7 +318,7 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       let model = await look(page);
       assert.deepEqual(
         [model.song.id, model.song.keyName, model.chart.steps, model.input.source],
-        ['where-is-my-husband', 'B\u266d minor', 923, 'none'],
+        [SONG_ID, 'D\u266d major', 952, 'none'],
       );
       assert.equal(await page.evaluate(() => T.contexts.length), 0, 'no audio context before a click');
 
@@ -326,9 +332,9 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       model = await look(page);
       assert.deepEqual(
         [model.input.source, model.practice.state, model.practice.step, model.practice.message],
-        ['keys', 'playing', 0, 'Play all five keys.'],
+        ['keys', 'playing', 0, 'Play all six keys.'],
       );
-      assert.deepEqual(model.practice.range, { from: 0, to: 70 });
+      assert.deepEqual(model.practice.range, { from: 0, to: 105 });
 
       // A wrong key first: named, and nothing moves.
       await page.evaluate(() => T.strike([54], T.screenKey));
@@ -337,30 +343,30 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       assert.equal(model.practice.message, 'That was G\u266d. It is not in this chord.');
 
       // The section, step by step, on the audio context's own clock.
-      const ends = await page.evaluate(() => T.play(71, T.screenKey));
-      assert.deepEqual(ends, new Array(71).fill('hit'), 'every step ends as a hit');
+      const ends = await page.evaluate(() => T.play(106, T.screenKey));
+      assert.deepEqual(ends, new Array(106).fill('hit'), 'every step ends as a hit');
       model = await look(page);
       assert.equal(model.screen, 'summary');
       assert.deepEqual(
         [model.summary.title, model.summary.steps, model.summary.confirmed, model.summary.wrong, model.summary.timed, model.summary.next],
-        ['Chorus 1', 71, 71, 1, false, { section: 1, name: 'Verse 1' }],
+        ['Part A 1', 106, 106, 1, false, { section: 1, name: 'Part A 2' }],
       );
       assert.equal(model.summary.spots.length, 1);
-      assert.deepEqual([model.practice.state, model.practice.step], ['finished', 923]);
+      assert.deepEqual([model.practice.state, model.practice.step], ['finished', 952]);
       assert.equal(await page.evaluate(() => T.contexts.length), 1, 'still the one context');
 
       // What the browser's own storage now holds.
       const stored = await page.evaluate(() => [T.stored('settings').input, T.stored('best'), Object.keys(T.stored('places'))]);
       assert.deepEqual(
         stored,
-        ['keys', { 'where-is-my-husband|both|follow|Chorus 1': { confirmed: 71, steps: 71 } }, ['where-is-my-husband']],
+        ['keys', { [`${SONG_ID}|both|follow|Part A 1`]: { confirmed: 106, steps: 106 } }, [SONG_ID]],
       );
 
       // On to the next section, into its second bar; then the page is loaded again, as on the next visit.
       await page.evaluate(() => T.view.send({ type: 'next' }));
       assert.deepEqual(await page.evaluate(() => T.play(16, T.screenKey)), new Array(16).fill('hit'));
       const left = await look(page);
-      assert.deepEqual([left.screen, left.practice.step, left.practice.section, left.practice.bar], ['practice', 87, 1, 11]);
+      assert.deepEqual([left.screen, left.practice.step, left.practice.section, left.practice.bar], ['practice', 122, 1, 10]);
       await page.evaluate(() => T.app.destroy());
       await open();
       assert.equal(await page.evaluate(() => T.boot()), 'start');
@@ -369,11 +375,8 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       await page.click('#start-keys');
       await page.waitForFunction(() => T.view.last.screen === 'practice', null, WAIT);
       model = await look(page);
-      assert.deepEqual([model.practice.section, model.practice.bar], [1, left.practice.bar], 'taken up in the bar it was left in');
-      assert.ok(
-        model.practice.step > 71 && model.practice.step <= left.practice.step,
-        `at or before the step it was left at (step ${model.practice.step})`,
-      );
+      assert.deepEqual([model.practice.section, model.practice.bar], [1, 10], 'taken up in the bar it was left in');
+      assert.equal(model.practice.step, 119, 'at its first step');
       await page.evaluate(() => T.view.send({ type: 'menu', open: true }));
       model = await look(page);
       assert.deepEqual(
@@ -391,15 +394,15 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
         return [settings.names, song.keyName, practice && practice.message];
       };
       await page.evaluate(() => T.boot());
-      assert.deepEqual(await called(), ['solfege', 'Si\u266d minor', null]);
+      assert.deepEqual(await called(), ['solfege', 'Re\u266d major', null]);
       await page.click('#start-keys');
       await page.waitForFunction(() => T.view.last.screen === 'practice' && T.view.last.input.status === 'listening', null, WAIT);
-      assert.deepEqual(await page.evaluate(() => T.play(2, T.screenKey)), ['hit', 'hit']);
-      await page.evaluate(() => T.strike([69], T.screenKey));
-      const line = (struck, asked) => `That was ${struck}. Play ${asked}. It is the black key just to the right.`;
-      assert.deepEqual(await called(), ['solfege', 'Si\u266d minor', line('La', 'Si\u266d')]);
+      assert.deepEqual(await page.evaluate(() => T.play(4, T.screenKey)), ['hit', 'hit', 'hit', 'hit']);
+      await page.evaluate(() => T.strike([74], T.screenKey));
+      const line = (struck, asked) => `That was ${struck}. Play ${asked}. It is the black key just to the left.`;
+      assert.deepEqual(await called(), ['solfege', 'Re\u266d major', line('Re', 'Re\u266d')]);
       await page.evaluate(() => T.view.send({ type: 'set', key: 'names', value: 'letters' }));
-      assert.deepEqual(await called(), ['letters', 'B\u266d minor', line('A', 'B\u266d')]);
+      assert.deepEqual(await called(), ['letters', 'D\u266d major', line('D', 'D\u266d')]);
       const shown = async () => {
         const { settings } = await look(page);
         return [settings.score, settings.chordNames];
@@ -407,12 +410,12 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       assert.deepEqual(await shown(), ['names', true]);
       await page.evaluate(() => T.view.send({ type: 'set', key: 'score', value: 'staff' }));
       assert.deepEqual(await shown(), ['staff', false]);
-      assert.deepEqual(await called(), ['letters', 'B\u266d minor', line('A', 'B\u266d')], 'what is said stays in names');
+      assert.deepEqual(await called(), ['letters', 'D\u266d major', line('D', 'D\u266d')], 'what is said stays in names');
       assert.deepEqual(await page.evaluate(() => T.play(2, T.screenKey)), ['hit', 'hit'], 'play goes on where it was');
       await page.evaluate(() => T.app.destroy());
       await open();
       await page.evaluate(() => T.boot());
-      assert.deepEqual(await called(), ['letters', 'B\u266d minor', null]);
+      assert.deepEqual(await called(), ['letters', 'D\u266d major', null]);
       assert.deepEqual(await shown(), ['staff', false]);
     }, { locale: 'es-ES' });
   });
@@ -471,7 +474,7 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       await untilListening(page, 'soundcheck', t);
       let model = await look(page);
       assert.deepEqual([model.input.source, model.input.status], ['mic', 'listening']);
-      assert.deepEqual(model.soundcheck.keys.map((key) => key.midi), [34, 58, 73, 80]);
+      assert.deepEqual(model.soundcheck.keys.map((key) => key.midi), [44, 56, 61, 77]);
       assert.deepEqual(
         await page.evaluate(() => [T.contexts.length, T.contexts[0].state]),
         [1, 'running'],
@@ -480,15 +483,18 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       await page.waitForFunction(() => T.view.last.soundcheck && T.view.last.soundcheck.finished, null, WAIT);
       model = await look(page);
       assert.deepEqual(model.soundcheck.keys.map((key) => key.state), ['done', 'done', 'done', 'done']);
+      assert.deepEqual([model.soundcheck.chord.keys.length, model.soundcheck.chord.state], [6, 'done'], 'and the chord it begins with');
       assert.equal(model.soundcheck.level, 'good', 'clicks at half of full scale arrive at a good level');
       assert.ok(
         await page.evaluate(() => T.view.heard.length > 10 && T.view.heard.every((heard) => heard.level <= 0)),
         'what is heard reaches the view',
       );
 
-      // Start playing: from here every click is a match for the step the app waits at.
-      await page.evaluate(() => T.view.send({ type: 'soundcheck-done' }));
-      model = await look(page);
+      // Start playing: from here every click is a match for the step the app waits at. (Looked at before one can come.)
+      model = await page.evaluate(() => {
+        T.view.send({ type: 'soundcheck-done' });
+        return T.look();
+      });
       assert.deepEqual([model.screen, model.practice.state, model.practice.step], ['practice', 'playing', 0]);
       await page.waitForFunction(() => T.view.last.practice.step >= 4, null, WAIT);
       model = await look(page);
@@ -534,10 +540,12 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
     await withPage(async (page) => {
       await page.evaluate(() => {
         T.refusals = 0;
+        T.answerMs = 600; // nobody who reads the question can be faster
         T.realGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-        navigator.mediaDevices.getUserMedia = () => {
+        navigator.mediaDevices.getUserMedia = async () => {
           T.refusals += 1;
-          return Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
+          if (T.answerMs) await new Promise((resolve) => setTimeout(resolve, T.answerMs));
+          throw new DOMException('Permission denied', 'NotAllowedError');
         };
       });
       await page.evaluate((stub) => T.boot({ mic: { urls: { engine: stub } } }), STUB);
@@ -554,7 +562,16 @@ describe('the app in Chromium, with the fake view and the real modules', () => {
       assert.deepEqual([model.input.source, model.input.status], ['none', 'off']);
       assert.equal(await page.evaluate(() => T.refusals), 1);
 
-      // Try again, now allowed: the tap asks again, and the sound check comes up.
+      // Try again: now the browser refuses at once, and nobody has been asked.
+      await page.evaluate(() => (T.answerMs = 0));
+      await page.click('#retry');
+      await page.waitForFunction(() => T.refusals === 2 && T.view.last.screen === 'trouble', null, WAIT);
+      model = await look(page);
+      assert.deepEqual([model.trouble.code, model.trouble.canRetry], ['permission-denied', true]);
+      assert.equal(model.trouble.message, 'The browser refused the microphone without asking you.');
+      assert.match(model.trouble.hint, /^Allow the microphone for this site .* open it in Safari or Chrome instead\.$/);
+
+      // And again, now allowed: the tap asks again, and the sound check comes up.
       await page.evaluate(() => (navigator.mediaDevices.getUserMedia = T.realGetUserMedia));
       await page.click('#retry');
       await untilListening(page, 'soundcheck', t);
@@ -690,7 +707,7 @@ describe('the songs a person opens, in the storage of a real browser', () => {
         };
         await begins();
         await page.evaluate(() => T.open('8 bars.mid'));
-        const notice = 'This browser keeps nothing. The song stays until the page is closed.';
+        const notice = 'It could not be kept. The song stays until the page is closed.';
         assert.deepEqual(await said(page), ['start', '8 bars', notice]);
         await startKeys(page);
         assert.deepEqual(await page.evaluate(() => T.play(2, T.screenKey)), ['hit', 'hit']);

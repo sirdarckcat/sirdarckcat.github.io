@@ -179,9 +179,12 @@ export function scoreHtml(score, cls, lines = 1) {
  * A label: the condensed bold capitals of style.css `.lbl`.
  * @param {string} text
  * @param {string} [cls]  more classes for it
+ * @param {number} [size]  px of its type, where that is not what it stands in says
  * @returns {string} markup
  */
-export const lab = (text, cls = '') => `<span class="lbl${cls ? ` ${cls}` : ''}">${textHtml(text)}</span>`;
+export const lab = (text, cls = '', size = 0) => (
+  `<span class="lbl${cls ? ` ${cls}` : ''}"${size ? ` style="--fs:${size}px"` : ''}>${textHtml(text)}</span>`
+);
 
 /**
  * A row of a sheet that is a button: its name, a line under it, and something at its end.
@@ -197,11 +200,12 @@ export function row({ id, attrs, title, sub = '', tail = '' }) {
 }
 
 /**
- * The field MIDI files are chosen in, for a label that shows where it is: it is not seen itself.
+ * The field MIDI files are chosen in, for a label that shows where it is: it is not seen itself. It offers the files that end as
+ * MIDI files do, also those with words (.kar) and those wrapped in a RIFF file (.rmi): a browser may hide every other file.
  * @param {string} id  what the control is found by (`data-id`)
  * @returns {string} markup
  */
-export const fileHtml = (id) => `<input type="file" class="vh" multiple accept=".mid,.midi,.kar" data-id="${id}">`;
+export const fileHtml = (id) => `<input type="file" class="vh" multiple accept=".mid,.midi,.kar,.rmi" data-id="${id}">`;
 
 /**
  * The files that have been chosen in it. It forgets them, so that choosing the same one again is a change again.
@@ -230,7 +234,8 @@ export function cameHtml(said, error) {
 
 /**
  * A sheet that opens over a screen: a band with its name and the ways out of it, what scrolls under that, and the place of a
- * passing notice of the app, which the sheet would hide. Close is where someone starts who has opened it from the keyboard.
+ * passing notice of the app, which the sheet would hide. That is announced politely, and its place is there before it is. Close is
+ * where someone starts who has opened the sheet from the keyboard.
  * @param {string} name
  * @param {string} body  markup of what scrolls
  * @param {boolean} [toMenu=false]  whether a way back to the menu stands before Close
@@ -244,6 +249,6 @@ export function sheetHtml(name, body, toMenu = false) {
     `${iconSvg('close')}${lab('Close')}</button>`;
   return (
     `<div class="mn"><header class="mn-band"><h2 class="mn-title">${lab(name)}</h2>${toMenu ? menu : ''}${close}</header>` +
-    `<div class="mn-body">${body}</div><p class="mn-notice" data-slot="notice"></p></div>`
+    `<div class="mn-body">${body}</div><div role="status"><p class="mn-notice" data-slot="notice"></p></div></div>`
   );
 }

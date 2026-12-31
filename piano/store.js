@@ -1,5 +1,5 @@
 // What the app keeps between visits, but for the songs of the person, which are kept in library.js: the settings, what the
-// engine learned about the piano, the place in each song, the best pass of each stretch, the microphone picked, whether
+// engine learned about the piano, the place in each song and its key, the best pass of each stretch, the microphone picked, whether
 // the sound check has been done, and whether the person has been told that the screen may go dark. The one song that an
 // earlier version kept here can be read and dropped: it moves to the library.
 //
@@ -13,7 +13,7 @@ import { decodeSong } from './song.js';
 import { NOTE_NAMES } from './theory.js';
 
 const PREFIX = 'piano-follow:v1:';
-const NAMES = ['settings', 'profile', 'places', 'best', 'song', 'current', 'checked', 'device', 'noted'];
+const NAMES = ['settings', 'profile', 'places', 'moved', 'best', 'song', 'current', 'checked', 'device', 'noted', 'stays'];
 
 const MODES = ['follow', 'along', 'listen'];
 const HANDS = ['both', 'right', 'left'];
@@ -33,7 +33,7 @@ const ID_MAX = 64;
 const DEVICE_MAX = 256; // characters of a browser's name for a microphone: four times what any gives
 const BEST_MAX = 6000; // stretches remembered: ten sections, three hand choices and two modes are sixty in a song
 const BEST_KEY_MAX = 200;
-const PLACES_MAX = 500; // as many songs as the library holds
+const SONGS_MAX = 500; // whose place and transposition are remembered: as many as the library holds
 
 /**
  * The settings of a first visit. Frozen.
@@ -121,7 +121,7 @@ function cleanProfile(raw) {
   }
 }
 
-// The two tables are keyed by text that comes from outside (a stored file, the caller), so they are objects
+// The tables are keyed by text that comes from outside (a stored file, the caller), so they are objects
 // without a prototype: a key such as '__proto__' is then a key like any other.
 const table = () => Object.create(null);
 
@@ -129,8 +129,19 @@ const table = () => Object.create(null);
 function cleanPlaces(raw) {
   const out = table();
   if (!isObject(raw)) return out;
-  for (const [id, place] of Object.entries(raw).slice(-PLACES_MAX)) {
+  for (const [id, place] of Object.entries(raw).slice(-SONGS_MAX)) {
     if (isSongId(id) && isObject(place) && Number.isFinite(place.tick) && place.tick >= 0) out[id] = { tick: place.tick };
+  }
+  return out;
+}
+
+// songId -> semitones: what each song is transposed by. One that is played as it is written is not there.
+function cleanMoved(raw) {
+  const out = table();
+  if (!isObject(raw)) return out;
+  for (const [id, value] of Object.entries(raw).slice(-SONGS_MAX)) {
+    const semitones = cleanSetting('transpose', value);
+    if (isSongId(id) && semitones) out[id] = semitones;
   }
   return out;
 }
@@ -177,6 +188,7 @@ function remember(entries, key, value, max) {
  * @returns {{
  *   status: 'ok' | 'missing' | 'full',
  *   settings: Readonly<object>, setSetting: (key: string, value: *) => Readonly<object>,
+ *   use: (songId: string) => Readonly<object>,
  *   playMode: 'follow' | 'along',
  *   profile: object | null, setProfile: (profile: object | null) => void,
  *   place: (songId: string) => { tick: number } | null, setPlace: (songId: string, tick: number) => void,
@@ -187,6 +199,7 @@ function remember(entries, key, value, max) {
  *   checked: boolean, setChecked: (done: boolean) => void,
  *   device: string, setDevice: (id: string) => void,
  *   noted: boolean, setNoted: (told: boolean) => void,
+ *   stays: boolean, setStays: (here: boolean) => void,
  *   returning: boolean,
  *   carry: (from: string, to: string) => void, forget: (songId: string) => void }}
  *
@@ -194,12 +207,14 @@ function remember(entries, key, value, max) {
  *   write of something failed (it is tried again with every later change), 'ok' otherwise. Nothing else tells:
  *   no call here throws, and what could not be written is still held in memory until the page goes.
  * - `settings` is always a complete, valid, frozen Settings object. `setSetting` changes one of them, if the value can
- *   be one (cleanSetting), and returns what is now in force. Four are kept in another way than they are told:
+ *   be one (cleanSetting), and returns what is now in force. Five are kept in another way than they are told:
  *   `keySounds` is kept once for a MIDI keyboard, false at first, and once for the other inputs, and told and set for
  *   the one that `input` names; `chordNames` likewise once for sheet music, false at first, and once for the names, by
- *   what `score` says; listen mode is a visit, so that the `mode` a later visit begins with, and
- *   `playMode` at any time, is the last one that was not 'listen'; and `names` is kept from the first time it is set, be
- *   it to what it was: before, it is what `options.names` says, on every visit anew.
+ *   what `score` says; `transpose` once for every song, 0 at first, and told and set for the one in use; listen mode is a
+ *   visit, so that the `mode` a later visit begins with, and `playMode` at any time, is the last one that was not 'listen';
+ *   and `names` is kept from the first time it is set, be it to what it was: before, it is what `options.names` says, on
+ *   every visit anew.
+ * - `use(songId)` says which song is in use from now on ('' for none, as at first), and returns the settings for it.
  * - `profile` is what the engine's getProfile() returned, as plain JSON data, or null. `setProfile(null)` keeps
  *   the one there is: an engine that has nothing to say has not unlearned the piano.
  * - `place(songId)` is where play was left in a song, as the tick of the step, or null.
@@ -210,11 +225,12 @@ function remember(entries, key, value, max) {
  * - `checked`: whether a sound check has been finished or skipped once.
  * - `device`: the microphone the person picked, by the browser's id for it; '' leaves the choice to the browser.
  * - `noted`: whether the person has been told once that the screen may go dark here.
+ * - `stays`: whether they have been told once that there is no microphone here (host.js 'never'), and have chosen to stay.
  * - `returning`: whether an earlier visit practised here, that is, whether a place, a best pass or a finished
  *   sound check was stored when the store was opened. What this visit does to it changes nothing.
- * - `carry(from, to)` gives a song the place and the best passes of another with the same notes. What it has of its own stays: its
- *   place, and of every stretch the better pass.
- * - `forget(songId)` drops the place and the best passes of a song (keys that start with the id and a bar).
+ * - `carry(from, to)` gives a song the place, the transposition and the best passes of another with the same notes. What it has of
+ *   its own stays: its place and with it the key it is played in, and of every stretch the better pass.
+ * - `forget(songId)` drops the place, the transposition and the best passes of a song (keys that start with the id and a bar).
  */
 export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
   const failed = new Set(); // names whose latest write did not get through
@@ -253,9 +269,12 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
   const kept = { ...cleanSettings(written), midiSounds: on('midiSounds'), staffChords: on('staffChords') };
   if (kept.mode === 'listen') kept.mode = DEFAULT_SETTINGS.mode;
   if (!isObject(written) || cleanSetting('names', written.names) === undefined) kept.names = undefined; // which JSON leaves out
+  const moved = cleanMoved(read('moved'));
+  let inUse = ''; // the song `transpose` is told and set for
   let listening = false;
   function inForce() {
     const { midiSounds, staffChords, ...told } = kept;
+    told.transpose = moved[inUse] ?? 0;
     if (listening) told.mode = 'listen';
     if (kept.input === 'midi') told.keySounds = midiSounds;
     if (kept.score === 'staff') told.chordNames = staffChords;
@@ -268,15 +287,27 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
     if (key === 'chordNames' && kept.score === 'staff') return 'staffChords';
     return key;
   }
+  function transpose(songId, semitones) {
+    if (!isSongId(songId)) return;
+    if (semitones) remember(moved, songId, semitones, SONGS_MAX);
+    else delete moved[songId];
+    write('moved', moved);
+  }
   let settings = inForce();
   let profile = cleanProfile(read('profile'));
   const places = cleanPlaces(read('places'));
   const best = cleanBest(read('best'));
   let song = cleanSong(read('song'));
   let current = ((id) => (isSongId(id) ? id : ''))(read('current'));
+  if (kept.transpose) { // an earlier version had one for all songs: it was chosen for the one that was in use last
+    transpose(current, kept.transpose);
+    kept.transpose = 0;
+    write('settings', kept);
+  }
   let checked = read('checked') === true;
   let device = ((id) => (isDevice(id) ? id : ''))(read('device'));
   let noted = read('noted') === true;
+  let stays = read('stays') === true;
   const returning = checked || Object.keys(places).length > 0 || Object.keys(best).length > 0;
   const stretchesOf = (songId) => Object.keys(best).filter((key) => key.startsWith(`${songId}|`));
 
@@ -292,9 +323,15 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
       const clean = cleanSetting(key, value);
       if (clean === undefined) return settings;
       if (key === 'mode') listening = clean === 'listen';
-      if (clean !== 'listen') kept[keptAs(key)] = clean;
+      if (key === 'transpose') transpose(inUse, clean);
+      else if (clean !== 'listen') kept[keptAs(key)] = clean;
       settings = inForce();
       write('settings', kept);
+      return settings;
+    },
+    use(songId) {
+      inUse = songId;
+      settings = inForce();
       return settings;
     },
     get playMode() {
@@ -315,7 +352,7 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
     setPlace(songId, tick) {
       if (!isSongId(songId) || !Number.isFinite(tick) || tick < 0) return;
       if (Object.hasOwn(places, songId) && places[songId].tick === tick) return;
-      remember(places, songId, { tick }, PLACES_MAX);
+      remember(places, songId, { tick }, SONGS_MAX);
       write('places', places);
     },
     best(key) {
@@ -365,11 +402,21 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
       noted = told === true;
       write('noted', noted ? true : null);
     },
+    get stays() {
+      return stays;
+    },
+    setStays(here) {
+      stays = here === true;
+      write('stays', stays ? true : null);
+    },
     carry(from, to) {
       if (!isSongId(to)) return;
-      if (Object.hasOwn(places, from) && !Object.hasOwn(places, to)) {
-        remember(places, to, { ...places[from] }, PLACES_MAX);
-        write('places', places);
+      if (!Object.hasOwn(places, to)) {
+        if (moved[from] && !moved[to]) transpose(to, moved[from]);
+        if (Object.hasOwn(places, from)) {
+          remember(places, to, { ...places[from] }, SONGS_MAX);
+          write('places', places);
+        }
       }
       const better = stretchesOf(from)
         .map((key) => ({ key: to + key.slice(from.length), pass: best[key] }))
@@ -385,6 +432,7 @@ export function createStore(storage, { names = DEFAULT_SETTINGS.names } = {}) {
         delete places[songId];
         write('places', places);
       }
+      if (moved[songId]) transpose(songId, 0);
       const keys = stretchesOf(songId);
       for (const key of keys) delete best[key];
       if (keys.length) write('best', best);

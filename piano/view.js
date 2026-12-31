@@ -12,12 +12,13 @@
 // - the place of every part: each part's root element is put at its rectangle of the Layout, and the Layout's
 //   sizes are set as custom properties for the CSS to read (no layout by media query anywhere);
 // - which screen shows, its name in the title of the document, and the focus of someone who works by keyboard, which
-//   goes with the place where Pause and the big button take turns;
+//   goes with the place where Pause and the big button take turns, and where the answers to an offer stand for a while;
 // - which of two parts shows the music, the strip or the sheet: the one the Layout has a place for. The other is hidden and
 //   handed nothing, and when it is wanted again it comes up where play is. What the sheet needs comes when the page already
 //   stands, and then the song has to be written down (score-load.js): until both are done the strip stands in for it, and
 //   where there can be no sheet the start page and the menu are told why;
-// - whether the words of the song stand under it: where it has some, they are wanted, and the Layout has a band for them;
+// - whether the words of the song stand under it: where they are wanted, somebody sings in the section or the bars that are
+//   practised, and the Layout has a band for them;
 // - the sheet over it, which is the menu or the songs it leads to: the scrim, the focus going in and coming back, Tab kept
 //   inside, Escape and the system's Back, the rest of the page made inert. Going from one to the other the sheet stays open;
 // - files dropped on the page, which are opened like those that were chosen among the songs;
@@ -27,12 +28,14 @@
 // - taps: those that were meant for what stood under the finger a moment ago are dropped, among them the second half of a
 //   double tap on Pause (a calm second tap goes on), and they strike no key of a piano that has come up there; a second
 //   finger's tap on a button, of which browsers make no click, is given its click;
-// - the passing notice.
+// - the passing notice: over the screen, or in the sheet that is open over that, never in both. It is announced politely, but for
+//   the practice screen, where the message line is the one thing that speaks.
 //
 // The parts (view-strip.js, view-score.js, view-lyrics.js, view-keys.js, view-sign.js, view-pages.js, view-menu.js,
 // view-songs.js) draw everything else, each inside its own root and knowing nothing of the others. Their contracts are the
 // headers of those files.
 
+import { isSungIn } from './lyric-rows.js';
 import { createScore, onScore, scoreFacts, scoreFor, scoreReady, scoreShown, scoreState } from './score-load.js';
 import { buildDisplay, chartFacts, displayKey, letterKeys, letterStarts, LETTER_SHIFT_MAX } from './view-data.js';
 import { measureLettering, textHtml } from './view-glyphs.js';
@@ -70,7 +73,8 @@ const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabi
  * @typedef {object} PartState
  * @property {import('./model.js').Model} model  exactly as the controller made it; never changed here
  * @property {import('./view-layout.js').Layout} layout  the same object until the size of the view, the facts of the
- *   chart, what the notes are called, the mode or the way the part is shown change (compare by identity)
+ *   chart, what the notes are called, the mode, the way the part is shown or whether anybody sings in the stretch change
+ *   (compare by identity)
  * @property {object | null} display  view-data.js buildDisplay(model.chart, layout, { names, chordNames }), both as in
  *   `model.settings`: the same object until the chart, the key windows or one of the two change; null while there is no
  *   chart ('loading', 'empty')
@@ -201,6 +205,7 @@ export function createView(root, { onAction }) {
   };
   const pauseButton = controlsEl.querySelector('.sg-pause');
   const mainButtonEl = controlsEl.querySelector('.sg-main');
+  const answerEl = controlsEl.querySelector('.sg-answer'); // the first of two, which come and go together
   // A part that fails must not take the rest of the screen with it: what it threw is reported once, and the
   // other parts are still drawn. A method a part does not have (frame, heard) is simply not called.
   const reported = new Set();
@@ -246,7 +251,9 @@ export function createView(root, { onAction }) {
   let press = null; // the last press of a finger or the mouse, until something else is used: { at, x, y, onKeys }
   let second = null; // a button another finger went down on while the first was still on the glass: { id, button }
   let change = null; // when other controls last came up under the fingers: { at, until, by } (changed)
-  let turn = null; // the same for the big button, which means now this and now that, and for Pause beside it
+  let turn = null; // the same for the big button, which means now this and now that, and for Pause beside it,
+  let turning = ''; // or for all but Menu where the answers to an offer have come or gone: which buttons that are
+  let unread = 0; // until when, after that, one that is pressed by keyboard was meant for what stood there before
   let meaning = ''; // what it says
   let lent = false; // it has the focus that was Pause's (passFocus)
   let noticeId = null;
@@ -422,9 +429,13 @@ export function createView(root, { onAction }) {
   }
 
   // Pressed, Pause gives its place to the big button, and gets it back when play goes on. The focus goes with the place:
-  // the same key pauses and goes on, as the same finger does. `focused`: what had it before the two were drawn.
+  // the same key pauses and goes on, as the same finger does. An offer takes it to its first answer, and leaves it to the big
+  // button. `focused`: what had it before they were drawn.
   function passFocus(focused) {
-    if (pauseButton.hidden) {
+    if (focused && focused.hidden && (!answerEl.hidden || focused.matches('.sg-answer'))) {
+      (answerEl.hidden ? mainButtonEl : answerEl).focus({ preventScroll: true });
+      lent = false;
+    } else if (pauseButton.hidden) {
       if (focused !== pauseButton) return;
       mainButtonEl.focus({ preventScroll: true });
       lent = true;
@@ -455,6 +466,12 @@ export function createView(root, { onAction }) {
     call('sign', 'heard', event);
   }
 
+  // Whether the words are to have a place: where nobody sings in what is practised it belongs to the music and the keys.
+  function wantsLyrics() {
+    const { chart, practice, settings } = model;
+    return Boolean(settings.lyrics && chart) && (practice ? isSungIn(chart, practice.range) : chart.lyrics.length > 0);
+  }
+
   // The Layout for the Model on show, made anew only when something it depends on is another. `music`: what it has to know of the
   // song to make room for it as sheet music (score-layout.js scoreFacts); null for the Layout with the strip.
   function layoutWith(music) {
@@ -462,7 +479,7 @@ export function createView(root, { onAction }) {
     const score = music ? 'staff' : 'names';
     const asked = {
       ...facts, screenKeys: model.input.source === 'keys', names, pause: mode === 'follow', score, chordNames: Boolean(music) && chordNames,
-      lyrics: Boolean(model.settings.lyrics && model.chart && model.chart.lyrics.length),
+      lyrics: wantsLyrics(),
     };
     const key = `${size.w}x${size.h}@${size.k}|${Object.values(asked).join('|')}`;
     const last = made[score];
@@ -561,8 +578,14 @@ export function createView(root, { onAction }) {
     const lack = onPractice && !model.menu ? '' : lackOf(chart);
     const state = { model, layout, display, letters: screenKeys && lettersUsed ? letterRows() : null, lack };
     if (onPractice) {
-      const { label } = mainButton(model);
-      if (meaning && label !== meaning) turn = turned();
+      const { offer } = model.practice;
+      const label = offer || mainButton(model).label;
+      if (meaning && label !== meaning) {
+        const asked = offer || !answerEl.hidden;
+        turn = turned();
+        turning = asked ? '.sg-controls .btn:not(.sg-menu)' : '.sg-main, .sg-pause';
+        if (asked) unread = now() + SETTLE;
+      }
       meaning = label;
       const focused = byKeyboard ? doc.activeElement : null;
       call('sign', 'update', state);
@@ -600,18 +623,15 @@ export function createView(root, { onAction }) {
     drawNotice(arrived || relaid);
   }
 
-  // A notice shows while the Model holds one; a new id shows it afresh. `moved`: what it lies over is another screen now, or of
-  // another size. (Called when that is drawn: the notice keeps clear of the buttons that are there.)
+  // A notice shows while the Model holds one, here as long as no sheet is open: that has it in itself. `moved`: what it lies over is
+  // another screen now, or of another size. (Called when that is drawn: the notice keeps clear of the buttons that are there.)
   function drawNotice(moved = false) {
-    const { notice } = model;
-    if (!notice) {
-      if (noticeId !== null) noticeEl.classList.remove('on');
-      noticeId = null;
-    } else if (moved || notice.id !== noticeId) {
-      noticeId = notice.id;
-      placeNotice(notice);
-      noticeEl.classList.add('on');
-    }
+    const { notice, menu } = model;
+    if (practiceEl.hidden && !menu) noticeEl.setAttribute('aria-live', 'polite');
+    else noticeEl.removeAttribute('aria-live');
+    if (notice && (moved || notice.id !== noticeId)) placeNotice(notice);
+    noticeId = notice ? notice.id : null;
+    noticeEl.classList.toggle('on', Boolean(notice) && !menu);
   }
 
   // ---------------------------------------------------------------- the letter rows
@@ -747,7 +767,7 @@ export function createView(root, { onAction }) {
   // the same place is dropped, the second half of a double tap, and not a quick one elsewhere.
   const again = (one) => Math.hypot(press.x - one.by.x, press.y - one.by.y) <= SAME_PLACE;
   const late = (one) => Boolean(one) && (press.at < one.at || (press.at < one.until && (!one.by || again(one))));
-  const isLate = (target) => Boolean(press) && (late(change) || (late(turn) && Boolean(target.closest('.sg-main, .sg-pause'))));
+  const isLate = (target) => Boolean(press) && (late(change) || (late(turn) && Boolean(target.closest(turning))));
 
   function onPointerDown(event) {
     byKeyboard = false;
@@ -771,13 +791,16 @@ export function createView(root, { onAction }) {
   const byPointer = (event) => event.detail > 0 || Boolean(event.pointerType);
 
   // A click long after the last press is no finger's: it was made by the keyboard, or by a tool that clicks for the
-  // person. It is taken, and no finger was on its way to what stood there before it.
+  // person. It is taken, and no finger was on its way to what stood there before it. But an offer comes up by itself and has
+  // the focus of a button that somebody may be about to press by keyboard, and that one has its focus back when it goes.
   function onPress(event) {
     if (press && event.timeStamp - press.at > LONGEST_TAP) press = null;
-    if (!byPointer(event) || !isLate(event.target)) return;
+    const tapped = byPointer(event);
+    const early = tapped ? isLate(event.target) : byKeyboard && now() < unread && Boolean(event.target.closest(turning));
+    if (!early) return;
     event.preventDefault();
     event.stopPropagation();
-    releaseFocus();
+    if (tapped) releaseFocus();
   }
 
   // After a tap the thing tapped must not keep the focus: Space and the pedal's keys would go to it.

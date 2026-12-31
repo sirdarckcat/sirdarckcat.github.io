@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
+import { createNoteMatcher } from '../matcher.js';
 import { countsAsTry, createSession } from '../session.js';
 
 // ------------------------------------------------------------- helpers
@@ -242,8 +243,10 @@ function untilDue(session, chart, now) {
 // target is the step play is on with the steps that follow queued behind it, each with the keys
 // the chart gives it and those it may be struck with (see alsoOf), or nothing while play is not
 // under way. In play-along mode the target says that it is timed, and there is none either while
-// the song is still further before the step than any window and notice reach.
-function checkState(session, chart, label = 'state') {
+// the song is still further before the step than any window and notice reach. `calledBack`: the
+// session was just told of a strike made that early, so that the source is to be told of the step
+// anew: at the next tick, however late it was with the strike.
+function checkState(session, chart, label = 'state', calledBack = false) {
   const { mode, results, stats, position, running, paused, done, loop, autoAdvance } = session.state;
   const tally = { hits: 0, early: 0, late: 0, misses: 0, skipped: 0, unconfirmed: 0, wrong: 0 };
   const counter = { hit: 'hits', early: 'early', late: 'late', miss: 'misses', skipped: 'skipped', unconfirmed: 'unconfirmed' };
@@ -284,7 +287,8 @@ function checkState(session, chart, label = 'state') {
   }
   assert.equal(results[position].status, 'pending', `${label}: the current step is pending`);
   if (!target) {
-    assert.ok(mode === 'tempo' && session.state.songTime < chart.steps[position].time, `${label}: a target, but for a count-in`);
+    const early = session.state.songTime < chart.steps[position].time;
+    assert.ok(mode === 'tempo' && (early || calledBack), `${label}: a target, but for a count-in`);
     return;
   }
   assert.equal(target.id, position, `${label}: the target is the current step`);
@@ -1050,7 +1054,6 @@ test('events of other types are ignored', () => {
     session.start(0);
     const before = JSON.stringify(session.state.results);
     const others = [
-      { type: 'progress', id: 0, have: [60], missing: [] },
       { type: 'hear', time: 1, level: -20, notes: [] },
       { type: 'bogus', id: 0 },
     ];
@@ -2825,6 +2828,8 @@ test('countsAsTry: the rule the sound check goes by as well', () => {
   assert.equal(countsAsTry({ type: 'unclear', confidence: 0.1 }, 1), true);
   assert.equal(countsAsTry({ type: 'unclear', confidence: 0.09 }, 1), false);
   assert.equal(countsAsTry({ type: 'wrong', confidence: 0.01 }, 1), true, 'a wrong strike is one whatever goes with it');
+  assert.equal(countsAsTry({ type: 'progress' }, 1), true);
+  assert.equal(countsAsTry({ type: 'progress', confidence: 0 }, 1), false, 'the page has heard that it was none');
   assert.equal(countsAsTry({ type: 'wrong' }, 0.3), false);
   assert.equal(countsAsTry({ type: 'unclear' }, -2), false);
   assert.equal(countsAsTry({ type: 'unclear' }, NaN), false);
@@ -2949,6 +2954,328 @@ test('wait mode: the unclear strike that makes as many as asked for leaves the s
   assert.deepEqual(session.handle(match(2), 7), [hitEvent(2)]);
   assert.deepEqual(session.state.results[2], { status: 'hit', offset: null, wrong: 0, unclear: 2 });
   assert.deepEqual(session.handle(unclear(3), 8), [{ type: 'unclear', step: 3, notes: [], tries: 1 }], 'a new step, a new count');
+  checkState(session, chart);
+});
+
+// Some keys of a chord heard: those that count now, and the rest.
+const progress = (id, have, missing, more) => ({ type: 'progress', id, have, missing, ...more });
+// A try, as a session passes it on.
+const aTry = (step, tries, notes = []) => ({ type: 'unclear', step, notes, tries });
+const chords = (count) => makeChart(Array.from({ length: count }, (_, i) => [i, [60 + i, 64 + i, 67 + i]]));
+
+test('wait mode: a strike that brings nothing new of its chord is a try, and as many as asked for move play on', () => {
+  const chart = chords(4);
+  const session = createSession(chart, { autoAdvance: 3 });
+  session.start(0);
+  assert.deepEqual(session.handle(progress(0, [60, 64], [67]), 1), [], 'the first keys of it: the chord is being found');
+  assert.deepEqual(session.state.results[0], { status: 'pending', offset: null, wrong: 0, unclear: 0 });
+  assert.deepEqual(session.handle(progress(0, [64, 60], [67]), 2), [aTry(0, 1, [60, 64])], 'the same keys once more');
+  assert.deepEqual(session.handle(progress(0, [64], [60, 67]), 3), [aTry(0, 2, [64])], 'fewer of them');
+  assert.equal(session.state.position, 0, 'two are not three');
+  assert.deepEqual(session.handle(progress(0, [60, 64], [67]), 4), [aTry(0, 3, [60, 64]), unconfirmedEvent(0)]);
+  assert.deepEqual(session.state.results[0], { status: 'unconfirmed', offset: null, wrong: 0, unclear: 3 });
+  assert.deepEqual([session.state.stats.wrong, session.state.stats.unconfirmed], [0, 1], 'and nobody has struck anything wrong');
+  // The next step begins with nothing heard, also where it asks for the same keys.
+  assert.deepEqual(session.handle(progress(1, [61], [65, 68]), 5), []);
+  assert.deepEqual(session.handle(progress(1, [], [61, 65, 68]), 6), [aTry(1, 1)], 'no key of it at all, all the same');
+  checkState(session, chart);
+
+  // Where play is never to move on by itself the tries are counted, and it stays.
+  const never = createSession(chart);
+  never.start(0);
+  never.handle(progress(0, [60], [64, 67]), 1);
+  for (let tries = 1; tries <= 20; tries++) assert.deepEqual(never.handle(progress(0, [60], [64, 67]), 1 + tries), [aTry(0, tries, [60])]);
+  assert.equal(never.state.position, 0);
+  checkState(never, chart);
+});
+
+test('wait mode: a chord found key by key takes no try, whatever fades meanwhile', () => {
+  const chart = chords(3);
+  const session = createSession(chart, { autoAdvance: 1 });
+  session.start(0);
+  assert.deepEqual(session.handle(progress(0, [67], [60, 64]), 1), []);
+  assert.deepEqual(session.handle(progress(0, [64], [60, 67]), 9), [], 'the first key has faded, and this one is new');
+  assert.deepEqual(session.handle(match(0), 12), [hitEvent(0)]);
+  session.handle(progress(1, [61], [65, 68]), 13);
+  session.handle(progress(1, [65], [61, 68]), 15);
+  assert.deepEqual(session.handle(progress(1, [61], [65, 68]), 17), [aTry(1, 1, [61]), unconfirmedEvent(1)], 'one it has had is not new');
+  checkState(session, chart);
+});
+
+test('wait mode: a chord heard whole that the source does not call the step is a try at once', () => {
+  const chart = chords(3);
+  const session = createSession(chart, { autoAdvance: 2 });
+  session.start(0);
+  assert.deepEqual(session.handle(progress(0, [60, 64, 67], []), 1), [aTry(0, 1, [60, 64, 67])]);
+  assert.deepEqual(session.handle(progress(0, [60, 64, 67], []), 2), [aTry(0, 2, [60, 64, 67]), unconfirmedEvent(0)]);
+  checkState(session, chart);
+});
+
+test('wait mode: tries of a chord are counted by one rule, whichever way the source tells of them', () => {
+  const chart = chords(4);
+  const session = createSession(chart, { autoAdvance: 4 });
+  session.start(0);
+  assert.deepEqual(session.handle(unclear(0, [60, 64, 40], { confidence: 0.3 }), 1), [aTry(0, 1, [40, 60, 64])]);
+  const once = session.handle(progress(0, [60, 64], [67]), 2);
+  assert.deepEqual(once, [aTry(0, 2, [60, 64])], 'keys an unclear strike has brought are not new');
+  assert.deepEqual(session.handle(progress(0, [60, 64], [67]), 2.3), [noTry(0, 2, [60, 64])], 'nobody tries again so soon');
+  assert.deepEqual(session.handle(unclear(0, [60]), 2.39), [noTry(0, 2, [60])]);
+  // By when the strikes were made, where the source says it.
+  assert.deepEqual(session.handle(progress(0, [60], [64, 67], { time: 2.7, onsetTime: 2.35 }), 2.7), [noTry(0, 2, [60])]);
+  assert.deepEqual(session.handle(progress(0, [60], [64, 67], { time: 2.7, onsetTime: 2.4 }), 2.7), [aTry(0, 3, [60])]);
+  assert.deepEqual(types(session.handle(unclear(0, [60]), 3.2)), ['unclear', 'advance']);
+  checkState(session, chart);
+});
+
+test('wait mode: tries that may have been the noise of the room count together only when they come close together', () => {
+  const chart = evenChart(4);
+  const faint = (step, at) => unclear(step, [], { time: at, onsetTime: at, faint: true });
+  const clear = (step, at) => unclear(step, [], { time: at, onsetTime: at });
+  const tries = (session, events) => events.map(([make, at]) => session.handle(make(session.state.position, at), at)[0].tries);
+
+  // Somebody who plays strikes again within seconds: three within 15 s are as good as any three.
+  const player = createSession(chart, { autoAdvance: 3 });
+  player.start(0);
+  assert.deepEqual(tries(player, [[faint, 1], [faint, 8]]), [1, 2]);
+  assert.deepEqual(player.handle(faint(0, 16), 16), [aTry(0, 3), unconfirmedEvent(0)]);
+  assert.deepEqual(tries(player, [[faint, 17]]), [1], 'the next step has a count of its own');
+  checkState(player, chart);
+
+  // Talk makes one now and then. However long it goes on, no three of them come together.
+  const nobody = createSession(chart, { autoAdvance: 3 });
+  nobody.start(0);
+  const talk = Array.from({ length: 40 }, (_, i) => [faint, 1 + 7.6 * i]);
+  assert.deepEqual(tries(nobody, talk), [1, ...Array(39).fill(2)]);
+  assert.equal(nobody.state.position, 0);
+  // The one that comes at last soon enough makes them three, whichever kind it is.
+  const last = talk[39][1];
+  assert.deepEqual(types(nobody.handle(clear(0, last + 7), last + 7)), ['unclear', 'advance']);
+  checkState(nobody, chart);
+});
+
+test('wait mode: tries that were strikes stand for good, and those of the room are no more than those around them', () => {
+  const chart = evenChart(4);
+  const faint = (at) => unclear(0, [], { time: at, onsetTime: at, faint: true });
+  const clear = (at) => unclear(0, [], { time: at, onsetTime: at });
+  const tries = (session, events) => events.map((event) => session.handle(event, event.time)[0].tries);
+  const session = createSession(chart, { autoAdvance: 3 });
+  session.start(0);
+  assert.deepEqual(tries(session, [clear(1), faint(30), faint(40)]), [1, 1, 2], 'a strike of long ago does not make two into three');
+  assert.deepEqual(tries(session, [clear(100), faint(104), faint(130)]), [2, 2, 2], 'nor do two of them make one into three');
+  assert.deepEqual(session.handle(clear(300), 300), [aTry(0, 3), unconfirmedEvent(0)], 'three strikes are three, whenever they come');
+  assert.equal(session.state.results[0].unclear, 3);
+  checkState(session, chart);
+
+  // The time grows with the number of tries: 5 s for each.
+  const five = createSession(chart, { autoAdvance: 5 });
+  five.start(0);
+  assert.deepEqual(tries(five, [1, 7, 13, 19].map(faint)), [1, 2, 3, 4]);
+  assert.deepEqual(tries(five, [faint(27)]), [4], 'the first was made 26 s ago');
+  assert.deepEqual(types(five.handle(faint(30), 30)), ['unclear', 'advance']);
+  const one = createSession(chart, { autoAdvance: 1 });
+  one.start(0);
+  assert.deepEqual(types(one.handle(faint(1), 1)), ['unclear', 'advance'], 'one try is one try');
+  // Where play is never to move on by itself they are only counted.
+  const never = createSession(chart);
+  never.start(0);
+  assert.deepEqual(tries(never, [1, 50, 100, 150].map(faint)), [1, 2, 3, 4]);
+
+  // A chord struck again without its missing key is one of them like any other, and a step tried afresh starts afresh.
+  const chord = createSession(chords(2), { autoAdvance: 3 });
+  const again = (at) => progress(0, [60], [64, 67], { time: at, onsetTime: at, faint: true });
+  chord.start(0);
+  chord.handle(again(1), 1);
+  assert.deepEqual(tries(chord, [again(2), again(10), again(18)]), [1, 2, 2]);
+  chord.seek(0, 19);
+  chord.handle(again(20), 20);
+  assert.deepEqual(tries(chord, [again(21), again(22)]), [1, 2]);
+  checkState(chord, chords(2));
+});
+
+test('wait mode: a chord is found from its beginning after a seek and after a pause, and its tries stand after the pause', () => {
+  const chart = chords(4);
+  const session = createSession(chart, { autoAdvance: 3 });
+  session.start(0);
+  session.handle(progress(0, [60, 64], [67]), 1);
+  assert.deepEqual(session.handle(progress(0, [60, 64], [67]), 2), [aTry(0, 1, [60, 64])]);
+  session.pause(3);
+  assert.deepEqual(session.handle(progress(0, [60, 64], [67]), 4), [], 'paused: nothing counts');
+  session.resume(5);
+  assert.deepEqual(session.handle(progress(0, [60, 64], [67]), 6), [], 'the source has begun the chord again, and so has the player');
+  assert.deepEqual(session.handle(progress(0, [60, 64], [67]), 7), [aTry(0, 2, [60, 64])]);
+  session.seek(0, 8);
+  assert.deepEqual(session.handle(progress(0, [60, 64], [67]), 9), []);
+  assert.deepEqual(session.handle(progress(0, [60, 64], [67]), 10), [aTry(0, 1, [60, 64])]);
+  // One about a step play has left, or is not on yet, says nothing about this one.
+  assert.deepEqual(session.handle(progress(1, [61], [65, 68]), 11), []);
+  assert.deepEqual(session.handle(progress(1, [61], [65, 68]), 12), []);
+  assert.equal(session.state.results[0].unclear, 1);
+  checkState(session, chart);
+});
+
+test('play along: what is heard of a chord is no try, for the clock moves play on', () => {
+  const chart = chords(3);
+  const session = playAlong(chart, { autoAdvance: 1 });
+  for (const at of [100, 100.05, 100.1]) assert.deepEqual(session.handle(progress(0, [60], [64, 67]), at), []);
+  assert.deepEqual(session.handle(progress(0, [60, 64, 67], []), 100.12), []);
+  assert.equal(session.state.results[0].unclear, 0);
+  checkState(session, chart);
+});
+
+test('wait mode: with exact keys a chord is found by as many strikes as it takes, and none of them is a try', () => {
+  const chart = chords(2);
+  const session = createSession(chart, { autoAdvance: 1 });
+  const matcher = createNoteMatcher();
+  session.start(0);
+  matcher.setTarget(session.target());
+  const heard = [];
+  const strike = (midi, at) => {
+    const said = [...matcher.noteOn(midi, at), ...matcher.noteOff(midi, at + 0.1)];
+    for (const event of said) heard.push(event.type, ...session.handle(event, at));
+  };
+  // One finger that strikes every key of the chord twice before it goes on to the next.
+  [60, 60, 64, 60, 64, 64].forEach((midi, i) => strike(midi, 1 + i));
+  assert.deepEqual(heard, ['progress', 'progress'], 'the matcher speaks of a key when it is new, and the session has nothing to say to it');
+  strike(67, 9);
+  assert.deepEqual(heard.slice(2), ['match', hitEvent(0)]);
+  assert.equal(session.state.results[0].unclear, 0);
+});
+
+// The step before, struck once more.
+const repeatOf = (step, notes, status = 'hit') => ({ type: 'repeat', step, status, notes });
+// Three chords and a key, of which the first two and the last two have keys in common.
+const neighbours = () => makeChart([[0, [60, 64, 67]], [1, [60, 65, 69]], [2, [62]], [3, [62, 64]], [4, [67]]]);
+// A session at step 1, step 0 having been found key by key, the last one at 3.
+function foundFirst(options) {
+  const chart = neighbours();
+  const session = createSession(chart, options);
+  session.start(0);
+  session.handle(progress(0, [60], [64, 67]), 1);
+  session.handle(progress(0, [60, 64], [67]), 2);
+  assert.deepEqual(session.handle(match(0), 3), [hitEvent(0)], 'taken with the last key found');
+  return { chart, session };
+}
+
+test('wait mode: a chord found key by key and then struck whole is no try at the step after it, and no mistake', () => {
+  const { chart, session } = foundFirst({ autoAdvance: 1 });
+  // Whatever the source makes of it, it names keys of the chord that is done: all of them or some.
+  assert.deepEqual(session.handle(unclear(1, [67, 60, 64], { confidence: 0.6 }), 4), [repeatOf(0, [60, 64, 67])]);
+  assert.deepEqual(session.handle(unclear(1, [64], { confidence: 0.02 }), 5), [repeatOf(0, [64])]);
+  assert.deepEqual(session.handle(wrong(1, [67]), 6.5), [repeatOf(0, [67])], '3.5 s after it was taken');
+  assert.deepEqual(session.handle({ ...wrong(1, [64]), counted: false }, 6.5), [repeatOf(0, [64])]);
+  assert.deepEqual(session.state.results[1], { status: 'pending', offset: null, wrong: 0, unclear: 0 });
+  assert.deepEqual([session.state.position, session.state.stats.wrong, session.state.stats.streak], [1, 0, 1]);
+  // After that it is what it is.
+  assert.deepEqual(session.handle(wrong(1, [67]), 6.6), [{ type: 'wrong', step: 1, notes: [67] }]);
+  assert.deepEqual(session.handle(unclear(1, [67]), 7), [aTry(1, 1, [67]), unconfirmedEvent(1)]);
+  checkState(session, chart);
+  // It goes by when the strike was made, not by when the source told of it; and by the step before, however that one ended.
+  const made = (onsetTime, now) => session.handle(unclear(2, [65], { time: now, onsetTime }), now);
+  assert.deepEqual(made(10.45, 10.8), [repeatOf(1, [65], 'unconfirmed')]);
+  assert.deepEqual(made(10.55, 10.9), [aTry(2, 1, [65]), unconfirmedEvent(2)]);
+  checkState(session, chart);
+});
+
+test('wait mode: what may be the step that is asked for is never taken for the one before it', () => {
+  const fresh = () => foundFirst({ autoAdvance: 0 }).session;
+  const tries = (session, notes, now = 4) => session.handle(unclear(1, notes), now);
+  assert.deepEqual(tries(fresh(), [60]), [aTry(1, 1, [60])], 'both have that key');
+  assert.deepEqual(tries(fresh(), [60, 64, 69]), [aTry(1, 1, [60, 64, 69])], 'one of the keys is of this step alone');
+  assert.deepEqual(tries(fresh(), [64, 66]), [aTry(1, 1, [64, 66])], 'one is of neither');
+  assert.deepEqual(tries(fresh(), []), [aTry(1, 1)], 'no key is named');
+  assert.deepEqual(fresh().handle(wrong(1, [66]), 4), [{ type: 'wrong', step: 1, notes: [66] }]);
+  // A key that only this step has says that the player is there: what follows is a slip at it, or a try.
+  const there = fresh();
+  assert.deepEqual(there.handle(progress(1, [60, 65], [69]), 4), []);
+  assert.deepEqual(there.handle(wrong(1, [67]), 5), [{ type: 'wrong', step: 1, notes: [67] }]);
+  assert.deepEqual(there.handle(unclear(1, [60, 64]), 6), [aTry(1, 1, [60, 64])]);
+  // And a key they share says nothing of the kind.
+  const shared = fresh();
+  assert.deepEqual(shared.handle(progress(1, [60], [65, 69]), 4), []);
+  assert.deepEqual(shared.handle(unclear(1, [60, 64, 67]), 5), [repeatOf(0, [60, 64, 67])]);
+});
+
+test('wait mode: a wrong key of a step that one strike completed is a slip at the next one', () => {
+  const chart = neighbours();
+  const session = createSession(chart);
+  session.start(0);
+  // The keys of a chord never land at one instant, and the source may tell of them one by one.
+  session.handle(progress(0, [60], [64, 67]), 1);
+  session.handle(progress(0, [60, 64], [67]), 1.05);
+  session.handle(match(0), 1.1);
+  assert.deepEqual(session.handle(wrong(1, [64]), 2), [{ type: 'wrong', step: 1, notes: [64] }], 'it lies beside a key of this step');
+  const whole = session.handle(unclear(1, [60, 64, 67]), 3);
+  assert.deepEqual(whole, [repeatOf(0, [60, 64, 67])], 'a whole chord that is unclear is the one before');
+  session.handle(match(1), 4);
+  session.handle(match(2), 5);
+  // It goes by when the chord was struck, not by when the source told that it was the one.
+  const late = createSession(neighbours());
+  late.start(0);
+  late.handle(progress(0, [60], [64, 67]), 1);
+  late.handle(match(0, { time: 1.6, onsetTime: 1.1 }), 1.6);
+  assert.deepEqual(late.handle(wrong(1, [64]), 2), [{ type: 'wrong', step: 1, notes: [64] }]);
+  // After a single key: somebody who strikes that once more is told what is asked for now. It is no try, all the same.
+  assert.deepEqual(session.handle(wrong(3, [62 + 12]), 5.5), [{ type: 'wrong', step: 3, notes: [74] }]);
+  session.skip(6);
+  assert.deepEqual(session.handle(unclear(4, [62, 64]), 7), [repeatOf(3, [62, 64], 'skipped')]);
+  checkState(session, chart);
+
+  const single = createSession(makeChart([[0, [62]], [1, [65]]]));
+  single.start(0);
+  single.handle(unclear(0, [62]), 1);
+  single.handle(match(0), 2);
+  assert.deepEqual(single.handle(unclear(1, [62]), 3), [repeatOf(0, [62])]);
+  assert.deepEqual(single.handle(wrong(1, [62]), 4), [{ type: 'wrong', step: 1, notes: [62] }], 'one key is found by one strike');
+});
+
+test('wait mode: after play was moved or paused there is no step before; when a loop comes round there is', () => {
+  const again = (session, step, now, notes = [60, 64, 67]) => types(session.handle(unclear(step, notes), now));
+  const sought = foundFirst().session;
+  sought.seek(1, 3.5);
+  assert.deepEqual(again(sought, 1, 4), ['unclear']);
+  const paused = foundFirst().session;
+  paused.pause(3.5);
+  paused.resume(3.6);
+  assert.deepEqual(again(paused, 1, 4), ['unclear']);
+  const moved = foundFirst().session;
+  moved.setLoop({ from: 2, to: 3 }, 3.5);
+  assert.deepEqual(again(moved, 2, 4), ['unclear']);
+
+  const looped = createSession(neighbours(), { loop: { from: 0, to: 1 } });
+  looped.start(0);
+  looped.handle(match(0), 1);
+  assert.deepEqual(types(looped.handle(match(1), 2)), ['advance', 'loop']);
+  assert.deepEqual(looped.handle(unclear(0, [65, 69]), 3), [repeatOf(1, [65, 69])]);
+
+  // Play-along knows of steps that come late, and of nothing else.
+  const timed = playAlong(neighbours());
+  timed.handle(progress(0, [60], [64, 67]), 99.5);
+  timed.handle(match(0), 100);
+  assert.deepEqual(types(timed.handle(unclear(1, [60, 64, 67]), 100.7)), ['unclear']);
+  assert.deepEqual(types(timed.handle(wrong(1, [64]), 100.8)), ['wrong']);
+});
+
+test('wait mode: with exact keys a chord that was found key by key may be struck whole, and a slip is a slip', () => {
+  const chart = neighbours();
+  const session = createSession(chart);
+  const matcher = createNoteMatcher();
+  session.start(0);
+  matcher.setTarget(session.target());
+  const strike = (keys, at) => keys.flatMap((midi) => {
+    const events = matcher.noteOn(midi, at).flatMap((event) => session.handle(event, at));
+    matcher.noteOff(midi, at + 0.1);
+    return events;
+  });
+  strike([60], 1);
+  strike([64], 2);
+  assert.deepEqual(strike([67], 3), [hitEvent(0)]);
+  assert.deepEqual(strike([60, 64, 67], 5), [repeatOf(0, [64]), repeatOf(0, [67])], 'the key that both have counts for the one asked for');
+  assert.deepEqual(strike([65, 69], 6), [hitEvent(1)]);
+  assert.deepEqual(strike([62], 7), [hitEvent(2)]);
+  assert.deepEqual(strike([62, 64], 8), [hitEvent(3)]);
+  const slip = [{ type: 'wrong', step: 4, notes: [64] }];
+  assert.deepEqual(strike([64], 9.5), slip, 'struck as one, and one of its keys struck instead of the next');
+  assert.equal(session.state.stats.wrong, 1);
   checkState(session, chart);
 });
 
@@ -4372,7 +4699,7 @@ function barsSpanned(chart, { from, to }) {
   return end - start;
 }
 
-const EVENT_TYPES = ['advance', 'miss', 'wrong', 'unclear', 'loop', 'done', 'countin', 'target', 'again'];
+const EVENT_TYPES = ['advance', 'miss', 'wrong', 'unclear', 'repeat', 'loop', 'done', 'countin', 'target', 'again'];
 // The calls that return events. Every other call returns nothing.
 const RETURNS_EVENTS = ['handle', 'tick', 'skip', 'pass'];
 // The calls that do nothing at all while play is paused: those, and the two that only start play and stop it.
@@ -4394,8 +4721,10 @@ function eventsOf(kind, result, label) {
 // it does, a match is believed exactly when it is for the current step or for one down the queue
 // of a source that is in step with play, wrong and unclear strikes are counted for the go at the
 // step they were made at (an unclear one only if it was a try, and a wrong one that may have been
-// the player going on only once the step has been struck), play moves on for unclear strikes
-// exactly when it was asked to, the streak is what the events make it, nothing that was struck
+// the player going on only once the step has been struck), so is in wait mode one that brought some
+// keys of a chord and none that was new, but nothing is that can only have been the step before
+// once more, play moves on for tries exactly when it was asked to, the streak is what the events
+// make it, nothing that was struck
 // before the step counted in to could be has any effect, there is a target exactly from shortly
 // before then, and while play is paused nothing changes but by the calls that move or set it.
 // `counted` says whether play-along is counted in. check(kind, time, events, input) is told of
@@ -4411,12 +4740,15 @@ function createChecker(session, chart, label, counted = true) {
   };
   const seen = {
     // Events by type, and the steps finished by status.
-    ...{ advance: 0, miss: 0, wrong: 0, unclear: 0, loop: 0, done: 0, countin: 0, target: 0 },
+    ...{ advance: 0, miss: 0, wrong: 0, unclear: 0, repeat: 0, loop: 0, done: 0, countin: 0, target: 0 },
     ...{ hit: 0, early: 0, late: 0, skipped: 0, unconfirmed: 0 },
     tooSoon: 0, // strikes made in a count-in, before they could count
     calledBack: 0, // the matches among them, for which the source had to be called back
     again: 0, // matches that were the strike of the step before
     noTry: 0, // unclear strikes that were no try
+    found: 0, // strikes that brought a new key of a chord
+    repeated: 0, // and those that brought none, and were a try
+    lapsed: 0, // tries that added nothing, for one before them did not count any more
     letPass: 0, // wrong strikes that may have been the player going on
     charged: 0, // the times one was counted after all, the step having been struck
     inTime: 0, // the times a loop came round with no count-in
@@ -4432,7 +4764,11 @@ function createChecker(session, chart, label, counted = true) {
   let cursor = state.position; // the step due to be finished next
   let strikes = { wrong: 0, unclear: 0 }; // counted at that step on this go at it
   let perhaps = null; // the keys of the last strike at it that may have been the player going on
-  let tried = -Infinity; // when the last of its unclear strikes was made that was a try
+  let tried = -Infinity; // when the last strike at it was made that was a try
+  let counting = []; // and all that were, on this go: { at, faint }
+  let heard = []; // the keys of it such strikes have brought on this go
+  let begun = null; // and when the first of them was made
+  let behind = null; // in wait mode the step play has gone on from: { step, status, keys, at, found }
   let ledTo = null; // the step counted in to, null when play was not counted in
   let told = true; // whether the source has a target, but for a pause
   // Whether the source is known to listen for the step play is on: not from when play is moved
@@ -4454,6 +4790,15 @@ function createChecker(session, chart, label, counted = true) {
     ledTo = counted && !waiting ? step : null;
     told = ledTo === null;
   };
+  const keysAt = (index) => chart.steps[index].notes.map((note) => note.midi);
+  // Whether a strike of these keys can only have been the step before once more.
+  const isBefore = (keys, input) => {
+    if (!behind || !keys.length || madeAt(input) - behind.at > 3.5 + 1e-9) return false;
+    const asked = keysAt(before.position);
+    const there = heard.some((key) => !behind.keys.includes(key)); // a key only this step has was heard
+    return keys.every((key) => behind.keys.includes(key)) && keys.some((key) => !asked.includes(key)) && !there;
+  };
+  const repeatOfBefore = (keys) => ({ type: 'repeat', step: behind.step, status: behind.status, notes: keys });
   // The step play was on and the steps queued behind it, in playing order: nine at most.
   const queueThen = () => {
     const { loop } = state;
@@ -4491,6 +4836,7 @@ function createChecker(session, chart, label, counted = true) {
       const keys = (index) => chart.steps[index].notes.map((note) => note.midi);
       assert.ok(input.id === at && at > 0 && keys(at).every((key) => keys(at - 1).includes(key)), `${where}: no strike of the step before`);
       assert.deepEqual([state.position, state.stats], [before.position, before.stats], `${where}: play stays and nothing is counted`);
+      inStep = true;
       seen.again += 1;
     } else if (input && input.type === 'match') {
       // A match for the current step is believed, and so is one for a step in its queue, which finishes
@@ -4527,18 +4873,36 @@ function createChecker(session, chart, label, counted = true) {
     } else if (input && input.type === 'wrong') {
       // In play-along, a wrong strike may be let off as a step coming late.
       const meant = input.id == null || input.id === before.position;
+      const keys = keysOf(input.notes);
+      if (meant && isBefore(keys, input) && behind.found && behind.keys.length > 1) {
+        assert.deepEqual(own, [repeatOfBefore(keys)], `${where}: a key of a chord found key by key, which its finder strikes whole`);
+        return;
+      }
       assert.ok(made.length <= 1 && (meant || !made.length) && (!waiting || !meant || made.length), `${where}: a wrong strike`);
       const mark = input.counted === false ? { counted: false } : {};
       if (made.length) assert.deepEqual(own[0], { type: 'wrong', step: before.position, notes: keysOf(input.notes), ...mark }, where);
-    } else if (input && input.type === 'unclear') {
+    } else if (input && (input.type === 'unclear' || (input.type === 'progress' && waiting))) {
+      const ofChord = input.type === 'progress';
+      const keys = keysOf(ofChord ? input.have : input.notes);
+      const finds = ofChord && keysOf(input.missing).length > 0 && keys.some((key) => !heard.includes(key));
       const meant = input.id == null || input.id === before.position;
-      assert.equal(own.length ? own[0].type : null, meant ? 'unclear' : null, `${where}: an unclear strike counts for the step it names`);
+      if (meant && !ofChord && isBefore(keys, input)) {
+        assert.deepEqual(own, [repeatOfBefore(keys)], `${where}: the step before, struck once more`);
+        return;
+      }
+      const told = own.length ? own[0].type : null;
+      assert.equal(told, meant && !finds ? 'unclear' : null, `${where}: a strike counts for the step it names, unless it finds a key`);
       if (!meant) return;
+      heard.push(...keys.filter((key) => keysAt(before.position).includes(key)));
+      if (heard.length && begun === null) begun = madeAt(input);
+      seen.found += finds ? 1 : 0;
+      if (finds) return;
       const { tries } = own[0];
       const isTry = !(input.confidence < 0.1) && madeAt(input) - tried >= 0.4 - 1e-6;
       const mark = isTry ? {} : { counted: false };
-      assert.deepEqual(own[0], { type: 'unclear', step: before.position, notes: keysOf(input.notes), tries, ...mark }, where);
+      assert.deepEqual(own[0], { type: 'unclear', step: before.position, notes: keys, tries, ...mark }, where);
       if (isTry) tried = madeAt(input);
+      seen.repeated += ofChord && isTry ? 1 : 0;
       // Play moves on by itself in wait mode only, when it was asked to, and at the very try that makes the number.
       const moves = isTry && waiting && before.autoAdvance > 0 && tries >= before.autoAdvance;
       const then = moves ? [{ type: 'advance', step: before.position, status: 'unconfirmed', offset: null }] : [];
@@ -4576,6 +4940,10 @@ function createChecker(session, chart, label, counted = true) {
       cursor = state.position;
       strikes = { wrong: 0, unclear: 0 };
       tried = -Infinity;
+      counting = [];
+      heard = [];
+      begun = null;
+      behind = null;
       perhaps = null;
       lead = null;
       countedInTo(state.position);
@@ -4595,6 +4963,9 @@ function createChecker(session, chart, label, counted = true) {
       const stands = JSON.parse(JSON.stringify(state));
       assert.deepEqual({ ...stands, paused: true, songTime: stood.songTime }, stood, `${where}: resume changes nothing but the song clock`);
       lead = null;
+      heard = [];
+      begun = null;
+      behind = null;
       countedInTo(state.position);
       seen.resumed += 1;
     }
@@ -4630,8 +5001,15 @@ function createChecker(session, chart, label, counted = true) {
         streak = event.status === 'hit' ? streak + 1 : 0;
         best = Math.max(best, streak);
         closed.push({ step: cursor, ...strikes });
+        // The last of the steps a match finishes was completed by that strike, and any other by the time of the call.
+        const struck = input && input.type === 'match' && event.step === input.id ? madeAt(input) : now;
+        const found = begun !== null && struck - begun >= 0.4;
+        behind = waiting ? { step: cursor, status: event.status, keys: keysAt(cursor), at: now, found } : null;
         strikes = { wrong: 0, unclear: 0 };
         tried = -Infinity;
+        counting = [];
+        heard = [];
+        begun = null;
         perhaps = null;
         cursor += 1;
       } else if (event.type === 'wrong') {
@@ -4646,7 +5024,13 @@ function createChecker(session, chart, label, counted = true) {
       } else if (event.type === 'unclear') {
         assert.equal(event.step, cursor, `${where}: an unclear strike is counted for the current step`);
         if (event.counted === false) seen.noTry += 1;
-        else strikes.unclear += 1;
+        else {
+          counting.push({ at: madeAt(input), faint: input.faint === true });
+          const soon = counting.filter(({ at }) => before.autoAdvance === 0 || madeAt(input) - at <= 5 * before.autoAdvance);
+          const count = Math.max(counting.filter(({ faint }) => !faint).length, soon.length);
+          seen.lapsed += count <= strikes.unclear ? 1 : 0;
+          strikes.unclear = count;
+        }
         assert.equal(event.tries, strikes.unclear, `${where}: the tries of a go at a step are counted from one`);
       } else if (event.type === 'loop') {
         assert.ok(state.loop, `${where}: the loop came round without a loop`);
@@ -4713,7 +5097,7 @@ function createChecker(session, chart, label, counted = true) {
     assert.equal(session.target() !== null, state.running && !state.paused && told, `${where}: whether there is a target`);
     // A tick that returns nothing changes only the song time: the books are gone through now and then.
     quiet = kind === 'tick' && events.length === 0 ? quiet + 1 : 0;
-    if (quiet % 40 === 0) checkState(session, chart, where);
+    if (quiet % 40 === 0) checkState(session, chart, where, tooSoon);
     before = snapshot();
     still = state.paused ? JSON.stringify(state) : null;
   }
@@ -4782,7 +5166,13 @@ function createSource({ delay = 0, skew = 1000, silent = false, unsure = 0, foll
       trail = null;
       if (unsure && random() < unsure) {
         const chance = random() < 0.7 ? { confidence: 0.4 * random() ** 2 } : {};
-        const event = { type: 'unclear', id: current.id, ...stamp, ...chance, notes: keys.filter(() => random() < 0.5) };
+        const some = keys.filter(() => random() < 0.5);
+        const ofChord = current.notes.length > 1 && random() < 0.5; // which keys of the chord are there is all it has to say
+        const [have, missing] = [true, false].map((is) => current.notes.filter((key) => some.includes(key) === is));
+        const mark = random() < 0.3 ? { faint: true } : {}; // the page's own word: it may have been the noise of the room
+        const event = ofChord
+          ? { type: 'progress', id: current.id, ...stamp, have, missing, ...mark }
+          : { type: 'unclear', id: current.id, ...stamp, ...chance, notes: some, ...mark };
         return tooSoon && silent ? [] : [event];
       }
       if (asks(current, keys)) {
@@ -5218,8 +5608,8 @@ test('whole session: wait mode goes with a source that follows a player who leav
 
 test('whole session: random learners in wait mode, heard by a source that is not always sure, never break the books', () => {
   const totals = {
-    ...{ advance: 0, wrong: 0, unclear: 0, loop: 0, done: 0, hit: 0, skipped: 0, unconfirmed: 0 },
-    ...{ auto: 0, passed: 0, jumped: 0, idle: 0, resumed: 0, noTry: 0 },
+    ...{ advance: 0, wrong: 0, unclear: 0, repeat: 0, loop: 0, done: 0, hit: 0, skipped: 0, unconfirmed: 0 },
+    ...{ auto: 0, passed: 0, jumped: 0, idle: 0, resumed: 0, noTry: 0, found: 0, repeated: 0 },
   };
   for (let seed = 1; seed <= 40; seed++) {
     const random = rng(seed * 6007);
@@ -5282,7 +5672,7 @@ test('random calls in any order never break the books', () => {
   const totals = {
     ...{ advance: 0, miss: 0, wrong: 0, unclear: 0, loop: 0, done: 0, countin: 0, hit: 0, early: 0, late: 0, skipped: 0, unconfirmed: 0 },
     ...{ inTime: 0, auto: 0, passed: 0, jumped: 0, idle: 0, resumed: 0, target: 0, tooSoon: 0, calledBack: 0, noTry: 0, letPass: 0 },
-    charged: 0,
+    ...{ charged: 0, found: 0, repeated: 0, repeat: 0, lapsed: 0 },
   };
   for (let seed = 1; seed <= 80; seed++) {
     const random = rng(seed * 104729);
@@ -5316,7 +5706,7 @@ test('random calls in any order never break the books', () => {
       const stepBefore = chart.steps[position - 1];
       const struck = stepBefore && random() < 0.5 ? stepBefore.notes.map((note) => note.midi) : [21, 22];
       const noEvent = [
-        null, {}, { type: 'hear' }, { type: 'progress', id: position }, { type: 'match' }, { type: 'unclear', id: 'x' }, 'match',
+        null, {}, { type: 'hear' }, { type: 'progress', id: 'x' }, { type: 'match' }, { type: 'unclear', id: 'x' }, 'match',
       ];
       const roll = random();
       // Play that is paused is mostly taken up again before long; until then every call is made as at any other time.
@@ -5339,10 +5729,23 @@ test('random calls in any order never break the books', () => {
         const mark = random() < 0.2 ? { counted: false } : {};
         call('handle', { ...wrong(random() < 0.8 ? position : pick(), struck), ...mark }, time);
       } else if (roll < 0.73) {
-        // An unclear strike: mostly for the current step, sometimes for another or for none it names.
+        // An unclear strike: mostly for the current step, sometimes for another or for none it names. Or one that brought some
+        // keys of a chord, all of them or none.
         const id = any([position, position, position, position, pick(), pick(), undefined, null]);
-        const heard = { time: 7 + random() * 0.3, onsetTime: 7, confidence: any([undefined, 0.02, 0.09, 0.2, 0.9]) };
-        call('handle', unclear(id, any([struck, []]), heard), time);
+        const noise = any([{}, { faint: true }]);
+        const heard = { time: 7 + random() * 0.3, onsetTime: 7, confidence: any([undefined, 0.02, 0.09, 0.2, 0.9]), ...noise };
+        const asked = chart.steps[position] ? chart.steps[position].notes.map((note) => note.midi) : [];
+        const brought = Math.floor(random() * (asked.length + 1));
+        const when = { ...any([{}, { time: heard.time, onsetTime: heard.onsetTime }]), ...noise };
+        const make = random() < 0.5
+          ? () => unclear(id, any([struck, []]), heard)
+          : () => progress(id, asked.slice(0, brought), asked.slice(brought), when);
+        call('handle', make(), time);
+        // Where play waits it comes several times over now and then, and the player thinks for a while between them.
+        for (let more = mode === 'wait' ? any([0, 0, 6]) : 0; more > 0; more -= 1) {
+          now += 30 * random();
+          call('handle', make(), now);
+        }
       }
       else if (roll < 0.76) call('skip', time);
       else if (roll < 0.79) call('pass', time);

@@ -28,7 +28,7 @@ import {
   endsOf, isShort, loopSheet, nextTurn, planLine, scoreFacts, sheetFor, smallClef, turnPage, usualTops,
 } from './score-layout.js';
 import { chordHtml, chordText, iconSvg, STATUS_ICON } from './view-glyphs.js';
-import { labelEm, railLabels, wasMoved } from './view-strip.js';
+import { railLabels, wasMoved, writtenEm } from './view-strip.js';
 
 const SEEK_STATES = ['paused', 'ready', 'finished'];
 const OUTLINED = ['paused', 'ready', 'countin']; // nothing is due yet: the block is a line and no fill
@@ -37,7 +37,8 @@ const OUTLINED = ['paused', 'ready', 'countin']; // nothing is due yet: the bloc
 const PAD = 0.42; // of colour on either side of the heads and their signs
 const PAD_LEAST = 0.14; // on the left, where a repeat sign is near
 const OVER_STAFF = 0.85; // it stands out over and under the staff,
-const OVER_HEAD = 0.95; // or over and under a note beyond it: from the middle of the head
+const OVER_HEAD = 0.95; // or over and under a note beyond it: from the middle of the head,
+const OVER_DOT = 0.35; // or from the edge of the dot that says it is struck short
 const LINE = 2; // px: the line round it (view-score.css),
 const KEYLINE = 2.5; // and a little more, which what is to come stays clear of
 const PASSING = ['beam', 'tie', 'tuplet', 'octave']; // what goes on over a column
@@ -46,6 +47,7 @@ const FIRST_COLUMN = 1.4; // spaces from the beginning of a bar to its first not
 const PLACE_HALF = 7; // px: half of the head of the line that says where play is (view-score.css);
 const PLACE_OVER = 4; // it begins so far over the staff's band,
 const PLACE_UNDER = 5; // and its tip is so far in it
+const MARK_HALF = 0.52; // of the size of a mark: from its middle to the edge of the line of the sheet's colour round it
 const CROSSES_MOST = 3; // more wrong keys than this are not told apart,
 const CROSS_ROOM = 10; // nor more than there is room for: px of a column for each
 const AWAY = 'translate3d(0,-9999px,0)';
@@ -537,7 +539,7 @@ export function createScore(root, { onAction }) {
       if (!label.chord || !chordSize) return;
       const own = placeAt(label);
       const at = Math.max(own, from);
-      const end = at + (labelEm(chordText(label.chord)) + 0.3) * chordSize;
+      const end = at + (writtenEm(chordText(label.chord)) + 0.3) * chordSize;
       // One that changes inside a bar stands over the note it comes with, or it would be taken for the harmony of another. The
       // one at the beginning makes room for it.
       const lean = 1.6 * plan.space;
@@ -564,7 +566,7 @@ export function createScore(root, { onAction }) {
   function swingMarkup(x) {
     const { rail, marks, number, pad, head: clefs, space } = sheet;
     const size = Math.max(15, 0.85 * number);
-    const long = labelEm('SWING') * size;
+    const long = writtenEm('SWING') * size;
     // With few signs behind the clef it begins further out, as near to the edge as need be, to be clear of the first column.
     const left = marks ? Math.max(1 - pad, Math.min(0, clefs + FIRST_COLUMN * space - PLACE_HALF - long)) : x;
     const place = `--fs:${px(size)}px;left:${px(left)}px;${marks ? `top:${rail}px;height:${marks}px` : ''}`;
@@ -582,7 +584,7 @@ export function createScore(root, { onAction }) {
   // clear of its line and are no smaller than the numbers of the bars; where that cannot be the line says it alone.
   function endMarkup(left, wide, middle) {
     const { number, space } = sheet;
-    const size = Math.min(1.5 * number, (wide - 2 * space) / labelEm('THE END'));
+    const size = Math.min(1.5 * number, (wide - 2 * space) / writtenEm('THE END'));
     if (size < number) return '';
     const place = `--fs:${px(size)}px;left:${px(left)}px;width:${px(wide)}px;top:${px(middle)}px`;
     return `<div class="sc-end" style="${place}"><span class="lbl">The end</span></div>`;
@@ -770,6 +772,8 @@ export function createScore(root, { onAction }) {
         const el = make(made.marks, `sc-m${status ? ` s-${status}` : ''}`);
         const middle = (x + right) / 2;
         el.style.left = `${px(middle)}px`;
+        const dots = bar.inks[facts.hands[0]].filter((ink) => ink.role === 'staccato' && ink.step === step);
+        if (dots.length) giveWay(el, made.plan, middle, Math.min(...dots.map((ink) => ink.t)));
         el.innerHTML = `${status ? ICON[status] : ''}${wrong ? `<span class="sc-x n${wrong}">${CROSS.repeat(wrong)}</span>` : ''}`;
         made.marked.set(step, { key, el, from: middle - 0.75 * markSize() });
       }
@@ -778,6 +782,25 @@ export function createScore(root, { onAction }) {
   }
 
   const markSize = () => Math.floor(Math.min(sheet.marks || sheet.rail, 1.7 * sheet.space));
+
+  // The highest notes lean into the band of the marks a little: a head can still be read there, but the dot over it (`top`, in UNITS) would
+  // be lost under the mark of its step. So that stands higher, and is smaller where there is no room for all of it.
+  function giveWay({ style }, plan, x, top) {
+    const usual = markSize();
+    const dot = plan.tops[facts.hands[0]] + (top / UNITS) * plan.space;
+    const room = dot - writtenTo(plan, x, usual / 2);
+    const size = Math.max(usual / 2, Math.min(usual, room / (2 * MARK_HALF)));
+    const up = (sheet.marks ? sheet.rail + sheet.marks / 2 : sheet.rail / 2) - (dot - MARK_HALF * size);
+    if (up <= 0) return;
+    style.setProperty('--sc-mark', `${px(size)}px`);
+    style.marginTop = `${px(-up)}px`;
+  }
+
+  // px: where that ends which is written over this place of a line, a number in its box or the name of a chord; 0 where nothing is.
+  function writtenTo({ said }, x, half) {
+    const { rail, number, chord } = sheet;
+    return said.some(([from, to]) => from < x + half && to > x - half) ? (rail + Math.max(1.25 * number, 0.8 * chord)) / 2 : 0;
+  }
 
   // Where the step that is due stands: the line, the bar, its px there and its places in time; null when there is none.
   function placeOf(step) {
@@ -806,11 +829,16 @@ export function createScore(root, { onAction }) {
     const clear = (KEYLINE / space) * UNITS;
     // It stays behind the line at the beginning of the bar, and off the dots of a repeat sign.
     const l = Math.min(start - PAD_LEAST * UNITS, Math.max(start - PAD * UNITS, place.bar.clear * UNITS + clear));
-    const t = Math.min(top - OVER_STAFF * UNITS, ...heads.map((ink) => (ink.t + ink.b) / 2 - OVER_HEAD * UNITS));
+    let t = Math.min(top - OVER_STAFF * UNITS, ...heads.map((ink) => (ink.t + ink.b) / 2 - OVER_HEAD * UNITS));
+    let b = Math.max(top + (4 + OVER_STAFF) * UNITS, ...heads.map((ink) => (ink.t + ink.b) / 2 + OVER_HEAD * UNITS));
+    // The dot over or under a head belongs on it too. One at the end of a stem is as far out as that, and stands on the sheet with it.
+    for (const ink of own) {
+      if (ink.role !== 'staccato' || ink.b + OVER_DOT * UNITS < t || ink.t - OVER_DOT * UNITS > b) continue;
+      t = Math.min(t, ink.t - OVER_DOT * UNITS);
+      b = Math.max(b, ink.b + OVER_DOT * UNITS);
+    }
     // Nor does it go over the edge of the sheet, where its own line would be cut off.
-    const low = ((sheet.h - KEYLINE - place.cell.y - tops[facts.hands[0]]) / space) * UNITS;
-    const lowest = heads.map((ink) => (ink.t + ink.b) / 2 + OVER_HEAD * UNITS);
-    const b = Math.min(low, Math.max(top + (4 + OVER_STAFF) * UNITS, ...lowest));
+    b = Math.min(b, ((sheet.h - KEYLINE - place.cell.y - tops[facts.hands[0]]) / space) * UNITS);
     // It ends before what stands beside its notes. What begins over them already lies on it (ahead), and then it ends right behind them:
     // with a little of its colour before a sign, and with none before a note, whose stem stands in the place of its line.
     let r = edge + PAD * UNITS;
@@ -914,22 +942,31 @@ export function createScore(root, { onAction }) {
     }
   }
 
-  // The line that says where play is begins higher where the block would cover its head, so that this stands on the block: in the band of
-  // the marks, or over that where nothing is written. Where there is no room for it the block says it alone.
-  function raiseHead(place, high) {
+  // The line that says where play is begins higher where the block would cover its head, so that this stands on the block, or on an 8va:
+  // in the band of the marks, or over that where nothing is written. Where there is no room for it the block says it alone.
+  function raiseHead(place, blockTop) {
     if (raised) {
       raised.style.top = '';
       raised.classList.remove('bare');
     }
     raised = null;
-    const { rail, marks, number, chord } = sheet;
-    const up = rail + marks + PLACE_UNDER - high;
-    if (!place || up <= 0) return;
-    const isUnder = place.made.plan.said.some(([from, to]) => from < place.x + PLACE_HALF && to > place.x - PLACE_HALF);
-    const said = isUnder ? (rail + Math.max(1.25 * number, 0.8 * chord)) / 2 : 0; // px: that ends there, a number in its box or a name
+    if (!place) return;
+    const { rail, marks } = sheet;
+    const up = rail + marks + PLACE_UNDER - Math.min(blockTop, octaveOver(place));
+    if (up <= 0) return;
     raised = place.made.now;
-    if (up + PLACE_OVER > rail + marks - said) raised.classList.add('bare');
+    if (up + PLACE_OVER > rail + marks - writtenTo(place.made.plan, place.x, PLACE_HALF)) raised.classList.add('bare');
     else raised.style.top = `${px(rail + marks - up)}px`;
+  }
+
+  // px from the edge of the line of music: where that begins which is written over the place of a step for the octave it is played in.
+  function octaveOver({ bar, made: { plan }, x }) {
+    const [hand] = facts.hands;
+    const k = plan.space / UNITS;
+    const signs = bar.inks[hand].filter(({ role, l, r }) => (
+      role === 'octave' && bar.x + l * k < x + PLACE_HALF && bar.x + r * k > x - PLACE_HALF
+    ));
+    return plan.tops[hand] + Math.min(...signs.map((ink) => ink.t)) * k;
   }
 
   // Wrong keys, each at its own place on the nearest staff, just before the block, and with a cross before it. Those that are

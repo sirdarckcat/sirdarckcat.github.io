@@ -61,6 +61,7 @@ import { measureLettering } from '../view-glyphs.js';
 import { layoutFor } from '../view-layout.js';
 import { createView } from '../view.js';
 import { FIXTURE_NAMES, fixtures, fixtureTools } from './fixtures/models.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 
 const params = new URLSearchParams(location.search);
 const name = params.get('fixture') || '';
@@ -105,9 +106,9 @@ function menuOver({ chart, practice }) {
 
 async function show() {
   if (!name) return index();
-  const response = await fetch('../songs/where-is-my-husband.json');
+  const response = await fetch(SONG_FILE);
   if (!response.ok) throw new Error(`The song file could not be loaded (${response.status}).`);
-  const tools = fixtureTools(await response.json());
+  const tools = fixtureTools(songFrom(await response.arrayBuffer()));
   state.tools = tools;
   const [owner, own] = name.includes(':') ? name.split(':', 2) : ['', name];
   if (owner && !/^[a-z][a-z0-9-]*$/.test(owner)) throw new Error(`"${owner}" cannot name a fixture file.`);

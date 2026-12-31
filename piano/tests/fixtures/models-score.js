@@ -1,9 +1,9 @@
 // Fixtures of the sheet's own (view-score.js): the part as sheet music in every state it has. Opened as
 // tests/views.html?fixture=score:<name>; the shots tool takes the same names.
 //
-// Most are built on the real chart with the builders of models.js, like the fixtures there. What that song does not have
+// Most are built on the chart of the song with the builders of models.js, like the fixtures there. What that song does not have
 // (other metres, clefs that change, notes far above and below the staves, bars full of notes and bars with none) is shown
-// with pieces of a few bars that were written for this file.
+// with pieces of a few bars that were written for this file, or in a bar that is written into it (a rolled chord, a note held long).
 //
 // `before` are Models that are shown before the fixture's own: which bars stand where on a sheet that is turned behind the
 // player depends on the way there.
@@ -16,7 +16,7 @@ export const SCORE_FIXTURE_NAMES = Object.freeze([
   'first-step', 'due', 'building', 'hand-done', 'wrong', 'wrong-two', 'unsure', 'paused', 'ready', 'count-in', 'along', 'held-over',
   'listen', 'marks', 'turned', 'loop-start', 'loop-end', 'loop-long', 'stretch-end', 'section-done', 'rolled', 'two-voices', 'lowest',
   'song-end', 'finished', 'right-hand', 'left-hand', 'chord-names', 'solfege-chord-names',
-  'waltz', 'clefs', 'high', 'dense', 'metres', 'silence', 'signs', 'graces', 'held', 'dotted', 'swing',
+  'waltz', 'clefs', 'high', 'dense', 'metres', 'silence', 'signs', 'graces', 'held', 'dotted', 'swing', 'short',
 ]);
 
 const PPQ = 480;
@@ -29,27 +29,41 @@ function midiOf(name) {
 }
 
 /**
- * The chart of a piece written down as text, one line for each hand: 'C5:24 r:12 E5+G5:12' are keys and how long they last, in
- * 24ths of a quarter, and `r` where nothing is struck. Behind a `|` the line of a second voice of the hand begins.
- * @param {{ R: string, L: string, key: [number, boolean], metres?: Array<[number, number, number?]>, parts?: number[] }} piece
- *   `key`: the signature (flats below 0) and whether it is minor; `metres`: numerator, denominator and for how many bars, the last
- *   one stays; `parts`: the ticks sections begin at
- * @returns {import('../../chart.js').Chart}
+ * What a hand plays, written down as text: 'C5:24 r:12 E5+G5:12' are keys and how long they last, in 24ths of a quarter, and `r`
+ * where nothing is struck; what is struck short, C5:12', sounds for half of that. Behind a `|` a second voice of the hand begins.
+ * @param {'L' | 'R'} hand
+ * @param {string} lines
+ * @returns {{ notes: Array<{ tick: number, dur: number, midi: number, hand: string, vel: number }>, endTick: number }}  at 480 ticks
+ *   a quarter, the first at 0
  */
-export function chartOf({ R, L, key, metres = [[4, 4]], parts = [0] }, hands = 'both') {
+export function notesOf(hand, lines) {
   const notes = [];
   let endTick = 0;
-  for (const [hand, line] of [['R', R], ['L', L]].flatMap(([one, lines]) => lines.split('|').map((line) => [one, line]))) {
+  for (const line of lines.split('|')) {
     let at = 0;
     for (const token of line.trim().split(/\s+/)) {
-      const [names, units] = token.split(':');
-      const [tick, dur] = [(at * PPQ) / 24, (Number(units) * PPQ) / 24];
+      const [, names, units, short] = /^(.+):([\d.]+)('?)$/.exec(token);
+      const [tick, dur] = [(at * PPQ) / 24, (Number(units) * PPQ) / (short ? 48 : 24)];
       if (names !== 'r') for (const name of names.split('+')) notes.push({ tick, dur, midi: midiOf(name), hand, vel: 80 });
       at += Number(units);
     }
     endTick = Math.max(endTick, (at * PPQ) / 24);
   }
-  notes.sort((a, b) => a.tick - b.tick || a.midi - b.midi);
+  return { notes, endTick };
+}
+
+/**
+ * The chart of a piece written down as text, a line for each hand (see notesOf).
+ * @param {{ R: string, L: string, key: [number, boolean], metres?: Array<[number, number, number?]>, parts?: number[],
+ *   chords?: Array<[number, string]> }} piece
+ *   `key`: the signature (flats below 0) and whether it is minor; `metres`: numerator, denominator and for how many bars, the last
+ *   one stays; `parts`: the ticks sections begin at; `chords`: the tick a harmony begins at and its name
+ * @returns {import('../../chart.js').Chart}
+ */
+export function chartOf({ R, L, key, metres = [[4, 4]], parts = [0], chords = [] }, hands = 'both') {
+  const both = [notesOf('R', R), notesOf('L', L)];
+  const notes = both.flatMap((hand) => hand.notes).sort((a, b) => a.tick - b.tick || a.midi - b.midi);
+  const endTick = Math.max(...both.map((hand) => hand.endTick));
   let tick = 0;
   const timeSignatures = metres.map(([num, den, bars = 1]) => {
     const metre = { tick, num, den };
@@ -59,13 +73,19 @@ export function chartOf({ R, L, key, metres = [[4, 4]], parts = [0] }, hands = '
   return buildChart({
     id: 'piece', title: 'A piece for looking at', artist: '', credit: '', ppq: PPQ, tempo: [{ tick: 0, bpm: 100 }], timeSignatures,
     key: keyFromSignature(...key), sections: parts.map((start, i) => ({ label: `Part ${i + 1}`, tick: start })), notes, pedal: [],
-    chords: [], endTick,
+    chords: chords.map(([start, symbol]) => ({ tick: start, symbol })), endTick,
   }, { hands });
 }
 
 const times = (count, text) => Array.from({ length: count }, () => text).join(' ');
 
-/** The pieces, by the name of their fixture. */
+/** A bar for the left hand, in 4/4 and with five flats, whose first chord of three is rolled from the bottom. */
+export const ROLLED_BAR = 'Ab2:12 F3:12 Ab2:12 Gb3+Ab3+C4:12 Db3:12 F3+Ab3+Db4:12 F3+Ab3+Db4:12 Ab3+C4:12 | r:14 Ab3:10 | r:16 Db4:8';
+
+// How often the left hand of `holding` strikes in each bar behind the pickup.
+const STRIKES = [1, 1, 4, 0, 2, 1, 0, 0, 4, 1, 1, 0, 1, 0, 2, 2, 0, 0, 0, 4, 1, 0, 2, 1, 1, 0, 1];
+
+/** The pieces, by the name of their fixture; the last three are for the tests alone. */
 export const PIECES = Object.freeze({
   // Three quarters, with a pickup of one, in a key with one sharp.
   waltz: {
@@ -132,11 +152,41 @@ export const PIECES = Object.freeze({
       times(6, 'r:6 C5:6 G4:6 C5:6 G4:6 C5:6 G4:6 C5:6 G4:6 C5:6 G4:6 C5:6'),
     L: `${times(6, 'C4:18 Bb3:6 C4:48')} | ${times(6, 'r:6 F3:6 Ab3:6 F3:6 r:6 F3:6 Ab3:6 F3:6 r:6 F3:6 Ab3:6 F3:6')}`,
   },
+  // Eighths that are struck short: beside signs and rests, chords with heads on both sides of the stem, leaps over ledger lines, triplets,
+  // and over a bass that is held.
+  short: {
+    key: [1, false],
+    R: times(3, "D5:12' r:12 G5:12' G#5:12' A5:12' r:12 C6:12' F#5:12' G5+A5:12' F5+A5:12' E5+G#5:12' D5+F#5:12' C5+Eb5:12' A#4+C#5:12' " +
+      "B4:12' G4:12' C4:12' C6:12' B3:12' D6:12' A5:12' D6:12' D4+E4:12' B3:12' G4:8' A4:8' B4:8' C5:8' D5:8' E5:8' D5:24 G5:12' r:12"),
+    L: `${times(3, `${times(4, "G2:12' B3+D4:12' D2:12' B3+D4:12'")} ${times(2, "C3:12' A3+C4:12' C2:12' A3+C#4:12'")} ` +
+      `${times(2, "r:12 A3+D4:12' r:12 A3+D4:12'")}`)} | ${times(3, 'r:288 D3:48 D2:48')}`,
+  },
   // Eighths that swing, as somebody plays them.
   swing: {
     key: [0, false],
     R: times(6, 'C5:15.7 D5:8.3 E5:15.9 F5:8.1 G5:15.6 A5:8.4 G5:24'),
     L: times(6, 'C3:24 G3:24 E3:24 G3:24'),
+  },
+  // A left hand that holds what it strikes, in the key of the song and behind a pickup like that one's: bars with one chord and bars
+  // with none, alone and up to three in a row. (In the song it strikes four times and more in every bar.)
+  holding: {
+    key: [-5, false], metres: [[1, 4], [4, 4]],
+    R: 'Ab4:24',
+    L: `Ab2:24 ${STRIKES.map((count) => (count ? times(count, `Db3+Ab3:${96 / count}`) : 'r:96')).join(' ')}`,
+  },
+  // A chord at the end of bar 5 that is held into bar 6, behind a pickup as well. (No note of the song goes over a bar line.)
+  tied: {
+    key: [-5, false], metres: [[1, 4], [4, 4]],
+    R: `Ab4:24 ${times(19, 'Db5:6 Eb5:6 F5:6 Eb5:6')} F4+Ab4+Db5:72 ${times(18, 'Db5:6 Eb5:6 F5:6 Eb5:6')}`,
+    L: `r:24 ${times(20, 'Db3+Ab3:48')}`,
+  },
+  // The highest thing on the sheet is the head of a note, at the beginning of a bar and in the middle of the next. (In the song it is the
+  // flag of a chord.)
+  tops: {
+    key: [-5, false], chords: [[0, 'Db'], [960, 'Ab7'], [1920, 'Db'], [2880, 'Bbm'], [3840, 'Db'], [4800, 'Ab7'], [5760, 'Db']],
+    R: times(7, `F5+F6:24 Db6:6 C6:6 Ab5:6 F5:6 ${times(2, 'Gb5:6 Ab5:6 Gb5:6 Eb5:6')} ` +
+      `${times(2, 'F5:6 Ab5:6 Db6:6 Ab5:6')} F5+F6:24 Db6:12 Ab5:12`),
+    L: times(7, 'Db3:24 F3+Ab3+Db4:24 Ab2:24 Gb3+Ab3+C4:24 Db3:24 F3+Ab3+Db4:24 Bb2:24 Db3+F3+Bb3:24'),
   },
 });
 
@@ -145,7 +195,7 @@ export const PIECES = Object.freeze({
  * @returns {Record<string, { model: object, before?: object[], songTime?: number }>}
  */
 export function fixtures(tools) {
-  const { chart, practice, input, stepIn } = tools;
+  const { chart, rewritten, practice, input, stepIn } = tools;
   const both = chart('both');
   const last = both.steps.length - 1;
   const whole = { from: 0, to: last };
@@ -158,9 +208,9 @@ export function fixtures(tools) {
   // The pickup and the first bar in one row: the metre, the letter A over the clef.
   all['first-step'] = { model: model({ practice: practice(both, { step: 0 }) }) };
 
-  // ---- the block of the step that is due: bar 6, beat 1, six keys in both hands
+  // ---- the block of the step that is due: bar 6, beat 1.5, six keys in both hands
 
-  const six = stepIn(both, 6);
+  const six = stepIn(both, 6, 2);
   const keysOf = (step, hand) => both.steps[step].notes.filter((note) => note.hand === hand).map((note) => note.midi);
   const [right, left] = [keysOf(six, 'R'), keysOf(six, 'L')];
   const at = (options) => ({ model: model({ practice: practice(both, { step: six, ...options }) }) });
@@ -197,13 +247,14 @@ export function fixtures(tools) {
     }),
     songTime: (both.steps[entry + 5].time + both.steps[entry + 6].time) / 2,
   };
-  // The last note of bar 7 is held for three beats: the line runs on to the end of that bar, while what comes next waits in
-  // bar 8.
-  const next = stepIn(both, 8);
+  // The last note of bar 7, as it is written here, is held for three beats: the line runs on to the end of that bar, while what
+  // comes next waits in bar 8.
+  const held = rewritten({ R: [7, 'F5+F6:6 Db5+Db6:6 Eb5+Eb6:12 F5+F6:72'], L: [7, 'Db3+Db4:24 B2+B3:72'] });
+  const next = stepIn(held, 8);
   all['held-over'] = {
-    before: [model({ settings: along, practice: practice(both, { step: next - 1 }) })],
-    model: model({ settings: along, practice: practice(both, { step: next }) }),
-    songTime: both.steps[next].time - 1.5 * beat,
+    before: [model({ chart: held, settings: along, practice: practice(held, { step: next - 1 }) })],
+    model: model({ chart: held, settings: along, practice: practice(held, { step: next }) }),
+    songTime: held.steps[next].time - 1.5 * beat,
   };
   all.listen = {
     model: model({
@@ -229,13 +280,13 @@ export function fixtures(tools) {
       }),
     }),
   };
-  // From bar 10 on, three steps into bar 11, and one into bar 12: what has been played makes room for what comes after the rest.
+  // From bar 10 on, three steps into bar 11: where two bars are in sight, the one that has been played makes room for bar 12.
   const way = (settings, range, ...steps) => {
     const models = steps.map((step) => model({ settings, practice: practice(both, { step, range }) }));
     return { before: models.slice(0, -1), model: models[models.length - 1] };
   };
   const eleven = stepIn(both, 11);
-  all.turned = way({}, { from: entry, to: last }, entry, eleven, eleven + 3);
+  all.turned = way({}, { from: entry, to: last }, stepIn(both, 10), eleven, eleven + 3);
 
   // A loop of two bars, at its first and its last step; and one of nine bars in its last one, where what comes next is its
   // beginning.
@@ -253,10 +304,12 @@ export function fixtures(tools) {
 
   // ---- how it is written
 
-  all.rolled = { model: model({ practice: practice(both, { step: both.steps.findIndex((step) => step.rolled) }) }) };
-  all['two-voices'] = { model: model({ practice: practice(both, { step: eleven + 7 }) }) };
+  const rolled = rewritten({ L: [10, ROLLED_BAR] });
+  all.rolled = { model: model({ chart: rolled, practice: practice(rolled, { step: rolled.steps.findIndex((step) => step.rolled) }) }) };
+  // The right hand holds a chord and plays a melody under it.
+  all['two-voices'] = { model: model({ practice: practice(both, { step: stepIn(both, 41, 6) }) }) };
   // The lowest notes of the song, in the bar that reaches farthest under the staff.
-  all.lowest = { model: model({ practice: practice(both, { step: stepIn(both, 91) }) }) };
+  all.lowest = { model: model({ practice: practice(both, { step: stepIn(both, 56) }) }) };
   all['song-end'] = { model: model({ practice: practice(both, { step: last - 1 }) }) };
   all.finished = {
     model: model({
@@ -276,7 +329,9 @@ export function fixtures(tools) {
 
   // ---- other pieces, each a few steps in
 
-  const steps = { waltz: 0, clefs: 30, high: 14, dense: 60, metres: 12, silence: 5, signs: 5, graces: 6, held: 2, dotted: 0, swing: 1 };
+  const steps = {
+    waltz: 0, clefs: 30, high: 14, dense: 60, metres: 12, silence: 5, signs: 5, graces: 6, held: 2, dotted: 0, swing: 1, short: 18,
+  };
   for (const [name, step] of Object.entries(steps)) {
     const piece = chartOf(PIECES[name]);
     all[name] = { model: model({ chart: piece, practice: practice(piece, { step, range: { from: 0, to: piece.steps.length - 1 } }) }) };

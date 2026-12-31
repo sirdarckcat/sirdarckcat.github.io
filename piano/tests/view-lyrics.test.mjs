@@ -15,6 +15,7 @@ import { looksOf } from '../view-lyrics.js';
 import { checkModel } from './fixtures/fake-view.js';
 import { fixtureTools } from './fixtures/models.js';
 import { fixtures, LYRICS_FIXTURE_NAMES } from './fixtures/models-lyrics.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 import { chromium } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
@@ -27,7 +28,7 @@ const sizeOf = (text) => text.split('x').map(Number);
 // ------------------------------------------------------------------------------------------- without a browser
 
 test('the fixtures of models-lyrics.js are sound and show the states they are named for', () => {
-  const tools = fixtureTools(JSON.parse(readFileSync(path.join(pianoDir, 'songs', 'where-is-my-husband.json'), 'utf8')));
+  const tools = fixtureTools(songFrom(readFileSync(SONG_FILE)));
   const all = fixtures(tools);
   assert.deepEqual(Object.keys(all), [...LYRICS_FIXTURE_NAMES]);
   for (const [name, { model, before: way = [] }] of Object.entries(all)) {
@@ -421,7 +422,8 @@ for (const [size, score] of [['390x844', 'names'], ['740x360', 'names'], ['1024x
         return { faults, steps: chart.steps.length, turns, silent, sung: chart.lyrics.length };
       });
       assert.deepEqual(faults.slice(0, 5), [], `${faults.length} faults`);
-      assert.ok(turns > 90 && silent > 100, `${steps} steps, ${turns} turns, ${sung} syllables, ${silent} steps without one`);
+      // The longest line of the words has nine syllables, and hardly a row holds more than a line.
+      assert.ok(turns > sung / 9 && silent > 100, `${steps} steps, ${turns} turns, ${sung} syllables, ${silent} steps without one`);
     }, { score });
   });
 }
@@ -529,6 +531,47 @@ test('there is no slide where less motion is asked for, nor back, further on, or
   assert.deepEqual(await openBand('390x844', walk), still);
   const moved = still.map((one) => one.replace(/^(next line|round again): is at/, '$1: slides to'));
   assert.deepEqual(await openBand('390x844', walk, { motion: 'no-preference' }), moved);
+});
+
+test('a line in one event that takes more rows than are in sight goes on through them while it is sung, a row at a time', async () => {
+  // Fourteen words with one strike, nine strikes more until the next words, and those are in sight at once.
+  const line = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen';
+  const words = `|${line.replaceAll(' ', '_')} ~ ~ ~ ~ ~ ~ ~ ~ ~ |and_so_on ~ ~ `;
+  for (const size of ['320x568', '640x360']) { // one row in sight, and two beside each other
+    const { behind, walks } = await openBand(size, (page) => page.evaluate((text) => {
+      const { band } = window;
+      const chart = band.charts.words(text);
+      const [now, next] = chart.lyrics;
+      const walk = (moments, go) => {
+        const seen = []; // the rows of the line, as they come into sight
+        let jumps = 0;
+        let first = null;
+        for (const moment of moments) {
+          go(moment);
+          const moves = band.slides();
+          for (const slide of moves) slide.finish();
+          const said = band.said();
+          if (first !== null && said[0] !== first && !moves.length) jumps += 1;
+          [first] = said;
+          for (const row of said) if (row.startsWith('[') && !seen.includes(row)) seen.push(row);
+        }
+        return { seen: seen.map((row) => row.slice(1, -1)).join(' '), jumps, first };
+      };
+      const steps = Array.from({ length: next.step - now.step }, (_, i) => now.step + i);
+      const times = Array.from({ length: 200 }, (_, i) => now.time + ((next.time - now.time) * i) / 200);
+      const bySteps = walk(steps, (step) => band.show(chart, step));
+      band.show(chart, now.step, { settings: { mode: 'listen' } });
+      const byClock = walk(times, (time) => band.at(time));
+      band.show(chart, next.step);
+      for (const slide of band.slides()) slide.finish();
+      return { behind: band.said()[0], walks: { bySteps, byClock } };
+    }, words), { motion: 'no-preference' });
+    assert.equal(behind, '[and so on]', size);
+    for (const [how, { seen, jumps, first }] of Object.entries(walks)) {
+      assert.deepEqual([seen, jumps], [line, 0], `${how} at ${size}`);
+      assert.notEqual(first, behind, `${how} at ${size}: nothing of the line is in sight at its end`);
+    }
+  }
 });
 
 test('at the end of a loop its first line is the next one, and at the end of what is played once there is none', async () => {
@@ -801,6 +844,43 @@ test('without words, or with the switch off, there is no band; switched on in th
     'off, and it goes on: no band, without a place in the Layout', 'on again: Ban, with a place in the Layout',
     'another song: no band, without a place in the Layout',
   ]);
+});
+
+test('a section or bars in which nobody sings have no band: its place belongs to the keys, and the menu says why', async () => {
+  // Nobody sings in the first bars of this song, up to the upbeat of the fifth.
+  const { stands, says } = await open('before', { size: '1280x720' }, (page) => page.evaluate(() => {
+    const { model, tools, view, show } = window.fixture;
+    const { chart } = model;
+    const sings = chart.lyrics[0].step;
+    const stands = {};
+    const says = {};
+    const look = (what, range, step, song = chart) => {
+      const practice = { ...model.practice, range, step };
+      show({ ...model, chart: song, practice, menu: tools.menu(song, practice) });
+      const { lyrics, panels } = view.layout();
+      stands[what] = [window.reader.isShown(), Boolean(lyrics), panels[0].rect.h];
+      says[what] = document.querySelector('.part-menu [data-id="sw-lyrics"]').innerText.split('\n')[1];
+      show({ ...model, chart: song, practice, menu: { ...tools.menu(song, practice), open: false } });
+    };
+    look('the whole song', { from: 0, to: chart.steps.length - 1 }, 3);
+    look('the bars before', { from: 0, to: sings - 1 }, 3);
+    look('the first of those bars', { from: 0, to: tools.stepIn(chart, 2) - 1 }, 0);
+    look('bars that are sung', { from: sings, to: tools.stepIn(chart, 7) - 1 }, sings);
+    look('a song without words', { from: 0, to: sings - 1 }, 3, tools.chart('both'));
+    return { stands, says };
+  }));
+  const [, , keys] = stands['a song without words'];
+  const [, , less] = stands['the whole song'];
+  assert.ok(less < keys, `the keys are ${less} px high over the words, and ${keys} px without`);
+  assert.deepEqual(stands, {
+    'the whole song': [true, true, less], 'the bars before': [false, false, keys], 'the first of those bars': [false, false, keys],
+    'bars that are sung': [true, true, less], 'a song without words': [false, false, keys],
+  });
+  assert.deepEqual(says, {
+    'the whole song': 'The words, under the music.', 'bars that are sung': 'The words, under the music.',
+    'the bars before': 'Nobody sings here.', 'the first of those bars': 'Nobody sings here.',
+    'a song without words': 'This song has no lyrics.',
+  });
 });
 
 test('destroy leaves an empty element that is as it was, and nothing that comes after it does anything', async () => {

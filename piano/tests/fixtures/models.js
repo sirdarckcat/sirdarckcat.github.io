@@ -1,5 +1,5 @@
 // Hand-written Models for the fixture page (tests/views.html): every state the view has to draw, each built on
-// the real chart of the song, so that a part can be looked at and tested without the controller, a microphone
+// the chart of a whole song, so that a part can be looked at and tested without the controller, a microphone
 // or a piano.
 //
 // A fixture is `{ model, heard?, songTime? }`: the Model handed to view.render(), then (optionally) one
@@ -20,16 +20,28 @@
 
 import { buildChart } from '../../chart.js';
 import { describeError } from '../../mic.js';
-import { decodeSong } from '../../song.js';
 import { nameIn, noteName } from '../../theory.js';
 import { rehearsalLetter } from '../../view-data.js';
 import { chordHtml, iconSvg, ICONS, nameSvg, STATUS_ICON, textHtml } from '../../view-glyphs.js';
+import { notesOf } from './models-score.js';
 import { singTo } from './verses.js';
 
 /** The error codes of mic.js (describeError), each of which has a fixture `trouble-<code>`. */
 export const MIC_ERROR_CODES = Object.freeze([
   'insecure-context', 'unsupported', 'permission-denied', 'blocked-by-embedder', 'no-microphone', 'microphone-busy', 'context-failed',
   'engine-failed', 'device-lost', 'unknown',
+]);
+
+/** Those of host.js alone (hostError), which are shown by the fixtures `trouble-claude-…` of models-pages.js. */
+export const HOST_ERROR_CODES = Object.freeze(['host-refused', 'host-never', 'host-late']);
+
+/**
+ * Other section marks for the song (`divided`, below), whose own parts have short names and at most nine bars each: ten parts, one of
+ * them with a name of twelve letters and ten bars, and the last with 18. Each is a name and the bar it begins at.
+ */
+export const OTHER_PARTS = Object.freeze([
+  ['Theme 1', 0], ['Theme 2', 9], ['Middle theme', 15], ['Theme 3', 25], ['Theme 4', 29], ['Interlude', 33], ['Theme 5', 41],
+  ['Theme 6', 49], ['Bridge', 53], ['Last theme', 57],
 ]);
 
 /** Every fixture of this file, in the order the index of tests/views.html lists them. */
@@ -50,21 +62,36 @@ const SETTINGS = Object.freeze({
   lyrics: true,
 });
 const NO_SONG = Object.freeze({ id: '', title: '', keyName: '', bpm: 0, lyrics: false });
-const NOT_RETRYABLE = ['insecure-context', 'unsupported', 'blocked-by-embedder', 'midi-unsupported'];
+const NOT_RETRYABLE = ['insecure-context', 'unsupported', 'blocked-by-embedder', 'midi-unsupported', 'host-never', 'host-late'];
 const CONFIRMED = ['hit', 'early', 'late'];
 const FILTERED =
   'Your browser is filtering the microphone for speech. Held notes may fade and be missed. Another browser or microphone may work better.';
 const FLAT = '\u266d';
 const SHARP = '\u266f';
+// The chord the controller asks for in this song after the four keys: its first step for both hands, before a strike at it.
+const CHECK_CHORD = Object.freeze({
+  keys: [[32, 'L'], [44, 'L'], [68, 'R'], [72, 'R'], [75, 'R'], [80, 'R']].map(([midi, hand]) => ({ midi, hand })),
+  tries: 0,
+  have: [],
+  missing: [],
+  building: false,
+  lost: [],
+});
 
 /**
- * The song, its charts and the builders of Models, for this file and for the owners' fixture files.
+ * A song, its charts and the builders of Models, for this file and for the owners' fixture files. The fixtures are written for
+ * The Entertainer (tests/fixtures/song.js): the bars and steps they name are those of that song.
  *
- * @param {object} songJson  the parsed song file (songs/where-is-my-husband.json)
+ * @param {import('../../song.js').Song} song
  * @returns {object} tools:
- *   - `song`: the decoded Song.
+ *   - `song`: the Song.
  *   - `chart(hands = 'both', transpose = 0, sung = false)`: the Chart (chart.js buildChart), the same object for the same
  *     arguments, so that Models share it as the controller's do. `sung`: with words, those of verses.js.
+ *   - `divided(parts, { hands = 'both', transpose = 0 })`: the Chart of the song under other section marks: `parts` is
+ *     [[name, the bar it begins at], ...], see OTHER_PARTS.
+ *   - `rewritten(lines, hands = 'both')`: the Chart of the song with a few bars that are not in it, for what it never comes to.
+ *     `lines` is { R: [bar, line], L: [bar, line] }, both or one of them: from that bar on, and for as long as the line lasts, the
+ *     hand plays the line (written as notesOf of models-score.js reads it) and nothing else.
  *   - `stepIn(chart, bar, nth = 0)`: the index of the nth step of a bar.
  *   - `keyLabel(chart, midi, names = 'letters')`: 'B♭' or 'Si♭', as the controller writes a key in a sentence.
  *   - `model(overrides)`: a whole Model. Without overrides: the practice screen, microphone listening, default
@@ -75,16 +102,15 @@ const SHARP = '\u266f';
  *     section); `played` ('hit': the status of every step of the stretch before `step`; 'pending' for none);
  *     `marks` ({ [step]: status | { status, offset, wrong, unclear } }: what differs); `verdict` (merged over
  *     { kind: 'waiting' while playing or counting in, else 'none' }); `lastAdvance` (the step before, when it was
- *     played); `message` (''); `countIn` (null); `autoAdvance` (3); `finished` (false: true puts the step past
- *     the end).
+ *     played); `offer` (''); `message` (''); `countIn` (null); `autoAdvance` (3); `finished` (false: true puts the
+ *     step past the end).
  *   - `input(source = 'mic', status = 'listening', more)`: Model.input.
  *   - `menu(chart, practice, overrides)`: a Menu with the chart's sections.
  *   - `summary(chart, practice, more)`: a SummaryView of the practice's stretch, counted from its results, with
  *     `more.input` ('mic': what the pass was judged by), `more.timed`, `more.title`, `more.next`, `more.best`.
  *   - `trouble(error, kind = 'mic', midiAvailable = true)`: a Trouble from { code, message, hint, detail }.
  */
-export function fixtureTools(songJson) {
-  const song = decodeSong(songJson);
+export function fixtureTools(song) {
   const charts = new Map();
   const sungSong = singTo(song);
   const chart = (hands = 'both', transpose = 0, sung = false) => {
@@ -105,6 +131,21 @@ export function fixtureTools(songJson) {
     };
   };
   const stepIn = (one, bar, nth = 0) => one.steps.findIndex((step) => step.bar === bar) + nth;
+  const tickOf = (number) => chart().bars.find((bar) => bar.number === number).tick;
+  const divided = (parts, options = {}) => {
+    const sections = parts.map(([label, bar]) => ({ label, tick: tickOf(bar) }));
+    return buildChart({ ...song, sections }, { hands: 'both', transpose: 0, ...options });
+  };
+  const rewritten = (lines, hands = 'both') => {
+    let { notes } = song;
+    for (const [hand, [number, line]] of Object.entries(lines)) {
+      const from = tickOf(number);
+      const own = notesOf(hand, line);
+      const stays = (note) => note.hand !== hand || note.tick < from || note.tick >= from + own.endTick;
+      notes = [...notes.filter(stays), ...own.notes.map((note) => ({ ...note, tick: note.tick + from }))];
+    }
+    return buildChart({ ...song, notes }, { hands });
+  };
   const input = (source = 'mic', status = 'listening', more = {}) => (
     { source, status, warnings: [], device: '', midiAvailable: true, ...more }
   );
@@ -119,21 +160,21 @@ export function fixtureTools(songJson) {
       song: one ? songInfo(one, settings.names) : NO_SONG,
       chart: one,
       input: input(),
-      start: overrides.screen === 'start' ? { returning: false, place: '' } : null,
       practice: null,
       soundcheck: null,
       summary: null,
-      trouble: null,
       opening: { busy, error, said },
       menu: null,
       notice: null,
       ...overrides,
+      start: overrides.screen === 'start' ? { returning: false, place: '', host: '', ...overrides.start } : null,
+      trouble: overrides.trouble ? { fix: '', link: '', ...overrides.trouble } : null,
       settings,
     };
   }
 
   function practice(one, options) {
-    const { step, state = 'playing', played = 'hit', marks = {}, message = '', countIn = null, finished = false } = options;
+    const { step, state = 'playing', played = 'hit', marks = {}, offer = '', message = '', countIn = null, finished = false } = options;
     const { autoAdvance = SETTINGS.autoAdvance } = options;
     const section = one.sections[one.steps[Math.min(step, one.steps.length - 1)].section];
     const range = options.range || { from: section.firstStep, to: section.lastStep };
@@ -155,6 +196,7 @@ export function fixtureTools(songJson) {
         kind: moving && !finished ? 'waiting' : 'none', have: [], missing: [], wrong: [], tries: 0, of: autoAdvance, ...options.verdict,
       },
       lastAdvance: 'lastAdvance' in options ? options.lastAdvance : advanced,
+      offer,
       message,
     };
   }
@@ -177,7 +219,7 @@ export function fixtureTools(songJson) {
       importError: '',
       imported: '',
       importBusy: false,
-      songs: [{ id: song.id, title: song.title, current: true, seconds: 190, lyrics: one.lyrics.length > 0, kept: true }],
+      songs: [{ id: song.id, title: song.title, current: true, seconds: 153, lyrics: one.lyrics.length > 0, kept: true }],
       noLyrics: one.lyrics.length ? '' : 'This song has no lyrics.',
       tuning: 'The piano is 18 cents flat. Adjusted.',
       version: '1.0',
@@ -255,10 +297,12 @@ export function fixtureTools(songJson) {
     hint: error.hint,
     detail: error.detail,
     canRetry: !NOT_RETRYABLE.includes(error.code),
+    fix: error.fix || '',
+    link: error.link || '',
     ways: (kind === 'midi' ? ['mic', 'keys', 'listen'] : ['midi', 'keys', 'listen']).filter((way) => way !== 'midi' || midiAvailable),
   });
 
-  return { song, chart, stepIn, keyLabel, model, practice, input, menu, summary, trouble };
+  return { song, chart, divided, rewritten, stepIn, keyLabel, model, practice, input, menu, summary, trouble };
 }
 
 /**
@@ -281,50 +325,50 @@ export function fixtures(tools) {
 
   // ---- follow: the app waits at a step until it hears its keys
 
-  // Bar 2, beat 1: a left-hand triad (D flat, F, A flat) under one right-hand key, after a bar that went well.
-  all['follow-chord'] = { model: model({ practice: practice(both, { step: 10 }) }), heard: heard(-34, 82) };
-  // Bar 2, beat 3.5: the first of five A flats in a row (the flag carries the count), the chord below held.
-  all['follow-melody'] = { model: model({ practice: practice(both, { step: 14 }) }), heard: heard(-30, 82, 49) };
-  // Bar 6, beat 1: six keys, three of them heard so far.
+  // Bar 3, beat 2.5: a left-hand chord (A flat, B, D flat) under one right-hand key, after two bars that went well.
+  all['follow-chord'] = { model: model({ practice: practice(both, { step: 33 }) }), heard: heard(-34, 73) };
+  // Bar 62, beat 3.5: the right hand alone, F and A flat for the first of four times in a row (the flag carries the count).
+  all['follow-melody'] = { model: model({ practice: practice(both, { step: 789 }) }), heard: heard(-30, 80, 53) };
+  // Bar 2, beat 1.5: six keys, three of them heard so far.
   all.building = {
     model: model({
       practice: practice(both, {
-        step: 39, verdict: { kind: 'building', have: [49, 53, 56], missing: [61, 65, 70] }, message: 'Three of six keys so far.',
+        step: 18, verdict: { kind: 'building', have: [53, 56, 61], missing: [75, 78, 87] }, message: 'Three of six keys so far.',
       }),
     }),
-    heard: heard(-26, 49, 53, 56),
+    heard: heard(-26, 53, 56, 61),
   };
-  // Bar 2: A was struck where A flat is wanted.
+  // Bar 3: D was struck where D flat is wanted, over the chord that is held.
   all.wrong = {
     model: model({
       practice: practice(both, {
-        step: 11,
-        marks: { 11: { wrong: 1 } },
-        verdict: { kind: 'wrong', wrong: [69] },
-        message: `That was A. Play A${FLAT}. It is the black key just to the left.`,
+        step: 34,
+        marks: { 34: { wrong: 1 } },
+        verdict: { kind: 'wrong', wrong: [74] },
+        message: `That was D. Play D${FLAT}. It is the black key just to the left.`,
       }),
     }),
-    heard: heard(-22, 69),
+    heard: heard(-22, 74),
   };
-  // Bar 1, beat 1: three of four keys heard, the low B flat not; one try of three used.
+  // Bar 7, beat 3: three of four keys heard, the low B flat not; one try of three used.
   all.unsure = {
     model: model({
       practice: practice(both, {
-        step: 1,
-        marks: { 1: { unclear: 1 } },
-        verdict: { kind: 'unsure', have: [49, 53, 70], missing: [46], tries: 1 },
+        step: 86,
+        marks: { 86: { unclear: 1 } },
+        verdict: { kind: 'unsure', have: [58, 77, 89], missing: [46], tries: 1 },
         message: `Low B${FLAT} not heard. Again?`,
       }),
     }),
-    heard: heard(-29, 70, 53, 49),
+    heard: heard(-29, 77, 89, 58),
   };
-  // Bar 3: the chord on beat 1 was marked as played by the player; a step earlier in the stretch was not confirmed.
+  // Bar 2: the chord on beat 1 was marked as played by the player; a step earlier in the stretch was not confirmed.
   all['moved-on'] = {
-    model: model({ practice: practice(both, { step: 20, marks: { 12: 'unconfirmed', 19: 'skipped' }, message: 'Marked as played.' }) }),
+    model: model({ practice: practice(both, { step: 17, marks: { 12: 'unconfirmed', 16: 'skipped' }, message: 'Marked as played.' }) }),
     heard: heard(-52),
   };
   all.paused = {
-    model: model({ practice: practice(both, { step: 25, state: 'paused', message: 'Paused. Nothing is counted.' }) }),
+    model: model({ practice: practice(both, { step: 58, state: 'paused', message: 'Paused. Nothing is counted.' }) }),
     heard: heard(-58),
   };
 
@@ -334,24 +378,24 @@ export function fixtures(tools) {
   all['count-in'] = {
     model: model({
       settings: { mode: 'along', tempo: 0.8 },
-      practice: practice(both, { step: 32, state: 'countin', countIn: { beat: 3, of: 4, barBeat: 3 }, lastAdvance: null }),
+      practice: practice(both, { step: 53, state: 'countin', countIn: { beat: 3, of: 4, barBeat: 3 }, lastAdvance: null }),
     }),
-    songTime: both.steps[32].time - 1.5 * beat,
+    songTime: both.steps[53].time - 1.5 * beat,
     heard: heard(-60),
   };
-  // Bar 7 at 80 percent: behind lie an early step, a late one and a missed one.
+  // Bar 6 at 80 percent: behind lie an early step, a late one and a missed one.
   all.along = {
     model: model({
       settings: { mode: 'along', tempo: 0.8, accompany: true },
       practice: practice(both, {
-        step: 46,
+        step: 73,
         marks: {
-          40: { status: 'early', offset: -0.09 }, 42: { status: 'late', offset: 0.11 }, 44: 'miss', 45: { status: 'hit', offset: 0.02 },
+          67: { status: 'early', offset: -0.09 }, 69: { status: 'late', offset: 0.11 }, 71: 'miss', 72: { status: 'hit', offset: 0.02 },
         },
       }),
     }),
-    songTime: both.steps[46].time - 0.4 * beat,
-    heard: heard(-33, 70),
+    songTime: both.steps[73].time - 0.4 * beat,
+    heard: heard(-33, 75),
   };
   all.listen = {
     model: model({
@@ -373,12 +417,12 @@ export function fixtures(tools) {
   // ---- one hand, the densest passage, the end
 
   all['right-hand-only'] = {
-    model: model({ settings: { hands: 'right' }, practice: practice(right, { step: stepIn(right, 2) }) }),
-    heard: heard(-31, 70),
+    model: model({ settings: { hands: 'right' }, practice: practice(right, { step: stepIn(right, 2, 1) }) }),
+    heard: heard(-31, 73),
   };
   all['left-hand-only'] = {
-    model: model({ settings: { hands: 'left' }, practice: practice(left, { step: stepIn(left, 2) }) }),
-    heard: heard(-36, 49, 53),
+    model: model({ settings: { hands: 'left' }, practice: practice(left, { step: stepIn(left, 2, 1) }) }),
+    heard: heard(-36, 53, 56),
   };
   // The bar of the Bridge with the most keys to strike.
   const bridge = both.sections.findIndex((section) => section.name === 'Bridge');
@@ -394,64 +438,65 @@ export function fixtures(tools) {
 
   // The screen keys as input: the keyboards are played on, and the letter rows of a computer keyboard play too.
   all['screen-keys'] = {
-    model: model({ settings: { input: 'keys' }, input: input('keys', 'listening'), practice: practice(both, { step: 10 }) }),
+    model: model({ settings: { input: 'keys' }, input: input('keys', 'listening'), practice: practice(both, { step: 33 }) }),
   };
-  // A semitone up the song is in B minor: sharps instead of flats on every name.
+  // A semitone up the song is in D major: sharps instead of flats on every name.
   all.sharps = {
-    model: model({ settings: { transpose: 1 }, practice: practice(chart('both', 1), { step: 10 }) }),
-    heard: heard(-33, 83),
+    model: model({ settings: { transpose: 1 }, practice: practice(chart('both', 1), { step: 33 }) }),
+    heard: heard(-33, 74),
   };
   all.notice = {
     model: model({
       settings: { loop: true },
-      practice: practice(both, { step: 0, lastAdvance: null, message: 'Play all five keys.' }),
-      notice: { id: 1, text: 'Round 2: 64 of 71 confirmed.', short: 'Round 2: 64 of 71.' },
+      practice: practice(both, { step: 0, lastAdvance: null, message: 'Play all six keys.' }),
+      notice: { id: 1, text: 'Round 2: 96 of 106 confirmed.', short: 'Round 2: 96 of 106.' },
     }),
   };
 
   // ---- Do Re Mi: the same screen with wider names, in Follow with its Pause button, paused, and by the clock
 
   const solfege = { names: 'solfege' };
-  all['solfege-chord'] = { model: model({ settings: solfege, practice: practice(both, { step: 10 }) }), heard: heard(-34, 82) };
-  all['solfege-melody'] = { model: model({ settings: solfege, practice: practice(both, { step: 14 }) }), heard: heard(-30, 82, 49) };
-  // The widest chord of the right hand: Si flat, Re flat, Fa, La flat.
+  all['solfege-chord'] = { model: model({ settings: solfege, practice: practice(both, { step: 33 }) }), heard: heard(-34, 73) };
+  all['solfege-melody'] = { model: model({ settings: solfege, practice: practice(both, { step: 789 }) }), heard: heard(-30, 80, 53) };
+  // The widest chord of the right hand: Sol flat, Si flat, Re flat, Sol flat.
   const rightOf = (step) => step.notes.filter((note) => note.hand === 'R').map((note) => note.midi % 12).join();
-  const widest = both.steps.findIndex((step) => rightOf(step) === '10,1,5,8');
+  const widest = both.steps.findIndex((step) => rightOf(step) === '6,10,1,6');
   all['solfege-widest'] = { model: model({ settings: solfege, practice: practice(both, { step: widest }) }), heard: heard(-30) };
   all['solfege-wrong'] = {
     model: model({
       settings: solfege,
       practice: practice(both, {
-        step: 11,
-        marks: { 11: { wrong: 1 } },
-        verdict: { kind: 'wrong', wrong: [69] },
-        message: `That was La. Play La${FLAT}. It is the black key just to the left.`,
+        step: 34,
+        marks: { 34: { wrong: 1 } },
+        verdict: { kind: 'wrong', wrong: [74] },
+        message: `That was Re. Play Re${FLAT}. It is the black key just to the left.`,
       }),
     }),
-    heard: heard(-22, 69),
+    heard: heard(-22, 74),
   };
   all['solfege-paused'] = {
-    model: model({ settings: solfege, practice: practice(both, { step: 25, state: 'paused', message: 'Paused. Nothing is counted.' }) }),
+    model: model({ settings: solfege, practice: practice(both, { step: 58, state: 'paused', message: 'Paused. Nothing is counted.' }) }),
     heard: heard(-58),
   };
   all['solfege-along'] = {
-    model: model({ settings: { ...solfege, mode: 'along', tempo: 0.8 }, practice: practice(both, { step: 46 }) }),
-    songTime: both.steps[46].time - 0.4 * beat,
-    heard: heard(-33, 70),
+    model: model({ settings: { ...solfege, mode: 'along', tempo: 0.8 }, practice: practice(both, { step: 73 }) }),
+    songTime: both.steps[73].time - 0.4 * beat,
+    heard: heard(-33, 75),
   };
-  // Three semitones up the song is in C sharp minor, which has the widest names of all.
+  // Two semitones down the song is in B major. Of all its chords with sharps the first one there has the widest names: Fa sharp,
+  // La sharp, Do sharp, Fa sharp.
   all['solfege-sharps'] = {
-    model: model({ settings: { ...solfege, transpose: 3 }, practice: practice(chart('both', 3), { step: widest }) }),
+    model: model({ settings: { ...solfege, transpose: -2 }, practice: practice(chart('both', -2), { step: 0 }) }),
     heard: heard(-33),
   };
   // Without the names of the chords the rail keeps the numbers of the bars and the letters of the sections.
   all['no-chord-names'] = {
-    model: model({ settings: { chordNames: false }, practice: practice(both, { step: 10 }) }),
-    heard: heard(-34, 82),
+    model: model({ settings: { chordNames: false }, practice: practice(both, { step: 33 }) }),
+    heard: heard(-34, 73),
   };
   all['solfege-no-chord-names'] = {
-    model: model({ settings: { ...solfege, chordNames: false }, practice: practice(both, { step: 10 }) }),
-    heard: heard(-34, 82),
+    model: model({ settings: { ...solfege, chordNames: false }, practice: practice(both, { step: 33 }) }),
+    heard: heard(-34, 73),
   };
 
   // ---- the pages
@@ -464,25 +509,27 @@ export function fixtures(tools) {
       screen: 'start',
       input: noInput,
       settings: { input: 'midi', hands: 'right', mode: 'along', tempo: 0.7 },
-      start: { returning: true, place: 'Verse 1 \u00b7 Bar 12' },
+      start: { returning: true, place: 'Part A 2 \u00b7 Bar 12' },
     }),
   };
-  // The four keys the controller asks for in this song, from the bass up: B flat 1, B flat 3, D flat 5, A flat 5.
+  // The four keys the controller asks for in this song, from the bass up: A flat 2, A flat 3, D flat 4, F 5.
   all.soundcheck = {
     model: model({
       screen: 'soundcheck',
       soundcheck: {
         keys: [
-          { midi: 34, state: 'done', tries: 0 }, { midi: 58, state: 'now', tries: 1 },
-          { midi: 73, state: 'todo', tries: 0 }, { midi: 80, state: 'todo', tries: 0 },
+          { midi: 44, state: 'done', tries: 0 }, { midi: 56, state: 'now', tries: 1 },
+          { midi: 61, state: 'todo', tries: 0 }, { midi: 77, state: 'todo', tries: 0 },
         ],
+        chord: { ...CHECK_CHORD, state: 'todo' },
         level: 'good',
+        noisy: false,
         findings: [{ label: 'Low notes', text: 'Low notes come through.' }],
         devices: [],
         finished: false,
       },
     }),
-    heard: heard(-27, 58),
+    heard: heard(-27, 56),
   };
   all['soundcheck-finished'] = {
     model: model({
@@ -493,14 +540,17 @@ export function fixtures(tools) {
       }),
       soundcheck: {
         keys: [
-          { midi: 34, state: 'missed', tries: 3 }, { midi: 58, state: 'done', tries: 0 },
-          { midi: 73, state: 'done', tries: 1 }, { midi: 80, state: 'done', tries: 0 },
+          { midi: 44, state: 'missed', tries: 3 }, { midi: 56, state: 'done', tries: 0 },
+          { midi: 61, state: 'done', tries: 1 }, { midi: 77, state: 'done', tries: 0 },
         ],
+        chord: { ...CHECK_CHORD, state: 'done', have: CHECK_CHORD.keys.map((key) => key.midi) },
         level: 'quiet',
+        noisy: false,
         findings: [
           { label: 'Level', text: 'The piano arrives quietly. Move the device closer if keys are missed.' },
+          { label: 'Chord', text: 'The chord came through.' },
           { label: 'Tuning', text: '18 cents flat. I have tuned my ear to it.' },
-          { label: 'Low notes', text: `Low B${FLAT} was not heard. Move the device nearer the low keys.` },
+          { label: 'Low notes', text: `Low A${FLAT} was not heard. Move the device nearer the low keys.` },
           { label: 'Microphone', text: FILTERED },
         ],
         devices: [
@@ -542,47 +592,47 @@ export function fixtures(tools) {
     detail: '',
   }, 'midi', false);
 
-  // Chorus 1 in follow mode: most of it confirmed, two steps not confirmed, three moved on by the player, wrong
+  // The first section in follow mode: most of it confirmed, two steps not confirmed, three moved on by the player, wrong
   // keys in bars 2, 6 and 7.
-  const chorus = practice(both, {
+  const first = practice(both, {
     step: sectionOf(both, 0).to,
     finished: true,
     range: sectionOf(both, 0),
     played: 'hit',
     marks: {
       [sectionOf(both, 0).to]: 'hit',
-      11: { status: 'hit', wrong: 2 }, 12: 'unconfirmed', 19: 'skipped', 39: { status: 'unconfirmed', wrong: 1 }, 40: 'skipped',
-      46: { status: 'skipped', wrong: 1 }, 47: { status: 'hit', wrong: 1 },
+      17: { status: 'hit', wrong: 2 }, 18: 'unconfirmed', 29: 'skipped', 66: { status: 'unconfirmed', wrong: 1 }, 67: 'skipped',
+      78: { status: 'skipped', wrong: 1 }, 79: { status: 'hit', wrong: 1 },
     },
   });
   all.summary = {
     model: model({
       screen: 'summary',
-      practice: chorus,
-      summary: summary(both, chorus, {
-        title: both.sections[0].name, next: { section: 1, name: both.sections[1].name }, best: { confirmed: 58, steps: 71 },
+      practice: first,
+      summary: summary(both, first, {
+        title: both.sections[0].name, next: { section: 1, name: both.sections[1].name }, best: { confirmed: 87, steps: 106 },
       }),
     }),
   };
-  // Verse 1 played along at 70 percent: early, late and missed steps.
-  const verseRange = sectionOf(both, 1);
-  const verseMarks = { [verseRange.to]: 'hit' };
-  for (let i = verseRange.from; i <= verseRange.to; i++) {
-    const n = i - verseRange.from;
-    if (n % 11 === 4) verseMarks[i] = { status: 'early', offset: -0.08 };
-    else if (n % 13 === 7) verseMarks[i] = { status: 'late', offset: 0.12 };
-    else if (n % 17 === 9 || (n > 60 && n < 66)) verseMarks[i] = 'miss';
+  // The second section played along at 70 percent: early, late and missed steps.
+  const range = sectionOf(both, 1);
+  const marks = { [range.to]: 'hit' };
+  for (let i = range.from; i <= range.to; i++) {
+    const n = i - range.from;
+    if (n % 11 === 4) marks[i] = { status: 'early', offset: -0.08 };
+    else if (n % 13 === 7) marks[i] = { status: 'late', offset: 0.12 };
+    else if (n % 17 === 9 || (n > 60 && n < 66)) marks[i] = 'miss';
   }
-  const verse = practice(both, { step: verseRange.to, finished: true, range: verseRange, played: 'hit', marks: verseMarks });
+  const second = practice(both, { step: range.to, finished: true, range, played: 'hit', marks });
   all['summary-along'] = {
     model: model({
       screen: 'summary',
       settings: { mode: 'along', tempo: 0.7 },
-      practice: verse,
-      summary: summary(both, verse, { timed: true, title: both.sections[1].name, next: { section: 2, name: both.sections[2].name } }),
+      practice: second,
+      summary: summary(both, second, { timed: true, title: both.sections[1].name, next: { section: 2, name: both.sections[2].name } }),
     }),
   };
-  // The whole song played through: 923 steps on 93 bars, nothing after it.
+  // The whole song played through: 952 steps on 75 bars, nothing after it.
   const songMarks = { [last]: 'hit' };
   for (let i = 0; i < last; i++) {
     if (i % 37 === 20) songMarks[i] = 'unconfirmed';
@@ -596,12 +646,12 @@ export function fixtures(tools) {
       screen: 'summary',
       settings: { through: true },
       practice: through,
-      summary: summary(both, through, { title: tools.song.title, next: null, best: { confirmed: 801, steps: 923 } }),
+      summary: summary(both, through, { title: tools.song.title, next: null, best: { confirmed: 826, steps: 952 } }),
     }),
   };
 
   // The menu over the practice screen; and with a file that could not be used, beside a song opened earlier.
-  const under = practice(both, { step: 10, state: 'paused', message: 'Paused. Nothing is counted.' });
+  const under = practice(both, { step: 33, state: 'paused', message: 'Paused. Nothing is counted.' });
   all.menu = { model: model({ practice: under, menu: menu(both, under) }) };
   all['menu-import-error'] = {
     model: model({
@@ -609,7 +659,7 @@ export function fixtures(tools) {
       menu: menu(both, under, {
         importError: 'That is not a MIDI file. Choose a file that ends in .mid or .midi.',
         songs: [
-          { id: tools.song.id, title: tools.song.title, current: true, seconds: 190, lyrics: false, kept: true },
+          { id: tools.song.id, title: tools.song.title, current: true, seconds: 153, lyrics: false, kept: true },
           { id: 'prelude', title: 'Prelude in C', current: false, seconds: 128, lyrics: false, kept: true },
         ],
         tuning: '',
@@ -665,8 +715,8 @@ function drawGlyphs(root) {
     `<span class="lbl sym" style="--fs:32px">${['Bbm', 'Gb/Bb', 'C#7', 'Sibm', 'Solb/Sib', 'Do#7'].map(chordHtml).join(' &nbsp; ')}</span>`
       + `<span class="txt">${textHtml(`That was A. Play A${FLAT}. Then F${SHARP}, and C\u266e again.`)}</span>`);
   const sizes = [25, 32, 48];
-  html += section('The label face at 25, 32 and 48 px', each(sizes, (size) => label('Chorus 1 · Bar 12 · Listening', size)));
-  html += section('The same on the band', each(sizes, (size) => label('Pre-Chorus 2 · 116 BPM', size)), 'band');
+  html += section('The label face at 25, 32 and 48 px', each(sizes, (size) => label('Part A 2 · Bar 12 · Listening', size)));
+  html += section('The same on the band', each(sizes, (size) => label('The Entertainer · 116 BPM', size)), 'band');
   html += section(`Marks (iconSvg) at 28 px: ${icons.join(', ')}`, each(icons, (name) => cell(iconSvg(name))));
   const large = (name) => iconSvg(name).replace('class="ic"', 'class="ic" style="width:56px;height:56px"');
   html += section('The same at 56 px on the band', each(icons, (name) => cell(large(name))), 'band');

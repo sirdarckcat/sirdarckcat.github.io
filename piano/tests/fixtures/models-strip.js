@@ -1,7 +1,11 @@
 // Fixtures of the strip's own (view-strip.js): the states of the chart strip that tests/fixtures/models.js has no
 // Model for. Opened as tests/views.html?fixture=strip:<name>; the shots tool takes the same names.
 //
-// Every one is built on the real chart with the builders of models.js, like the fixtures there.
+// Every one is built on the chart of the song with the builders of models.js, like the fixtures there. What the song never comes
+// to (a chord that is rolled, a long run of one key, a run over a bar line, bars with next to nothing in them) is shown in a few
+// bars that are written into it.
+
+import { ROLLED_BAR } from './models-score.js';
 
 /** The names of the fixtures of this file, in the order they are listed. */
 export const STRIP_FIXTURE_NAMES = Object.freeze([
@@ -10,18 +14,21 @@ export const STRIP_FIXTURE_NAMES = Object.freeze([
   'harmony-change', 'rolled', 'repeat-due', 'long-run', 'count-at-line', 'short-bars', 'section-done',
 ]);
 
+/** Those that show such bars, and are drawn on a chart of their own. */
+export const REWRITTEN = Object.freeze(['rolled', 'long-run', 'count-at-line', 'short-bars']);
+
 /**
  * @param {object} tools  from fixtureTools() of models.js
  * @returns {Record<string, { model: object, songTime?: number }>}
  */
 export function fixtures(tools) {
-  const { chart, model, practice, input, stepIn } = tools;
+  const { chart, rewritten, model, practice, input, stepIn } = tools;
   const both = chart('both');
   const sectionOf = (index) => ({ from: both.sections[index].firstStep, to: both.sections[index].lastStep });
   const along = { mode: 'along' };
   const all = {};
 
-  // The very first step: the pickup chord of four keys in the right hand, the rehearsal letter A on the rail,
+  // The very first step: the pickup chord with four keys in the right hand, the rehearsal letter A on the rail,
   // nothing behind the now-line.
   all['first-step'] = { model: model({ practice: practice(both, { step: 0 }) }) };
 
@@ -35,15 +42,12 @@ export function fixtures(tools) {
     }),
   };
 
-  // Wrong keys were struck on the way: one, two, and more than three at the step that was finished last.
-  all['wrong-behind'] = {
-    model: model({
-      practice: practice(both, {
-        step: 14,
-        marks: { 11: { status: 'hit', wrong: 1 }, 12: { status: 'unconfirmed', wrong: 2 }, 13: { status: 'hit', wrong: 5 } },
-      }),
-    }),
-  };
+  // Wrong keys were struck on the way, over eighths (the start of bar 63): one, two, and more than three at the step that was
+  // finished last.
+  const eighth = stepIn(both, 63, 1);
+  const wrongs = [{ status: 'hit', wrong: 1 }, { status: 'unconfirmed', wrong: 2 }, { status: 'hit', wrong: 5 }];
+  const marks = Object.fromEntries(wrongs.map((mark, i) => [eighth - wrongs.length + i, mark]));
+  all['wrong-behind'] = { model: model({ practice: practice(both, { step: eighth, marks }) }) };
 
   // Two wrong keys at a step that only the left hand strikes: its mark, with the crosses, stands in the lower lane.
   const low = both.steps.findIndex((step, index) => index > 0 && step.notes.every((note) => note.hand === 'L'));
@@ -60,11 +64,13 @@ export function fixtures(tools) {
   // section's letter beyond it.
   all['stretch-end'] = { model: model({ practice: practice(both, { step: both.sections[0].lastStep - 2 }) }) };
 
-  // Play-along, ready at the start of the second section: nothing has moved yet, a tap on a bar seeks.
+  // Play-along, ready at the start of the Bridge: nothing has moved yet, a tap on a bar seeks. Its first chord has more keys
+  // than the lane of the left hand has room for on a phone.
+  const bridge = both.sections.findIndex((section) => section.name === 'Bridge');
   all['section-start'] = {
     model: model({
       settings: along,
-      practice: practice(both, { step: both.sections[1].firstStep, state: 'ready', range: sectionOf(1), lastAdvance: null }),
+      practice: practice(both, { step: both.sections[bridge].firstStep, state: 'ready', range: sectionOf(bridge), lastAdvance: null }),
     }),
   };
 
@@ -72,7 +78,7 @@ export function fixtures(tools) {
   // not struck at all by what a MIDI keyboard says.
   const judged = [['early', 'early', 'mic'], ['late', 'late', 'mic'], ['miss', 'miss', 'mic'], ['miss-midi', 'miss', 'midi']];
   for (const [name, status, source] of judged) {
-    const step = stepIn(both, 3, 2);
+    const step = stepIn(both, 3, 5);
     all[`along-${name}`] = {
       model: model({ settings: along, input: input(source), practice: practice(both, { step, marks: { [step - 1]: status } }) }),
       songTime: both.steps[step].time,
@@ -82,7 +88,7 @@ export function fixtures(tools) {
   // Play-along with the player late: the step that is due has gone by the now-line and is not judged yet. On a phone
   // the mark of the step before gives way to its block. Then the same moment held: play will go on with that step, and
   // the strip stands at it.
-  const overdue = stepIn(both, 3, 2);
+  const overdue = stepIn(both, 3, 5);
   for (const [name, state] of [['along-overdue', 'playing'], ['along-held', 'paused']]) {
     all[name] = {
       model: model({ settings: along, practice: practice(both, { step: overdue, state, marks: { [overdue - 1]: 'late' } }) }),
@@ -118,32 +124,35 @@ export function fixtures(tools) {
     songTime: (both.steps[heard].time + both.steps[heard + 1].time) / 2,
   };
 
-  // Bar 4: the harmony changes on the last beat, inside the bar, and gets a label of its own on the rail.
-  all['harmony-change'] = { model: model({ practice: practice(both, { step: stepIn(both, 4, 2) }) }) };
+  // Bar 1, the second half of beat 2: the harmony changes on beat 3, inside the bar, and gets a label of its own on the rail.
+  all['harmony-change'] = { model: model({ practice: practice(both, { step: stepIn(both, 1, 5) }) }) };
 
-  // The step before a rolled chord (bar 10, the first of the second section).
-  const rolled = both.steps.findIndex((step) => step.rolled);
-  all.rolled = { model: model({ practice: practice(both, { step: Math.max(0, rolled - 1) }) }) };
+  // The step before a rolled chord: in bar 10 of this chart the left hand rolls the first one it has there, from the bottom.
+  const rolled = rewritten({ L: [10, ROLLED_BAR] });
+  all.rolled = { model: model({ chart: rolled, practice: practice(rolled, { step: stepIn(rolled, 10, 1) }) }) };
 
-  // The left hand plays the chord it played before: further on that is a slash, but this is the strike that is due, and
-  // it has its names.
-  const lefts = (step) => step.notes.filter((note) => note.hand === 'L').map((note) => note.midi).join(' ');
-  const again = both.steps.findIndex((step, index) => {
-    const before = both.steps.slice(0, index).findLast((one) => lefts(one));
-    return index >= entry && lefts(step).includes(' ') && lefts(before) === lefts(step);
+  // The end of bar 23, where the left hand strikes a chord for the second time of four: further on that is a slash, but this is
+  // the strike that is due, and it has its names.
+  all['repeat-due'] = { model: model({ practice: practice(both, { step: stepIn(both, 23, 9) }) }) };
+
+  // Bar 66, where a long run starts in this chart: the same key eleven times, counted once and slashed ten times.
+  const run = rewritten({ R: [66, `Db5+Db6:6 ${Array(11).fill('Db5:6').join(' ')} Ab4:24`] });
+  all['long-run'] = { model: model({ chart: run, practice: practice(run, { step: stepIn(run, 66) }) }) };
+
+  // The end of bar 37: here a run of three starts on its last sixteenth, and nothing is struck on the next downbeat, so that the bar line
+  // stands close behind that key: the count is wider than the room before it.
+  const crossing = rewritten({
+    R: [37, 'F4:12 Db5:12 F4:12 Db5:12 Eb5:12 Ab5:12 Eb5:18 F5:6 r:6 F5:12 F5:6 Db5:24 Ab5:48'],
+    L: [38, 'r:12 F3+Ab3+Db4:12 Ab2:12 Gb3+Ab3+C4:12 Db3:12 F3+Ab3+Db4:12 Ab3+Db4+F4:24'],
   });
-  all['repeat-due'] = { model: model({ practice: practice(both, { step: again }) }) };
+  all['count-at-line'] = { model: model({ chart: crossing, practice: practice(crossing, { step: stepIn(crossing, 38) - 4 }) }) };
 
-  // Bar 66, where the longest run of the song starts: the same key eleven times, counted once and slashed ten times.
-  all['long-run'] = { model: model({ practice: practice(both, { step: stepIn(both, 66) }) }) };
-
-  // The end of bar 37: a run of three starts on its last sixteenth, and the count reaches over the bar line.
-  all['count-at-line'] = { model: model({ practice: practice(both, { step: stepIn(both, 38) - 4 }) }) };
-
-  // The left hand alone, before the shortest bars it has (64 and 65): their labels do not fit into them whole, and
-  // beat lines are squeezed together so far that one stands in the names.
-  const left = chart('left');
-  all['short-bars'] = { model: model({ settings: { hands: 'left' }, practice: practice(left, { step: stepIn(left, 63, 1) }) }) };
+  // The left hand alone, before two bars (62 and 63) in which it strikes once and seven beats apart: their labels do not fit into
+  // them whole, and beat lines are squeezed together so far that one stands in the names.
+  const short = rewritten({ L: [62, 'Gb2+Gb3:24 r:144 Eb3:24 r:72 Db3:24'] }, 'left');
+  all['short-bars'] = {
+    model: model({ chart: short, settings: { hands: 'left' }, practice: practice(short, { step: stepIn(short, 62) - 1 }) }),
+  };
 
   // The first section played to its end: everything is behind the now-line, which stands on the closing line.
   all['section-done'] = {

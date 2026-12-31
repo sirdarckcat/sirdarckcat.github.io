@@ -14,6 +14,10 @@
 
 const HEADER_TAG = 'MThd';
 const TRACK_TAG = 'MTrk';
+const WRAP_TAG = 'RIFF';
+const WRAP_BYTES = 12; // tag, length and what is wrapped
+const WRAPPED_MIDI = 'RMID';
+const WRAPPED_FILE = 'data';
 const HEADER_BYTES = 14; // tag, length and the three 16-bit fields
 const PERCUSSION_CHANNEL = 9; // "channel 10" for people who count channels from 1
 const SUSTAIN_CONTROLLER = 64;
@@ -39,7 +43,7 @@ const corrupt = (detail) => new Error(`Corrupt MIDI file: ${detail}.`);
 const truncated = (detail) => new Error(`Truncated MIDI file: ${detail}. It may be incomplete: try exporting or downloading it again.`);
 
 /**
- * Parses a Standard MIDI File (format 0 or 1).
+ * Parses a Standard MIDI File (format 0 or 1), also one that is wrapped in a RIFF file, as .rmi files are.
  *
  * @param {ArrayBuffer | Uint8Array} bytes  the whole file
  * @returns {{
@@ -85,7 +89,7 @@ const truncated = (detail) => new Error(`Truncated MIDI file: ${detail}. It may 
  *   truncated or corrupt, uses SMPTE time division, or is a format 2 file.
  */
 export function parseMidi(bytes) {
-  const data = toBytes(bytes);
+  const data = unwrapped(toBytes(bytes));
   const header = readHeader(data);
   const found = { tempo: [], timeSignatures: [], keySignatures: [], markers: [] };
   const tracks = [];
@@ -123,6 +127,19 @@ function toBytes(input) {
   if (input instanceof ArrayBuffer) return new Uint8Array(input);
   if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
   throw new Error('parseMidi needs the bytes of a MIDI file as an ArrayBuffer or a Uint8Array.');
+}
+
+// The MIDI file in a RIFF file: what stands in its first chunk with the name "data", or nothing where it has none. Other data as it is.
+// The lengths in a RIFF file have their lowest byte first, and a chunk of an odd length is followed by a byte that is not counted.
+function unwrapped(data) {
+  if (data.length < WRAP_BYTES || readTag(data, 0) !== WRAP_TAG || readTag(data, 8) !== WRAPPED_MIDI) return data;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  let pos = WRAP_BYTES;
+  while (pos + 8 <= data.length && readTag(data, pos) !== WRAPPED_FILE) {
+    const length = view.getUint32(pos + 4, true);
+    pos += 8 + length + (length % 2);
+  }
+  return data.subarray(pos + 8);
 }
 
 function readTag(data, pos) {

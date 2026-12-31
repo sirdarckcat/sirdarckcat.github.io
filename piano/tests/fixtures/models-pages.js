@@ -2,9 +2,12 @@
 // the states of the first page, the start page, the sound check, the trouble page, the summary and the menu that are rare,
 // long or at a limit. Opened as tests/views.html?fixture=pages:<name>; tests/view-pages.test.mjs goes through them all.
 //
-// Built with the tools of models.js (see its head), on the real chart of the song. The sentences are written
-// here in the manner of the controller's (words.js, mic.js, soundcheck.js); none is a lyric of any song.
+// Built with the tools of models.js (see its head), on the chart of the song. The sentences are written
+// here in the manner of the controller's (words.js, mic.js, soundcheck.js).
 
+import { hostError } from '../../host.js';
+import { describeError } from '../../mic.js';
+import { OTHER_PARTS } from './models.js';
 import { chartOf } from './models-score.js';
 
 const FLAT = '\u266d';
@@ -15,12 +18,17 @@ const sung = (names) => names.replace(/[A-G]/g, (letter) => SYLLABLES[letter]);
 /** Every fixture of this file, in the order they are listed here. */
 export const PAGES_FIXTURE_NAMES = Object.freeze([
   'empty-solfege', 'empty-busy', 'empty-error', 'empty-errors',
-  'start-lyrics', 'start-no-midi', 'start-asking', 'start-keys', 'start-changed', 'start-along', 'start-long-title',
+  'start-lyrics', 'start-no-midi', 'start-asking', 'start-claude-asking', 'start-claude-allowed', 'start-claude-never',
+  'start-keys', 'start-changed', 'start-along', 'start-long-title',
   'start-solfege', 'start-solfege-returning', 'start-solfege-sharps',
   'start-staff', 'start-staff-returning', 'start-staff-solfege', 'start-staff-no-room',
   'soundcheck-first', 'soundcheck-loud', 'soundcheck-restarting', 'soundcheck-two-keys', 'soundcheck-one-lost', 'soundcheck-transposed',
-  'soundcheck-solfege', 'soundcheck-solfege-finished',
-  'trouble-unknown-code', 'trouble-two-ways', 'trouble-picked-mic',
+  'soundcheck-solfege', 'soundcheck-solfege-finished', 'soundcheck-noisy', 'soundcheck-chord', 'soundcheck-chord-building',
+  'soundcheck-chord-again', 'soundcheck-chord-noisy', 'soundcheck-chord-two', 'soundcheck-chord-through', 'soundcheck-chord-lost',
+  'soundcheck-chord-hand', 'soundcheck-chord-solfege',
+  'trouble-unknown-code', 'trouble-two-ways', 'trouble-picked-mic', 'trouble-unasked',
+  'trouble-claude-first', 'trouble-claude-never', 'trouble-claude-elsewhere', 'trouble-claude-refused', 'trouble-claude-by-hand',
+  'trouble-claude-asked', 'trouble-claude-late',
   'summary-clean', 'summary-last-section', 'summary-mixed', 'summary-long-names', 'summary-one-wrong', 'summary-keys', 'summary-along-keys',
   'summary-notice', 'summary-solfege',
   'menu-start', 'menu-summary', 'menu-empty', 'menu-keys', 'menu-busy', 'menu-along', 'menu-one-hand', 'menu-one-bar', 'menu-no-midi',
@@ -77,12 +85,22 @@ export function fixtures(tools) {
   all['start-no-midi'] = { model: model({ screen: 'start', input: input('none', 'off', { midiAvailable: false }) }) };
   // The big button was tapped and the browser is asking for the microphone.
   all['start-asking'] = { model: model({ screen: 'start', input: input('mic', 'starting') }) };
-  // Someone who plays on the screen keys, transposed, looping, through the song: the short page with many words.
+  // The same on claude.ai, which asks before the browser does (host.js); and after a yes, when the page has been loaded again for it.
+  const framed = { midiAvailable: false }; // no page is given a MIDI keyboard there
+  all['start-claude-asking'] = { model: model({ screen: 'start', input: input('mic', 'starting', framed), start: { host: 'asks' } }) };
+  all['start-claude-allowed'] = {
+    model: model({ screen: 'start', input: input('none', 'off', framed), start: { returning: true, host: 'allowed' } }),
+  };
+  // In its app, for who has chosen to stay there: the big button is for what there is.
+  all['start-claude-never'] = { model: model({ screen: 'start', input: input('none', 'off', framed), start: { host: 'never' } }) };
+  // Someone who plays on the screen keys, transposed, looping, through the song: the short page with many words. So that they are
+  // many, the parts of the song have longer names here.
   all['start-keys'] = {
     model: model({
       screen: 'start',
       settings: { input: 'keys', hands: 'left', mode: 'along', tempo: 0.55, transpose: -3, through: true, loop: true },
-      start: { returning: true, place: 'Pre-Chorus 1 \u00b7 Bar 21' },
+      chart: tools.divided(OTHER_PARTS, { hands: 'left', transpose: -3 }),
+      start: { returning: true, place: 'Middle theme \u00b7 Bar 21' },
       input: noInput,
     }),
   };
@@ -91,7 +109,7 @@ export function fixtures(tools) {
     model: model({
       screen: 'start',
       settings: { hands: 'right' },
-      start: { returning: false, place: 'Bridge \u00b7 Bar 60' },
+      start: { returning: false, place: 'Bridge \u00b7 Bar 58' },
       input: noInput,
     }),
   };
@@ -109,7 +127,7 @@ export function fixtures(tools) {
     model: model({
       screen: 'start',
       settings: { names: 'solfege', hands: 'right', mode: 'along', tempo: 0.7 },
-      start: { returning: true, place: 'Verse 1 \u00b7 Bar 12' },
+      start: { returning: true, place: 'Part A 2 \u00b7 Bar 12' },
       input: noInput,
     }),
   };
@@ -117,7 +135,7 @@ export function fixtures(tools) {
     model: model({
       screen: 'start',
       settings: { names: 'solfege', transpose: 1 },
-      start: { returning: true, place: 'Chorus 1 \u00b7 Bar 6' },
+      start: { returning: true, place: 'Part A 1 \u00b7 Bar 6' },
       input: noInput,
     }),
   };
@@ -128,7 +146,7 @@ export function fixtures(tools) {
     model: model({
       screen: 'start',
       settings: { ...staff, hands: 'right', mode: 'along', tempo: 0.7 },
-      start: { returning: true, place: 'Bridge \u00b7 Bar 60' },
+      start: { returning: true, place: 'Bridge \u00b7 Bar 58' },
       input: noInput,
     }),
   };
@@ -142,10 +160,12 @@ export function fixtures(tools) {
 
   const check = (more) => ({
     keys: [
-      { midi: 34, state: 'now', tries: 0 }, { midi: 58, state: 'todo', tries: 0 }, { midi: 73, state: 'todo', tries: 0 },
-      { midi: 80, state: 'todo', tries: 0 },
+      { midi: 44, state: 'now', tries: 0 }, { midi: 56, state: 'todo', tries: 0 }, { midi: 61, state: 'todo', tries: 0 },
+      { midi: 77, state: 'todo', tries: 0 },
     ],
+    chord: null,
     level: 'none',
+    noisy: false,
     findings: [],
     devices: [],
     finished: false,
@@ -160,8 +180,8 @@ export function fixtures(tools) {
       input: input('mic', 'listening', { device: 'USB audio interface with a very long product name (2 in, 2 out)' }),
       soundcheck: check({
         keys: [
-          { midi: 34, state: 'done', tries: 0 }, { midi: 58, state: 'done', tries: 2 }, { midi: 73, state: 'now', tries: 2 },
-          { midi: 80, state: 'todo', tries: 0 },
+          { midi: 44, state: 'done', tries: 0 }, { midi: 56, state: 'done', tries: 2 }, { midi: 61, state: 'now', tries: 2 },
+          { midi: 77, state: 'todo', tries: 0 },
         ],
         level: 'loud',
         findings: [{ label: 'Level', text: 'The piano arrives very loud. Move the device a little away if wrong keys are heard.' }],
@@ -172,7 +192,7 @@ export function fixtures(tools) {
         ],
       }),
     }),
-    heard: heard(-4, 73, 101, 22),
+    heard: heard(-4, 61, 101, 22),
   };
   // Another microphone was picked: the stream starts again and the check stays on show.
   all['soundcheck-restarting'] = {
@@ -181,8 +201,8 @@ export function fixtures(tools) {
       input: input('mic', 'starting'),
       soundcheck: check({
         keys: [
-          { midi: 34, state: 'done', tries: 0 }, { midi: 58, state: 'now', tries: 0 }, { midi: 73, state: 'todo', tries: 0 },
-          { midi: 80, state: 'todo', tries: 0 },
+          { midi: 44, state: 'done', tries: 0 }, { midi: 56, state: 'now', tries: 0 }, { midi: 61, state: 'todo', tries: 0 },
+          { midi: 77, state: 'todo', tries: 0 },
         ],
         level: 'none',
         devices: [
@@ -210,7 +230,7 @@ export function fixtures(tools) {
     model: model({
       screen: 'soundcheck',
       soundcheck: check({
-        keys: [34, 58, 73, 80].map((midi) => ({ midi, state: midi === 80 ? 'missed' : 'done', tries: midi === 80 ? 3 : 0 })),
+        keys: [44, 56, 61, 77].map((midi) => ({ midi, state: midi === 77 ? 'missed' : 'done', tries: midi === 77 ? 3 : 0 })),
         level: 'quiet',
         findings: [
           { label: 'Level', text: 'The piano arrives quietly. Move the device a little closer.' },
@@ -227,7 +247,7 @@ export function fixtures(tools) {
     model: model({
       screen: 'soundcheck',
       soundcheck: check({
-        keys: [34, 58, 73, 80].map((midi) => ({ midi, state: 'missed', tries: 3 })),
+        keys: [44, 56, 61, 77].map((midi) => ({ midi, state: 'missed', tries: 3 })),
         level: 'good',
         findings: [{ label: 'Tuning', text: 'I hear the keys 2 semitones too low. If your piano can transpose, set that to 0.' }],
         finished: true,
@@ -243,28 +263,107 @@ export function fixtures(tools) {
       settings: { names: 'solfege' },
       soundcheck: check({
         keys: [
-          { midi: 34, state: 'missed', tries: 3 }, { midi: 58, state: 'done', tries: 0 }, { midi: 73, state: 'now', tries: 1 },
-          { midi: 80, state: 'todo', tries: 0 },
+          { midi: 44, state: 'missed', tries: 3 }, { midi: 56, state: 'done', tries: 0 }, { midi: 61, state: 'now', tries: 1 },
+          { midi: 77, state: 'todo', tries: 0 },
         ],
         level: 'good',
-        findings: [{ label: 'Low notes', text: `Low Si${FLAT} was not heard. Move the device nearer the low keys.` }],
+        findings: [{ label: 'Low notes', text: `Low La${FLAT} was not heard. Move the device nearer the low keys.` }],
       }),
     }),
-    heard: heard(-27, 73),
+    heard: heard(-27, 61),
   };
   all['soundcheck-solfege-finished'] = {
     model: model({
       screen: 'soundcheck',
       settings: { names: 'solfege' },
       soundcheck: check({
-        keys: [34, 58, 73, 80].map((midi) => ({ midi, state: [34, 80].includes(midi) ? 'missed' : 'done', tries: 0 })),
+        keys: [44, 56, 61, 77].map((midi) => ({ midi, state: [44, 77].includes(midi) ? 'missed' : 'done', tries: 0 })),
         level: 'good',
-        findings: [{ label: 'Low notes', text: `Low Si${FLAT} was not heard. Move the device nearer the low keys.` }],
+        findings: [{ label: 'Low notes', text: `Low La${FLAT} was not heard. Move the device nearer the low keys.` }],
         finished: true,
       }),
     }),
     heard: heard(-31),
   };
+
+  // Somebody is talking: two keys were heard, hardly over it, and strikes at the third were not to be told from it.
+  const lowHeard = { label: 'Low notes', text: 'Low notes come through.' };
+  const room = {
+    label: 'Room',
+    text: 'There is talking or other noise in the room. Keys and chords may need a second strike. A quieter room or the device '
+      + 'nearer the piano helps.',
+  };
+  all['soundcheck-noisy'] = {
+    model: model({
+      screen: 'soundcheck',
+      soundcheck: check({
+        keys: [
+          { midi: 44, state: 'done', tries: 0 }, { midi: 56, state: 'done', tries: 0 }, { midi: 61, state: 'now', tries: 0 },
+          { midi: 77, state: 'todo', tries: 0 },
+        ],
+        level: 'good',
+        noisy: true,
+        findings: [room, lowHeard],
+      }),
+    }),
+    heard: heard(-29, 55, 62, 67),
+  };
+
+  // The chord after the keys: asked for, one of its keys heard, struck whole with one that did not come through, and in talk.
+  const four = (lost = []) => [44, 56, 61, 77].map((midi) => ({
+    midi, state: lost.includes(midi) ? 'missed' : 'done', tries: lost.includes(midi) ? 3 : 0,
+  }));
+  const chord = (more) => ({
+    keys: [[32, 'L'], [44, 'L'], [68, 'R'], [72, 'R'], [75, 'R'], [80, 'R']].map(([midi, hand]) => ({ midi, hand })),
+    state: 'now', tries: 0, have: [], missing: [], building: false, lost: [],
+    ...more,
+  });
+  const asked = (more) => ({ keys: four(), level: 'good', findings: [lowHeard], ...more });
+  const page = (more, level, ...keys) => (
+    { model: model({ screen: 'soundcheck', soundcheck: check(more) }), heard: heard(level, ...keys) }
+  );
+  all['soundcheck-chord'] = page(asked({ chord: chord() }), -52, 77);
+  const some = { tries: 1, have: [68], missing: [32, 44, 72, 75, 80], building: true };
+  all['soundcheck-chord-building'] = page(asked({ chord: chord(some) }), -26, 68);
+  const most = { tries: 1, have: [44, 68, 72, 75, 80], missing: [32] };
+  all['soundcheck-chord-again'] = page(asked({ chord: chord(most) }), -22, 44, 68, 72, 75, 80);
+  all['soundcheck-chord-noisy'] = page(
+    asked({ keys: four([77]), chord: chord({ tries: 2 }), noisy: true, findings: [room, lowHeard] }), -24, 63, 68,
+  );
+  // One hand alone, two keys.
+  const pair = [60, 64].map((midi) => ({ midi, hand: 'R' }));
+  all['soundcheck-chord-two'] = {
+    ...page(asked({ keys: [60, 64, 67, 72].map((midi) => ({ midi, state: 'done', tries: 0 })), chord: chord({ keys: pair }) }), -40),
+  };
+
+  // How it ends: all of it through; one key of the left hand not; the whole left hand not, and one of the single keys; in Do Re Mi.
+  const over = (more, ...findings) => ({ keys: four(), level: 'good', finished: true, findings, ...more });
+  const chordFact = (text) => ({ label: 'Chord', text });
+  const tuned = { label: 'Tuning', text: 'In tune.' };
+  all['soundcheck-chord-through'] = page(
+    over({ chord: chord({ state: 'done', have: [32, 44, 68, 72, 75, 80] }) }, chordFact('The chord came through.'), tuned, lowHeard),
+    -31,
+  );
+  const softly = 'Play the left hand as firmly as the right, or move the device nearer the low keys.';
+  const gone = { state: 'missed', tries: 3, ...most, lost: [32] };
+  const lowest = `The left hand's low A${FLAT} did not come through. ${softly}`;
+  all['soundcheck-chord-lost'] = page(over({ chord: chord(gone) }, chordFact(lowest), tuned, lowHeard), -33);
+  const oneHand = 'The left hand did not come through. Play it as firmly as the right, or move the device nearer the low '
+    + 'keys. To play with one hand alone, choose it in the menu.';
+  all['soundcheck-chord-hand'] = page(
+    over({
+      keys: four([77]),
+      chord: chord({ state: 'missed', tries: 3, have: [68, 72, 75, 80], missing: [32, 44], lost: [32, 44] }),
+      level: 'quiet',
+      noisy: true,
+    }, { label: 'Level', text: 'The piano arrives quietly. Move the device closer if keys are missed.' }, room, chordFact(oneHand),
+    { label: 'Tuning', text: '18 cents flat. I have tuned my ear to it.' }, lowHeard),
+    -47,
+  );
+  const sungLowest = `The left hand's low La${FLAT} did not come through. ${softly}`;
+  const solfege = page(over({ chord: chord(gone) }, chordFact(sungLowest), lowHeard), -33);
+  solfege.model = model({ screen: 'soundcheck', settings: { names: 'solfege' }, soundcheck: solfege.model.soundcheck });
+  all['soundcheck-chord-solfege'] = solfege;
 
   // ---- trouble
 
@@ -313,6 +412,27 @@ export function fixtures(tools) {
       },
     }),
   };
+
+  // Refused before anybody can have read a question.
+  const refusal = 'NotAllowedError: Permission denied';
+  all['trouble-unasked'] = {
+    model: model({ screen: 'trouble', input: noInput, trouble: tools.trouble(describeError('permission-denied', refusal, 'unasked')) }),
+  };
+  // On claude.ai (host.js). In its app: the first thing said on a first visit, what is said when the microphone is tried all the same, and
+  // the first of the two where a link leads to a page that gets a microphone. Then: it was told no, and its permissions open from here or
+  // do not; it has asked, and nobody has allowed it; and it was told yes, but has not loaded the page again.
+  const claude = (key, { ways, link = '', detail = refusal } = {}) => {
+    const trouble = tools.trouble(hostError(key, detail, link), 'mic', false);
+    return { model: model({ screen: 'trouble', input: input('none', 'off', framed), trouble: { ...trouble, ways: ways || trouble.ways } }) };
+  };
+  const link = 'https://claude.ai/artifact/A1b2C3d4E5f6G7h8J9k0Lm';
+  all['trouble-claude-first'] = claude('host-never/copy', { link, detail: '', ways: ['stay'] });
+  all['trouble-claude-never'] = claude('host-never/copy', { link });
+  all['trouble-claude-elsewhere'] = claude('host-never/open', { link: 'https://piano.example/', detail: '', ways: ['stay'] });
+  all['trouble-claude-refused'] = claude('host-refused');
+  all['trouble-claude-by-hand'] = claude('host-refused/by-hand');
+  all['trouble-claude-asked'] = claude('permission-denied/asks');
+  all['trouble-claude-late'] = claude('host-late');
 
   // ---- summary
 
@@ -369,35 +489,35 @@ export function fixtures(tools) {
 
   // The longest words a summary can be given: a section label of sixty letters, long names in the hard spots,
   // and wrong keys by the hundred.
-  const chorusRange = rangeOf(both, 0);
-  const chorus = practice(both, {
-    step: chorusRange.to,
+  const partRange = rangeOf(both, 0);
+  const part = practice(both, {
+    step: partRange.to,
     finished: true,
-    range: chorusRange,
+    range: partRange,
     played: 'hit',
     marks: {
-      [chorusRange.to]: 'hit', 12: 'unconfirmed', 13: { status: 'skipped', wrong: 60 }, 19: 'skipped',
+      [partRange.to]: 'hit', 12: 'unconfirmed', 13: { status: 'skipped', wrong: 60 }, 19: 'skipped',
       39: { status: 'unconfirmed', wrong: 4 }, 40: 'skipped', 47: { status: 'hit', wrong: 64 },
     },
   });
-  const wordy = summary(both, chorus, {
-    title: 'Chorus one, the second time round with the long ending (take 2)',
-    next: { section: 1, name: 'Verse one with the pickup and the walking bass line' },
+  const wordy = summary(both, part, {
+    title: 'Theme one, the second time round, with the long ending (take 2)',
+    next: { section: 1, name: 'Theme two with the pickup and the walking bass line' },
   });
   const longNames = `B${FLAT}+D${FLAT}+F+A${FLAT}+\u2026 E${FLAT}+G${FLAT}+B${FLAT}+D${FLAT}+\u2026 A${FLAT}+C+E${FLAT}+G${FLAT}+\u2026 `
     + `D${FLAT}+F+A${FLAT}+C+\u2026 \u2026`;
   all['summary-long-names'] = {
     model: model({
       screen: 'summary',
-      practice: chorus,
+      practice: part,
       summary: { ...wordy, spots: wordy.spots.map((spot) => ({ ...spot, names: longNames, text: '12 moved on \u00b7 11 not confirmed' })) },
     }),
   };
 
   // One wrong key: the sentence in the singular.
   const oneWrong = practice(both, {
-    step: chorusRange.to, finished: true, range: chorusRange, played: 'hit',
-    marks: { [chorusRange.to]: 'hit', 30: { status: 'hit', wrong: 1 } },
+    step: partRange.to, finished: true, range: partRange, played: 'hit',
+    marks: { [partRange.to]: 'hit', 30: { status: 'hit', wrong: 1 } },
   });
   all['summary-one-wrong'] = {
     model: model({
@@ -440,9 +560,9 @@ export function fixtures(tools) {
   // In Do Re Mi, up a semitone: hard spots with sharps in their names.
   const sharp = tools.chart('both', 1);
   const spotted = practice(sharp, {
-    step: chorusRange.to, finished: true, range: chorusRange, played: 'hit',
+    step: partRange.to, finished: true, range: partRange, played: 'hit',
     marks: {
-      [chorusRange.to]: 'hit', 12: 'unconfirmed', 13: 'skipped', 19: 'skipped', 39: { status: 'unconfirmed', wrong: 2 }, 47: 'skipped',
+      [partRange.to]: 'hit', 12: 'unconfirmed', 13: 'skipped', 19: 'skipped', 39: { status: 'unconfirmed', wrong: 2 }, 47: 'skipped',
     },
   });
   const counted = summary(sharp, spotted, { title: sharp.sections[0].name, next: { section: 1, name: sharp.sections[1].name } });
@@ -455,9 +575,9 @@ export function fixtures(tools) {
 
   // ---- menu
 
-  const under = practice(both, { step: 10, state: 'paused', message: 'Paused. Nothing is counted.' });
+  const under = practice(both, { step: 33, state: 'paused', message: 'Paused. Nothing is counted.' });
   const twoSongs = [
-    { id: tools.song.id, title: tools.song.title, current: true, seconds: 190, lyrics: false, kept: true },
+    { id: tools.song.id, title: tools.song.title, current: true, seconds: 153, lyrics: false, kept: true },
     { id: 'prelude', title: 'Prelude in C', current: false, seconds: 128, lyrics: false, kept: true },
   ];
 
@@ -522,7 +642,7 @@ export function fixtures(tools) {
   const wordyMenu = menu(both, under, {
     songs: [
       { id: longSong.id, title: longSong.title, current: true, seconds: 262, lyrics: false, kept: false },
-      { id: tools.song.id, title: tools.song.title, current: false, seconds: 190, lyrics: false, kept: true },
+      { id: tools.song.id, title: tools.song.title, current: false, seconds: 153, lyrics: false, kept: true },
     ],
     tuning: 'The piano is 31 cents sharp. Adjusted.',
     storage: 'This browser keeps nothing for this page. Settings last until the page is closed.',

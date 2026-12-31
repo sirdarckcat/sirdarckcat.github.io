@@ -4,16 +4,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { buildChart } from '../chart.js';
-import { boxRoom, placeAtStep, placeAtTime, rowAt, rowsOf, sungIn } from '../lyric-rows.js';
-import { decodeSong } from '../song.js';
+import { boxRoom, isSungIn, placeAtStep, placeAtTime, rowAt, rowsOf, sungIn } from '../lyric-rows.js';
+import { SONG_FILE, songFrom } from './fixtures/song.js';
 import { singTo } from './fixtures/verses.js';
 
-const pianoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const song = decodeSong(JSON.parse(readFileSync(path.join(pianoDir, 'songs', 'where-is-my-husband.json'), 'utf8')));
+const song = songFrom(readFileSync(SONG_FILE));
 
 // The widths of Helvetica Bold from the blank to the tilde, in thousandths of its size; other letters are taken to be as wide as an n, and
 // those of Chinese and Japanese and the long dash as wide as they are high.
@@ -78,6 +75,9 @@ const whole = (chart) => ({ from: 0, to: chart.steps.length - 1 });
 const verses = buildChart(singTo(song));
 const told = buildChart(singTo(song, { lines: true }));
 const LINES = told.lyrics.flatMap(({ line }, i) => (line ? [i] : []));
+// With every section, and after every rest, the verses begin again, and the line before that is broken off. What is left of it may be
+// taken for the upbeat of what comes, so that nothing is said of the line behind it: these are the lines behind a whole one.
+const FOLLOWING = LINES.filter((at, i) => i === 0 || at - LINES[i - 1] >= 6);
 
 // ------------------------------------------------------------------------------------- where rows begin
 
@@ -98,14 +98,15 @@ test('where the file has a line a row begins, and a line that fits is one row', 
 test('without lines in the file the rows begin where the lines of the verses do, from the width on in which those fit', (t) => {
   const words = sungIn(verses, whole(verses), false);
   // In a phone's band a line of the verses takes two rows; what is asked of it there is that a row does not run over from one to the next.
-  const wanted = [[24, 0.93, 2.1], [27, 0.9, 1.9], [32, 0.93, 1.35], [40, 0.95, 1.1], [60, 0.93, 1.05], [90, 0.93, 1.05]];
+  // At 27 letters one of the twelve does so every time it comes: 'and shun' stands alone or has 'The frumious' beside it.
+  const wanted = [[24, 0.93, 2.1], [27, 0.88, 1.9], [32, 0.93, 1.35], [40, 0.95, 1.1], [60, 0.93, 1.05], [90, 0.93, 1.05]];
   for (const [letters, least, most] of wanted) {
     const rows = setIn(words, letters);
     check(rows, words, letters);
     const begins = new Set(rows.map((row) => row.from));
-    const found = LINES.filter((i) => begins.has(i)).length;
-    t.diagnostic(`${letters} letters: ${rows.length} rows; ${found} of ${LINES.length} lines begin one`);
-    assert.ok(found >= least * LINES.length, `${letters} letters: ${found} of ${LINES.length} lines begin a row`);
+    const found = FOLLOWING.filter((i) => begins.has(i)).length;
+    t.diagnostic(`${letters} letters: ${rows.length} rows; ${found} of ${FOLLOWING.length} lines begin one`);
+    assert.ok(found >= least * FOLLOWING.length, `${letters} letters: ${found} of ${FOLLOWING.length} lines begin a row`);
     assert.ok(rows.length <= most * LINES.length, `${letters} letters: ${rows.length} rows for ${LINES.length} lines`);
   }
 });
@@ -353,6 +354,11 @@ test('a stretch has the words that are sung in it, no others', () => {
   };
   assert.deepEqual([of(stepsOf(5, 6), true), of(stepsOf(6, 6), true), of(stepsOf(7, 7), true)], [['s2', 's3'], ['s3'], []]);
   assert.deepEqual(setIn(sungIn(chart, stepsOf(7, 7), true), 40), []);
+  // Whether anybody sings in one can be asked without them.
+  const stretches = [whole(chart), a, b, c, ...chart.bars.map(({ number }) => stepsOf(number, number))];
+  const asked = stretches.map((range) => isSungIn(chart, range));
+  assert.deepEqual(asked, stretches.map((range) => of(range).length > 0));
+  assert.ok(asked.includes(true) && asked.includes(false));
 });
 
 test('with the left hand alone a word belongs to the stretch it is sung in, and is sung once the strike before it is made', () => {
@@ -365,28 +371,34 @@ test('with the left hand alone a word belongs to the stretch it is sung in, and 
   const [a, b] = chart.sections.map(({ firstStep, lastStep }) => ({ from: firstStep, to: lastStep }));
   assert.deepEqual(said(sungIn(chart, a, false)), ['s0', 's1', 's2']);
   assert.deepEqual(said(sungIn(chart, b, false)), ['s3', 's4', 's5']);
+  // On the line between them, where this hand strikes nothing, a word is the first of B.
+  const onLine = buildChart(small([3.5, 4], { sections, silent: [0, 4 * 1920] }), { hands: 'left' });
+  assert.deepEqual([a, b].map((range) => said(sungIn(onLine, range, false))), [['s0'], ['s1']]);
 });
 
 // ------------------------------------------------------------------------------------- where the words are
+
+// What is sung now, or comes next where nothing is.
+const now = ({ from, to }) => [from, to];
 
 test('at a step: what is sung with it is sung now, what came before has been sung', () => {
   const chart = buildChart(small([0, 0.5, 1.5, 2], { bars: 4 }));
   const words = sungIn(chart, whole(chart), false);
   // Steps on 0, 0.5, 1 (the left hand alone), 1.5, 2 and 3.
   assert.deepEqual(chart.steps.map((step) => step.tick / 1920), [0, 0.5, 1, 1.5, 2, 3]);
-  const at = chart.steps.concat(null).map((step, i) => placeAtStep(words, i)).map(({ from, to }) => [from, to]);
+  const at = chart.steps.concat(null).map((step, i) => now(placeAtStep(words, i)));
   assert.deepEqual(at, [[0, 1], [1, 2], [2, 2], [2, 3], [3, 4], [4, 4], [4, 4]]);
   // Round a loop the first line is the one to come once the last one has been sung.
   const round = sungIn(chart, whole(chart), true);
-  assert.deepEqual([4, 5, 6].map((step) => placeAtStep(round, step)), [{ from: 3, to: 4 }, { from: 0, to: 0 }, { from: 0, to: 0 }]);
+  assert.deepEqual([4, 5, 6].map((step) => now(placeAtStep(round, step))), [[3, 4], [0, 0], [0, 0]]);
 });
 
 test('at a step with several syllables they are sung now together', () => {
   const words = sung('one two three four', { since: [0, 1, 1, 2], by: [0, 1, 1, 2] });
-  assert.deepEqual(placeAtStep(words, 1), { from: 1, to: 3 });
+  assert.deepEqual(now(placeAtStep(words, 1)), [1, 3]);
   words.since = [0, 1, 2, 2]; // the third is sung after the strike: it is still to come
-  assert.deepEqual(placeAtStep(words, 1), { from: 1, to: 2 });
-  assert.deepEqual(placeAtStep(words, 2), { from: 3, to: 4 });
+  assert.deepEqual(now(placeAtStep(words, 1)), [1, 2]);
+  assert.deepEqual(now(placeAtStep(words, 2)), [3, 4]);
 });
 
 test('a line that a file has in one event is sung with every step until the next one, or for as long as it may take', () => {
@@ -399,13 +411,18 @@ test('a line that a file has in one event is sung with every step until the next
   const words = sungIn(chart, whole(chart), false);
   // Five words may take 6 s, but after the first of the lines the next one comes sooner. Two words are no line: they go with their strike.
   assert.deepEqual([words.since, words.by], [[0, 4, 20], [3, 4, 25]]);
-  assert.deepEqual([0, 3, 4, 5, 20, 25, 26].map((step) => Object.values(placeAtStep(words, step))), [
+  assert.deepEqual([0, 3, 4, 5, 20, 25, 26].map((step) => now(placeAtStep(words, step))), [
     [0, 1], [0, 1], [1, 2], [2, 2], [2, 3], [2, 3], [3, 3],
   ]);
   const { lyrics } = words;
-  const at = (time) => Object.values(placeAtTime(words, time));
+  const at = (time) => now(placeAtTime(words, time));
   assert.deepEqual([at(0), at(3.99), at(4), at(4.79), at(4.81)], [[0, 1], [0, 1], [1, 2], [1, 2], [2, 2]]);
   assert.deepEqual([at(lyrics[2].time + 5.9), at(lyrics[2].time + 6.1)], [[2, 3], [3, 3]]);
+  // How much of it has passed: with each step as much as with any other, and by the clock.
+  const passed = (places) => places.map(({ done }) => Number(done.toFixed(2)));
+  assert.deepEqual(passed([0, 1, 3, 4, 5, 20, 23, 25, 26].map((step) => placeAtStep(words, step))), [0, 0.25, 0.75, 0, 0, 0, 0.5, 0.83, 0]);
+  const times = [-1, 0, 1, 3.99, 4, lyrics[2].time + 3, lyrics[2].time + 5.999, lyrics[2].time + 6.1];
+  assert.deepEqual(passed(times.map((time) => placeAtTime(words, time))), [0, 0, 0.25, 1, 0, 0.5, 1, 0]);
   // Practised by itself, it is sung within the stretch.
   assert.deepEqual(sungIn(chart, { from: 20, to: 23 }, true).by, [23]);
   // Where nothing is struck with it, it is sung with the strikes after it.
@@ -413,7 +430,7 @@ test('a line that a file has in one event is sung with every step until the next
   const late = buildChart(song);
   const after = sungIn(late, whole(late), false);
   assert.deepEqual([after.since[2], after.by[2]], [21, 26]);
-  assert.deepEqual([20, 21, 26, 27].map((step) => Object.values(placeAtStep(after, step))), [[2, 2], [2, 3], [2, 3], [3, 3]]);
+  assert.deepEqual([20, 21, 26, 27].map((step) => now(placeAtStep(after, step))), [[2, 2], [2, 3], [2, 3], [3, 3]]);
   // Without blanks a word has about two characters.
   song.lyrics[2] = { tick: 5 * 1920, text: '\u5e8a\u524d\u660e\u6708\u5149\u7591\u662f\u5730\u4e0a\u971c', joins: false, line: true };
   const chinese = buildChart(song);
@@ -422,13 +439,13 @@ test('a line that a file has in one event is sung with every step until the next
 
 test('at a moment: a syllable is sung until the next one, or for a while before a rest', () => {
   const words = sung('one(1) two(0.25) three(4) four');
-  const at = (time) => Object.values(placeAtTime(words, time));
+  const at = (time) => now(placeAtTime(words, time));
   assert.deepEqual(at(-1), [0, 0]);
   assert.deepEqual([at(0), at(0.99), at(1), at(1.2), at(1.25)], [[0, 1], [0, 1], [1, 2], [1, 2], [2, 3]]);
   assert.deepEqual(at(1.24995), [2, 3], 'a frame that comes a hair too early is on time');
   assert.deepEqual([at(2), at(2.1), at(5.2), at(5.25)], [[2, 3], [3, 3], [3, 3], [3, 4]]);
   assert.deepEqual([at(6), at(7), at(Infinity)], [[3, 4], [4, 4], [4, 4]]);
-  assert.deepEqual(placeAtTime({ ...words, loop: true }, 7), { from: 0, to: 0 });
+  assert.deepEqual(now(placeAtTime({ ...words, loop: true }, 7)), [0, 0]);
   // Never a rest that is over before it can be seen.
   const times = Array.from({ length: 200 }, (_, i) => 1 + i * 0.01);
   for (const rest of [0.79, 0.85, 1.1, 1.2, 1.21, 1.5]) {
@@ -444,14 +461,26 @@ test('the first row is the one with what is sung, or comes next', () => {
   const words = sung('one two three |four five |six');
   const rows = setIn(words, 40);
   assert.deepEqual(rows.map((row) => [row.from, row.to]), [[0, 2], [3, 4], [5, 5]]);
-  const at = [[0, 0], [2, 3], [3, 3], [4, 5], [5, 6], [6, 6]].map(([from, to]) => rowAt(rows, { from, to }));
+  const at = [[0, 0], [2, 3], [3, 3], [4, 5], [5, 6], [6, 6]].map(([from, to]) => rowAt(rows, { from, to, done: 0 }, 1));
   assert.deepEqual(at, [0, 0, 1, 1, 2, 2]);
+});
+
+test('a line that a file has in one event goes on through its rows while it is sung, as far as its end is not in sight', () => {
+  const words = sung('|one |two_three_four_five_six_seven_eight_nine_ten |eleven |twelve', { since: [0, 1, 7, 8], by: [0, 6, 7, 8] });
+  const rows = setIn(words, 12);
+  assert.deepEqual(texts(rows), ['one', 'two three', 'four five six', 'seven eight', 'nine ten', 'eleven', 'twelve']);
+  const at = (inSight) => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((step) => rowAt(rows, placeAtStep(words, step), inSight));
+  assert.deepEqual(at(1), [0, 1, 1, 2, 3, 3, 4, 5, 6, 6]);
+  assert.deepEqual(at(2), [0, 1, 1, 2, 2, 3, 3, 5, 6, 6]);
+  assert.deepEqual(at(3), [0, 1, 1, 1, 2, 2, 2, 5, 6, 6]);
+  for (const inSight of [4, 5]) assert.deepEqual(at(inSight), [0, 1, 1, 1, 1, 1, 1, 5, 6, 6], 'all of it is in sight: it stands still');
 });
 
 test('twenty thousand syllables are set in rows in no time', () => {
   const lyrics = Array.from({ length: 20000 }, (_, i) => ({ ...verses.lyrics[i % 500], time: i * 0.2, tick: i * 100, line: false }));
   const words = { lyrics, since: [], by: [], lasts: [], loop: false, starts: new Set(), opens: [], numbers: new Map() };
-  const begun = performance.now();
+  const before = process.cpuUsage(); // the time of the processor: the machine may be busy with other things
   const rows = setIn(words, 90);
-  assert.ok(performance.now() - begun < 2000 && rows.length > 1000);
+  const { user, system } = process.cpuUsage(before);
+  assert.ok((user + system) / 1000 < 2000 && rows.length > 1000, `${rows.length} rows in ${(user + system) / 1000} ms`);
 });

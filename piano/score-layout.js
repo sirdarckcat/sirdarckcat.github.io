@@ -26,8 +26,9 @@ import { BARS_WORTH } from './view-layout.js';
  *   its bars and the height its staves need, in spaces, so that nearly all rows of the song are served; what goes beyond that is
  *   drawn smaller
  * @property {Span} usual  what nine bars of ten need, each of the three by itself
- * @property {Span & { wide: number, most: Span }} cell  for bars that are turned one by one and share one staff all the same: the width
- *   of a cell, what nearly every bar of the song needs, and `most` what serves all of them
+ * @property {Span & { wide: number, tight: number, most: Span }} cell  for bars that are turned one by one and share one staff all the
+ *   same: the width of a cell, that of the narrowest one in which nothing touches in any bar of the song (`tight`), what nearly every bar
+ *   needs, and `most` what serves all of them
  * @property {boolean} pickup  the first bar is only the end of one
  */
 
@@ -69,13 +70,15 @@ const RUNS_MOST = 20; // of a very long song so many runs of COLS_MOST bars are 
 const SPACE_LEAST = 4.5; // px: small from a piano stool, and still better than no part at all for a song whose bars are that full
 const SPACE_MOST = 1.25; // notes grow no further than this times the size that is liked
 const NEARLY_ALL = 0.95; // the share of rows that stand in the size of the layout; the others are drawn a little smaller
-const SQUEEZE = 1.1; // so much of its width a bar can do without before things touch
+const SQUEEZE = 1.1; // so much narrower than it needs a bar may be, if the signs in it leave room for that
 const SQUEEZE_MOST = 1.15; // and so much where there are few that need it
+const SQUEEZE_CELL = 1 / 0.7; // and the rare one that needs more than the cells of the others are wide, before its notes are made smaller
 const STAFF_PITCH = 6.8; // from the top line of the right hand's staff to that of the left hand's, at the least
 const STAFF_CLEAR = 0.6; // between what hangs from the one and what stands up from the other
 const AIR = 1.5; // spaces a row takes beyond what nearly all rows need, where there is room
 const USUAL_CLEF = { R: 'G', L: 'F' };
 const GUTTER = 0.6; // spaces between two bars that are turned one by one
+const CELL_LOSS = 2; // px that rounding may take from the cell of one
 const LEAN = 0.5; // so many of them the notes of such a bar may reach over what is kept free over them and between the hands
 const LEAN_MOST = 0.6; // and a little more where that makes room for one px more between two staff lines
 const ASIDE = 1.15; // the notes give up so much of their size at the most for all those bars to stand on one staff
@@ -84,6 +87,8 @@ const CHORD_SIZES = [25, 20]; // px: the smaller one only where the notes grow b
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 const total = ({ above, pitch, below }) => above + pitch + below;
+// The width a bar can do with where it may be squeezed so much, in spaces: one that is full of signs has less white to give than others.
+const squeezed = ({ tight, least }, squeeze) => Math.max(least / squeeze, tight);
 const quantile = (list, share) => {
   const sorted = [...list].sort((a, b) => a - b);
   return sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))];
@@ -163,7 +168,7 @@ function* readFacts(chart) {
     for (let i = from; i < to; i++) {
       const single = readBar(measures, i, hands);
       run.push({
-        least: barNeeds(measures[i], hands, beside(i)).least, reach: barReach(measures[i], beside(i)), clef: clefsOf(measures[i]),
+        needs: barNeeds(measures[i], hands, beside(i)), reach: barReach(measures[i], beside(i)), clef: clefsOf(measures[i]),
         alone: spanOf([single.reach], hands, headOf(USUAL_CLEF)),
       });
       yield;
@@ -177,7 +182,7 @@ function* readFacts(chart) {
     for (const run of runs) {
       for (let from = 0; from === 0 || from + cols <= run.length; from++) {
         const row = run.slice(from, from + cols);
-        wide.push(row.reduce((sum, { least }) => sum + least, 0));
+        wide.push(row.reduce((sum, { needs }) => sum + needs.least, 0));
         high.push(total(spanOf(row.map(({ reach }) => reach), hands, headOf(row[0].clef))));
       }
     }
@@ -214,11 +219,12 @@ function* readFacts(chart) {
     const of = (key) => quantile(measured.map(({ alone }) => alone[key]), share);
     return { above: of('above'), pitch: of('pitch'), below: of('below') };
   };
-  const widest = Math.max(...measured.map(({ least }) => least));
-  const wide = Math.max(rows[1].wide, Math.min(widest / SQUEEZE_MOST, rows[1].wide * 1.15));
+  const widest = Math.max(...measured.map(({ needs }) => squeezed(needs, SQUEEZE_MOST)));
+  const wide = Math.max(rows[1].wide, Math.min(widest, rows[1].wide * 1.15));
+  const tight = Math.max(...measured.map(({ needs }) => needs.tight));
   return {
     hands, notation, bars, barOf, placeOf, head: engraveHead({ clef: USUAL_CLEF, signature }, hands).width, rows,
-    usual: serving(0.9), cell: { wide, ...serving(0.97), most: serving(1) }, pickup: measures.length > 1 && measures[0].start > 0,
+    usual: serving(0.9), cell: { wide, tight, ...serving(0.97), most: serving(1) }, pickup: measures.length > 1 && measures[0].start > 0,
   };
 }
 
@@ -522,7 +528,9 @@ export function nextTurn(page, rules) {
 export function sheetFor(facts, layout, grain = 1) {
   const alone = layout.unit === 'bar';
   let space = Math.max(1, Math.round(layout.space / grain)) * grain;
-  if (alone && space > layout.space && isShared(facts, layout, layout.space) && !isShared(facts, layout, space)) space -= grain;
+  // Not the nearer number of px where some bar would have no room in that, on the staff it shares with the others or in its cell.
+  const isTooMuchFor = (hasRoom) => hasRoom(facts, layout, layout.space) && !hasRoom(facts, layout, space);
+  if (alone && space > layout.space && [isShared, isCelled].some(isTooMuchFor)) space -= grain;
   const sheet = { ...sized(facts, layout, space), grain, pickup: false, squeeze: SQUEEZE };
   if (facts.pickup) {
     // The pickup and as many bars as every other line has: do they stand in it without being pushed together?
@@ -544,7 +552,7 @@ function sized(facts, layout, space) {
 
 // The least room the bars of a line stand in without being pushed together, in spaces.
 function leastOf(facts, sheet, line, signs = {}) {
-  return readLine(facts, sheet, line, signs).wants.reduce((sum, { fixed, least }) => sum + fixed + least / SQUEEZE_MOST, 0);
+  return readLine(facts, sheet, line, signs).wants.reduce((sum, want) => sum + want.fixed + squeezed(want, SQUEEZE_MOST), 0);
 }
 
 /**
@@ -623,7 +631,6 @@ const OPENS = { none: 0, repeat: 2.3 }; // spaces a sign takes from its bar at t
 const CLOSES = { single: 0, double: 0.45, final: 0.8, repeat: 2.2 }; // and at the end
 const SMALL_CLEF = { size: 0.8, left: 0.35, wide: 2.5 }; // and a small clef, which stands so far from the beginning
 const PITCH_MOST = 11; // with room to spare the staves stand this far apart, and no farther
-const PRESSED = 0.7; // and the share of what it needs that it has at the least
 
 /**
  * The clef a bar that is turned by itself writes at its beginning, small.
@@ -683,9 +690,8 @@ function readLine({ hands, notation: { measures } }, { unit }, line, { repeat = 
     const sign = OPENS[open];
     const lead = sign + (clefs.length ? SMALL_CLEF.wide : 0);
     const tail = CLOSES[close];
-    const { least, liked } = barNeeds(measure, hands, beside);
     bars.push({ index, x: 0, w: 0, lead, sign, tail, clefs, open, close, beside });
-    wants.push({ fixed: lead + tail, least, liked, pickup: measure.start > 0 });
+    wants.push({ fixed: lead + tail, ...barNeeds(measure, hands, beside), pickup: measure.start > 0 });
     reaches.push(reach);
   }
   return { bars, wants, reaches };
@@ -696,6 +702,9 @@ const inkOf = ({ rowH, rail, marks, foot }) => rowH - rail - marks - foot;
 
 // Whether all bars that are turned one by one have room on one staff, in notes of this size.
 const isShared = ({ cell }, layout, space) => total(leant(cell.most, LEAN_MOST)) * space <= inkOf(layout);
+
+// Whether every bar has room in its cell, in notes of this size.
+const isCelled = (facts, layout, space) => facts.cell.tight * space <= sized(facts, layout, space).cellW + CELL_LOSS;
 
 // That staff: what is over, between and under it in a row `high` spaces high. It goes by nearly all bars, and as far as there is room by
 // those that reach farthest, first as they lean and then as they do not.
@@ -774,15 +783,12 @@ export function planLine(facts, sheet, line, signs = {}) {
   const span = spanOf(reaches, hands, engraveHead({ clef, signature }, hands).reach);
   let { space } = sheet;
   const ink = inkOf(sheet);
-  const high = total(span);
-  let fits;
-  if (alone) {
-    // Few songs have a bar that has no room in its cell. It would be cut off by the edge of the sheet, or its notes stand on one another.
-    fits = Math.min(ink / total(leant(span, LEAN_MOST)), sheet.cellW / (sum('fixed') + sum('least') * PRESSED));
-  } else {
-    const squeeze = sheet.pickup && line.from === 0 ? SQUEEZE_MOST : sheet.squeeze;
-    fits = Math.min(ink / high, w / (facts.head + sum('fixed') + sum('least') / squeeze));
-  }
+  const squeeze = alone || (sheet.pickup && line.from === 0) ? SQUEEZE_MOST : sheet.squeeze;
+  const narrow = (most) => wants.reduce((all, want) => all + squeezed(want, most), 0);
+  // Few songs have a bar that has no room in its cell. It would be cut off by the edge of the sheet, or its notes stand on one another.
+  const fits = alone
+    ? Math.min(ink / total(leant(span, LEAN_MOST)), (sheet.cellW + CELL_LOSS) / (sum('fixed') + narrow(SQUEEZE_CELL)))
+    : Math.min(ink / total(span), w / (facts.head + sum('fixed') + narrow(squeeze)));
   if (fits < space) space = Math.max(1, Math.floor(fits / sheet.grain)) * sheet.grain;
   const tops = topsAt(facts, sheet, space, arrange(facts, sheet, space, span));
 
@@ -800,7 +806,7 @@ export function planLine(facts, sheet, line, signs = {}) {
     let wide;
     if (room >= liked) wide = want.liked + (want.pickup && bars.length > 1 ? 0 : ((room - liked) * want.liked) / giving);
     else if (room >= least) wide = want.least + ((want.liked - want.least) * (room - least)) / (liked - least);
-    else wide = (want.least * room) / least;
+    else wide = (squeezed(want, squeeze) * room) / narrow(squeeze);
     bar.x = x;
     bar.w = (want.fixed + wide) * space;
     x += bar.w;

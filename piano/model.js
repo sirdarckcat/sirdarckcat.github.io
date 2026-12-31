@@ -32,7 +32,8 @@
  *   no song at all: the app comes without one
  * @property {'auto' | 'light' | 'dark'} theme  'auto' follows the system
  * @property {SongInfo} song
- * @property {import('./chart.js').Chart | null} chart  null on 'loading' and 'empty', and only there
+ * @property {import('./chart.js').Chart | null} chart  null on 'loading' and 'empty', and on 'trouble' where that comes before them
+ *   (`trouble.ways` is 'stay' alone); only there
  * @property {Settings} settings
  * @property {Input} input
  * @property {Start | null} start
@@ -76,7 +77,7 @@
  * @property {boolean} keySounds  the app sounds the keys that are struck. Kept apart for a MIDI keyboard (off at first:
  *   most sound by themselves) and for the screen keys (on): this is the value for the input chosen, and setting it
  *   changes that one
- * @property {number} transpose  semitones, -12 to 12
+ * @property {number} transpose  semitones, -12 to 12. Kept for every song by itself: this is the value for the one on the stand
  * @property {'names' | 'staff'} score  how the part is shown: the notes by their names, or as sheet music. Whatever is said in
  *   words names the notes all the same
  * @property {'letters' | 'solfege'} names  what the notes are called, wherever one is named: C D E or Do Re Mi. Until the
@@ -106,6 +107,8 @@
  * @property {boolean} returning  the person has practised here before
  * @property {string} place  where practice will begin, 'Verse 1 \u00b7 Bar 12' (words.js placeTitle); '' for the beginning of
  *   the song
+ * @property {import('./host.js').Say} host  what the page around this one has to say about the microphone; '' where only the
+ *   browser asks for it
  */
 
 /**
@@ -140,6 +143,9 @@
  * @property {Verdict} verdict
  * @property {{ step: number, status: string } | null} lastAdvance  the step finished last; null at the start of a pass
  *   and after going to another place
+ * @property {'' | 'right' | 'left'} offer  the hand it is offered to practise alone, to somebody of whom only that one is heard
+ *   where both are asked for: `message` asks, and two buttons take the place of the ways on until one of them is pressed ('set'
+ *   the hands, or 'both-hands') or the other hand is heard after all. Once a song and visit, in follow while play is going on
  * @property {string} message  the one line of the sign, ready to be shown and read out; '' when there is nothing to say
  */
 
@@ -155,17 +161,32 @@
  * @property {number[]} have  keys of the step that count so far
  * @property {number[]} missing  keys of the step not heard yet; empty when that is not known
  * @property {number[]} wrong  the keys heard instead; may be empty: wrong, but not known which
- * @property {number} tries  unsure tries at this step
+ * @property {number} tries  unsure tries at this step that count so far. In a loud room they lapse after a while
  * @property {number} of  tries that move play on; 0 is never
  */
 
 /**
  * @typedef {object} SoundCheck
  * @property {Array<{ midi: number, state: 'done' | 'now' | 'todo' | 'missed', tries: number }>} keys  from low to high
- * @property {'none' | 'quiet' | 'good' | 'loud'} level
+ * @property {CheckChord | null} chord  what is asked for after them; null for a song without a chord, and where hardly a key was heard
+ * @property {'none' | 'quiet' | 'good' | 'loud'} level  of the keys struck; 'none' also where none of them stood out of the room
+ * @property {boolean} noisy  noise in the room costs strikes
  * @property {Array<{ label: string, text: string }>} findings
  * @property {Array<{ id: string, label: string, selected: boolean }>} devices  empty when there is no choice
- * @property {boolean} finished  every key is done or missed
+ * @property {boolean} finished  every key is done or missed, and so is the chord
+ */
+
+/**
+ * The chord of the sound check: one that practice will ask for.
+ *
+ * @typedef {object} CheckChord
+ * @property {Array<{ midi: number, hand: 'R' | 'L' }>} keys  from low to high
+ * @property {'done' | 'now' | 'todo' | 'missed'} state
+ * @property {number} tries  strikes that were not all of it
+ * @property {number[]} have  its keys that came through at the last strike
+ * @property {number[]} missing  those that did not; empty when that is not known
+ * @property {boolean} building  the last strike was one key more: it is found key by key
+ * @property {number[]} lost  once it is 'missed', the keys that came through at none of its strikes
  */
 
 /**
@@ -210,8 +231,12 @@
  * @property {string} hint  what to do about it
  * @property {string} detail  for a bug report; may be empty
  * @property {boolean} canRetry  asking again can help
- * @property {Array<'mic' | 'midi' | 'keys' | 'listen'>} ways  how to go on without it. 'mic' where the trouble is with
- *   MIDI, and where it is with the microphone that was picked and not with all of them: there it means another one
+ * @property {'' | 'permissions' | 'copy' | 'open'} fix  what does help, before asking again: a tap that opens the permissions of the
+ *   page around this one, that copies `link`, or that opens it; '' for nothing of the kind
+ * @property {string} link  the address at which this page gets a microphone, for 'copy' and 'open'; '' otherwise
+ * @property {Array<'mic' | 'midi' | 'keys' | 'listen' | 'stay'>} ways  how to go on without it. 'mic' where the trouble is with
+ *   MIDI, and where it is with the microphone that was picked and not with all of them: there it means another one. 'stay' alone
+ *   where nothing has been tried yet, and it is the first thing said that this page gets no microphone where it is
  */
 
 /**
@@ -225,8 +250,9 @@
  *   are called by their bars: the name 'Bars 9\u201316' already says what `bars` says
  * @property {'' | 'left' | 'right'} noHand  the hand this song has no notes for: it cannot be chosen
  * @property {SongEntry[]} songs  those the person has opened from files, the one last used first
- * @property {string} importError  why a file chosen last could not be used, or some of them; '' again when a sheet is opened anew
- * @property {string} imported  what came of the files chosen last, where that is not to be seen otherwise: 'Three songs added.'
+ * @property {string} importError  why a file chosen last could not be used, or some of them; '' again once the songs have been left
+ * @property {string} imported  what came of the files chosen last, where that is not to be seen otherwise: '3 songs added.' It goes
+ *   with `importError`
  * @property {boolean} importBusy
  * @property {string} noLyrics  why there are no words to show; '' where the song has some
  * @property {string} tuning  what the app measured of the piano; '' until it has
@@ -242,19 +268,21 @@
  * @property {boolean} current  it is the one in use
  * @property {number} seconds  how long it is at the written tempo; 0 where that is not known
  * @property {boolean} lyrics  it has words
- * @property {boolean} kept  it is there on a later visit too. False where the browser keeps nothing, or had no room for it
+ * @property {boolean} kept  it is there on a later visit too. False where it could not be written down, for want of room or otherwise
  */
 
 /**
  * What the person did, as the view reports it (`onAction`). An action that makes no sense where the app is does
- * nothing. 'start', 'listen' and 'retry' must come straight from a tap: the browser gives sound and the microphone only
- * then.
+ * nothing. 'start', 'listen', 'retry' and 'permissions' must come straight from a tap: the browser gives sound and the
+ * microphone only then.
  *
  * @typedef {{ type: 'start', input: 'mic' | 'midi' | 'keys' }} StartAction  chooses an input and starts it. 'mic' on the
  *   trouble page of a picked microphone forgets the pick and starts the one the browser gives; the sound check, where the
  *   list is, follows. ('retry' asks for the picked one again)
  * @typedef {{ type: 'listen' }} ListenAction  "Just listen": plays the song without any input
  * @typedef {{ type: 'retry' }} RetryAction  tries the input of the trouble page again
+ * @typedef {{ type: 'permissions' } | { type: 'copy-link' } | { type: 'stay' }} WayOutAction  what `trouble.fix` and the way 'stay'
+ *   offer: to open the permissions, to copy the link, and to go on to the first page
  * @typedef {{ type: 'soundcheck-skip' } | { type: 'soundcheck-done' } | { type: 'soundcheck-again' }} CheckAction
  * @typedef {{ type: 'pick-mic', id: string }} PickMicAction  the microphone to use, from now on and on later visits
  *
@@ -273,7 +301,8 @@
  * @typedef {{ type: 'menu', open: boolean, at?: 'menu' | 'songs' }} MenuAction  on every screen; opening it pauses play. `at`: which
  *   sheet, the menu where it is left out; while one is open it goes to the other
  * @typedef {{ type: 'set', key: string, value: * }} SetAction  a key of Settings and its new value, on every screen. 'score',
- *   'names', 'chordNames' and 'theme' change what is seen and leave play alone
+ *   'lyrics', 'names', 'chordNames' and 'theme' change what is seen and leave play alone
+ * @typedef {{ type: 'both-hands' }} BothHandsAction  the no to `practice.offer`: play goes on as it was
  * @typedef {{ type: 'import', files: File[] }} ImportAction  MIDI files, chosen or dropped on the page. They are read and kept; one
  *   alone comes into use at once, which closes the songs
  * @typedef {{ type: 'song', id: string }} SongAction  takes a song of the list into use; closes the songs
@@ -283,9 +312,9 @@
  * @typedef {{ type: 'key', midi: number, down: boolean, velocity?: number }} KeyAction  a key on the screen or of the
  *   letter rows; heard while the input is 'keys'
  *
- * @typedef {StartAction | ListenAction | RetryAction | CheckAction | PickMicAction | MainAction | PauseAction |
- *   ForwardAction | BackAction | SeekAction | SectionAction | LoopSpotAction | SummaryAction | MenuAction | SetAction |
- *   ImportAction | SongAction | RenameSongAction | ForgetSongAction | KeyAction} Action
+ * @typedef {StartAction | ListenAction | RetryAction | WayOutAction | CheckAction | PickMicAction | MainAction |
+ *   PauseAction | ForwardAction | BackAction | SeekAction | SectionAction | LoopSpotAction | SummaryAction | MenuAction | SetAction |
+ *   BothHandsAction | ImportAction | SongAction | RenameSongAction | ForgetSongAction | KeyAction} Action
  */
 
 export {};

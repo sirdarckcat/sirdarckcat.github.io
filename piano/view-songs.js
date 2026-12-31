@@ -24,7 +24,7 @@
  * - Which song is being edited is known here and nowhere else, and forgotten when the sheet closes. Enter in the field saves.
  *   Escape goes back one step, and only from the list on it closes the sheet. A song is deleted at the second of two buttons,
  *   and Keep stands where the first was.
- * - What came of files is in the page's other live region (the first is the sign's message line) and is announced politely.
+ * - What came of files is said in a live region of its own and announced politely; so is a passing notice (sheetHtml).
  *   Another file can be chosen while the last ones are being read: the controller takes them in turn.
  * - It reads no file and stores nothing: the Files go to the controller.
  *
@@ -32,10 +32,10 @@
  */
 
 import { iconSvg, textHtml } from './view-glyphs.js';
-import { labelEm } from './view-pages.js';
+import { labelEm, wordRoom } from './view-pages.js';
 import { cameHtml, esc, fileHtml, filesOf, lab, row, sheetHtml } from './view-text.js';
+import { MAX_TITLE } from './words.js';
 
-const TITLE_MAX = 80; // characters of a title: the controller takes no more
 const REVEAL_EDGE = 12; // px round a song that is scrolled into sight
 
 // ---------------------------------------------------------------- pure: words and widths
@@ -68,13 +68,14 @@ export function songLine({ seconds, lyrics, kept, current }) {
 }
 
 /**
- * What becomes of the songs a person opens, said only as far as it is true here.
+ * What becomes of the songs a person opens, said only as far as it is true here. Where none of the list is kept that says nothing of
+ * the browser: it may have had no room for them, or a song on the stand was deleted in another tab.
  * @param {import('./model.js').SongEntry[]} songs
  * @returns {string}
  */
 export const keptLine = (songs) => (songs.some((song) => song.kept)
   ? 'Songs you open are kept in this browser on this device. They go when its data is cleared.'
-  : 'This browser keeps no songs. The ones you open stay until this page is closed.');
+  : 'Nothing in this list is kept in this browser. It stays until this page is closed.');
 
 /**
  * Which of the two ways out of the sheet have room for their words beside the heading, which keeps its size. A mark is there
@@ -83,10 +84,10 @@ export const keptLine = (songs) => (songs.some((song) => song.kept)
  * @returns {'none' | 'close' | 'both'}
  */
 export function bandWords({ menu, page }) {
-  const word = (text) => Math.ceil(labelEm(text) * page.head * 0.7) + 10;
   const room = menu.w - Math.min(page.pad, 24) - 12 - labelEm('Songs') * page.head - 2 * 64;
-  if (room < word('Close')) return 'none';
-  return room < word('Close') + word('Menu') ? 'close' : 'both';
+  const [close, back] = ['Close', 'Menu'].map((word) => wordRoom(word, page));
+  if (room < close) return 'none';
+  return room < close + back ? 'close' : 'both';
 }
 
 // ---------------------------------------------------------------- markup
@@ -121,7 +122,7 @@ function editHtml(song, { text, asks }) {
     );
   }
   return (
-    `<label class="sn-field"><span>Title</span><input type="text" data-id="title" value="${esc(text)}" maxlength="${TITLE_MAX}" ` +
+    `<label class="sn-field"><span>Title</span><input type="text" data-id="title" value="${esc(text)}" maxlength="${MAX_TITLE}" ` +
     'dir="auto" enterkeyhint="done" autocomplete="off" spellcheck="false"></label>' +
     `<div class="sn-ways">${button('save', 'Save', 'main')}${button('cancel', 'Cancel')}${button('ask', 'Delete')}</div>`
   );

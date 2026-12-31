@@ -92,7 +92,7 @@ export function fixtures(tools) {
 
   // The last line of a section that is played once, and the time after it.
   const [first] = both.sections.map((section, index) => sectionOf(both, index));
-  all['last-line'] = { model: show(both, first.to - 2, { range: first }) };
+  all['last-line'] = { model: show(both, first.to - 1, { range: first }) };
   all.done = { model: show(both, first.to, { range: first, finished: true }) };
 
   // In a loop the first line comes after the last one; and there are loops of a single line.

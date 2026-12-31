@@ -2,7 +2,7 @@
 // limit, what comes of files, and a song that is being edited. Opened as tests/views.html?fixture=songs:<name>;
 // tests/view-songs.test.mjs and tests/view-pages.test.mjs go through them all.
 //
-// Built with the tools of models.js (see its head), on the real chart of the song. The sentences are written here in the
+// Built with the tools of models.js (see its head), on the chart of the song. The sentences are written here in the
 // manner of the controller's (words.js). The titles are made up, or are those of pieces that belong to everybody.
 
 /** Every fixture of this file, in the order they are listed here. */
@@ -54,8 +54,8 @@ export function fixtures(tools) {
   const four = () => [
     sleeves(),
     ode(),
-    song('rag', 'The Entertainer (left hand alone, for practising)', { seconds: 262, kept: false }),
-    song(tools.song.id, tools.song.title, { seconds: 190 }),
+    song('rag', 'Maple Leaf Rag (left hand alone, for practising)', { seconds: 262, kept: false }),
+    song(tools.song.id, tools.song.title, { seconds: 153 }),
   ];
 
   const all = {};
