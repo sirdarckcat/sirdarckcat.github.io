@@ -45,7 +45,7 @@ import { fixtures as givenFixtures, fixtureTools, HOST_ERROR_CODES, MIC_ERROR_CO
 import { fixtures as ownFixtures, PAGES_FIXTURE_NAMES } from './fixtures/models-pages.js';
 import { fixtures as songsFixtures } from './fixtures/models-songs.js';
 import { SONG_FILE, songFrom } from './fixtures/song.js';
-import { chromium } from './pw.mjs';
+import { chromium, until, withoutWorker } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
 const pianoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1560,10 +1560,10 @@ test('index.html: every module main.js needs is on the list that is fetched at o
   const html = read('index.html');
   const listed = [...html.matchAll(/<link rel="modulepreload" href="([^"]+)">/g)].map((match) => match[1]);
   assert.deepEqual(listed.toSorted(), [...needed].sort(), 'the modulepreload links and the imports differ');
-  // Nothing by a path that leaves the folder: the page is also shown from elsewhere, in a frame.
-  for (const [, address] of html.matchAll(/\b(?:href|src)="([^"]+)"/g)) {
+  // Nothing by a path that leaves the folder: the page is also shown from elsewhere, in a frame. (Its own address is no file.)
+  for (const [, address] of html.replace(/<link rel="canonical"[^>]+>/, '').matchAll(/\b(?:href|src)="([^"]+)"/g)) {
     if (address.startsWith('data:')) continue;
-    assert.match(address, /^[\w-]+\.(?:js|css)$/);
+    assert.match(address, /^[\w-]+\.(?:js|css|png|webmanifest)$/);
     assert.ok(existsSync(path.join(pianoDir, address)), `${address} does not exist`);
   }
 });
@@ -2258,8 +2258,10 @@ function inspect() {
         all(root, '[data-set="input"]').map((el) => [el.dataset.value, text(el.querySelector('.mn-t > span'))]),
       ),
       notes: Object.fromEntries(
-        ['mn-tuning', 'mn-screen', 'mn-storage', 'mn-version', 'mn-letters'].map((cls) => [cls, text(root.querySelector(`.${cls}`))]),
+        ['mn-tuning', 'mn-screen', 'mn-storage', 'mn-version', 'mn-letters', 'mn-kept', 'mn-install']
+          .map((cls) => [cls, text(root.querySelector(`.${cls}`))]),
       ),
+      asApp: ['install', 'update'].flatMap((id) => all(root, `[data-id="${id}"]`)).map((el) => text(el.querySelector('b'))),
       notice: notice.hidden
         ? null
         : {
@@ -2850,6 +2852,13 @@ function checkMenu(seen, fixture, where) {
   assert.equal(notes['mn-storage'], menu.storage || null);
   assert.equal(notes['mn-screen'], menu.screenNote || null);
   assert.equal(notes['mn-version'], `Version ${menu.version}`);
+  // The page as an app of the device.
+  const { kept, install, update } = menu.app;
+  assert.equal(notes['mn-kept'], kept ? 'The page is kept on this device, and opens without a connection too.' : null);
+  const rows = [install === 'ask' && 'Install the app', update && 'Load the new version'].filter(Boolean);
+  assert.deepEqual(m.asApp, rows, `${where}: installing, and a new version`);
+  assert.equal(Boolean(notes['mn-install']), install === 'by-hand', where);
+  if (install === 'by-hand') assert.match(notes['mn-install'], /^To install the app, choose Share in Safari, then Add to Home /);
   assert.equal(m.check.off, !canCheck(model), `${where}: the sound check again`);
   assert.deepEqual(
     m.notice, model.notice ? { text: spoken(model.notice.text), inside: true, clicks: 'none' } : null,
@@ -3403,7 +3412,7 @@ describe('in the browser', { concurrency: false }, () => {
         tell = done;
       });
       await (come ? route.continue() : route.abort());
-      await page.waitForFunction(async (state) => (await import('../score-load.js')).scoreState() === state, come ? 'here' : 'failed');
+      await until(page, async (state) => (await import('../score-load.js')).scoreState() === state, come ? 'here' : 'failed');
       if (come) await page.waitForSelector('.part-pages .part-score .sc-key', { state: 'attached' });
     };
     try {
@@ -4007,6 +4016,9 @@ describe('in the browser', { concurrency: false }, () => {
     assert.equal(await page.evaluate(() => document.querySelector('.view-menu').hidden), true);
     await open('menu');
     assert.deepEqual(await tap(`${menu} [data-id="songs"]`), [{ type: 'menu', open: true, at: 'songs' }]);
+    await open('pages:menu-install');
+    assert.deepEqual(await tap(`${menu} [data-id="install"]`), [{ type: 'install' }]);
+    assert.deepEqual(await tap(`${menu} [data-id="update"]`), [{ type: 'update' }]);
 
     await open('pages:menu-start');
     assert.deepEqual(
@@ -4602,6 +4614,7 @@ describe('in the browser', { concurrency: false }, () => {
   // `lost` maps the name of a file to what comes in its place until found() is.
   async function load({ held = null, lost = {}, clock = false, ...options } = {}) {
     const tab = await browser.newPage({ viewport: { width: 390, height: 844 }, ...options });
+    await tab.addInitScript(withoutWorker);
     const waiting = [];
     let holding = Boolean(held);
     if (held) await tab.route(held, (route) => (holding ? waiting.push(route) : route.continue()));

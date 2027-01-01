@@ -20,6 +20,7 @@ import { createHost } from './host.js';
 import { createLibrary, indexedBox } from './library.js';
 import { createLoudness } from './loudness.js';
 import { describeError } from './mic.js';
+import { createOffline } from './offline.js';
 import { createPlayback } from './playback.js';
 import { createSession } from './session.js';
 import { createKeysSource, createMicSource, createMidiSource } from './sources.js';
@@ -36,7 +37,7 @@ import {
 } from './words.js';
 
 /** The version the menu shows. */
-export const APP_VERSION = '1.4';
+export const APP_VERSION = '1.5';
 
 const OLD_ID = 'imported'; // what an earlier version, which kept one song and not in a library, has called that
 const VERDICT_SECONDS = 4; // how long a wrong or unsure verdict, or a passing line of the sign, stays
@@ -181,7 +182,7 @@ export function summarizePass(facts) {
  *   - `wakeLock`: `{ request('screen') }` (default: navigator.wakeLock)
  *   - `document`: `visibilityState`, add/removeEventListener for 'visibilitychange', and the policy that says what
  *     a page in a frame may use (`permissionsPolicy` or `featurePolicy`), where there is one
- *   - `window`: add/removeEventListener for 'pagehide'
+ *   - `window`: add/removeEventListener for 'pagehide', and what the page needs as an app of the device (offline.js)
  *   - `requestAnimationFrame`, `cancelAnimationFrame`, `setTimeout`, `clearTimeout`
  *   - `now()`: seconds on a wall clock (default: performance.now() / 1000); it times the lapse of passing lines
  *     and stands in for the audio clock where the browser gives no audio context
@@ -217,13 +218,14 @@ export function startApp({ root, createView, env = {} }) {
   });
   const wall = pick('now', () => () => globalThis.performance.now() / 1000);
   const makeSynth = pick('createSynth', () => realSynth);
+  const date = pick('date', () => Date.now);
   const language = safely(() => (nav.languages && nav.languages[0]) || nav.language);
   const store = createStore(pick('storage', () => safely(() => globalThis.localStorage) || null), { names: namesFor(language) });
   const library = createLibrary({
     box: pick('box', () => indexedBox(pick('indexedDB', () => safely(() => globalThis.indexedDB)))),
     later,
     cancelLater,
-    date: pick('date', () => Date.now),
+    date,
     read: pick('readFile', () => undefined),
   });
   // Whether this document may use a feature. A page in a frame may not have been given it, and to ask for it all the
@@ -232,6 +234,7 @@ export function startApp({ root, createView, env = {} }) {
   const midiAvailable = Boolean(safely(() => nav && typeof nav.requestMIDIAccess === 'function')) && permitted('midi');
   const canLock = Boolean(safely(() => typeof wakeLock.request === 'function')) && permitted('screen-wake-lock');
   const host = createHost({ win, doc, later, cancelLater, now: wall, onChange: () => enter(touch) });
+  const offline = createOffline({ win, doc, date, isGuest: host.there, onChange: () => enter(onOffline) });
 
   // ---------------------------------------------------------------- state
 
@@ -525,7 +528,7 @@ export function startApp({ root, createView, env = {} }) {
     return {
       at: menuAt, sections, noHand, noLyrics: noLyricsNow(), importError: opening.error, imported: opening.said,
       importBusy: opening.busy, songs: songsModel(), tuning: tuningLine(tuning), version: APP_VERSION,
-      storage: storageLine(store.status), screenNote: dark ? darkLine() : '',
+      storage: storageLine(store.status), screenNote: dark ? darkLine() : '', app: offline.state,
     };
   }
 
@@ -1028,6 +1031,13 @@ export function startApp({ root, createView, env = {} }) {
     if (screen !== 'loading') cancelLater(earlyId);
     touch();
     if (!isUsed && host.say === 'never' && !store.stays) showTrouble(host.never(), 'mic', ['stay']);
+  }
+
+  // As long as nothing has been pressed, a new version can take the place of this one: the page looks no different for it. Later
+  // on it waits, and the menu says so.
+  function onOffline() {
+    if (!isUsed) offline.take();
+    if (menuOpen) touch();
   }
 
   // Reads the library again: another tab may have changed it, and what could not be read or written before may be by now.
@@ -2234,6 +2244,12 @@ export function startApp({ root, createView, env = {} }) {
         case 'set':
           onSet(action.key, action.value);
           break;
+        case 'install':
+          track(offline.install());
+          break;
+        case 'update':
+          offline.take(true);
+          break;
         case 'both-hands':
           offer = '';
           touch();
@@ -2308,6 +2324,7 @@ export function startApp({ root, createView, env = {} }) {
       if (frameId !== null) caf(frameId);
       if (lapseId !== null) cancelLater(lapseId);
       library.destroy();
+      offline.destroy();
       dropLock();
       if (doc && typeof doc.removeEventListener === 'function') doc.removeEventListener('visibilitychange', onVisibility);
       if (win) win.removeEventListener('pagehide', onPageHide);

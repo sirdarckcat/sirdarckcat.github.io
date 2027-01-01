@@ -12,14 +12,16 @@ const TYPES = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.wav': 'audio/wav',
   '.mid': 'audio/midi',
 };
 
-// startServer(rootDir) -> Promise<{ url, port, close }>; url has no trailing slash.
-export function startServer(rootDir) {
+// startServer(rootDir, port) -> Promise<{ url, port, close }>; url has no trailing slash. Without a port it takes a free one:
+// one that is given lets a server come back at the address at which it was before.
+export function startServer(rootDir, at = 0) {
   const root = path.resolve(rootDir);
   const server = http.createServer((req, res) => {
     let rel;
@@ -52,7 +54,7 @@ export function startServer(rootDir) {
   });
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
+    server.listen(at, '127.0.0.1', () => {
       const { port } = server.address();
       resolve({
         url: `http://127.0.0.1:${port}`,

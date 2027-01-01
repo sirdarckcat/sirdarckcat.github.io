@@ -437,10 +437,21 @@ function pianoBlock({ model }) {
 }
 
 function aboutBlock({ model }) {
-  const { storage, screenNote, version } = model.menu;
+  const { storage, screenNote, app, version } = model.menu;
+  const one = (id, icon, title, sub) => row({ id, attrs: `data-act="${id}"`, title, sub, tail: iconSvg(icon) });
+  const rows = [
+    app.install === 'ask' && one('install', 'install', 'Install the app', 'It gets an icon, like any other app.'),
+    app.update && one('update', 'again', 'Load the new version', 'It is ready. The page starts again.'),
+  ].filter(Boolean).join('');
+  const byHand =
+    'To install the app, choose Share in Safari, then Add to Home Screen. There it has a list of songs of its own: open your ' +
+    'files there again.';
   return (
     `${head('This device')}${note('Your playing is analysed on this device. Nothing is recorded and nothing is sent anywhere.')}` +
-    `${note(screenNote, 'mn-screen')}${note(storage, 'mn-storage')}${note(version ? `Version ${version}` : '', 'mn-version')}`
+    `${note(app.kept ? 'The page is kept on this device, and opens without a connection too.' : '', 'mn-kept')}` +
+    `${note(screenNote, 'mn-screen')}${note(storage, 'mn-storage')}` +
+    `${note(app.install === 'by-hand' ? byHand : '', 'mn-install')}` +
+    `${rows ? `<div class="mn-list">${rows}</div>` : ''}${note(version ? `Version ${version}` : '', 'mn-version')}`
   );
 }
 
@@ -524,7 +535,7 @@ export function createMenu(root, { onAction }) {
     else if (data.act === 'songs') onAction({ type: 'menu', open: true, at: 'songs' });
     else if (data.act === 'section') onAction({ type: 'section', index: Number(data.index) });
     else if (data.act === 'loop-spot') onAction({ type: 'loop-spot', from: Number(data.from), to: Number(data.to) });
-    else if (data.act === 'soundcheck-again') onAction({ type: 'soundcheck-again' });
+    else if (['soundcheck-again', 'install', 'update'].includes(data.act)) onAction({ type: data.act });
   }
 
   root.addEventListener('click', onClick);

@@ -258,7 +258,16 @@
  * @property {string} tuning  what the app measured of the piano; '' until it has
  * @property {string} storage  why nothing can be kept between visits; '' when it can
  * @property {string} screenNote  that the screen may go dark here; '' where it is kept awake
+ * @property {AsApp} app
  * @property {string} version
+ */
+
+/**
+ * @typedef {object} AsApp  the page as an app of the device
+ * @property {boolean} kept  all its files are on the device: it opens without a connection too
+ * @property {'' | 'ask' | 'by-hand'} install  how it can be installed: the browser asks when it is told to, or the person finds
+ *   it in the browser's menu. '' where neither is so, or it is installed already
+ * @property {boolean} update  a new version is on the device and comes with the next load
  */
 
 /**
@@ -308,13 +317,15 @@
  * @typedef {{ type: 'song', id: string }} SongAction  takes a song of the list into use; closes the songs
  * @typedef {{ type: 'rename-song', id: string, title: string }} RenameSongAction
  * @typedef {{ type: 'forget-song', id: string }} ForgetSongAction  deletes a song, with its place and best passes
+ * @typedef {{ type: 'install' } | { type: 'update' }} AsAppAction  has the browser ask whether to install the page, straight
+ *   from a tap; loads the page again, as the new version of it
  *
  * @typedef {{ type: 'key', midi: number, down: boolean, velocity?: number }} KeyAction  a key on the screen or of the
  *   letter rows; heard while the input is 'keys'
  *
  * @typedef {StartAction | ListenAction | RetryAction | WayOutAction | CheckAction | PickMicAction | MainAction |
  *   PauseAction | ForwardAction | BackAction | SeekAction | SectionAction | LoopSpotAction | SummaryAction | MenuAction | SetAction |
- *   BothHandsAction | ImportAction | SongAction | RenameSongAction | ForgetSongAction | KeyAction} Action
+ *   BothHandsAction | ImportAction | SongAction | RenameSongAction | ForgetSongAction | AsAppAction | KeyAction} Action
  */
 
 export {};

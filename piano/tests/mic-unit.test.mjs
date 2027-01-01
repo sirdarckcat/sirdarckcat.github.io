@@ -121,7 +121,8 @@ describe('messages for the player', () => {
     assert.equal(micErrorCode(named('OverconstrainedError')), 'no-microphone');
     assert.equal(micErrorCode(named('NotReadableError')), 'microphone-busy');
     assert.equal(micErrorCode(named('AbortError')), 'microphone-busy');
-    assert.equal(micErrorCode(named('NotSupportedError')), 'unknown');
+    assert.equal(micErrorCode(named('NotSupportedError')), 'unsupported');
+    assert.equal(micErrorCode(named('NotSupportedError'), true), 'blocked-by-embedder');
     assert.equal(micErrorCode(new TypeError('x')), 'unknown');
     assert.equal(micErrorCode(undefined), 'unknown');
     assert.equal(micErrorCode('text'), 'unknown');
@@ -2373,6 +2374,7 @@ describe('mic: every error has a code and words a player can act on', () => {
     ['insecure-context', 'the page is not served over https', (b) => (b.env.isSecureContext = false), ''],
     ['unsupported', 'the browser has no navigator.mediaDevices', (b) => (b.env.navigator = {}), 'getUserMedia'],
     ['unsupported', 'the browser has no getUserMedia', (b) => (b.env.navigator = { mediaDevices: {} }), 'getUserMedia'],
+    ['unsupported', 'the browser has one that only says so', refuse('NotSupportedError', 'Not supported'), 'NotSupportedError'],
     ['unsupported', 'the browser has no AudioContext', (b) => (b.env.AudioContext = undefined), 'AudioContext'],
     [
       'unsupported', 'the browser has neither AudioWorklet nor ScriptProcessorNode', (b) => (b.worklet = 'missing'),

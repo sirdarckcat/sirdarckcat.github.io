@@ -334,6 +334,7 @@ export function checkModel(model) {
   const menu = model.menu;
   const menuKeys = [
     'at', 'sections', 'noHand', 'noLyrics', 'importError', 'imported', 'importBusy', 'songs', 'tuning', 'version', 'storage', 'screenNote',
+    'app',
   ];
   if (menu !== null && need(sameKeys(menu, menuKeys), `menu must have ${menuKeys.join(', ')}`)) {
     if (need(Array.isArray(menu.sections), 'menu.sections must be a list')) {
@@ -368,6 +369,11 @@ export function checkModel(model) {
     worded(menu.screenNote, 'menu.screenNote');
     need(['', 'left', 'right'].includes(menu.noHand), 'menu.noHand must name a hand or be empty');
     need(isFilled(menu.version), 'menu.version must be text');
+    const { app } = menu;
+    if (need(sameKeys(app, ['kept', 'install', 'update']), 'menu.app must have kept, install and update')) {
+      need(isFlag(app.kept) && isFlag(app.update), 'menu.app.kept and menu.app.update must be booleans');
+      need(['', 'ask', 'by-hand'].includes(app.install), 'menu.app.install must be ask or by-hand, or empty');
+    }
   }
 
   const notice = model.notice;

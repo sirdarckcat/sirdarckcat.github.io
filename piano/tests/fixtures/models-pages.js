@@ -32,7 +32,7 @@ export const PAGES_FIXTURE_NAMES = Object.freeze([
   'summary-clean', 'summary-last-section', 'summary-mixed', 'summary-long-names', 'summary-one-wrong', 'summary-keys', 'summary-along-keys',
   'summary-notice', 'summary-solfege',
   'menu-start', 'menu-summary', 'menu-empty', 'menu-keys', 'menu-busy', 'menu-along', 'menu-one-hand', 'menu-one-bar', 'menu-no-midi',
-  'menu-limits', 'menu-solfege', 'menu-staff', 'menu-staff-no-room',
+  'menu-limits', 'menu-solfege', 'menu-staff', 'menu-staff-no-room', 'menu-install', 'menu-by-hand',
 ]);
 
 // A study in 64ths, for both hands and with signs in every bar: as sheet music one bar of it is wider than a phone, and only on
@@ -700,6 +700,11 @@ export function fixtures(tools) {
   all['menu-staff-no-room'] = {
     model: model({ chart: full, song: studySong, settings: staff, practice: early, menu: menu(full, early) }),
   };
+
+  // The page as an app of the device: one the browser would install, with a new version waiting; and on an iPhone.
+  const asApp = (app) => ({ model: model({ practice: under, menu: menu(both, under, { app }) }) });
+  all['menu-install'] = asApp({ kept: true, install: 'ask', update: true });
+  all['menu-by-hand'] = asApp({ kept: true, install: 'by-hand', update: false });
 
   return all;
 }

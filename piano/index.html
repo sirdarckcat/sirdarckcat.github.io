@@ -11,7 +11,46 @@
 <meta name="theme-color" content="#0D1116" media="(prefers-color-scheme: dark)">
 <meta name="description"
   content="Learn a song at the piano: the page listens through the microphone and moves on when it hears the right keys.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230F1318'/%3E%3Crect x='5' y='5' width='9' height='22' fill='%23FFC414'/%3E%3Crect x='18' y='5' width='9' height='22' fill='%232F62EE'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230F1318'/%3E%3Crect x='3' y='3' width='8' height='26' fill='%232F62EE'/%3E%3Crect x='12' y='3' width='8' height='26' fill='%23FCFCF8'/%3E%3Crect x='21' y='3' width='8' height='26' fill='%23FFC414'/%3E%3Cpath d='M9 3h5v15H9zM18 3h5v15h-5z' fill='%230F1318'/%3E%3C/svg%3E">
+<!-- Only where the page has an address of its own, and so not inside Claude: what installs it as an app, and what a link to it is
+     shown with where it is shared. Twitter reads the og: lines as well; all of them want whole addresses. -->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-apple-180.png">
+<link rel="canonical" href="https://sirdarckcat.github.io/piano/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Piano">
+<meta property="og:title" content="Piano: learn a song key by key">
+<meta property="og:description"
+  content="Open a MIDI file, put your phone or tablet on the piano and play. The page shows the keys, listens through the microphone and moves on when they are right, chords too.">
+<meta property="og:url" content="https://sirdarckcat.github.io/piano/">
+<meta property="og:image" content="https://sirdarckcat.github.io/piano/share.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt"
+  content="Piano: it listens to your piano and waits for the right keys. Under the words a keyboard with five keys named in blue and yellow, the first of them ticked.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image:alt"
+  content="Piano: it listens to your piano and waits for the right keys. Under the words a keyboard with five keys named in blue and yellow, the first of them ticked.">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebApplication",
+  "name": "Piano",
+  "url": "https://sirdarckcat.github.io/piano/",
+  "image": "https://sirdarckcat.github.io/piano/share.png",
+  "description": "Learn a song at the piano: the page listens through the microphone and moves on when it hears the right keys.",
+  "applicationCategory": "EducationalApplication",
+  "operatingSystem": "Any",
+  "browserRequirements": "Requires JavaScript",
+  "featureList": [
+    "Follows a piano through the microphone, chords included",
+    "Opens MIDI files and keeps them as a list of songs",
+    "Shows the notes as C D E, as Do Re Mi or as sheet music",
+    "Takes a MIDI keyboard or the keys on the screen instead",
+    "Works without a connection"
+  ]
+}
+</script>
 <!-- Every module that main.js imports, itself or through another, or a slow connection would fetch them one after the
      other. (tests/view-pages.test.mjs holds the list against the imports.) What only sheet music needs is not among them:
      score-load.js fetches it when the page stands. -->
@@ -28,6 +67,7 @@
 <link rel="modulepreload" href="mic.js">
 <link rel="modulepreload" href="midi-in.js">
 <link rel="modulepreload" href="midifile.js">
+<link rel="modulepreload" href="offline.js">
 <link rel="modulepreload" href="playback.js">
 <link rel="modulepreload" href="score-load.js">
 <link rel="modulepreload" href="session.js">

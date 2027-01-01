@@ -1,0 +1,17 @@
+{
+  "name": "Piano",
+  "short_name": "Piano",
+  "description": "Learn a song at the piano: the page listens through the microphone and moves on when it hears the right keys.",
+  "lang": "en",
+  "categories": ["music", "education"],
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#DDE3E8",
+  "theme_color": "#DDE3E8",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-cut-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -19,7 +19,7 @@ import { parseMidi } from '../midifile.js';
 import { songFromMidi } from '../song.js';
 import { tuneBytes } from './fixtures/midi-bytes.js';
 import { SONG_FILE, songFrom } from './fixtures/song.js';
-import { chromium } from './pw.mjs';
+import { chromium, withoutWorker } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
 const PIANO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -177,6 +177,7 @@ async function withPage({ size, scheme = 'light', locale = 'en-GB', at = 'piano/
   });
   try {
     if (!bare) await keepSong(context);
+    await context.addInitScript(withoutWorker);
     if (init) await context.addInitScript(init);
     const stubFile = path.join(PIANO, 'tests/fixtures/stub-engine.js');
     const engine = typeof stub === 'string' ? { contentType: 'text/javascript', body: stub } : { path: stubFile };

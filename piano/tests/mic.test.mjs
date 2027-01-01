@@ -1014,6 +1014,18 @@ describe('4. every error code, with a sentence a person can act on', () => {
     });
   });
 
+  errorTest('unknown: getUserMedia fails in a way that nobody knows (injected: it rejects with a TypeError)', async () => {
+    await withPage(browser, async (page) => {
+      await page.evaluate(() => {
+        T.create();
+        T.refuse = () => new TypeError('something new');
+      });
+      await page.click('#start');
+      const state = await expectError(page, 'unknown');
+      assert.match(state.error.detail, /TypeError: something new/);
+    });
+  });
+
   errorTest('microphone-busy: the microphone cannot be read (injected: getUserMedia rejects with NotReadableError)', async () => {
     await withPage(browser, async (page) => {
       await page.evaluate(() => {
@@ -1106,14 +1118,15 @@ describe('4. errors that need a browser without the fake microphone', () => {
     }
   });
 
-  errorTest('unknown: getUserMedia fails in a way that has no code (NotSupportedError: nobody can answer the question)', async () => {
+  errorTest('unsupported: getUserMedia is there and says that it is not supported, as inside some apps', async () => {
     const browser = await launch(null, ['--use-fake-device-for-media-stream']);
     try {
       await withPage(browser, async (page) => {
         await page.evaluate(() => T.create());
         await page.click('#start');
-        const state = await expectError(page, 'unknown');
+        const state = await expectError(page, 'unsupported');
         assert.match(state.error.detail, /NotSupportedError/);
+        assert.match(state.error.hint, /normal browser/);
       });
     } finally {
       await browser.close();

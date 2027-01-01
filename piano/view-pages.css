@@ -1582,6 +1582,10 @@
   margin-top: 12px;
 }
 
+.part-menu .mn-note + .mn-list {
+  margin-top: 8px;
+}
+
 .part-menu .pick {
   min-width: 0;
   padding: 0 6px;

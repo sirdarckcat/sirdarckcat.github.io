@@ -168,7 +168,7 @@ export function describeError(code, cause = '', variant = '') {
  * @param {*} error  what getUserMedia rejected with
  * @param {boolean} [framed=false]  whether the page is in a frame that was not given the microphone. Then that is the
  *   trouble, whatever the exception says: Chromium looks for a microphone first, and would only complain that there is none.
- * @returns {string} 'permission-denied', 'blocked-by-embedder', 'no-microphone', 'microphone-busy' or 'unknown'
+ * @returns {string} 'permission-denied', 'blocked-by-embedder', 'no-microphone', 'microphone-busy', 'unsupported' or 'unknown'
  */
 export function micErrorCode(error, framed = false) {
   if (framed) return 'blocked-by-embedder';
@@ -177,6 +177,8 @@ export function micErrorCode(error, framed = false) {
   if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') return 'permission-denied';
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') return 'no-microphone';
   if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') return 'microphone-busy';
+  // Chromium inside an app that has nobody to ask.
+  if (name === 'NotSupportedError') return 'unsupported';
   return 'unknown';
 }
 
@@ -340,7 +342,8 @@ const worklets = new WeakMap(); // AudioContext -> the promise of its capture mo
  *     latency      seconds: the engine's own decision delay (engine.latency)
  *     cpu          the share of real time the engine needed lately (0.05: a twentieth of one processor; above 1 it
  *                  falls behind)
- *   Error codes: 'insecure-context', 'unsupported' (no getUserMedia, no AudioContext or no way to read audio),
+ *   Error codes: 'insecure-context', 'unsupported' (no getUserMedia or one that answers so, no AudioContext, no way to read
+ *   audio),
  *   'permission-denied' (by the player, the system or the site's own policy), 'blocked-by-embedder' (the page is in
  *   a frame that was not given the microphone, or in one whose sandbox leaves it no origin to give it to),
  *   'no-microphone', 'microphone-busy', 'context-failed', 'engine-failed' (engine.js could not be loaded, threw when

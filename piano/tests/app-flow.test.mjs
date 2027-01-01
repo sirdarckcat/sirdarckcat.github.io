@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 import { openedSong } from './fixtures/opened.js';
 import { SONG_FILE } from './fixtures/song.js';
-import { chromium } from './pw.mjs';
+import { chromium, withoutWorker } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
 const PIANO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -250,6 +250,7 @@ after(async () => {
  */
 async function withPage(body, { bare = false, ...options } = {}) {
   const context = await browser.newContext(options);
+  await context.addInitScript(withoutWorker);
   const page = await context.newPage();
   const log = [];
   const requests = [];

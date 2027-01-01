@@ -18,6 +18,7 @@ import { createKeysSource, createMicSource, createMidiSource } from '../sources.
 import { createTransport } from '../transport.js';
 import { createBox, noRoom } from './fixtures/boxes.js';
 import { createFakeClaude } from './fixtures/fake-claude.js';
+import { createFakeDevice } from './fixtures/fake-device.js';
 import { checkModel, createFakeView } from './fixtures/fake-view.js';
 import {
   REMARK, ascii, fileOf, midiFile, midiMeta, midiNote, midiTempo, midiTimeSignature, midiTrack, tuneBytes, u16, u32,
@@ -195,11 +196,18 @@ function createWorld(options = {}) {
   const window = {
     addEventListener(type, listener) {
       if (type === 'pagehide') leaving.add(listener);
+      else if (options.device) options.device.window.addEventListener(type, listener);
     },
     removeEventListener(type, listener) {
       leaving.delete(listener);
+      if (options.device) options.device.window.removeEventListener(type, listener);
     },
   };
+  // A browser that keeps the page on the device (fixtures/fake-device.js), once it is loaded.
+  if (options.device) {
+    Object.defineProperties(window, Object.getOwnPropertyDescriptors(options.device.window));
+    document.readyState = 'complete';
+  }
   // The frame of a site that has a say in the microphone (fixtures/fake-claude.js).
   if (options.claude) {
     Object.defineProperties(window, Object.getOwnPropertyDescriptors(options.claude.window));
@@ -5829,6 +5837,79 @@ describe('the microphone in the frame of claude.ai, which has a say in it (host.
       assert.deepEqual([world.model.screen, world.model.trouble.code, world.model.trouble.fix], ['trouble', code, fix]);
       world.end();
     }
+  });
+});
+
+describe('the page as an app of the device (offline.js)', () => {
+  const asApp = (world) => world.model.menu.app;
+
+  test('a new version takes the place of a page on which nothing has been pressed', async () => {
+    const device = createFakeDevice();
+    const world = await createWorld({ device }).boot();
+    await device.release();
+    assert.equal(device.loads, 0, 'the first one is what is on show');
+    const next = await device.release();
+    assert.deepEqual(next.told, ['take over']);
+    device.takeOver();
+    assert.equal(device.loads, 1);
+    world.end();
+  });
+
+  test('once something has been pressed it waits, and the menu has it', async () => {
+    const device = createFakeDevice();
+    const world = await createWorld({ device }).boot();
+    await device.release();
+    await world.act({ type: 'start', input: 'keys' });
+    world.play(2);
+    const { models } = world.view;
+    const drawn = models.length;
+    const next = await device.release();
+    const seen = [next.told, device.loads, world.practice.step, models.length];
+    assert.deepEqual(seen, [[], 0, 2, drawn], 'the practice does not notice');
+    await world.act({ type: 'menu', open: true });
+    assert.deepEqual(asApp(world), { kept: true, install: '', update: true });
+    await world.act({ type: 'update' });
+    assert.deepEqual(next.told, ['take over']);
+    device.takeOver();
+    assert.equal(device.loads, 1);
+    world.end();
+  });
+
+  test('an open menu follows how things stand, and a tap there brings up the browser\'s question', async () => {
+    const device = createFakeDevice();
+    const world = await createWorld({ device }).boot();
+    await world.act({ type: 'menu', open: true });
+    assert.deepEqual(asApp(world), { kept: false, install: '', update: false });
+    await device.release();
+    assert.equal(asApp(world).kept, true);
+    const question = device.offer();
+    assert.deepEqual([asApp(world).install, question.prompts], ['ask', 0]);
+    world.view.send({ type: 'install' });
+    assert.equal(question.prompts, 1, 'in the tap itself, or the browser does not let it');
+    await world.settle();
+    assert.equal(asApp(world).install, '');
+    world.end();
+  });
+
+  test('whoever comes back to the page after a while may find a new version', async () => {
+    const device = createFakeDevice();
+    const world = await createWorld({ device }).boot();
+    await device.release();
+    world.hide();
+    world.run(6 * 60, 1);
+    world.show();
+    await world.turn();
+    assert.equal(device.registration.looks, 1);
+    world.end();
+  });
+
+  test('as a guest of Claude the page is none', async () => {
+    const device = createFakeDevice();
+    const world = await createWorld({ device, claude: createFakeClaude({ framed: false }) }).boot();
+    device.offer();
+    await world.act({ type: 'menu', open: true });
+    assert.deepEqual([device.workers.asked, asApp(world)], [[], { kept: false, install: '', update: false }]);
+    world.end();
   });
 });
 

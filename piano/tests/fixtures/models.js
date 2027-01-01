@@ -226,6 +226,7 @@ export function fixtureTools(song) {
       storage: '',
       noHand: '',
       screenNote: '',
+      app: { kept: false, install: '', update: false },
       ...overrides,
     };
   }

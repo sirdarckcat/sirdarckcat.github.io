@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { darkNotice, emptyBarsNotice, emptyHandNotice, oneHandNotice, openedNotice, roundNotice, silentNotice } from '../words.js';
-import { chromium } from './pw.mjs';
+import { chromium, until, withoutWorker } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
 const pianoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1266,6 +1266,7 @@ test('on a phone with a notch, held on its side, the page stands beside the notc
     const page = await context.newPage();
     const tools = await context.newCDPSession(page);
     await tools.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, left: 47, right: 47, bottom: 21 } });
+    await page.addInitScript(withoutWorker);
     await page.goto(`${server.url}/index.html`);
     await page.waitForFunction(() => document.getElementById('app').dataset.screen === 'empty', null, { timeout: 30000 });
     const edges = await page.evaluate(() => ['#app', '.view-stage'].map((selector) => {
@@ -1492,7 +1493,7 @@ test('sheet music that is still on its way, or cannot be fetched: the names stay
     const first = await request;
     assert.deepEqual(await step(12), ['coming', 'strip', true]);
     await first.abort();
-    await page.waitForFunction(async () => (await import('../score-load.js')).scoreState() === 'failed');
+    await until(page, async () => (await import('../score-load.js')).scoreState() === 'failed');
     assert.deepEqual(await step(13), ['failed', 'strip', true]);
     // Play asks again, and not at every step.
     await page.evaluate(() => window.hand.wait(9000));

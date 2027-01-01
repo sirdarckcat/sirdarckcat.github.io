@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>Piano: the picture a shared link is shown with</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../view-keys.css">
+<style>
+/* 600 by 315, photographed at twice the size (tests/pictures.mjs). It is mostly seen on a phone, hardly as wide as this: so there
+   are three things in it, and they are large. Some places lay the name of the page over the lower left corner, where there are
+   only keys, and some cut a strip off the top and the bottom. */
+body { width: 600px; height: 315px; margin: 0; overflow: hidden; background: var(--ground); }
+header {
+  display: flex; align-items: center; justify-content: space-between; box-sizing: border-box; height: 106px; padding: 0 30px;
+  background: var(--band); color: var(--band-ink);
+}
+h1 { --fs: 84px; margin: 0; }
+p { margin: 0; font: 700 23px/1.28 var(--font-plain); white-space: nowrap; }
+.board { position: absolute; top: 112px; left: 0; width: 600px; }
+.board > .part { position: absolute; }
+.part-keys .k.mc::before { display: none; } /* the wedge of middle C: its tip is all that would be seen of it */
+</style>
+</head>
+<body>
+<header><h1 class="lbl">Piano</h1><p>It listens to your piano<br>and waits for the right keys.</p></header>
+<div class="board"></div>
+<script type="module">
+// The keyboard of the app itself, in the middle of a chord: one of its keys has been heard, the others are waited for.
+import { noteName } from '../theory.js';
+import { boardFor, createBoard } from '../view-board.js';
+import { measureLettering } from '../view-glyphs.js';
+import { layoutFor } from '../view-layout.js';
+
+const [L, R, have] = [[48, 52, 55], [64, 72], [48]];
+const names = Array.from({ length: 128 }, (_, midi) => noteName(midi, { octave: false }));
+measureLettering(document.documentElement);
+const view = { ...layoutFor(600, 640, {}), margin: 0 };
+createBoard(document.querySelector('.board')).show(boardFor({ height: 240, hands: 'both', asks: [{ L, R }], names, view }), {
+  step: 0,
+  verdict: { kind: 'building', have, missing: [...L, ...R].filter((midi) => !have.includes(midi)), wrong: [], tries: 0, of: 3 },
+  input: { source: 'mic', status: 'listening', warnings: [], device: '', midiAvailable: true },
+});
+document.documentElement.dataset.ready = '1';
+</script>
+</body>
+</html>
