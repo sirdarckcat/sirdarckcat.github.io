@@ -11,13 +11,13 @@
 //
 // The box is anything with a few asynchronous methods (Box); in the browser it is IndexedDB (indexedBox, at the end).
 
+import { createAsker, createDatabase, isFull, LATE } from './box.js';
 import { parseMidi } from './midifile.js';
 import { decodeSong, encodeSong, songFromMidi } from './song.js';
 import { isSongId } from './store.js';
 import { cleanTitle, titleFromFileName } from './words.js';
 
 const OWN = 'own-'; // how the ids given here begin
-const WAIT_SECONDS = 3; // for an answer of the box
 const READ_SECONDS = 60; // for the bytes of a file, which may have to come from somewhere else first
 // A MIDI file of a piano piece is tens of kilobytes. A file is refused beyond this before a byte of it is parsed, so that one
 // chosen by mistake (a recording, a video) cannot stall the page. Two megabytes is also the size up to which song.js has been
@@ -68,39 +68,6 @@ const CREDIT = 'Imported from a MIDI file';
  *   taken the place of that one in the list
  * @property {*} error  why it is refused, for words.js importErrorLine; null otherwise
  */
-
-// -------------------------------------------------------------------------------- waiting
-
-const LATE = new Error('There was no answer in time.');
-const MISSING = new Error('There is nothing to keep songs in.');
-
-// Waiting with a limit, over the timers of the page. `within` does some work and never rejects: it resolves with { value }, or
-// with { error } where the work throws, rejects or takes longer than `seconds`. `endAll` ends every wait at once, as if its time
-// were over, and any that comes later.
-function createLimits({ later, cancelLater }) {
-  const waits = new Set();
-  let ended = false;
-  return {
-    within(seconds, work) {
-      if (ended) return Promise.resolve({ error: LATE });
-      return new Promise((resolve) => {
-        const end = (result) => {
-          cancelLater(timer);
-          waits.delete(giveUp);
-          resolve(result);
-        };
-        const giveUp = () => end({ error: LATE });
-        const timer = later(giveUp, seconds * 1000);
-        waits.add(giveUp);
-        Promise.resolve().then(work).then((value) => end({ value }), (error) => end({ error: error || MISSING }));
-      });
-    },
-    endAll() {
-      ended = true;
-      for (const giveUp of [...waits]) giveUp();
-    },
-  };
-}
 
 // -------------------------------------------------------------------------------- what a song is known by
 
@@ -212,28 +179,19 @@ function cleanRecord(raw) {
  */
 export function createLibrary(options) {
   const { box, later, cancelLater, date = Date.now, read = (bytes, about) => songFromMidi(parseMidi(bytes), about) } = options;
-  const { within, endAll } = createLimits({ later, cancelLater });
+  const asker = createAsker({ box, later, cancelLater });
+  const { within, inTurn, ask } = asker;
   // id -> { record, inBox, contents }. `inBox`: it is written down there. `contents`: what it is made of, as long as they are not.
   const entries = new Map();
-  let shut = box ? null : MISSING; // why the box is not asked for anything until it is looked into afresh
-  let isOpen = false; // as far as is known
   let unread = null; // why the list could not be read the last time
   let hadSongs = false; // there has been a song in the box
   let latest = 0; // the last time that was given
-  let turn = Promise.resolve();
   let taking = Promise.resolve();
 
   const holds = (id) => entries.has(id) && entries.get(id).inBox;
   const isAtHand = (id) => entries.has(id) && Boolean(entries.get(id).contents);
   // An old song that is not in the box yet is still kept where an earlier version has put it.
   const isKept = ({ record, inBox }) => inBox || record.old;
-
-  // Does one thing after the other.
-  function inTurn(work) {
-    const done = turn.then(work);
-    turn = done.catch(() => {});
-    return done;
-  }
 
   // Every time given is later than all before it, whatever the clock of the device does: the order of the list hangs on it.
   function stamp() {
@@ -242,31 +200,6 @@ export function createLibrary(options) {
   }
 
   // ---- the box
-
-  // Opens the box where it is not open, with one more try.
-  async function openBox() {
-    for (let tries = 0; !isOpen && tries < 2; tries++) {
-      const { error = null } = await within(WAIT_SECONDS, () => box.open());
-      isOpen = !error;
-      shut = error;
-    }
-  }
-
-  const isFull = (error) => Boolean(error) && error.name === 'QuotaExceededError';
-
-  // Asks the box for something: { value } or { error }. It may have been closed since the last time (the person has cleared what
-  // the browser keeps, another tab has a newer version of the page), so what fails is tried once more after opening it again.
-  async function ask(work) {
-    let result = { error: shut };
-    for (let tries = 0; !shut && tries < 2; tries++) {
-      await openBox();
-      result = shut ? { error: shut } : await within(WAIT_SECONDS, () => work(box));
-      if (!result.error || isFull(result.error)) break;
-      isOpen = false;
-      if (result.error === LATE) shut = LATE;
-    }
-    return result;
-  }
 
   async function readList() {
     const { value, error = null } = await ask((it) => it.list());
@@ -302,13 +235,7 @@ export function createLibrary(options) {
   }
 
   async function refresh() {
-    if (shut && box) {
-      // It is tried aside, so that nothing else has to wait for it.
-      const { error } = await within(WAIT_SECONDS, () => box.open().then(() => box.list()));
-      isOpen = !error;
-      if (isOpen) shut = null;
-    }
-    await inTurn(readList);
+    await asker.afresh(readList);
     await inTurn(writeRest);
   }
 
@@ -419,7 +346,7 @@ export function createLibrary(options) {
     },
     // A box that fails at once has most likely never kept anything (in a private window, in a frame), unless there was a song.
     get missed() {
-      const why = shut || unread;
+      const why = asker.shut || unread;
       return why === LATE || (why !== null && hadSongs);
     },
     async begin(id) {
@@ -465,23 +392,20 @@ export function createLibrary(options) {
       return id;
     },
     holds,
-    destroy() {
-      endAll();
-      try {
-        if (box) box.close();
-      } catch {
-        // it was gone already
-      }
-    },
+    destroy: asker.destroy,
   };
 }
 
 // -------------------------------------------------------------------------------- the box of the browser
 
-const DATABASE = 'piano-follow';
-const VERSION = 1;
-const LIST = 'songs'; // SongRecord, by its id
-const FILES = 'files'; // what each song is made of, by the id of the song
+const DATABASE = {
+  name: 'piano-follow',
+  version: 1,
+  stores: {
+    songs: { keyPath: 'id' }, // SongRecord
+    files: {}, // what each song is made of, by the id of the song
+  },
+};
 
 /**
  * The songs in the browser's IndexedDB.
@@ -490,38 +414,9 @@ const FILES = 'files'; // what each song is made of, by the id of the song
  */
 export function indexedBox(factory) {
   if (!factory) return null;
-  let database = null; // the connection in use. One that has been closed fails, and is opened anew
-
-  // Does some work in a transaction of its own, and resolves once all of it is written with what the work gave to `answer`.
-  const transact = (mode, work) => new Promise((resolve, reject) => {
-    // 'strict': it is on the disk and not only on its way there. (Browsers that do not know the word take no notice.)
-    const transaction = database.transaction([LIST, FILES], mode, { durability: 'strict' });
-    let given;
-    transaction.oncomplete = () => resolve(given);
-    transaction.onabort = () => reject(transaction.error || new Error('The database gave up.'));
-    work(transaction.objectStore(LIST), transaction.objectStore(FILES), (value) => {
-      given = value;
-    });
-  });
-
+  const { open, transact, close } = createDatabase(factory, DATABASE);
   return {
-    open: () => new Promise((resolve, reject) => {
-      const request = factory.open(DATABASE, VERSION);
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore(LIST, { keyPath: 'id' });
-        request.result.createObjectStore(FILES);
-      };
-      request.onerror = (event) => {
-        event.preventDefault(); // Firefox tells the whole page of an error that nobody has dealt with
-        reject(request.error);
-      };
-      request.onsuccess = () => {
-        database = request.result;
-        // Another tab has a newer version of this page, or the person deletes everything: neither must wait for this page.
-        database.onversionchange = ({ target }) => target.close();
-        resolve();
-      };
-    }),
+    open,
     list: () => transact('readonly', (list, files, answer) => {
       list.getAll().onsuccess = ({ target }) => answer(target.result);
     }),
@@ -546,8 +441,6 @@ export function indexedBox(factory) {
       list.delete(id);
       files.delete(id);
     }),
-    close() {
-      if (database) database.close();
-    },
+    close,
   };
 }

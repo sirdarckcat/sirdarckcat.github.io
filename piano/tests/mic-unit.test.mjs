@@ -10,6 +10,8 @@ import { readFileSync } from 'node:fs';
 
 import { createMicInput, createScriptPacer, describeError, micErrorCode, processingOf, toContextTime } from '../mic.js';
 import { createEngineHost, serveEngine } from '../engine-worker.js';
+import { createEngine as createRealEngine } from '../engine.js';
+import { soundOf } from '../tape.js';
 import { createEngine as createStub, rampPosition } from './fixtures/stub-engine.js';
 
 const RATE = 44100;
@@ -44,6 +46,7 @@ const BURST_FRAMES = 441;
 /** A signal with a 10 ms burst of 0.5 starting at each of the given frames, and the faintest noise elsewhere. */
 const bursts = (starts) => (n) => (starts.some((s) => n >= s && n < s + BURST_FRAMES) ? 0.5 : n % 2 ? QUIET : -QUIET);
 const ramp = (n) => -(1 + (n % 22050)) / 32768;
+const tone = (n) => 0.3 * Math.sin((2 * Math.PI * 440 * n) / RATE);
 const block = (signal, from, length = 1024) => Float32Array.from({ length }, (_, i) => signal(from + i));
 const chord = (id) => ({ id, notes: [60 + (id % 12)], held: [] });
 const targetFor = (id) => ({ ...chord(id), then: [1, 2, 3, 4].map((k) => chord(id + k)) });
@@ -121,7 +124,8 @@ describe('messages for the player', () => {
     assert.equal(micErrorCode(named('OverconstrainedError')), 'no-microphone');
     assert.equal(micErrorCode(named('NotReadableError')), 'microphone-busy');
     assert.equal(micErrorCode(named('AbortError')), 'microphone-busy');
-    assert.equal(micErrorCode(named('NotSupportedError')), 'unknown');
+    assert.equal(micErrorCode(named('NotSupportedError')), 'unsupported');
+    assert.equal(micErrorCode(named('NotSupportedError'), true), 'blocked-by-embedder');
     assert.equal(micErrorCode(new TypeError('x')), 'unknown');
     assert.equal(micErrorCode(undefined), 'unknown');
     assert.equal(micErrorCode('text'), 'unknown');
@@ -254,12 +258,18 @@ describe('the ScriptProcessorNode pacer', () => {
 
 // ------------------------------------------------------------- the engine host
 
-/** A host around the stub engine, with everything it posts collected by type. */
-function makeHost({ sampleRate = RATE, engineOptions = {}, createEngine = createStub, clock = { ms: 0 } } = {}) {
+/** A host around the stub engine, with everything it posts collected by type. `refuse` may throw for what cannot be sent. */
+function makeHost({ sampleRate = RATE, engineOptions = {}, createEngine = createStub, clock = { ms: 0 }, refuse = () => {} } = {}) {
   const posted = [];
+  const given = []; // the buffers that were given away with the messages
   let engine = null; // the engine itself, for what the host does not pass on
   const create = (options) => (engine = createEngine(options));
-  const host = createEngineHost({ createEngine: create, sampleRate, engineOptions, post: (m) => posted.push(m), now: () => clock.ms });
+  const post = (m, transfer = []) => {
+    refuse(m);
+    posted.push(m);
+    given.push(...transfer);
+  };
+  const host = createEngineHost({ createEngine: create, sampleRate, engineOptions, post, now: () => clock.ms });
   const of = (type) => posted.filter((m) => m.type === type);
   const timed = (m) => m.events.map((e) => ({ ...toContextTime(e, m.frame0, sampleRate), frame0: m.frame0 }));
   const events = (type) => of('events').flatMap(timed).filter((e) => !type || e.type === type);
@@ -276,7 +286,7 @@ function makeHost({ sampleRate = RATE, engineOptions = {}, createEngine = create
     return from + count * length;
   };
   const stats = () => of('stats').pop();
-  return { host, posted, of, events, profile, feed, stats, clock, engine: () => engine };
+  return { host, posted, given, of, events, profile, feed, stats, clock, engine: () => engine };
 }
 
 describe('engine host: consecutive audio', () => {
@@ -1095,6 +1105,127 @@ describe('engine host: a computer that sleeps, clocks that jump, and an engine t
   });
 });
 
+describe('engine host: the sound written down (the tape)', () => {
+  /** How far a piece of the tape is off a signal at most, both beginning at context frame `from`. */
+  const off = (sound, signal, from) => sound.reduce((most, value, i) => Math.max(most, Math.abs(value - signal(from + i))), 0);
+  const start = (h) => h.host.handle({ type: 'tape', on: true });
+  const end = (h) => h.host.handle({ type: 'tape', on: false });
+
+  test('from on to off every block is written down and comes back in chunks of a second. Before and after, nothing', () => {
+    const h = makeHost();
+    const from = h.feed(tone, 7168, 20);
+    assert.equal(h.of('tape').length, 0, 'off at first');
+    start(h);
+    let at = h.feed(tone, from, 40);
+    start(h); // asked for twice, begun once
+    at = h.feed(tone, at, 60);
+    assert.equal(h.of('tape').length, 2, 'two seconds are over');
+    end(h);
+    const chunks = h.of('tape');
+    assert.equal(chunks.length, 3, 'what was begun comes at once');
+    h.feed(tone, at, 60);
+    end(h);
+    assert.equal(h.of('tape').length, 3);
+
+    for (const chunk of chunks) assert.deepEqual(Object.keys(chunk).sort(), ['count', 'data', 'frame', 'peak', 'step', 'type']);
+    assert.ok(chunks.every((chunk, i) => h.given[i] === chunk.data.buffer) && h.given.length === 3, 'the buffers are given away');
+    const inside = soundOf(chunks, from + 600, at - 600); // the first and the last hundredth of a second come and go
+    assert.ok(off(inside, tone, from + 600) < 1e-4, 'the sound, at the frames it came with');
+    assert.ok(soundOf(chunks, 0, from).every((value) => value === 0));
+    assert.ok(soundOf(chunks, at, at + 60000).every((value) => value === 0));
+    // Once more: another tape.
+    start(h);
+    const next = h.feed(tone, at + 60 * 1024, 30);
+    end(h);
+    assert.equal(h.of('tape').length, 4);
+    assert.ok(off(soundOf(h.of('tape'), next - 20000, next - 600), tone, next - 20000) < 1e-4);
+  });
+
+  test('a hole in the sound is a hole on the tape, however the engine bridges it; sound from the past lies where it says', () => {
+    const h = makeHost();
+    start(h);
+    h.feed(tone, 0, 20);
+    h.feed(tone, 24 * 1024, 20); // too short for the engine to notice
+    h.feed(tone, 200 * 1024, 20);
+    h.feed(tone, 100 * 1024, 20);
+    end(h);
+    // Each stretch without its first and last millisecond, for which the tape would need what is not there.
+    const stretches = [0, 24, 200, 100].map((n) => [n * 1024 + 64, (n + 20) * 1024 - 64]);
+    assert.deepEqual(h.of('tape').map(({ frame, count, step }) => [frame, frame + count * step]), stretches);
+  });
+
+  test('also while the engine is paused, while it gets nothing because it is too slow, and when it has failed for good', () => {
+    const clock = { ms: 0 };
+    const slow = (options) => {
+      const engine = createStub(options);
+      return { ...engine, process: (samples) => { clock.ms += 200; return engine.process(samples); } };
+    };
+    const broken = (options) => ({ ...createStub(options), process: () => { throw new Error('no'); } });
+    const hosts = { paused: makeHost(), 'too slow': makeHost({ createEngine: slow, clock }), failed: makeHost({ createEngine: broken }) };
+    hosts.paused.host.handle({ type: 'pause' });
+    for (const [what, h] of Object.entries(hosts)) {
+      start(h);
+      const at = h.feed(tone, 0, 200);
+      end(h);
+      assert.ok(what === 'failed' ? h.of('error').pop().fatal : h.profile().frames < at / 2, 'the engine was not given all of it');
+      assert.ok(off(soundOf(h.of('tape'), 600, at - 600), tone, 600) < 1e-4, `${what}: the sound is there without a hole`);
+    }
+  });
+
+  test('the engine is given the same and says the same, to the bit, whether the sound is written down or not', () => {
+    // Two chords as from a piano, a pause of the engine and a hole in the sound: this time for the real engine.
+    const keys = [[0.3, [48, 64, 67]], [1.3, [53, 65, 69]]];
+    const piano = (n) => keys.reduce((sum, [at, notes]) => {
+      const t = n / RATE - at;
+      if (t < 0) return sum;
+      const partials = [1, 2, 3, 4, 5].map((k) => [k, 0.08 / k ** 1.5]);
+      const string = (note) => partials.reduce((all, [k, size]) =>
+        all + size * Math.exp(-t * k) * Math.sin(2 * Math.PI * 440 * 2 ** ((note - 69) / 12) * k * t), 0);
+      return sum + Math.min(1, t / 0.003) * notes.reduce((all, note) => all + string(note), 0);
+    }, (n % 7) * QUIET);
+    const heard = [false, true].map((on) => {
+      const h = makeHost({ createEngine: createRealEngine });
+      h.host.handle({ type: 'target', target: { id: 1, notes: [48, 64, 67], held: [], then: [{ id: 2, notes: [53, 65, 69], held: [] }] } });
+      h.host.handle({ type: 'tape', on });
+      let at = h.feed(piano, 7168, 100);
+      h.host.handle({ type: 'pause' });
+      at = h.feed(piano, at, 10);
+      h.host.handle({ type: 'resume' });
+      h.feed(piano, at + 3 * 1024, 20);
+      assert.equal(h.of('tape').length > 0, on);
+      return h.posted.filter((m) => m.type !== 'tape');
+    });
+    const events = heard[0].filter((m) => m.type === 'events').flatMap((m) => m.events);
+    assert.ok(events.filter((event) => event.type === 'match').length === 2 && events.length > 30, 'it hears both chords');
+    assert.deepEqual(heard[1], heard[0]);
+  });
+
+  test('trouble with the tape ends the tape and nothing else. Asked for again, it begins again', () => {
+    let full = false;
+    const refuse = (m) => {
+      if (full && m.type === 'tape') throw new RangeError('Array buffer allocation failed');
+    };
+    const h = makeHost({ refuse });
+    h.host.handle({ type: 'target', target: targetFor(0) });
+    start(h);
+    const strikes = [30000, 80000, 130000];
+    let at = h.feed(bursts(strikes), 0, 50);
+    assert.equal(h.of('tape').length, 1);
+    full = true;
+    at = h.feed(bursts(strikes), at, 50);
+    full = false;
+    at = h.feed(bursts(strikes), at, 50);
+    assert.equal(h.of('tape').length, 1, 'nothing more is written down');
+    assert.deepEqual(h.events('match').map((m) => Math.round(m.onsetTime * RATE)), strikes, 'and every strike is heard');
+    assert.deepEqual(h.of('error'), []);
+    assert.equal(h.profile().frames, at);
+    end(h);
+    start(h);
+    h.feed(tone, at, 50);
+    assert.equal(h.of('tape').length, 2);
+  });
+});
+
 // ------------------------------------------------------------- stand-ins for the browser
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
@@ -1448,7 +1579,7 @@ function makeBrowser(setup = {}) {
         if (b.frozen || b.pageBusy) b.queued.push(() => deliver(data));
         else deliver(data);
       });
-      this.scope = { onmessage: null, postMessage: toPage };
+      this.scope = { onmessage: null, postMessage: (message, transfer = []) => toPage(structuredClone(message, { transfer })) };
       const broken = { message: 'Uncaught SyntaxError: Unexpected token export' };
       if (b.worker === 'error-event') queueMicrotask(() => this.onerror && this.onerror(broken));
       else if (b.worker === 'ok') serveEngine(this.scope);
@@ -1841,10 +1972,11 @@ describe('capture processor', () => {
 describe('serveEngine', () => {
   function makeScope() {
     const out = [];
-    const scope = { onmessage: null, postMessage: (m) => out.push(m) };
+    const transfers = []; // what went with each of them
+    const scope = { onmessage: null, postMessage: (m, transfer) => out.push(m) && transfers.push(transfer) };
     serveEngine(scope);
     const send = (data) => scope.onmessage({ data });
-    return { scope, out, send, of: (type) => out.filter((m) => m.type === type) };
+    return { scope, out, transfers, send, of: (type) => out.filter((m) => m.type === type) };
   }
 
   test('init loads the engine and answers ready with its latency', async () => {
@@ -1869,6 +2001,17 @@ describe('serveEngine', () => {
     const match = batch.events.find((e) => e.type === 'match');
     assert.ok(Math.abs(match.onsetTime - (5000 - 2048) / RATE) < 1e-9, 'as the engine made it: on the engine clock');
     assert.ok(s.of('stats').length >= 1);
+  });
+
+  test('the tape: what is written down goes out with its buffer, which is not copied', async () => {
+    const s = makeScope();
+    await s.send({ type: 'init', sampleRate: RATE, engineUrl: STUB_URL });
+    s.send({ type: 'tape', on: true });
+    for (let i = 0; i < 60; i++) s.send({ type: 'audio', frame: i * 1024, samples: block(tone, i * 1024) });
+    s.send({ type: 'tape', on: false });
+    const chunks = s.of('tape');
+    assert.deepEqual(chunks.map((chunk) => chunk.frame), [64, 64 + 2 * 22048]);
+    s.out.forEach((message, i) => assert.deepEqual(s.transfers[i] || [], message.type === 'tape' ? [message.data.buffer] : []));
   });
 
   test('what arrives while the engine loads is kept and handled after ready, in order', async () => {
@@ -2373,6 +2516,7 @@ describe('mic: every error has a code and words a player can act on', () => {
     ['insecure-context', 'the page is not served over https', (b) => (b.env.isSecureContext = false), ''],
     ['unsupported', 'the browser has no navigator.mediaDevices', (b) => (b.env.navigator = {}), 'getUserMedia'],
     ['unsupported', 'the browser has no getUserMedia', (b) => (b.env.navigator = { mediaDevices: {} }), 'getUserMedia'],
+    ['unsupported', 'the browser has one that only says so', refuse('NotSupportedError', 'Not supported'), 'NotSupportedError'],
     ['unsupported', 'the browser has no AudioContext', (b) => (b.env.AudioContext = undefined), 'AudioContext'],
     [
       'unsupported', 'the browser has neither AudioWorklet nor ScriptProcessorNode', (b) => (b.worklet = 'missing'),
@@ -4278,6 +4422,267 @@ describe('mic: warnings', () => {
     assert.deepEqual(m.mic.state.warnings, []);
     assert.ok(m.mic.state.lostBlocks >= 3, 'the count stays');
     assert.equal(m.mic.state.status, 'listening');
+  });
+});
+
+describe('mic: the sound for the page (record)', () => {
+  /** makeMic() with every chunk of the tape written down. `prepare` changes the browser before anything runs. */
+  function makeTaped({ setup = {}, prepare = () => {}, onTape = () => {}, ...options } = {}) {
+    const chunks = [];
+    const m = makeMic(setup, {
+      ...options,
+      onTape: (chunk) => {
+        chunks.push(chunk);
+        onTape(chunk);
+      },
+    });
+    prepare(m.b);
+    return { ...m, chunks };
+  }
+  /** The context frame at which the burst that is to be about `near` begins on the tape: where the sound passes half its height. */
+  function burstOn(chunks, near) {
+    const from = near - 2000;
+    const at = soundOf(chunks, from, near + 2000).findIndex((value) => value > 0.25);
+    return at < 0 ? NaN : from + at;
+  }
+  /** Whether each chunk but the first of a list begins where the one before it ends. */
+  const joined = (chunks) => chunks.slice(1).map((chunk, i) => chunk.frame === chunks[i].frame + chunks[i].count * chunks[i].step);
+  /** What the Workers were told about the tape, in order. */
+  const askedFor = (b) => b.workers.flatMap((worker) => worker.received.filter((message) => message.type === 'tape').map(({ on }) => on));
+
+  const routes = [
+    ['worklet-worker', () => {}],
+    ['worklet-relay', (b) => (b.directLine = 'throws')],
+    ['worklet-main', (b) => (b.worker = 'throws')],
+    ['script-worker', (b) => (b.worklet = 'missing')],
+    ['script-main', (b) => Object.assign(b, { worklet: 'missing', worker: 'throws' })],
+  ];
+  for (const [route, prepare] of routes) {
+    test(`${route}: the sound comes in chunks, and lies on the clock of the events`, async () => {
+      const m = makeTaped({ prepare });
+      const strikes = [40000, 100000, 160000];
+      m.b.signal = bursts(strikes);
+      m.mic.setTarget(targetFor(0));
+      m.mic.record(true); // before there is an engine
+      assert.equal((await m.start()).path, route);
+      await m.b.run(4000);
+      m.mic.record(false);
+      await m.b.run(10);
+      const count = m.chunks.length;
+      assert.ok(count >= 4 && count <= 6, `${count} chunks in four seconds and some`);
+      for (const chunk of m.chunks) {
+        assert.deepEqual(Object.keys(chunk).sort(), ['count', 'data', 'frame', 'peak', 'step']);
+        assert.ok(chunk.data.byteLength > 0, 'its bytes are the page\'s');
+      }
+      assert.ok(joined(m.chunks).every(Boolean), 'one piece of sound');
+      assert.equal(m.matches().length, 3);
+      for (const [i, strike] of strikes.entries()) {
+        const { onsetTime } = m.matches()[i];
+        assert.ok(Math.abs(burstOn(m.chunks, Math.round(m.timeOf(strike) * RATE)) - m.timeOf(strike) * RATE) <= 1, `strike ${i}`);
+        assert.ok(Math.abs(burstOn(m.chunks, Math.round(onsetTime * RATE)) - onsetTime * RATE) <= 1, `its event ${i}`);
+      }
+      await m.b.run(3000);
+      assert.equal(m.chunks.length, count, 'nothing after record(false)');
+      m.mic.stop();
+    });
+  }
+
+  test('it is asked for once and holds for every engine that starts, until it is ended', async () => {
+    const m = makeTaped();
+    await m.start();
+    await m.b.run(1500);
+    assert.deepEqual(askedFor(m.b), [], 'off at first, and nobody is told anything');
+    m.mic.record(true);
+    await m.b.run(1500);
+    assert.equal(m.chunks.length, 1);
+    m.mic.stop();
+    assert.equal(m.chunks.length, 1);
+    await m.start();
+    await m.b.run(2500);
+    assert.deepEqual(askedFor(m.b), [true, true], 'the second engine is told as the first was');
+    assert.equal(m.chunks.length, 3);
+    m.mic.stop();
+    m.mic.record(false);
+    await m.start();
+    await m.b.run(1500);
+    assert.deepEqual(askedFor(m.b), [true, true]);
+    assert.equal(m.chunks.length, 3);
+    m.mic.stop();
+  });
+
+  test('a pause is a matter of the engine: the sound is written down as long as it is asked for', async () => {
+    const m = makeTaped();
+    m.mic.record(true);
+    await m.start();
+    m.mic.pause();
+    await m.b.run(2500);
+    assert.equal(m.chunks.length, 2);
+    m.mic.record(false);
+    await m.b.run(10);
+    assert.equal(m.chunks.length, 3, 'also what is begun when it ends in the pause');
+    assert.equal(m.mic.state.status, 'paused');
+    m.mic.stop();
+  });
+
+  test('stop(): from the page\'s own thread the last of the sound comes before it returns, from a Worker nothing comes after', async () => {
+    for (const [route, prepare] of routes) {
+      const m = makeTaped({ prepare });
+      m.b.signal = bursts([60000]); // in the second that is not over when stop() comes
+      m.mic.record(true);
+      await m.start();
+      await m.b.run(1600);
+      const before = m.chunks.length;
+      m.mic.stop();
+      const { length } = m.chunks;
+      assert.equal(length, before + (route.endsWith('-main') ? 1 : 0), route);
+      const truth = m.timeOf(60000) * RATE;
+      if (length > before) assert.ok(Math.abs(burstOn(m.chunks, Math.round(truth)) - truth) <= 1, `${route}: with the last strike`);
+      await m.b.run(1000);
+      assert.equal(m.chunks.length, length, `${route}: nothing after stop()`);
+    }
+  });
+
+  test('a clock that jitters (ScriptProcessorNode): the chunks stay one piece of sound, on the clock of the events', async () => {
+    // As in the test of the events above, the first buffer claims to be 300 frames early and the others jitter by 100.
+    const scriptJitter = (index) => (index === 0 ? -300 : index % 2 ? 100 : -100 + (index % 3) * 20);
+    for (const worker of ['ok', 'throws']) {
+      const m = makeTaped({ setup: { scriptJitter }, prepare: (b) => Object.assign(b, { worklet: 'missing', worker }) });
+      m.b.signal = bursts([150000]);
+      m.mic.setTarget(targetFor(0));
+      m.mic.record(true);
+      await m.start();
+      await m.b.run(5000);
+      assert.ok(m.chunks.length >= 4);
+      assert.ok(joined(m.chunks).every(Boolean), 'no hole between the chunks');
+      const truth = m.timeOf(150000) * RATE;
+      assert.ok(Math.abs(burstOn(m.chunks, Math.round(truth)) - truth) < 60, `${burstOn(m.chunks, Math.round(truth)) - truth} frames off`);
+      assert.ok(Math.abs(burstOn(m.chunks, Math.round(truth)) - m.matches()[0].onsetTime * RATE) < 60, 'and as far off as its event');
+      m.mic.stop();
+    }
+  });
+
+  test('a node that loses a little sound again and again: the tape is set right before it is far off', async () => {
+    const lost = (index) => Math.floor(index / 5) * 128; // a quantum in every fifth buffer: 3 ms in half a second
+    const m = makeTaped({ setup: { scriptJitter: lost }, prepare: (b) => (b.worklet = 'missing') });
+    m.mic.record(true);
+    await m.start();
+    await m.b.run(20000);
+    // What the clock says of the buffer in which each chunk ends, against what the page was told.
+    const [first] = m.chunks;
+    const wrong = m.chunks.map((chunk, i) => {
+      const end = first.frame + (i + 1) * first.count * first.step; // counted on, as the node does
+      return end + lost(Math.round(end / 4096)) - (chunk.frame + chunk.count * chunk.step);
+    });
+    assert.ok(Math.max(...wrong.map(Math.abs)) < 0.03 * RATE, `${wrong} frames off`);
+    const seams = joined(m.chunks);
+    assert.ok(seams.filter((whole) => !whole).length <= seams.length / 2, `few seams: ${seams}`);
+    assert.ok(seams.includes(false), 'it was set right');
+    m.mic.stop();
+  });
+
+  test('a page that is busy on the ScriptProcessorNode route: what was lost is a hole, and what follows lies right', async () => {
+    const m = makeTaped({ prepare: (b) => (b.worklet = 'missing') });
+    m.b.signal = bursts([30000, 150000]);
+    m.mic.record(true);
+    await m.start();
+    await m.b.run(1500);
+    m.b.pageBusy = true;
+    await m.b.run(400);
+    m.b.pageBusy = false;
+    await m.b.run(3000);
+    m.mic.record(false);
+    await m.b.run(10);
+    assert.equal(joined(m.chunks).filter((whole) => !whole).length, 1);
+    for (const strike of [30000, 150000]) {
+      const truth = m.timeOf(strike) * RATE;
+      assert.ok(Math.abs(burstOn(m.chunks, Math.round(truth)) - truth) <= 1, `${burstOn(m.chunks, Math.round(truth)) - truth} frames off`);
+    }
+    m.mic.stop();
+  });
+
+  test('the microphone goes away and another stream comes: the tape goes on, with silence between them', async () => {
+    const m = makeTaped();
+    m.mic.record(true);
+    await m.start();
+    await m.b.run(500);
+    m.b.signal = bursts([30000]);
+    m.b.streams[0].track.end();
+    await m.b.run(3000);
+    assert.equal(m.b.streams.length, 2);
+    assert.ok(joined(m.chunks).every(Boolean), 'the context has not stood still');
+    const truth = m.timeOf(30000) * RATE;
+    assert.ok(Math.abs(burstOn(m.chunks, Math.round(truth)) - truth) <= 1);
+    m.mic.stop();
+  });
+
+  test('a page that throws in onTape: logged, and the listening goes on', async () => {
+    for (const worker of ['ok', 'throws']) {
+      const m = makeTaped({ prepare: (b) => (b.worker = worker), onTape: () => { throw new Error('page bug in onTape'); } });
+      m.b.signal = bursts([30000, 90000]);
+      m.mic.setTarget(targetFor(0));
+      m.mic.record(true);
+      await m.start();
+      await m.b.run(2500);
+      assert.equal(m.chunks.length, 2, 'and the next chunk is offered again');
+      assert.ok(m.b.logs.some((line) => line.startsWith('ERROR [mic] onTape threw')));
+      assert.deepEqual(m.matches().map((match) => match.id), [0, 1]);
+      assert.equal(m.mic.state.status, 'listening');
+      m.mic.stop();
+      assert.deepEqual(m.mic.state, IDLE);
+    }
+  });
+
+  test('stop() and record(false) from inside onTape, also when stop() is what brought the chunk', async () => {
+    for (const [route, prepare] of routes) {
+      const ended = makeTaped({ prepare, onTape: () => ended.mic.record(false) });
+      ended.mic.record(true);
+      await ended.start();
+      await ended.b.run(2500);
+      const { length } = ended.chunks;
+      assert.ok(length === 1 || length === 2, `${route}: ${length} chunks, the last of them what was begun when the page said no`);
+      assert.ok(joined(ended.chunks).every(Boolean), `${route}: no chunk comes twice`);
+      assert.equal(ended.mic.state.status, 'listening');
+      ended.mic.stop();
+
+      const stopped = makeTaped({ prepare, onTape: () => stopped.mic.stop() });
+      stopped.mic.record(true);
+      await stopped.start();
+      await stopped.b.run(500);
+      if (route.endsWith('-main')) stopped.mic.stop();
+      await stopped.b.run(1500);
+      assert.equal(stopped.chunks.length, 1, route);
+      assert.deepEqual(stopped.mic.state, IDLE);
+      assert.ok(allReleased(stopped.b), route);
+      assert.equal(stopped.b.timers.length, 0, route);
+      assert.deepEqual(stopped.statuses(), ['starting', 'listening', 'idle'], route);
+    }
+    // The page answers the last of the sound with a new start: that one stands.
+    const again = makeTaped({ prepare: (b) => (b.worker = 'throws'), onTape: () => again.mic.stop() || again.mic.start() });
+    again.mic.record(true);
+    await again.start();
+    await again.b.run(500);
+    again.mic.stop();
+    assert.equal(again.mic.state.status, 'starting');
+    await settle(20);
+    await again.b.run(500);
+    assert.equal(again.mic.state.status, 'listening');
+    assert.deepEqual(again.b.streams.map((stream) => stream.track.readyState), ['ended', 'live']);
+    again.mic.record(false);
+    again.mic.stop();
+  });
+
+  test('without onTape, and with an engine that fails: record() harms nothing', async () => {
+    const m = makeMic({}, { onTape: undefined });
+    m.mic.record(true);
+    await m.start();
+    await m.b.run(1500);
+    m.mic.setOptions({ stub: { throwInProcess: Infinity } });
+    await m.b.run(500);
+    assert.equal(m.mic.state.error.code, 'engine-failed');
+    m.mic.record(true);
+    m.mic.record(false);
+    assert.ok(allReleased(m.b));
+    assert.ok(!m.b.logs.some((line) => line.startsWith('ERROR')), 'nothing threw');
   });
 });
 

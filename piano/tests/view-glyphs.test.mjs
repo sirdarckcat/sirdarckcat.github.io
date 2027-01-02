@@ -265,6 +265,29 @@ test('marks: one for every way a step can end, and nothing for a mark there is n
   for (const name of Object.keys(ICONS)) assert.match(iconSvg(name), drawn, name);
 });
 
+test('on by a bar is back by a bar, turned round', () => {
+  // The corners of a mark that has only straight sides, from left to right.
+  const corners = (path) => {
+    let at = [0, 0];
+    const all = [];
+    for (const [, command, numbers] of path.matchAll(/([MLlHhVvz])([\d. -]*)/g)) {
+      const [x, y] = numbers.match(/-?[\d.]+/g)?.map(Number) ?? [];
+      if (command === 'z') continue;
+      if (command === 'M' || command === 'L') at = [x, y];
+      if (command === 'l') at = [at[0] + x, at[1] + y];
+      if (command === 'H') at = [x, at[1]];
+      if (command === 'h') at = [at[0] + x, at[1]];
+      if (command === 'V') at = [at[0], x];
+      if (command === 'v') at = [at[0], at[1] + x];
+      all.push(at.map((value) => value.toFixed(2)).join(' '));
+    }
+    return all.sort();
+  };
+  const turned = corners(ICONS.back).map((corner) => corner.split(' ').map(Number)).map(([x, y]) => `${(24 - x).toFixed(2)} ${y.toFixed(2)}`);
+  assert.deepEqual(corners(ICONS.forward), turned.sort());
+  assert.equal(turned.length, 7);
+});
+
 test('text from a song or a file cannot become markup', () => {
   const nasty = '<img src=x onerror="boom()">♭';
   for (const html of [textHtml(nasty), chordHtml(nasty), nameSvg('C', { label: nasty, cls: nasty }), iconSvg('tick', nasty)]) {

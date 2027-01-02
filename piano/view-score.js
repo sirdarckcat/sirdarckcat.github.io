@@ -38,7 +38,7 @@ const PAD = 0.42; // of colour on either side of the heads and their signs
 const PAD_LEAST = 0.14; // on the left, where a repeat sign is near
 const OVER_STAFF = 0.85; // it stands out over and under the staff,
 const OVER_HEAD = 0.95; // or over and under a note beyond it: from the middle of the head,
-const OVER_DOT = 0.35; // or from the edge of the dot that says it is struck short
+const OVER_DOT = 0.35; // or from the edge of the dot that says it is struck short, or of the number of its finger
 const LINE = 2; // px: the line round it (view-score.css),
 const KEYLINE = 2.5; // and a little more, which what is to come stays clear of
 const PASSING = ['beam', 'tie', 'tuplet', 'octave']; // what goes on over a column
@@ -50,6 +50,7 @@ const PLACE_UNDER = 5; // and its tip is so far in it
 const MARK_HALF = 0.52; // of the size of a mark: from its middle to the edge of the line of the sheet's colour round it
 const CROSSES_MOST = 3; // more wrong keys than this are not told apart,
 const CROSS_ROOM = 10; // nor more than there is room for: px of a column for each
+const CROSS_UNDER = 4; // px: so far one hangs out under the mark it stands beside (view-score.css)
 const AWAY = 'translate3d(0,-9999px,0)';
 const SLICE = 5; // ms of drawing ahead at a time
 const AT_ONCE = 24; // ms after which a page that is laid out anew comes line by line
@@ -772,8 +773,11 @@ export function createScore(root, { onAction }) {
         const el = make(made.marks, `sc-m${status ? ` s-${status}` : ''}`);
         const middle = (x + right) / 2;
         el.style.left = `${px(middle)}px`;
-        const dots = bar.inks[facts.hands[0]].filter((ink) => ink.role === 'staccato' && ink.step === step);
-        if (dots.length) giveWay(el, made.plan, middle, Math.min(...dots.map((ink) => ink.t)));
+        // A cross beside a mark hangs out under it: that is no harm to a dot, but it would strike a number through.
+        const under = status && wrong ? (CROSS_UNDER / made.plan.space) * UNITS : 0;
+        const tops = bar.inks[facts.hands[0]].filter((ink) => ink.step === step && (ink.role === 'staccato' || ink.role === 'finger'))
+          .map(({ role, t }) => (role === 'finger' ? t - under : t));
+        if (tops.length) giveWay(el, made.plan, middle, Math.min(...tops));
         el.innerHTML = `${status ? ICON[status] : ''}${wrong ? `<span class="sc-x n${wrong}">${CROSS.repeat(wrong)}</span>` : ''}`;
         made.marked.set(step, { key, el, from: middle - 0.75 * markSize() });
       }
@@ -783,8 +787,8 @@ export function createScore(root, { onAction }) {
 
   const markSize = () => Math.floor(Math.min(sheet.marks || sheet.rail, 1.7 * sheet.space));
 
-  // The highest notes lean into the band of the marks a little: a head can still be read there, but the dot over it (`top`, in UNITS) would
-  // be lost under the mark of its step. So that stands higher, and is smaller where there is no room for all of it.
+  // The highest notes lean into the band of the marks a little: a head can still be read there, but the dot over it or the number of its
+  // finger (`top`, in UNITS) would be lost under the mark of its step. So that stands higher, and is smaller where there is no room for all of it.
   function giveWay({ style }, plan, x, top) {
     const usual = markSize();
     const dot = plan.tops[facts.hands[0]] + (top / UNITS) * plan.space;
@@ -831,7 +835,13 @@ export function createScore(root, { onAction }) {
     const l = Math.min(start - PAD_LEAST * UNITS, Math.max(start - PAD * UNITS, place.bar.clear * UNITS + clear));
     let t = Math.min(top - OVER_STAFF * UNITS, ...heads.map((ink) => (ink.t + ink.b) / 2 - OVER_HEAD * UNITS));
     let b = Math.max(top + (4 + OVER_STAFF) * UNITS, ...heads.map((ink) => (ink.t + ink.b) / 2 + OVER_HEAD * UNITS));
-    // The dot over or under a head belongs on it too. One at the end of a stem is as far out as that, and stands on the sheet with it.
+    // The numbers of its fingers belong on it, however far out they stand. The dot over or under a head belongs on it too; one at the end
+    // of a stem is as far out as that, and stands on the sheet with it where no number is beyond it.
+    for (const ink of own) {
+      if (ink.role !== 'finger') continue;
+      t = Math.min(t, ink.t - OVER_DOT * UNITS);
+      b = Math.max(b, ink.b + OVER_DOT * UNITS);
+    }
     for (const ink of own) {
       if (ink.role !== 'staccato' || ink.b + OVER_DOT * UNITS < t || ink.t - OVER_DOT * UNITS > b) continue;
       t = Math.min(t, ink.t - OVER_DOT * UNITS);

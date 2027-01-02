@@ -31,7 +31,9 @@ before(async () => {
   fs.mkdirSync(path.join(folder, 'piano'));
   for (const name of fs.readdirSync(PIANO)) if (name !== 'index.html') fs.symlinkSync(path.join(PIANO, name), path.join(folder, 'piano', name));
   const html = fs.readFileSync(path.join(PIANO, 'index.html'), 'utf8');
-  fs.writeFileSync(path.join(folder, 'piano', 'index.html'), html.replace('</head>', `<link rel="canonical" href="${LINK}">\n</head>`));
+  const own = /(<link rel="canonical" href=")[^"]+/;
+  assert.match(html, own);
+  fs.writeFileSync(path.join(folder, 'piano', 'index.html'), html.replace(own, `$1${LINK}`));
   fs.writeFileSync(path.join(folder, 'viewer.html'), VIEWER_HTML);
   site = await startServer(folder);
   browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });

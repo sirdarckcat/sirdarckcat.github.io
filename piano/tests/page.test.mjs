@@ -17,9 +17,10 @@ import { fileURLToPath } from 'node:url';
 import { buildChart } from '../chart.js';
 import { parseMidi } from '../midifile.js';
 import { songFromMidi } from '../song.js';
+import { RECORDED } from '../words.js';
 import { tuneBytes } from './fixtures/midi-bytes.js';
 import { SONG_FILE, songFrom } from './fixtures/song.js';
-import { chromium } from './pw.mjs';
+import { chromium, withoutWorker } from './pw.mjs';
 import { startServer } from './serve.mjs';
 
 const PIANO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -127,8 +128,11 @@ after(async () => {
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-/** Leaves the song these tests play in the library of a browser, as if its file had been opened on another day. */
-async function keepSong(context) {
+/**
+ * Leaves the song these tests play in the library of a browser, as if its file had been opened on another day. What the small
+ * numbers are has been said there as well, unless it is `untold`: it is said once on a device, over the line that says where one is.
+ */
+async function keepSong(context, untold) {
   const page = await context.newPage();
   await page.goto(`${site.url}/empty.html`);
   await page.evaluate(async () => {
@@ -142,6 +146,7 @@ async function keepSong(context) {
     await box.put(record, contents, '');
     box.close();
   });
+  if (!untold) await page.evaluate((key) => localStorage.setItem(`${key}fingersNoted`, 'true'), STORE);
   await page.close();
 }
 
@@ -153,12 +158,14 @@ async function keepSong(context) {
  * @param {string} [options.locale]  the language of the browser
  * @param {string} [options.at]  what is opened, from the root of the site
  * @param {boolean} [options.bare]  nobody has opened a song in this browser yet
+ * @param {boolean} [options.untold]  nor has it been said in it what the small numbers are, though there is a song
  * @param {Function} [options.init]  run in the page before anything of its own
  * @param {boolean | string} [options.stub]  the stub engine in place of engine.js, or the text of another
  * @param {RegExp} [options.expected]  lines of the console that belong to what is tested
  * @param {(hand: object) => Promise<void>} body  `hand` is what handOn returns
  */
-async function withPage({ size, scheme = 'light', locale = 'en-GB', at = 'piano/', bare = false, init, stub = false, expected }, body) {
+async function withPage(options, body) {
+  const { size, scheme = 'light', locale = 'en-GB', at = 'piano/', bare = false, untold = false, init, stub = false, expected } = options;
   const context = await browser.newContext({ viewport: size, colorScheme: scheme, locale, hasTouch: true });
   const problems = [];
   const page = await context.newPage();
@@ -176,7 +183,8 @@ async function withPage({ size, scheme = 'light', locale = 'en-GB', at = 'piano/
     if (response.status() >= 400) problems.push(`answered ${response.status()}: ${response.url()}`);
   });
   try {
-    if (!bare) await keepSong(context);
+    if (!bare) await keepSong(context, untold);
+    await context.addInitScript(withoutWorker);
     if (init) await context.addInitScript(init);
     const stubFile = path.join(PIANO, 'tests/fixtures/stub-engine.js');
     const engine = typeof stub === 'string' ? { contentType: 'text/javascript', body: stub } : { path: stubFile };
@@ -303,14 +311,14 @@ function findFaults(least) {
   // The label face is drawn taller than its font size where no condensed face exists (view-glyphs.js).
   const stretch = document.documentElement.classList.contains('faux') ? 1.19 : 1;
   const sizeOf = (el) => parseFloat(getComputedStyle(el).fontSize) * (el.classList.contains('lbl') ? stretch : 1);
-  const check = (name, el, { text = null, tall = 0, wide = 0 } = {}) => {
+  const check = (name, el, { own = el, text = null, tall = 0, wide = 0 } = {}) => {
     const box = el.getBoundingClientRect();
     const inside = box.left >= -0.5 && box.top >= -0.5 && box.right <= innerWidth + 0.5 && box.bottom <= innerHeight + 0.5;
     if (!inside) faults.push(`${name} leaves the screen`);
     if (box.height < tall || box.width < wide) faults.push(`${name} is ${Math.round(box.width)} x ${Math.round(box.height)}`);
     for (const [fx, fy] of [[0.5, 0.5], [0.15, 0.5], [0.85, 0.5], [0.5, 0.2], [0.5, 0.8]]) {
       const top = document.elementFromPoint(box.left + box.width * fx, box.top + box.height * fy);
-      if (top && !el.contains(top) && !top.contains(el)) {
+      if (top && !own.contains(top) && !top.contains(el)) {
         faults.push(`${name} is covered by ${top.className.baseVal ?? top.className}`);
         break;
       }
@@ -324,7 +332,8 @@ function findFaults(least) {
   for (const flag of flags) {
     const name = flag.querySelector('.fb').getAttribute('aria-label');
     const letters = flag.querySelector('.fb .nm').getBoundingClientRect().height * (0.72 / 0.7776); // the capital in its box
-    check(name, flag.querySelector('.fb'));
+    check(name, flag.querySelector('.fb'), { own: flag }); // the number of the finger lies on its corner,
+    check(`what ${name} says`, flag.querySelector('.fb .nm')); // and not on its letters
     const small = flag.classList.contains('strike') && letters < least.NAME - 0.5;
     if (small) faults.push(`${name} is named in capitals of ${Math.round(letters)} px`);
   }
@@ -376,7 +385,7 @@ describe('the page', () => {
   });
 
   test('the first visit, on a phone: a tap, the first part key by key, a slip, the summary, the next part', LIMIT, async () => {
-    await withPage({ size: PHONE }, async ({ page, look, tap, strike, play, until, summary, faults }) => {
+    await withPage({ size: PHONE, untold: true }, async ({ page, look, tap, strike, play, until, summary, faults }) => {
       const first = await page.evaluate(() => ({
         title: document.title,
         words: document.querySelector('.part-pages').innerText.replace(/\s+/g, ' '),
@@ -385,8 +394,8 @@ describe('the page', () => {
       assert.equal(first.title, 'Piano', 'the page is called what it is, not after a song');
       assert.match(first.words, /The Entertainer/i);
       // (In one of its two wordings: in a list, or in the run of a text.)
-      const kept = /nothing is recorded (and nothing is|or) sent anywhere/i;
-      assert.match(first.words, kept, 'what becomes of the sound is said before it is asked for');
+      const kept = [RECORDED.device.long, RECORDED.device.short];
+      assert.ok(kept.some((said) => first.words.includes(said)), `what becomes of the sound is said before it is asked for: ${first.words}`);
       const choices = ['score-names', 'score-staff', 'names-letters', 'names-solfege'];
       const band = NO_FIRST_PAGE ? ['menu'] : ['songs', 'menu'];
       assert.deepEqual(first.buttons, [...band, ...choices, 'way-midi', 'way-keys', 'way-listen', 'main']);
@@ -399,8 +408,12 @@ describe('the page', () => {
       );
       assert.deepEqual(now.strike, keysOf(CHART, 0));
       assert.deepEqual(now.flags, [
-        'Right hand: A flat', 'Right hand: C', 'Right hand: E flat', 'Right hand: A flat', 'Left hand: A flat', 'Left hand: A flat',
+        'Right hand: A flat, finger 1', 'Right hand: C, finger 2', 'Right hand: E flat, finger 3', 'Right hand: A flat, finger 5',
+        'Left hand: A flat, finger 5', 'Left hand: A flat, finger 1',
       ]);
+      // What the small numbers are is said once, over the line that says where one is. That can be read again when it has passed.
+      assert.match(await page.locator('.view-notice.on').innerText(), /1 is the thumb/);
+      await until(() => getComputedStyle(document.querySelector('.view-notice .txt')).visibility === 'hidden');
       assert.deepEqual(await faults(), []);
 
       // Five of the six keys are not the chord yet: the page waits, and says which one it waits for once it is clear
@@ -424,7 +437,7 @@ describe('the page', () => {
         [now.bar, now.word, now.message],
         ['Bar 1', 'Wrong key', 'That was D. Play D flat. It is the black key just to the left.'],
       );
-      assert.ok(now.flags.includes('Wrong key: D') && now.flags.includes('Right hand: D flat'), now.flags.join(', '));
+      assert.ok(now.flags.includes('Wrong key: D') && now.flags.includes('Right hand: D flat, finger 5'), now.flags.join(', '));
       assert.deepEqual(now.strike, [73]);
       assert.deepEqual(await faults(), []);
 
@@ -778,7 +791,7 @@ describe('the page', () => {
       const said = await page.evaluate(() => window.said);
       assert.equal(said.filter((line) => line === 'Moved on. I could not be sure of that one.').length, 2, said.join(' | '));
       assert.ok(said.includes('Two keys not heard. Again?'), said.join(' | '));
-      assert.deepEqual([now.bar, now.flags], ['Bar 1', ['Right hand: F, heard', 'Left hand: D flat, not heard']], 'the third chord');
+      assert.deepEqual([now.bar, now.flags], ['Bar 1', ['Right hand: F, heard', 'Left hand: D flat, finger 5, not heard']], 'the third chord');
       assert.match(now.message, /^Practise one hand\?/);
       assert.deepEqual([now.answers, now.button], [['Right hand', 'Both hands'], '']);
       assert.deepEqual(await faults(), []);
@@ -981,6 +994,158 @@ describe('the page', () => {
     });
   });
 
+  test('what was played: told once that it is recorded, heard again, found among the recordings, named, and deleted', LIMIT, async () => {
+    // Somebody who has practised here with a version that recorded nothing.
+    const init = () => {
+      if (localStorage.getItem('piano-follow:v1:checked') === null) localStorage.setItem('piano-follow:v1:checked', 'true');
+    };
+    await withPage({ size: PHONE, init }, async (hand) => {
+      const { page, look, tap, strike, screen, summary, settled, until, faults } = hand;
+      const { firstStep, lastStep } = CHART.sections[7]; // two bars, so that the test is short
+      const openMenu = async () => {
+        await page.locator('.part-pages [data-id="menu"]:visible, .sg-menu:visible').tap();
+        await settled();
+      };
+      // The rows of the menu that lead to what was played.
+      const rows = () => page.evaluate(() => ['replay', 'takes'].map((id) => (
+        document.querySelector(`.part-menu[aria-label="Menu"] [data-id="${id}"]`)?.innerText.replace(/\s+/g, ' ').trim() ?? ''
+      )));
+      const entries = async () => (await page.locator('.part-takes [data-act="take"]:visible').allInnerTexts())
+        .map((text) => text.replace(/\s+/g, ' ').trim());
+      const wordIs = (word) => until((want) => (
+        document.querySelector('.sg-word').textContent.replace(/\s+/g, ' ').trim().startsWith(want)
+      ), word);
+      const focused = () => page.evaluate(() => document.activeElement.dataset.id || '');
+      const isListed = () => until(() => document.querySelector('.part-takes [data-act="take"]')?.getClientRects().length > 0);
+
+      // Two bars in some eleven seconds (what is shorter than ten is not kept), with a wrong key on the way.
+      await tap('way-keys');
+      await openMenu();
+      await tap('section-7');
+      await settled();
+      const count = lastStep - firstStep + 1;
+      for (let step = firstStep; step <= lastStep; step++) {
+        const keys = keysOf(CHART, step);
+        if (step === firstStep + 2) {
+          await strike(keys.at(-1) + 4);
+          assert.equal((await look()).word, 'Wrong key');
+          await page.waitForTimeout(1000); // it is there as long when it is heard again
+        }
+        if (step === lastStep) {
+          await page.keyboard.press('Space');
+          await until(() => document.querySelector('.view-notice.on'));
+          assert.match((await look()).notice, /^(What you play is now|Now) recorded on this device/);
+          assert.equal(await page.evaluate((key) => localStorage.getItem(`${key}recordingNoted`), STORE), 'true', 'it is said once');
+          await page.keyboard.press('Space');
+        }
+        await strike(...keys);
+        await page.waitForTimeout(10000 / count);
+      }
+      await summary();
+
+      // Heard again: the keys, the wrong key and what was said of it, with a clock that runs.
+      const again = page.locator('.part-pages [data-id="replay"]');
+      assert.match((await again.innerText()).replace(/\s+/g, ' '), /^Hear it again 1\d s$/);
+      assert.equal(await page.locator('.part-pages [data-id="takes"]').count(), 0, 'the only recording is this one');
+      await until(() => getComputedStyle(document.querySelector('.view-notice .txt')).visibility === 'hidden');
+      await again.tap();
+      await wordIs('Replay');
+      let now = await look();
+      assert.deepEqual([now.screen, now.word, now.section, now.strike], ['practice', 'Replay', 'Bridge', keysOf(CHART, firstStep)]);
+      assert.equal(await page.title(), 'Replay \u00b7 Piano');
+      const clock = () => page.locator('.sg-tempo').textContent();
+      assert.match(await clock(), /^0:0\d of 0:1\d$/);
+      assert.deepEqual(await faults(), []);
+      await until(() => /^That was /.test(document.querySelector('.sg-msg').textContent.trim()));
+      now = await look();
+      assert.ok(now.flags.some((name) => name.startsWith('Wrong key: ')), now.flags.join(', '));
+      assert.deepEqual(now.strike, keysOf(CHART, firstStep + 2));
+      assert.ok(Number((await clock()).slice(2, 4)) > 0, await clock());
+      assert.deepEqual(await faults(), []);
+      await page.keyboard.press('Escape');
+      await screen('summary');
+      await settled();
+      await again.tap();
+      await wordIs('Replay');
+      await page.goBack();
+      await screen('summary');
+
+      // Among the recordings, by keyboard: heard from there it leads back there, to the one that was heard.
+      await settled();
+      await openMenu();
+      const [hear, list] = await rows();
+      assert.match(hear, /^Hear what you played 1\d s$/);
+      assert.match(list, /^Recordings 1 of this song, made today at \d\d:\d\d$/);
+      await tap('takes');
+      await isListed();
+      const [entry, ...others] = await entries();
+      assert.deepEqual(others, []);
+      const went = `${count} of ${count} confirmed \u00b7 1 wrong key`;
+      assert.match(entry, new RegExp(`^\\d\\d:\\d\\d \u00b7 Bridge 1\\d s \u00b7 ${went}$`));
+      for (let i = 0; i < 8 && !/^take-/.test(await focused()); i++) await page.keyboard.press('Tab');
+      const chosen = await focused();
+      await page.keyboard.press('Enter');
+      await wordIs('Replay \u00b7 ');
+      assert.deepEqual(await faults(), []);
+      await page.keyboard.press('Escape');
+      await isListed();
+      assert.deepEqual([(await look()).screen, await focused()], ['summary', chosen]);
+
+      // What was played last is heard over it, and that leads back to the page.
+      await page.keyboard.press('Enter');
+      await screen('practice'); // the word of the one before is still in the hidden sign
+      await wordIs('Replay \u00b7 ');
+      await openMenu();
+      await tap('replay');
+      await until(() => document.querySelector('.sg-word').textContent.trim() === 'Replay');
+      await settled();
+      await page.locator('.sg-done').tap();
+      await screen('summary');
+      assert.equal((await look()).menu, false);
+
+      // A name, which is there the next day; and then it is deleted, and nothing leads to what there is not.
+      await settled();
+      await openMenu();
+      await tap('takes');
+      await isListed();
+      await settled();
+      await page.locator('.part-takes .sn-edit').tap();
+      await page.locator('.part-takes input').fill('First try');
+      await tap('save');
+      await until(() => /First try/.test(document.querySelector('.part-takes [data-act="take"]')?.textContent));
+      await page.reload();
+      await hand.ready();
+      await openMenu();
+      assert.deepEqual([(await rows())[0], /^Recordings 1 of this song/.test((await rows())[1])], ['', true]);
+      await tap('takes');
+      await isListed();
+      assert.match((await entries()).join(), /^First try \d\d:\d\d \u00b7 Bridge \u00b7 1\d s \u00b7 /);
+      await settled();
+      await page.locator('.part-takes .sn-edit').tap();
+      await settled();
+      await tap('ask');
+      await settled();
+      await tap('forget');
+      await until(() => document.querySelector('.part-takes [data-slot="none"]').textContent.startsWith('Nothing of this song yet.'));
+      await settled();
+      await page.locator('.part-takes [data-id="menu"]').tap();
+      await settled();
+      assert.deepEqual(await rows(), ['', '']);
+
+      // Switched off: no word of the page says that anything is recorded, now or on the next visit.
+      const told = async () => (await page.evaluate(() => document.querySelector('#app').innerText)).replace(/\s+/g, ' ');
+      const claims = (words) => words.replaceAll(/Nothing is recorded/g, '').match(/[^.]*\brecorded\b[^.]*/gi) ?? [];
+      assert.ok(claims(await told()).length > 0);
+      await tap('sw-replay');
+      assert.deepEqual(claims(await told()), []);
+      await page.reload();
+      await hand.ready();
+      const start = await told();
+      assert.match(start, /Nothing is recorded/);
+      assert.deepEqual(claims(start), []);
+    });
+  });
+
   test('a MIDI file from the device: opened, practised, there after a reload, and forgotten when told so', LIMIT, async () => {
     // Four bars of 4/4 at 120: a line for the right hand, whole notes for the left.
     const track = [0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20];
@@ -1037,7 +1202,7 @@ describe('the page', () => {
 
       // The other way to the songs leads through the menu.
       await tap('menu');
-      await page.locator('.part-menu .mn-songs .btn').tap();
+      await page.locator('.part-menu [data-id="songs"]').tap();
       assert.equal((await songs()).length, were + 1);
       await page.locator('.part-songs li', { hasText: 'Morning tune' }).locator('.sn-edit').tap();
       await tap('ask');

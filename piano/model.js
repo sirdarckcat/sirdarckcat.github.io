@@ -4,8 +4,8 @@
 //
 // The controller makes a new Model whenever something has changed and hands it to `view.render`. It is plain data that
 // the view reads and never writes to, and every field is always there. Three things may be compared by identity: another
-// `chart` object is another chart, another `practice.results` array is another pass, and while both are the same
-// `practice.revision` tells whether anything in them, the step or the stretch has changed.
+// `chart` object is another chart, another `practice.results` array is another pass (or a replay that has gone back), and while
+// both are the same `practice.revision` tells whether anything in them, the step or the stretch has changed.
 //
 // tests/fixtures/fake-view.js checkModel holds a Model against all of this.
 
@@ -18,7 +18,8 @@
  *   (play-along, its count-in, listen): where the song is, in seconds at the written tempo
  * @property {(heard: { level: number, notes: Array<{ midi: number, strength: number }> }) => void} heard  what the input
  *   hears, 10 to 20 times a second: `level` in dBFS (-120 is silence), `notes` strongest first, `strength` 0 to 1. For
- *   lamps and meters: no render follows from it. Told once more, silent, when an input is let go of or paused
+ *   lamps and meters: no render follows from it. Told once more, silent, when an input is let go of or paused. In a replay both
+ *   are told as they were then
  * @property {() => void} layout  measures the page again; the view does so by itself when the window changes
  * @property {() => void} destroy
  */
@@ -41,6 +42,11 @@
  * @property {SoundCheck | null} soundcheck
  * @property {SummaryView | null} summary
  * @property {Trouble | null} trouble
+ * @property {Replay | null} replay  not null while what was played is being heard again, on the screen 'practice'
+ * @property {'device' | 'page' | 'off'} recording  what becomes of what is played from now on. 'device': it is recorded and kept in
+ *   this browser, on this device. 'page': it is recorded and gone when the page is closed, because this browser keeps nothing, or
+ *   has no room for new ones. 'off': it is not recorded, exactly while `settings.replay` is false. As long as it is not known whether
+ *   the browser keeps anything: 'device'
  * @property {{ busy: boolean, error: string, said: string }} opening  what comes of the files chosen last, on every screen: the
  *   same as `importBusy`, `importError` and `imported` of the menu, for the page 'empty', where no menu is open
  * @property {Menu | null} menu  not null while the menu is open, over whichever screen
@@ -77,6 +83,9 @@
  * @property {boolean} keySounds  the app sounds the keys that are struck. Kept apart for a MIDI keyboard (off at first:
  *   most sound by themselves) and for the screen keys (on): this is the value for the input chosen, and setting it
  *   changes that one
+ * @property {boolean} replay  what is played is recorded, so that it can be heard again (on at first). Off: nothing is, not in
+ *   memory either. What has been saved stays until it is deleted. It is one switch for all pages of the app that are open on this
+ *   device, so that it may turn by itself: with it goes `Model.recording`
  * @property {number} transpose  semitones, -12 to 12. Kept for every song by itself: this is the value for the one on the stand
  * @property {'names' | 'staff'} score  how the part is shown: the notes by their names, or as sheet music. Whatever is said in
  *   words names the notes all the same
@@ -85,6 +94,7 @@
  * @property {boolean} chordNames  the names of the chords stand over the bars of the part. Kept apart for the note names (on
  *   at first) and for sheet music (off): this is the value for the one shown, and setting it changes that one
  * @property {boolean} lyrics  the words of the song are shown under the music, where it has any (on at first)
+ * @property {boolean} fingers  each note says which finger plays it, 1 to 5 (on at first)
  * @property {'auto' | 'light' | 'dark'} theme
  */
 
@@ -122,6 +132,26 @@
  * @property {number | null} offset  play-along: seconds from its time, negative is early; null when not known
  * @property {number} wrong  wrong strikes at it
  * @property {number} unclear  strikes at it that the app could not make out and that count as tries
+ */
+
+/**
+ * What was played is being heard again. The Model is then that of the practice screen as it was: `practice` says what it said, but
+ * for its `state`, which is that of the replay: 'playing', 'countin' while the count-in of then is heard, 'paused' or 'finished'.
+ * `countIn` is not null exactly in 'countin', here as well. And nobody is asked anything any more: `offer` is '', and where the
+ * line asked then, it has what the verdict of then says by itself. `settings` has the `mode`, the `tempo` and the `loop` of then;
+ * for a recording of the list the `hands` and the `transpose` too, with the `chart`, the `song.keyName` and the sections of the menu
+ * that go with them. The current section of the menu is the one that is heard. All the rest is of the present, `input` too.
+ *
+ * What the state otherwise promises of `practice` is promised of then: in a replay that is paused, or over, `step` is still the one
+ * that was waited for, and `verdict` what was made of it. Once the stretch had been played to its end `step` is behind the last of the
+ * chart and `verdict` 'none', also while the state is still 'playing' and the last chord rings. Over, the replay is at its end.
+ *
+ * @typedef {object} Replay
+ * @property {number} at  whole seconds from its beginning. The waits are left out
+ * @property {number} seconds  how long it is, in whole seconds, one at least
+ * @property {'mic' | 'midi' | 'keys'} input  what it was played on
+ * @property {string} id  which recording of the list is heard; '' for the pass just played
+ * @property {number} begun  when that one was begun, milliseconds since 1970; 0 for the pass just played
  */
 
 /**
@@ -210,6 +240,8 @@
  * @property {Spot[]} spots  the hardest bars, worst first, at most three
  * @property {{ section: number, name: string } | null} next  what 'next' would play; null at the end of the song
  * @property {{ confirmed: number, steps: number } | null} best  the best earlier pass over the same stretch
+ * @property {number} replay  how many seconds there are to hear again, whole; 0 for none
+ * @property {number} takes  how many recordings there are of this song, that of this very pass included; 0 where there is no other
  */
 
 /**
@@ -240,10 +272,10 @@
  */
 
 /**
- * What the sheet over the page shows: the menu, or the songs.
+ * What the sheet over the page shows: the menu, the songs, or the recordings.
  *
  * @typedef {object} Menu
- * @property {'menu' | 'songs'} at  which of the two is open
+ * @property {'menu' | 'songs' | 'takes'} at  which of the three is open
  * @property {Array<{ index: number, letter: string, name: string, from: number, to: number, bars: string, done: number,
  *   current: boolean }>} sections  the map of the song: first and last step, the bars as text ('1\u20139'), the share of
  *   the best pass that was confirmed (0 to 1). Empty while there is no chart. The parts of a song that names no sections
@@ -258,7 +290,24 @@
  * @property {string} tuning  what the app measured of the piano; '' until it has
  * @property {string} storage  why nothing can be kept between visits; '' when it can
  * @property {string} screenNote  that the screen may go dark here; '' where it is kept awake
+ * @property {number} replay  how many seconds there are to hear again, whole: over 'practice' and 'summary'. 0 for none
+ * @property {TakeEntry[]} takes  what has been recorded of the song on the stand, the newest first, those included that last only
+ *   until the page is closed. The one that is being recorded is not among them. Empty while there is no song
+ * @property {{ count: number, songs: number, bytes: number, limit: number }} room  what is kept in this browser of all songs: how many
+ *   recordings, of how many songs, the bytes they take, and how many they may take
+ * @property {string} takesNote  why recordings cannot be kept, or what of the last one could not be; '' otherwise
+ * @property {string} reading  the id of the recording that was chosen and is being read, once that has lasted 0.3 s; '' otherwise
+ * @property {number} now  the time, milliseconds since 1970: what 'Today' and 'Yesterday' are told from
+ * @property {AsApp} app
  * @property {string} version
+ */
+
+/**
+ * @typedef {object} AsApp  the page as an app of the device
+ * @property {boolean} kept  all its files are on the device: it opens without a connection too
+ * @property {'' | 'ask' | 'by-hand'} install  how it can be installed: the browser asks when it is told to, or the person finds
+ *   it in the browser's menu. '' where neither is so, or it is installed already
+ * @property {boolean} update  a new version is on the device and comes with the next load
  */
 
 /**
@@ -269,6 +318,27 @@
  * @property {number} seconds  how long it is at the written tempo; 0 where that is not known
  * @property {boolean} lyrics  it has words
  * @property {boolean} kept  it is there on a later visit too. False where it could not be written down, for want of room or otherwise
+ * @property {number} takes  how many recordings there are of it, those included that last only until the page is closed
+ */
+
+/**
+ * @typedef {object} TakeEntry  one recording of the list
+ * @property {string} id
+ * @property {number} at  when it was begun, milliseconds since 1970
+ * @property {string} name  as the person calls it; '' for none. One with a name is never removed to make room
+ * @property {number} seconds  how long it is when it is heard again, in whole seconds, the same as `Replay.seconds` then says
+ * @property {'mic' | 'midi' | 'keys'} input  what it was played on
+ * @property {'follow' | 'along'} mode
+ * @property {'both' | 'right' | 'left'} hands
+ * @property {number} tempo  a fraction of the written tempo; without meaning in Follow, which waits
+ * @property {number} transpose
+ * @property {string} title  of the stretch, as the summary had it: 'Chorus 1', 'Bars 7 to 8'
+ * @property {number} steps  of the stretch, also where it was broken off before its end
+ * @property {number} confirmed  as the summary counted them; of the last whole round where it went round, else of what was played
+ * @property {number} wrong  how many wrong keys were struck in that round, or so far
+ * @property {number} rounds  how often the stretch was played to its end; 0 where it was broken off before that
+ * @property {boolean} kept  it is there on a later visit too, if only its beginning. False for one that can be heard only until the page
+ *   is closed
  */
 
 /**
@@ -297,24 +367,40 @@
  * @typedef {{ type: 'loop-spot', from: number, to: number }} LoopSpotAction  goes round these steps, from the first of
  *   them, in whichever mode: from the summary, the practice screen or the menu, which it closes. Turns `loop` on
  * @typedef {{ type: 'again' } | { type: 'next' }} SummaryAction
+ * @typedef {{ type: 'replay', open: boolean, id?: string }} ReplayAction  hears again what was played: from the summary, and from the
+ *   menu over it or over practice that is not going on. With `id` a recording of the list, from every screen on which the menu opens;
+ *   without it the pass just played, also where a recording of the list is being heard. It plays at once, from its beginning, or,
+ *   where the stretch went round, from that of the last round that was finished; told to open once more it does so again. Closed, the
+ *   page is what it was, practice paused by the player; opened from the list, the list is open again. While it is open 'main' and
+ *   'pause' pause it and go on (and after its end play it again), 'back' and 'forward' go a bar back or on, 'seek' and 'section' to
+ *   where that was played. The menu, opened, pauses it. A setting that only changes what is seen leaves it open; any other, and
+ *   whatever begins something else, closes it first and is then done as from there
+ * @typedef {{ type: 'rename-take', id: string, name: string }} RenameTakeAction  '' takes its name away
+ * @typedef {{ type: 'forget-take', id: string }} ForgetTakeAction  deletes a recording, with a name or without
+ * @typedef {{ type: 'forget-takes', all: boolean }} ForgetTakesAction  deletes those of the song on the stand, or all there are; those
+ *   with a name too
  *
- * @typedef {{ type: 'menu', open: boolean, at?: 'menu' | 'songs' }} MenuAction  on every screen; opening it pauses play. `at`: which
- *   sheet, the menu where it is left out; while one is open it goes to the other
+ * @typedef {{ type: 'menu', open: boolean, at?: 'menu' | 'songs' | 'takes' }} MenuAction  on every screen; opening it pauses play.
+ *   `at`: which sheet, the menu where it is left out; while one is open it goes to the other. Without a song there is nothing for
+ *   'takes' to show: it is the menu then
  * @typedef {{ type: 'set', key: string, value: * }} SetAction  a key of Settings and its new value, on every screen. 'score',
- *   'lyrics', 'names', 'chordNames' and 'theme' change what is seen and leave play alone
+ *   'lyrics', 'names', 'chordNames', 'fingers' and 'theme' change what is seen and leave play alone
  * @typedef {{ type: 'both-hands' }} BothHandsAction  the no to `practice.offer`: play goes on as it was
  * @typedef {{ type: 'import', files: File[] }} ImportAction  MIDI files, chosen or dropped on the page. They are read and kept; one
  *   alone comes into use at once, which closes the songs
  * @typedef {{ type: 'song', id: string }} SongAction  takes a song of the list into use; closes the songs
  * @typedef {{ type: 'rename-song', id: string, title: string }} RenameSongAction
- * @typedef {{ type: 'forget-song', id: string }} ForgetSongAction  deletes a song, with its place and best passes
+ * @typedef {{ type: 'forget-song', id: string }} ForgetSongAction  deletes a song, with its place, its best passes and its recordings
+ * @typedef {{ type: 'install' } | { type: 'update' }} AsAppAction  has the browser ask whether to install the page, straight
+ *   from a tap; loads the page again, as the new version of it
  *
  * @typedef {{ type: 'key', midi: number, down: boolean, velocity?: number }} KeyAction  a key on the screen or of the
  *   letter rows; heard while the input is 'keys'
  *
- * @typedef {StartAction | ListenAction | RetryAction | WayOutAction | CheckAction | PickMicAction | MainAction |
- *   PauseAction | ForwardAction | BackAction | SeekAction | SectionAction | LoopSpotAction | SummaryAction | MenuAction | SetAction |
- *   BothHandsAction | ImportAction | SongAction | RenameSongAction | ForgetSongAction | KeyAction} Action
+ * @typedef {StartAction | ListenAction | RetryAction | WayOutAction | CheckAction | PickMicAction | MainAction | PauseAction |
+ *   ForwardAction | BackAction | SeekAction | SectionAction | LoopSpotAction | SummaryAction | ReplayAction | RenameTakeAction |
+ *   ForgetTakeAction | ForgetTakesAction | MenuAction | SetAction | BothHandsAction | ImportAction | SongAction |
+ *   RenameSongAction | ForgetSongAction | AsAppAction | KeyAction} Action
  */
 
 export {};

@@ -89,10 +89,11 @@ const PAGE_HTML = `<!doctype html>
 
 // The page under test. An external file, because the page must also run under default-src 'self'.
 const PAGE_JS = `import { createMicInput } from './piano/mic.js';
+import { soundOf } from './piano/tape.js';
 
 const T = (window.T = {
-  mic: null, started: null, states: [], events: [], asked: [], streams: [], bursts: [], probes: [], violations: [],
-  lastTarget: null, refuse: null, settings: null, onClick: null, afterStart: null, blocked: [], report: null,
+  mic: null, started: null, states: [], events: [], tape: [], asked: [], streams: [], bursts: [], probes: [], violations: [],
+  lastTarget: null, refuse: null, settings: null, onClick: null, afterStart: null, blocked: [], report: null, soundOf,
 });
 const WorkletNode = window.AudioWorkletNode; // the probe needs it also when a test takes it away from mic.js
 T.Worker = window.Worker; // likewise, for the proof that the content security policy is in force
@@ -128,6 +129,7 @@ T.create = (options = {}) => {
       if (event.type === 'match') T.setTarget(event.id + 1);
     },
     onState: (state) => T.states.push(state),
+    onTape: (chunk) => T.tape.push(chunk),
     urls: { engine: './piano/tests/fixtures/stub-engine.js', ...options.urls },
     engineOptions: options.engineOptions,
     audioContext: options.audioContext,
@@ -1014,6 +1016,18 @@ describe('4. every error code, with a sentence a person can act on', () => {
     });
   });
 
+  errorTest('unknown: getUserMedia fails in a way that nobody knows (injected: it rejects with a TypeError)', async () => {
+    await withPage(browser, async (page) => {
+      await page.evaluate(() => {
+        T.create();
+        T.refuse = () => new TypeError('something new');
+      });
+      await page.click('#start');
+      const state = await expectError(page, 'unknown');
+      assert.match(state.error.detail, /TypeError: something new/);
+    });
+  });
+
   errorTest('microphone-busy: the microphone cannot be read (injected: getUserMedia rejects with NotReadableError)', async () => {
     await withPage(browser, async (page) => {
       await page.evaluate(() => {
@@ -1106,14 +1120,15 @@ describe('4. errors that need a browser without the fake microphone', () => {
     }
   });
 
-  errorTest('unknown: getUserMedia fails in a way that has no code (NotSupportedError: nobody can answer the question)', async () => {
+  errorTest('unsupported: getUserMedia is there and says that it is not supported, as inside some apps', async () => {
     const browser = await launch(null, ['--use-fake-device-for-media-stream']);
     try {
       await withPage(browser, async (page) => {
         await page.evaluate(() => T.create());
         await page.click('#start');
-        const state = await expectError(page, 'unknown');
+        const state = await expectError(page, 'unsupported');
         assert.match(state.error.detail, /NotSupportedError/);
+        assert.match(state.error.hint, /normal browser/);
       });
     } finally {
       await browser.close();
@@ -2087,6 +2102,53 @@ describe('one input channel, never a mix', () => {
         assert.ok(levels[0] > -12 && levels[14] < -8.5, `levels ${levels[0]} to ${levels[14]}`);
         assert.equal(await page.evaluate(() => T.mic.state.silent), false);
         assert.deepEqual(await page.evaluate(() => T.statuses()), ['starting', 'listening']);
+      });
+    });
+  }
+});
+
+describe('the sound for the page, written down (record)', () => {
+  let browser;
+  before(async () => {
+    browser = await launch('clicks.wav');
+  });
+  after(() => browser.close());
+
+  // How far a click may lie from where its event says it was, in frames. On a 'script-' route both are put right by an
+  // average that wavers, and the chunks keep the first one they got for as long as it is no more than 20 ms wrong.
+  for (const [force, route, within] of [['none', 'worklet-worker', 1], ['noWorklet', 'script-worker', 0.025 * RATE]]) {
+    test(`${route}: chunks arrive while it is on, and each click lies on them where its event says`, { timeout: 120000 }, async (t) => {
+      await withPage(browser, async (page) => {
+        await page.evaluate(`(${FORCE[force]})()`);
+        assert.equal((await listen(page)).path, route);
+        await untilMatches(page, 2);
+        assert.equal(await page.evaluate(() => T.tape.length), 0, 'nothing is written down unasked');
+        const before = await page.evaluate(() => T.mic.record(true) || T.matches().length);
+        await untilMatches(page, before + 7);
+        const { rows, chunks, holes } = await page.evaluate(async (rate) => {
+          T.mic.record(false);
+          await T.mic.getProfile(); // the answer comes after what was begun of the tape
+          const chunks = T.tape.map((chunk) => ({ ...chunk, end: chunk.frame + chunk.count * chunk.step, data: chunk.data.length }));
+          const rows = T.matches().map((match) => {
+            const near = Math.round(match.onsetTime * rate);
+            if (near < chunks[0].frame + 1000 || near > chunks[chunks.length - 1].end - 1000) return null;
+            const place = T.soundOf(T.tape, near - 2000, near + 2000).findIndex((value) => value > 0.25);
+            return place < 0 ? Infinity : near - 2000 + place - match.onsetTime * rate;
+          });
+          const holes = chunks.filter((chunk, i) => i && chunk.frame !== chunks[i - 1].end).length;
+          return { rows: rows.filter((row) => row !== null), chunks, holes };
+        }, RATE);
+        const seconds = chunks.reduce((sum, chunk) => sum + (chunk.count * chunk.step) / RATE, 0);
+        const bytes = chunks.reduce((sum, chunk) => sum + chunk.data, 0);
+        t.diagnostic(`${route}: ${chunks.length} chunks, ${seconds.toFixed(2)} s, ${(bytes / seconds / 1000).toFixed(1)} kB a second, ` +
+          `${holes} holes; the clicks lie ${rows.map((row) => row.toFixed(1)).join(', ')} frames beside their events`);
+        assert.ok(rows.length >= 5, `${rows.length} clicks could be compared`);
+        for (const row of rows) assert.ok(Math.abs(row) <= within, `a click ${row} frames beside its event`);
+        assert.ok(bytes / seconds < 25000);
+        if (route === 'worklet-worker') assert.equal(holes, 0, 'one piece of sound');
+        // It was ended: nothing more comes.
+        await untilMatches(page, before + 10);
+        assert.equal(await page.evaluate(() => T.tape.length), chunks.length);
       });
     });
   }

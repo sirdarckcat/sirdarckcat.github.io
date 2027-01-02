@@ -18,6 +18,9 @@
 //                      hole cost the page's thread as much as the sound would have. That is left as it is: only a browser
 //                      with neither AudioWorklet nor Worker gets here.
 //
+// While record() is on, the sound itself comes to the page too, written down in little room by tape.js beside the engine
+// (in the Worker, where there is one), on the same clock as the events. The page asks for that and keeps it, or not.
+//
 // Nothing here plays sound, and the capture graph is never connected to the speakers (a ScriptProcessorNode only
 // runs when connected, so that one goes through a gain of zero). Nothing depends on how loud the input is.
 // The Worker and the worklet are plain files next to this one: no blob URLs, no inline code, so a page with the
@@ -58,6 +61,7 @@ const SLOW_S = 1; // seconds. An engine further behind the microphone than this 
 const LOW_RATE = 32000; // Hz. Below this the sound is that of a hands-free headset.
 const SCRIPT_SIZE = 4096; // frames per ScriptProcessorNode buffer
 const SCRIPT_DELAY = 2; // buffers between the first frame of a ScriptProcessorNode's input and its playbackTime
+const TAPE_DRIFT_S = 0.02; // seconds. On a 'script-' route a chunk of the tape may lie so far beside the clock of the events.
 
 const IDLE = {
   status: 'idle',
@@ -168,7 +172,7 @@ export function describeError(code, cause = '', variant = '') {
  * @param {*} error  what getUserMedia rejected with
  * @param {boolean} [framed=false]  whether the page is in a frame that was not given the microphone. Then that is the
  *   trouble, whatever the exception says: Chromium looks for a microphone first, and would only complain that there is none.
- * @returns {string} 'permission-denied', 'blocked-by-embedder', 'no-microphone', 'microphone-busy' or 'unknown'
+ * @returns {string} 'permission-denied', 'blocked-by-embedder', 'no-microphone', 'microphone-busy', 'unsupported' or 'unknown'
  */
 export function micErrorCode(error, framed = false) {
   if (framed) return 'blocked-by-embedder';
@@ -177,6 +181,8 @@ export function micErrorCode(error, framed = false) {
   if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') return 'permission-denied';
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') return 'no-microphone';
   if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') return 'microphone-busy';
+  // Chromium inside an app that has nobody to ask.
+  if (name === 'NotSupportedError') return 'unsupported';
   return 'unknown';
 }
 
@@ -279,6 +285,10 @@ const worklets = new WeakMap(); // AudioContext -> the promise of its capture mo
  *   sound entered the AudioContext, exact to the sample on the worklet routes and to a few milliseconds on the
  *   'script-' routes. No event arrives after stop() or pause() has returned.
  * @param {(state: object) => void} [config.onState]  called on every change of `state`
+ * @param {(chunk: import('./tape.js').TapeChunk) => void} [config.onTape]  receives the microphone's sound while record()
+ *   is on, about a second at a time, written down as tape.js does and to be read with its soundOf(). `frame` counts the
+ *   frames of the AudioContext, so the sound lies on the clock of the events: exactly on the worklet routes, to some
+ *   milliseconds on the 'script-' routes. No chunk arrives after stop() has returned.
  * @param {AudioContext} [config.audioContext]  a context to use (the one the page's synth plays on). It is resumed
  *   whenever it is not running while listening, and never closed. Without it a context is made inside start() and
  *   closed by stop().
@@ -292,8 +302,8 @@ const worklets = new WeakMap(); // AudioContext -> the promise of its capture mo
  * @returns {{
  *   start: () => Promise<object>, stop: () => void, pause: () => void, resume: () => void,
  *   setTarget: (target: object | null) => void, setOptions: (options: object) => void, resetEngine: () => void,
- *   setDevice: (id: string) => void, getProfile: () => Promise<object | null>, state: object,
- *   audioContext: AudioContext | null }}
+ *   setDevice: (id: string) => void, record: (on: boolean) => void, getProfile: () => Promise<object | null>,
+ *   state: object, audioContext: AudioContext | null }}
  *
  * - `start()` MUST be called from a tap or a click: it makes the AudioContext and asks for the microphone before it
  *   first waits for anything. It loads the engine, builds the graph and resolves with the state that this start
@@ -321,6 +331,10 @@ const worklets = new WeakMap(); // AudioContext -> the promise of its capture mo
  *   cannot be started is an error like any other. '' leaves the choice to the browser, and so does anything that is not a
  *   string. The id is kept, also over stop(), for every start() and every recovery. The stream that is running stays as
  *   it is: to change over at once, call stop() and start().
+ * - `record(on)` has the sound written down from now on, or no longer: then what is begun still arrives. It is remembered
+ *   like the target, for every engine that starts, and it takes no notice of pause(). Off at first; while it is off nothing
+ *   is written. stop() ends the tape: where the engine runs in a Worker, up to a second of the last sound is lost with it.
+ *   Should anything go wrong with the tape, no more chunks come, and the listening goes on.
  * - `getProfile()` resolves with engine.getProfile(), or null when no engine is running or it does not answer.
  * - `audioContext` is the context in use, null while this module has none.
  * - `state` is a frozen object, replaced on every change:
@@ -340,7 +354,8 @@ const worklets = new WeakMap(); // AudioContext -> the promise of its capture mo
  *     latency      seconds: the engine's own decision delay (engine.latency)
  *     cpu          the share of real time the engine needed lately (0.05: a twentieth of one processor; above 1 it
  *                  falls behind)
- *   Error codes: 'insecure-context', 'unsupported' (no getUserMedia, no AudioContext or no way to read audio),
+ *   Error codes: 'insecure-context', 'unsupported' (no getUserMedia or one that answers so, no AudioContext, no way to read
+ *   audio),
  *   'permission-denied' (by the player, the system or the site's own policy), 'blocked-by-embedder' (the page is in
  *   a frame that was not given the microphone, or in one whose sandbox leaves it no origin to give it to),
  *   'no-microphone', 'microphone-busy', 'context-failed', 'engine-failed' (engine.js could not be loaded, threw when
@@ -378,7 +393,8 @@ const worklets = new WeakMap(); // AudioContext -> the promise of its capture mo
  *   the page can offer one that calls start().
  */
 export function createMicInput(config = {}) {
-  const { onEvent = () => {}, onState = () => {}, audioContext = null, engineOptions = {}, urls = {}, env = null } = config;
+  const { onEvent = () => {}, onState = () => {}, onTape = () => {} } = config;
+  const { audioContext = null, engineOptions = {}, urls = {}, env = null } = config;
   const g = (name) => (env && name in env ? env[name] : globalThis[name]);
   const now = () => g('performance').now();
   const log = (...words) => g('console').info('[mic]', ...words);
@@ -397,6 +413,7 @@ export function createMicInput(config = {}) {
   let target = null; // the latest target: every engine that starts gets it
   let options = null; // the same for setOptions()
   let device = ''; // the deviceId to ask for; '': whichever microphone the browser gives
+  let recording = false; // whether the sound is wanted: every engine's host that starts is told
   let requests = 0; // numbers the getProfile() requests
 
   // Returns the state it made: by the time onState has returned, the page may have changed it again.
@@ -540,6 +557,20 @@ export function createMicInput(config = {}) {
 
   // ---------------------------------------------------------------- the engine's side
 
+  // Hands a chunk of the tape on. On a 'script-' route its frame is put right as the times of the events are. That figure
+  // is an average and wavers by some frames from chunk to chunk. Chunks that follow each other must not come apart by that,
+  // or a hole would be heard every second: they all get the figure of the first, until it has become too wrong.
+  function passTape(s, { frame, step, count, peak, data }) {
+    const slip = s.pacer ? s.pacer.slip() : 0;
+    if (frame !== s.tapeEnd || Math.abs(slip - s.tapeSlip) > TAPE_DRIFT_S * s.ctx.sampleRate) s.tapeSlip = slip;
+    s.tapeEnd = frame + count * step;
+    try {
+      onTape({ frame: frame + s.tapeSlip, step, count, peak, data });
+    } catch (error) {
+      g('console').error('[mic] onTape threw', error);
+    }
+  }
+
   function onEngine(s, m) {
     if (s !== session) return;
     if (m.type === 'events') {
@@ -598,6 +629,8 @@ export function createMicInput(config = {}) {
       // Nor is the player told in every rest of such a microphone that it may be muted.
       const resting = s.patience === REST_S && m.zeroFrames < MUTED_S * rate;
       warn(s, 'no-sound', judged && m.silent && !s.recovering && !resting);
+    } else if (m.type === 'tape') {
+      passTape(s, m);
     } else if (m.type === 'loading') {
       if (s.alive) s.alive();
     } else if (m.type === 'ready') {
@@ -675,6 +708,7 @@ export function createMicInput(config = {}) {
     if (target) send(s, { type: 'target', target });
     if (options) send(s, { type: 'options', options });
     if (s.paused) send(s, { type: 'pause' });
+    if (recording) send(s, { type: 'tape', on: true });
   }
 
   // ---------------------------------------------------------------- the microphone's side
@@ -1088,6 +1122,8 @@ export function createMicInput(config = {}) {
   // The end of a session, by stop() or by an error: everything is let go, and the promise of its start() gets the
   // state that this leaves, whatever the page makes of it from inside onState.
   function end(s, patch) {
+    if (s.host) send(s, { type: 'tape', on: false }); // on the page's own thread the last of the sound can still be had
+    if (s !== session) return; // the page answered that with stop()
     session = null;
     starting = null;
     teardown(s);
@@ -1110,6 +1146,7 @@ export function createMicInput(config = {}) {
       sound: false, patience: 0, renewedAt: 0, zerosAt: 0, up: null, alive: null, direct: null, seen: null, over: null, undo: [],
       waiting: new Set(), waits: new Set(), profiles: new Map(),
       signs: 0, captureAt: 0, statsAt: 0, tickAt: 0, lossAt: 0, slowAt: -Infinity, freeAt: -Infinity, timer: 0,
+      tapeEnd: -1, tapeSlip: 0,
     });
     // Resolved by end() too: stop() ends the wait at once, also while the browser is still asking the player.
     // Set before the first onState, so that a start() from inside it gets this promise and not a second session.
@@ -1161,6 +1198,10 @@ export function createMicInput(config = {}) {
     },
     setDevice(id) {
       device = typeof id === 'string' ? id : '';
+    },
+    record(on) {
+      recording = Boolean(on);
+      if (session && session.ready) send(session, { type: 'tape', on: recording });
     },
     getProfile() {
       const s = session;

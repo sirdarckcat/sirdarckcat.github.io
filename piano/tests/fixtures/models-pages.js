@@ -21,18 +21,20 @@ export const PAGES_FIXTURE_NAMES = Object.freeze([
   'start-lyrics', 'start-no-midi', 'start-asking', 'start-claude-asking', 'start-claude-allowed', 'start-claude-never',
   'start-keys', 'start-changed', 'start-along', 'start-long-title',
   'start-solfege', 'start-solfege-returning', 'start-solfege-sharps',
-  'start-staff', 'start-staff-returning', 'start-staff-solfege', 'start-staff-no-room',
+  'start-staff', 'start-staff-returning', 'start-staff-solfege', 'start-staff-no-room', 'start-page', 'start-off', 'start-returning-off',
   'soundcheck-first', 'soundcheck-loud', 'soundcheck-restarting', 'soundcheck-two-keys', 'soundcheck-one-lost', 'soundcheck-transposed',
   'soundcheck-solfege', 'soundcheck-solfege-finished', 'soundcheck-noisy', 'soundcheck-chord', 'soundcheck-chord-building',
   'soundcheck-chord-again', 'soundcheck-chord-noisy', 'soundcheck-chord-two', 'soundcheck-chord-through', 'soundcheck-chord-lost',
-  'soundcheck-chord-hand', 'soundcheck-chord-solfege',
-  'trouble-unknown-code', 'trouble-two-ways', 'trouble-picked-mic', 'trouble-unasked',
+  'soundcheck-chord-hand', 'soundcheck-chord-solfege', 'soundcheck-page', 'soundcheck-off', 'soundcheck-finished-page',
+  'trouble-unknown-code', 'trouble-two-ways', 'trouble-picked-mic', 'trouble-midi-refused-off', 'trouble-unasked',
   'trouble-claude-first', 'trouble-claude-never', 'trouble-claude-elsewhere', 'trouble-claude-refused', 'trouble-claude-by-hand',
   'trouble-claude-asked', 'trouble-claude-late',
   'summary-clean', 'summary-last-section', 'summary-mixed', 'summary-long-names', 'summary-one-wrong', 'summary-keys', 'summary-along-keys',
-  'summary-notice', 'summary-solfege',
+  'summary-notice', 'summary-solfege', 'summary-hear', 'summary-hear-only', 'summary-takes-only', 'summary-along-hear',
   'menu-start', 'menu-summary', 'menu-empty', 'menu-keys', 'menu-busy', 'menu-along', 'menu-one-hand', 'menu-one-bar', 'menu-no-midi',
   'menu-limits', 'menu-solfege', 'menu-staff', 'menu-staff-no-room',
+  'menu-hear', 'menu-takes', 'menu-both', 'menu-others', 'menu-over-replay', 'menu-off', 'menu-page', 'menu-full', 'menu-staff-no-keys',
+  'menu-no-fingers', 'menu-install', 'menu-by-hand',
 ]);
 
 // A study in 64ths, for both hands and with signs in every bar: as sheet music one bar of it is wider than a phone, and only on
@@ -155,6 +157,17 @@ export function fixtures(tools) {
   const full = study();
   const studySong = { id: 'study', title: 'Study', keyName: 'C major', bpm: 100, lyrics: false };
   all['start-staff-no-room'] = { model: model({ screen: 'start', chart: full, song: studySong, settings: staff, input: noInput }) };
+  // What is played is kept until the page is closed, or not at all: on a first visit, and before the microphone on a later one.
+  all['start-page'] = { model: model({ screen: 'start', input: noInput, recording: 'page' }) };
+  all['start-off'] = { model: model({ screen: 'start', settings: { replay: false }, input: noInput }) };
+  all['start-returning-off'] = {
+    model: model({
+      screen: 'start',
+      settings: { input: 'mic', replay: false },
+      start: { returning: true, place: 'Part A 2 \u00b7 Bar 12' },
+      input: noInput,
+    }),
+  };
 
   // ---- sound check
 
@@ -365,6 +378,15 @@ export function fixtures(tools) {
   solfege.model = model({ screen: 'soundcheck', settings: { names: 'solfege' }, soundcheck: solfege.model.soundcheck });
   all['soundcheck-chord-solfege'] = solfege;
 
+  // What is played is kept until the page is closed, before and after; and not at all.
+  const kept = (recording, more, level) => ({
+    model: model({ screen: 'soundcheck', settings: { replay: recording !== 'off' }, recording, soundcheck: check(more) }),
+    heard: heard(level),
+  });
+  all['soundcheck-page'] = kept('page', {}, -80);
+  all['soundcheck-off'] = kept('off', {}, -80);
+  all['soundcheck-finished-page'] = kept('page', over({}, tuned, lowHeard), -33);
+
   // ---- trouble
 
   // A code this version of the page has never heard of, with a lot to say, and no MIDI in the browser.
@@ -413,6 +435,22 @@ export function fixtures(tools) {
     }),
   };
 
+  // A way on is the microphone, and nothing is recorded.
+  all['trouble-midi-refused-off'] = {
+    model: model({
+      screen: 'trouble',
+      settings: { input: 'midi', replay: false },
+      input: noInput,
+      trouble: {
+        code: 'midi-refused',
+        message: 'The MIDI keyboard was not allowed.',
+        hint: 'Try again and choose Allow. If nothing asks you, allow MIDI devices for this site in the browser.',
+        detail: '',
+        canRetry: true,
+        ways: ['mic', 'keys', 'listen'],
+      },
+    }),
+  };
   // Refused before anybody can have read a question.
   const refusal = 'NotAllowedError: Permission denied';
   all['trouble-unasked'] = {
@@ -573,6 +611,13 @@ export function fixtures(tools) {
     }),
   };
 
+  // The pass can be heard again, and there are recordings of the song; one of the two alone; both after Play along.
+  const again = ({ model: { summary: one, ...rest } }, replay, takes) => ({ model: { ...rest, summary: { ...one, replay, takes } } });
+  all['summary-hear'] = again(all['summary-mixed'], 84, 5);
+  all['summary-hear-only'] = again(all['summary-mixed'], 84, 0);
+  all['summary-takes-only'] = again(all['summary-mixed'], 0, 5);
+  all['summary-along-hear'] = again(all['summary-along-keys'], 84, 5);
+
   // ---- menu
 
   const under = practice(both, { step: 33, state: 'paused', message: 'Paused. Nothing is counted.' });
@@ -700,6 +745,43 @@ export function fixtures(tools) {
   all['menu-staff-no-room'] = {
     model: model({ chart: full, song: studySong, settings: staff, practice: early, menu: menu(full, early) }),
   };
+
+  // ---- menu: what can be heard again, and what is said of recording
+
+  const paused = (more, rest = {}) => ({ model: model({ practice: under, menu: menu(both, under, more), ...rest }) });
+  const takes = tools.takes();
+  // The pass that has just been paused; recordings of earlier ones; both; and recordings of other songs alone.
+  all['menu-hear'] = paused({ replay: 84 });
+  all['menu-takes'] = paused({ takes });
+  all['menu-both'] = paused({ replay: 84, takes });
+  all['menu-others'] = paused({ room: { count: 12, songs: 3, bytes: 31e6, limit: 500e6 } });
+  // Opened while what was played is being heard: it is offered all the same.
+  all['menu-over-replay'] = {
+    model: tools.replay(both, { step: 33, state: 'paused', menu: menu(both, under, { takes }) }),
+  };
+  // Nothing is recorded any more. What was kept before is there.
+  all['menu-off'] = paused({ takes }, { settings: { replay: false } });
+  // A browser that keeps nothing: what was played in this visit can be heard as long as the page is open.
+  all['menu-page'] = paused({
+    replay: 84, takes: tools.takes({ kept: false, name: '' }).slice(0, 2),
+    storage: 'This browser keeps nothing for this page. Settings last until the page is closed.',
+    takesNote: 'This browser keeps no recordings. What you play can be heard again until this page is closed.',
+  }, { recording: 'page' });
+  // One that has no room for more.
+  all['menu-full'] = paused({
+    replay: 84, takes, takesNote: 'There was no room for the last recording. It can be heard until this page is closed.',
+  }, { recording: 'page' });
+  // Sheet music in a window that leaves it no keyboard: there is no place for the numbers of the fingers.
+  all['menu-staff-no-keys'] = paused({}, { settings: staff });
+  // A song so long that it has none.
+  const bare = {
+    ...both, fingered: false, steps: both.steps.map((step) => ({ ...step, notes: step.notes.map((one) => ({ ...one, finger: 0 })) })),
+  };
+  all['menu-no-fingers'] = { model: model({ chart: bare, practice: under, menu: menu(bare, under) }) };
+  // The page as an app of the device: one the browser would install, with a new version waiting; and on an iPhone.
+  const asApp = (app) => ({ model: model({ practice: under, menu: menu(both, under, { app }) }) });
+  all['menu-install'] = asApp({ kept: true, install: 'ask', update: true });
+  all['menu-by-hand'] = asApp({ kept: true, install: 'by-hand', update: false });
 
   return all;
 }

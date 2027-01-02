@@ -20,20 +20,26 @@ const LEVELS = ['none', 'quiet', 'good', 'loud'];
 const WAYS = ['mic', 'midi', 'keys', 'listen', 'stay'];
 const SAYS = ['', 'asks', 'allowed', 'refused', 'never'];
 const FIXES = ['', 'permissions', 'copy', 'open'];
-const SETTING_KEYS = [
-  'mode', 'hands', 'input', 'tempo', 'through', 'loop', 'octaves', 'autoAdvance', 'accompany', 'headphones', 'clicks', 'keySounds',
-  'transpose', 'score', 'names', 'chordNames', 'lyrics', 'theme',
+const RECORDING = ['device', 'page', 'off'];
+const SHEETS = ['menu', 'songs', 'takes'];
+const SWITCHES = [
+  'through', 'loop', 'octaves', 'accompany', 'headphones', 'clicks', 'keySounds', 'replay', 'chordNames', 'lyrics', 'fingers',
 ];
+const SETTING_KEYS = ['mode', 'hands', 'input', 'tempo', 'autoAdvance', 'transpose', 'score', 'names', 'theme', ...SWITCHES];
 const MODEL_KEYS = [
-  'screen', 'theme', 'song', 'chart', 'settings', 'input', 'start', 'practice', 'soundcheck', 'summary', 'trouble', 'opening', 'menu',
-  'notice',
+  'screen', 'theme', 'song', 'chart', 'settings', 'input', 'start', 'practice', 'soundcheck', 'summary', 'trouble', 'replay', 'recording',
+  'opening', 'menu', 'notice',
 ];
 const PRACTICE_KEYS = [
   'revision', 'step', 'results', 'range', 'section', 'state', 'countIn', 'verdict', 'lastAdvance', 'offer', 'message',
 ];
 const SUMMARY_KEYS = [
   'title', 'input', 'steps', 'confirmed', 'unconfirmed', 'moved', 'missed', 'early', 'late', 'wrong', 'timed', 'bars', 'spots', 'next',
-  'best',
+  'best', 'replay', 'takes',
+];
+const TAKE_KEYS = [
+  'id', 'at', 'name', 'seconds', 'input', 'mode', 'hands', 'tempo', 'transpose', 'title', 'steps', 'confirmed', 'wrong', 'rounds',
+  'kept',
 ];
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -63,17 +69,42 @@ const isSpot = (spot) => {
 const isBest = (best) => isObject(best) && isCount(best.confirmed) && isCount(best.steps);
 const isSongEntry = (one) => {
   if (!isObject(one) || !isFilled(one.id) || !isFilled(one.title) || !Number.isFinite(one.seconds) || one.seconds < 0) return false;
-  return isFlag(one.current) && isFlag(one.lyrics) && isFlag(one.kept);
+  return isFlag(one.current) && isFlag(one.lyrics) && isFlag(one.kept) && isCount(one.takes);
+};
+const isTakeEntry = (one) => {
+  if (!sameKeys(one, TAKE_KEYS) || !isFilled(one.id) || !isCount(one.at) || !isText(one.name) || !isFilled(one.title)) return false;
+  if (!isCount(one.seconds) || one.seconds < 1 || !isCount(one.steps) || !isCount(one.confirmed)) return false;
+  if (!isCount(one.wrong) || one.confirmed > one.steps) return false;
+  if (!INPUTS.includes(one.input) || !['follow', 'along'].includes(one.mode) || !HANDS.includes(one.hands)) return false;
+  return one.tempo >= 0.4 && one.tempo <= 1 && Math.abs(one.transpose) <= 12 && isCount(one.rounds) && isFlag(one.kept);
+};
+const isRoom = (room) => {
+  if (!sameKeys(room, ['count', 'songs', 'bytes', 'limit']) || !Object.values(room).every((value) => value >= 0)) return false;
+  return isCount(room.count) && isCount(room.songs) && room.songs <= room.count && (room.songs > 0) === (room.count > 0);
 };
 const isMapEntry = (section, i) => {
   if (!isObject(section) || section.index !== i || !isFilled(section.letter) || !isText(section.name)) return false;
   return isCount(section.from) && isCount(section.to) && isFilled(section.bars);
 };
 
+// Whether every note to strike says its finger, and every hand that plays has some, or none has one in a chart that says so. A chart never
+// changes, so each is looked at once.
+const lookedAt = new WeakSet();
+function hasFingers(chart) {
+  if (lookedAt.has(chart)) return true;
+  const notes = chart.steps.flatMap((step) => listOf(isObject(step) && step.notes)).filter(isObject);
+  const hasSome = (hand) => notes.every((note) => note.hand !== hand) || notes.some((note) => note.hand === hand && note.finger > 0);
+  const isSaid = chart.fingered ? hasSome('R') && hasSome('L') : notes.every(({ finger }) => finger === 0);
+  if (!isFlag(chart.fingered) || !isSaid || !notes.every(({ finger }) => isCount(finger) && finger <= 5)) return false;
+  lookedAt.add(chart);
+  return true;
+}
+
 /**
  * Checks a Model against model.js: every field present, every value of its kind, and the things that have
  * to agree with one another agreeing (the step inside its stretch, the summary's counts with its marks, exactly
- * the screen's own part filled in). It never throws, whatever it is handed.
+ * the screen's own part filled in). What the state of play says of the rest it does not say in a replay, where the rest is of
+ * then and the state of now. It never throws, whatever it is handed.
  *
  * @param {*} model  what the controller handed to render()
  * @returns {string[]} what is wrong with it, one sentence each; empty for a sound Model
@@ -114,6 +145,8 @@ export function checkModel(model) {
     need(Array.isArray(chart.steps) && count > 0, 'a chart must have steps');
     need(Array.isArray(chart.sections) && sections.length > 0, 'a chart must have sections');
     need(Array.isArray(chart.bars), 'a chart must have bars');
+    const isFingered = Array.isArray(chart.steps) && hasFingers(chart);
+    need(isFingered, 'every hand that plays must have its fingers, 0 to 5, or the chart say that it has none');
     const sung = listOf(chart.lyrics);
     const isSung = (one) => isObject(one) && isFilled(one.text) && isCount(one.step) && one.step < count;
     need(Array.isArray(chart.lyrics) && sung.every(isSung), 'a chart must have lyrics, each with its step');
@@ -132,9 +165,7 @@ export function checkModel(model) {
     need(INPUTS.includes(settings.input), 'settings.input');
     need(tempo >= 0.4 && tempo <= 1, 'settings.tempo must be 0.4 to 1');
     need(Math.abs(tempo * 20 - Math.round(tempo * 20)) < 1e-9, 'settings.tempo must be a step of 0.05');
-    for (const key of ['through', 'loop', 'octaves', 'accompany', 'headphones', 'clicks', 'keySounds', 'chordNames', 'lyrics']) {
-      need(isFlag(settings[key]), `settings.${key} must be a boolean`);
-    }
+    for (const key of SWITCHES) need(isFlag(settings[key]), `settings.${key} must be a boolean`);
     need(isCount(settings.autoAdvance), 'settings.autoAdvance must be a count');
     need(Number.isInteger(settings.transpose) && Math.abs(settings.transpose) <= 12, 'settings.transpose must be -12 to 12');
     need(SCORES.includes(settings.score), 'settings.score');
@@ -168,14 +199,34 @@ export function checkModel(model) {
     need((model[part] !== null) === wanted, `${part} must be ${wanted ? 'there' : 'null'} on screen "${screen}"`);
   }
 
+  need(RECORDING.includes(model.recording), `recording "${String(model.recording)}"`);
+  need(isObject(settings) && (model.recording === 'off') === !settings.replay, 'nothing is recorded exactly while the switch is off');
+
+  const { replay } = model;
+  const replayKeys = ['at', 'seconds', 'input', 'id', 'begun'];
+  if (replay !== null && need(sameKeys(replay, replayKeys), `replay must have ${replayKeys.join(', ')}`)) {
+    need(model.screen === 'practice', 'a replay is on the practice screen');
+    need(isCount(replay.at) && isCount(replay.seconds) && replay.at <= replay.seconds, 'replay.at must be a whole second of it');
+    need(replay.seconds > 0, 'a replay is a second long at least');
+    need(INPUTS.includes(replay.input), 'replay.input must be what it was played on');
+    need(isObject(settings) && settings.mode !== 'listen', 'nobody plays in listen mode, so there is no replay of it');
+    const isNamed = isText(replay.id) && isCount(replay.begun) && (replay.id === '') === (replay.begun === 0);
+    need(isNamed, 'replay.id and replay.begun must name a recording of the list, or be empty and 0');
+    need(isObject(practice) && practice.state !== 'ready', 'a replay plays, is paused or is over');
+    const isOver = isObject(practice) && practice.state === 'finished';
+    need(!isOver || replay.at === replay.seconds, 'a replay that is over is at its end');
+    need(replay.id !== '' || !isObject(model.menu) || model.menu.replay === replay.seconds, 'the menu offers the pass that is heard');
+  }
+
   if (practice !== null && need(isObject(practice), 'practice must be an object') && hasChart) {
     need(sameKeys(practice, PRACTICE_KEYS), `practice must have exactly ${PRACTICE_KEYS.join(', ')}`);
     need(isCount(practice.revision), 'practice.revision must be a count');
     need(STATES.includes(practice.state), `practice.state "${String(practice.state)}"`);
-    const finished = practice.state === 'finished';
+    const finished = practice.step === count;
     const going = practice.state === 'playing' || practice.state === 'countin';
     need(isCount(practice.step) && practice.step <= count, 'practice.step must be a step, or the number of steps');
-    need((practice.step === count) === finished, 'practice.step is the number of steps exactly when the stretch is finished');
+    const agrees = (practice.state === 'finished') === finished;
+    need(replay || agrees, 'practice.step is the number of steps exactly when the stretch is finished');
     need(model.screen !== 'summary' || finished, 'on the summary the stretch is finished');
     const range = practice.range;
     const inOrder = isObject(range) && isCount(range.from) && isCount(range.to) && range.from <= range.to && range.to < count;
@@ -207,13 +258,14 @@ export function checkModel(model) {
         need(Array.isArray(verdict[list]) && verdict[list].every(isKey), `verdict.${list} must be keys`);
       }
       need(isCount(verdict.tries) && isCount(verdict.of), 'verdict.tries and verdict.of must be counts');
-      need(isObject(settings) && verdict.of === settings.autoAdvance, 'verdict.of must be settings.autoAdvance');
+      need(replay || (isObject(settings) && verdict.of === settings.autoAdvance), 'verdict.of must be settings.autoAdvance');
       if (stepNow) {
         const stepKeys = listOf(stepNow.notes).map((note) => note && note.midi);
         const named = [...listOf(verdict.have), ...listOf(verdict.missing)];
         need(named.every((midi) => stepKeys.includes(midi)), 'verdict.have and verdict.missing must be keys of the step');
       }
-      need(going || verdict.kind === 'none', `while ${String(practice.state)} the verdict must be none`);
+      need(replay || going || verdict.kind === 'none', `while ${String(practice.state)} the verdict must be none`);
+      need(!finished || verdict.kind === 'none', 'behind the last step the verdict must be none');
     }
     const last = practice.lastAdvance;
     const ended = isObject(last) && isCount(last.step) && last.step < count && RESULTS.includes(last.status) && last.status !== 'pending';
@@ -222,6 +274,7 @@ export function checkModel(model) {
     need(['', 'right', 'left'].includes(practice.offer), `practice.offer "${String(practice.offer)}"`);
     const offerable = practice.state === 'playing' && isObject(settings) && settings.mode === 'follow' && settings.hands === 'both';
     need(!practice.offer || offerable, 'one hand alone is offered only while follow waits for both');
+    need(!practice.offer || replay === null, 'nobody is asked anything in a replay');
     need(!practice.offer || isFilled(practice.message), 'practice.message must ask what practice.offer offers');
   }
 
@@ -303,6 +356,8 @@ export function checkModel(model) {
     const follows = isObject(next) && isCount(next.section) && next.section < sections.length && isText(next.name);
     need(next === null || follows, 'summary.next must be { section, name } or null');
     need(summary.best === null || isBest(summary.best), 'summary.best must be { confirmed, steps } or null');
+    need(isCount(summary.replay), 'summary.replay must be whole seconds');
+    need(isCount(summary.takes), 'summary.takes must be a count');
   }
 
   const trouble = model.trouble;
@@ -334,6 +389,7 @@ export function checkModel(model) {
   const menu = model.menu;
   const menuKeys = [
     'at', 'sections', 'noHand', 'noLyrics', 'importError', 'imported', 'importBusy', 'songs', 'tuning', 'version', 'storage', 'screenNote',
+    'app', 'replay', 'takes', 'room', 'takesNote', 'reading', 'now',
   ];
   if (menu !== null && need(sameKeys(menu, menuKeys), `menu must have ${menuKeys.join(', ')}`)) {
     if (need(Array.isArray(menu.sections), 'menu.sections must be a list')) {
@@ -350,7 +406,8 @@ export function checkModel(model) {
       need(entries.filter((section) => section.current).length === (hasChart ? 1 : 0), 'one section of the map is the current one');
       need(new Set(entries.map((section) => section.letter)).size === menu.sections.length, 'every section has a letter of its own');
     }
-    need(['menu', 'songs'].includes(menu.at), 'menu.at must be menu or songs');
+    need(SHEETS.includes(menu.at), 'menu.at must be menu, songs or takes');
+    need(menu.at !== 'takes' || hasChart, 'without a song there are no recordings to show');
     worded(menu.importError, 'menu.importError');
     worded(menu.imported, 'menu.imported');
     worded(menu.noLyrics, 'menu.noLyrics');
@@ -358,16 +415,37 @@ export function checkModel(model) {
     const { importBusy: busy, importError: error, imported: said } = menu;
     need(isObject(opening) && busy === opening.busy && error === opening.error && said === opening.said, 'opening must say what menu says');
     if (need(Array.isArray(menu.songs), 'menu.songs must be a list')) {
-      if (need(menu.songs.every(isSongEntry), 'menu.songs must be { id, title, current, seconds, lyrics, kept }')) {
+      if (need(menu.songs.every(isSongEntry), 'menu.songs must be { id, title, current, seconds, lyrics, kept, takes }')) {
         need(new Set(menu.songs.map((one) => one.id)).size === menu.songs.length, 'every song has an id of its own');
         need(menu.songs.filter((one) => one.current).length === (hasChart ? 1 : 0), 'one song is the current one');
       }
     }
+    if (need(Array.isArray(menu.takes) && menu.takes.every(isTakeEntry), `menu.takes must be { ${TAKE_KEYS.join(', ')} }`)) {
+      const { takes } = menu;
+      need(takes.every((one, i) => i === 0 || one.at <= takes[i - 1].at), 'menu.takes must begin with the newest');
+      need(new Set(takes.map((one) => one.id)).size === takes.length, 'every recording has an id of its own');
+      const { takes: count = 0 } = listOf(menu.songs).find((one) => isObject(one) && one.current) || {};
+      need(takes.length === count, 'menu.takes must be as many as the song on the stand has');
+      if (need(isRoom(menu.room), 'menu.room must be { count, songs, bytes, limit }')) {
+        need(takes.filter((one) => one.kept).length <= menu.room.count, 'menu.room must count what is kept of this song too');
+      }
+      need(menu.reading === '' || takes.some((one) => one.id === menu.reading), 'menu.reading must be one of the list, or empty');
+    }
+    worded(menu.takesNote, 'menu.takesNote');
+    need(menu.takesNote === '' || model.recording !== 'off', 'with the switch off nothing is said of what could not be kept');
+    need(Number.isFinite(menu.now) && menu.now > 0, 'menu.now must be the time');
     worded(menu.tuning, 'menu.tuning');
     worded(menu.storage, 'menu.storage');
     worded(menu.screenNote, 'menu.screenNote');
     need(['', 'left', 'right'].includes(menu.noHand), 'menu.noHand must name a hand or be empty');
     need(isFilled(menu.version), 'menu.version must be text');
+    need(isCount(menu.replay), 'menu.replay must be whole seconds');
+    need(menu.replay === 0 || onPractice, 'nothing is heard again but from the practice screen and its summary');
+    const { app } = menu;
+    if (need(sameKeys(app, ['kept', 'install', 'update']), 'menu.app must have kept, install and update')) {
+      need(isFlag(app.kept) && isFlag(app.update), 'menu.app.kept and menu.app.update must be booleans');
+      need(['', 'ask', 'by-hand'].includes(app.install), 'menu.app.install must be ask or by-hand, or empty');
+    }
   }
 
   const notice = model.notice;

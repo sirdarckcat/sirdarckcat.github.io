@@ -1,17 +1,18 @@
 /**
- * view-menu.js: THE MENU. The sheet that opens over any screen: the way to the songs (view-songs.js), what to do and with
- * which hands, how the part is shown and what the notes are called, tempo and loop, the song map, the input and the sound of
- * the app.
+ * view-menu.js: THE MENU. The sheet that opens over any screen: what was just played, to be heard again, the ways to the songs
+ * (view-songs.js) and to the recordings, what to do and with which hands, how the part is shown and what the notes are called,
+ * tempo and loop, the song map, the input, what is recorded, and the sound of the app.
  *
  * WHAT IT IS GIVEN
  * - `root`: the sheet, an element of the view (view.js) which places it, makes it a dialog, shows and hides it, moves the
  *   focus in and out and keeps it inside, and closes the menu on Escape and on a tap beside the sheet. The part owns the
- *   children of root and nothing else. The control `songs` gets the focus of someone who comes back from the songs.
+ *   children of root and nothing else. The controls `songs` and `takes` get the focus of someone who comes back from the songs and
+ *   from the recordings.
  * - `update(state)` on every render while the menu is open, for the first time before the sheet is seen. `state` holds
  *   the Model (model.js), the Display (view-data.js; null without a song), the letter rows (view-data.js letterKeys;
  *   null unless the screen keys are the input) and `lack`, a sentence where sheet music has been chosen and there is none.
  *   Sizes come from the custom properties the view sets from the Layout. All the part itself looks for in the Layout is
- *   whether it has room for the words of the song.
+ *   whether it has room for the words of the song and for the numbers of the fingers.
  * - `onAction(action)` is the only way anything leaves the part. The Close button is marked `data-focus-first`: it gets
  *   the focus when the menu was opened from the keyboard.
  *
@@ -19,11 +20,14 @@
  * - The sheet is built once for every opening and starts at its top. After that a block is written again only when its
  *   own content has changed. The control used last stays where it is on the screen, whatever changes above it, and a
  *   control that has the focus keeps it.
- * - At the top, right under the band, one row leads to the songs and names the one on the stand. Then what one comes back for in
- *   the middle of practice (what to do, hands, tempo, loop), before the song map, and among it how the part is shown and what
- *   the notes are called: whoever cannot read them looks for that here. Where the sheet opens both are in sight in every window
- *   from 620 px on, from 900 px on the tempo as well, and in a low window upright the second begins in sight: so there is less air
- *   between the rows of such windows, the first heading gives way in the lowest, and each thing to do has one line under it.
+ * - At the top, right under the band, one row leads to the songs and names the one on the stand. Over it stands what was just
+ *   played, as long as there is any of it, and under it the way to the recordings, as soon as there is one. Then what one comes back
+ *   for in the middle of practice (what to do, hands, tempo, loop), before the song map, and among it how the part is shown and what
+ *   the notes are called: whoever cannot read them looks for that here.
+ * - Where the sheet opens what to do and the hands are in sight in every window from 620 px on. So is, where nothing has been
+ *   recorded, how the part is shown and what the notes are called, and in a low window upright the second of these begins in sight:
+ *   so there is less air between the rows of such windows, the first heading gives way in the lowest, and each thing to do has one
+ *   line under it.
  * - A choice is a button with `aria-pressed`, and its filled block says which one is chosen; a switch is a button with
  *   `role="switch"` and the word On or Off; a number is two buttons round its value in words. What cannot be used now
  *   is `aria-disabled`, still readable, and says why. Every control is 64 px high.
@@ -36,8 +40,10 @@ import { isSungIn } from './lyric-rows.js';
 import { loadScore } from './score-load.js';
 import { noteName, parseChord, symbolIn } from './theory.js';
 import { chordText, iconSvg, textHtml } from './view-glyphs.js';
-import { esc, keptHtml, lab, namesHtml, row, scoreHtml, segment, sentenceHtml, sheetHtml, whereIsKey } from './view-text.js';
-import { barsTitle, INPUT_ABOUT } from './words.js';
+import {
+  esc, keptHtml, lab, namesHtml, row, scoreHtml, segment, sentenceHtml, sheetHtml, toggle, whereIsKey,
+} from './view-text.js';
+import { barsTitle, INPUT_ABOUT, lengthWords, RECORDED, takesLine } from './words.js';
 
 // ---------------------------------------------------------------- pure: numbers and words
 
@@ -106,11 +112,12 @@ const STATUS_WORDS = {
  * The line under one of the inputs in the menu.
  * @param {'mic' | 'midi' | 'keys'} way  the input the line stands under
  * @param {object} input  `model.input`
+ * @param {'device' | 'page' | 'off'} recording  `model.recording`
  * @returns {string} for the input that is running its state and its device ('Listening · Built-in microphone'),
- *   for any other what it is
+ *   for any other what it is, and for the microphone what becomes of the sound
  */
-export function inputWords(way, input) {
-  if (!input || input.source !== way) return INPUT_ABOUT[way] || '';
+export function inputWords(way, input, recording) {
+  if (!input || input.source !== way) return way === 'mic' ? RECORDED[recording].mic : INPUT_ABOUT[way] || '';
   if (way === 'keys') return `On. ${INPUT_ABOUT.keys}`;
   const state = STATUS_WORDS[input.status] || STATUS_WORDS.off;
   return input.device ? `${state} \u00b7 ${input.device}` : state;
@@ -191,7 +198,9 @@ export function loopPlan(model) {
 
 // ---------------------------------------------------------------- markup
 
-const BOOLEANS = new Set(['through', 'loop', 'chordNames', 'lyrics', 'octaves', 'accompany', 'headphones', 'clicks', 'keySounds']);
+const BOOLEANS = new Set([
+  'through', 'loop', 'chordNames', 'lyrics', 'fingers', 'octaves', 'replay', 'accompany', 'headphones', 'clicks', 'keySounds',
+]);
 const NEEDS_SONG = 'It needs a song first.'; // under what is of one song alone, on the first page
 
 const head = (text) => `<h3 class="mn-h">${lab(text)}</h3>`;
@@ -212,17 +221,6 @@ function choice(key, value, on, title, sub) {
   });
 }
 
-// A switch. `sub` is markup.
-function toggle(key, on, title, sub, cannot = false) {
-  return row({
-    id: `sw-${key}`,
-    attrs: `role="switch" aria-checked="${on}" data-set="${key}" data-value="${!on}"${cannot ? ' aria-disabled="true"' : ''}`,
-    title: esc(title),
-    sub,
-    tail: `<span class="mn-state">${lab(on ? 'On' : 'Off')}</span>`,
-  });
-}
-
 function stepper(key, value, { name, text, sub = '', less, more, cannot = false }) {
   const down = stepValue(key, value, -1);
   const up = stepValue(key, value, 1);
@@ -240,6 +238,18 @@ function stepper(key, value, { name, text, sub = '', less, more, cannot = false 
 
 // ---- the blocks, each from the state alone
 
+function hearBlock({ model }) {
+  const { replay } = model.menu;
+  if (!replay) return '';
+  return row({
+    id: 'replay',
+    attrs: 'data-act="replay"',
+    title: 'Hear what you played',
+    sub: textHtml(lengthWords(replay)),
+    tail: iconSvg('listen'),
+  });
+}
+
 function songsBlock({ model }) {
   const { title } = model.song;
   return row({
@@ -248,6 +258,19 @@ function songsBlock({ model }) {
     title: 'Songs',
     sub: title ? `<bdi>${textHtml(title)}</bdi>` : 'Open a MIDI file.',
     tail: iconSvg('songs'),
+  });
+}
+
+// There as soon as there is a recording of any song: those of the others can be deleted from there as well.
+function takesBlock({ model }) {
+  const { chart, menu } = model;
+  if (!chart || !(menu.takes.length || menu.room.count)) return '';
+  return row({
+    id: 'takes',
+    attrs: 'data-act="takes"',
+    title: 'Recordings',
+    sub: textHtml(takesLine(menu)),
+    tail: iconSvg('next'),
   });
 }
 
@@ -278,12 +301,12 @@ function handsBlock({ model }) {
 }
 
 function notesBlock({ model, layout, lack = '' }) {
-  const { score, names, chordNames, lyrics } = model.settings;
+  const { score, names, chordNames, lyrics, fingers } = model.settings;
   const such = `Over the bars, such as ${keptHtml(`${chordExample(model.chart, names)}.`)}`;
   return (
     `${head('Notes')}${scoreHtml(score, 'mn-seg', 2)}${note(lack)}${namesHtml(names, 'mn-seg')}` +
     `<div class="mn-list">${toggle('chordNames', Boolean(chordNames), 'Chord names', such)}` +
-    `${lyricsSwitch(Boolean(lyrics), model, layout)}</div>`
+    `${lyricsSwitch(Boolean(lyrics), model, layout)}${fingersSwitch(Boolean(fingers), model, layout)}</div>`
   );
 }
 
@@ -296,6 +319,16 @@ function lyricsSwitch(on, { song, menu, chart, practice }, layout) {
     about = practice && !isSungIn(chart, practice.range) ? 'Nobody sings here.' : 'There is no room for them here.';
   }
   return toggle('lyrics', on, 'Lyrics', about);
+}
+
+// The numbers stand on the keyboard, and on the sheet where the notes leave them room. Where they are wanted and nothing is seen of
+// them the switch says why: a song so long that it has none, or a window that has neither place for them.
+function fingersSwitch(on, { chart }, layout) {
+  const isShown = layout.panels.length > 0 || Boolean(layout.score && layout.score.finger);
+  let about = '1 is the thumb, 5 the little finger. A suggestion: yours may be better.';
+  if (on && chart && !chart.fingered) about = 'This song is too long for them.';
+  else if (on && !isShown) about = 'There is no room for them here.';
+  return toggle('fingers', on, 'Finger numbers', about);
 }
 
 function tempoBlock({ model }) {
@@ -366,17 +399,18 @@ function inputBlock({ model, display, letters }) {
     : '';
   return (
     `${head('Input')}<div class="mn-list" role="group" aria-label="Input">` +
-    `${ways.map(([way, title]) => choice('input', way, chosen === way, title, inputWords(way, input))).join('')}</div>` +
+    `${ways.map(([way, title]) => choice('input', way, chosen === way, title, inputWords(way, input, model.recording))).join('')}</div>` +
     `${input.midiAvailable ? '' : note('This browser has no MIDI here, so a MIDI keyboard is not offered.')}${warnings}` +
     `${note(silent)}${note(lettersWords(model.practice ? letters : null, display, model.settings.names), 'mn-letters', sentenceHtml)}`
   );
 }
 
 function listeningBlock({ model }) {
-  const { octaves, autoAdvance } = model.settings;
+  const { octaves, replay, autoAdvance } = model.settings;
   return (
     `${head('Listening')}<div class="mn-list">` +
-    `${toggle('octaves', Boolean(octaves), 'Accept other octaves', 'The right note counts in any octave.')}</div>` +
+    `${toggle('octaves', Boolean(octaves), 'Accept other octaves', 'The right note counts in any octave.')}` +
+    `${toggle('replay', Boolean(replay), 'Record what I play', RECORDED[model.recording].why)}</div>` +
     `<p class="mn-name">Move on by itself</p>` +
     `${stepper('autoAdvance', autoAdvance, {
       name: 'Move on by itself', text: advanceWords(autoAdvance), less: 'Fewer tries', more: 'More tries',
@@ -437,15 +471,28 @@ function pianoBlock({ model }) {
 }
 
 function aboutBlock({ model }) {
-  const { storage, screenNote, version } = model.menu;
+  const { storage, screenNote, app, version } = model.menu;
+  const one = (id, icon, title, sub) => row({ id, attrs: `data-act="${id}"`, title, sub, tail: iconSvg(icon) });
+  const rows = [
+    app.install === 'ask' && one('install', 'install', 'Install the app', 'It gets an icon, like any other app.'),
+    app.update && one('update', 'again', 'Load the new version', 'It is ready. The page starts again.'),
+  ].filter(Boolean).join('');
+  const byHand =
+    'To install the app, choose Share in Safari, then Add to Home Screen. There it has a list of songs of its own: open your ' +
+    'files there again.';
   return (
-    `${head('This device')}${note('Your playing is analysed on this device. Nothing is recorded and nothing is sent anywhere.')}` +
-    `${note(screenNote, 'mn-screen')}${note(storage, 'mn-storage')}${note(version ? `Version ${version}` : '', 'mn-version')}`
+    `${head('This device')}${note(RECORDED[model.recording].about)}` +
+    `${note(app.kept ? 'The page is kept on this device, and opens without a connection too.' : '', 'mn-kept')}` +
+    `${note(screenNote, 'mn-screen')}${note(storage, 'mn-storage')}` +
+    `${note(app.install === 'by-hand' ? byHand : '', 'mn-install')}` +
+    `${rows ? `<div class="mn-list">${rows}</div>` : ''}${note(version ? `Version ${version}` : '', 'mn-version')}`
   );
 }
 
 const BLOCKS = {
+  hear: hearBlock,
   songs: songsBlock,
+  takes: takesBlock,
   mode: modeBlock,
   hands: handsBlock,
   notes: notesBlock,
@@ -461,6 +508,8 @@ const BLOCKS = {
   about: aboutBlock,
   notice: ({ model }) => (model.notice ? textHtml(model.notice.text) : ''),
 };
+
+const WAYS = ['hear', 'songs', 'takes']; // the rows from edge to edge, at the top
 
 // ---------------------------------------------------------------- the part
 
@@ -489,7 +538,7 @@ export function createMenu(root, { onAction }) {
 
   function build() {
     const names = Object.keys(BLOCKS).filter((name) => name !== 'notice');
-    const section = (name) => `<section class="${name === 'songs' ? 'mn-songs' : 'mn-sec'}" data-slot="${name}"></section>`;
+    const section = (name) => `<section class="${WAYS.includes(name) ? 'mn-songs' : 'mn-sec'}" data-slot="${name}"></section>`;
     root.innerHTML = sheetHtml('Menu', names.map(section).join(''));
     slots = {};
     for (const el of root.querySelectorAll('[data-slot]')) slots[el.dataset.slot] = el;
@@ -521,10 +570,11 @@ export function createMenu(root, { onAction }) {
       const value = BOOLEANS.has(data.set) ? raw === 'true' : Object.hasOwn(STEPPERS, data.set) ? Number(raw) : raw;
       onAction({ type: 'set', key: data.set, value });
     } else if (data.act === 'close') onAction({ type: 'menu', open: false });
-    else if (data.act === 'songs') onAction({ type: 'menu', open: true, at: 'songs' });
+    else if (data.act === 'songs' || data.act === 'takes') onAction({ type: 'menu', open: true, at: data.act });
+    else if (data.act === 'replay') onAction({ type: 'replay', open: true });
     else if (data.act === 'section') onAction({ type: 'section', index: Number(data.index) });
     else if (data.act === 'loop-spot') onAction({ type: 'loop-spot', from: Number(data.from), to: Number(data.to) });
-    else if (data.act === 'soundcheck-again') onAction({ type: 'soundcheck-again' });
+    else if (['soundcheck-again', 'install', 'update'].includes(data.act)) onAction({ type: data.act });
   }
 
   root.addEventListener('click', onClick);

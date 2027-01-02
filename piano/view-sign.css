@@ -537,6 +537,12 @@
   color: var(--ink-2);
 }
 
+/* The clock of a replay stands there, in the width it has at its widest: nothing moves while it counts. */
+.part-sign-line .sg-tempo.clock {
+  width: var(--sg-clock);
+  font-variant-numeric: tabular-nums;
+}
+
 .part-sign-line .sg-pips i {
   display: block;
   width: 12px;
@@ -728,6 +734,12 @@
   border-color: var(--ink);
   background: var(--ground);
   color: var(--ink);
+}
+
+/* 'Done' nearly fills its button: there the ring runs along the edge, clear of the letters. */
+.part-sign-controls .sg-done:focus-visible {
+  outline-offset: -3px;
+  border-color: transparent;
 }
 
 /* ---------------------------------------------------------------- the count-in */

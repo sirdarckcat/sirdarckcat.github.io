@@ -172,6 +172,7 @@ export function chartFacts(chart) {
  * What one hand strikes at a step.
  * @typedef {object} HandView
  * @property {number[]} keys  midi, ascending
+ * @property {number[]} fingers  which finger strikes each of them, same order: 1 the thumb to 5 the little finger; 0 for none
  * @property {string[]} names  their names in the spelling of the song's key ('Bb', 'F#'; 'Sib', 'Fa#' in solfège), same
  *   order
  * @property {boolean} same  the strip writes a slash instead of the names: the same keys as this hand's
@@ -198,6 +199,7 @@ export function chartFacts(chart) {
  * @property {{ R: number[], L: number[] }} holds  keys a finger of a practised hand is still on: struck at an
  *   earlier step, written to last more than a 32nd note past this one, and not struck again here. Ascending.
  *   Keys that only ring on in the pedal are not among them
+ * @property {Record<number, number>} holdFingers  for every key of `holds` the finger that is still on it, as in HandView
  * @property {number[]} context  keys the hand that is not practised has down at this step: struck with it
  *   (within a 64th) or held over from before. Ascending; always empty when both hands are practised
  */
@@ -251,22 +253,28 @@ function buildScore(chart, naming) {
   const sameWithin = SAME_AGAIN_BEATS * ppq;
 
   const views = [];
-  const active = []; // notes of practised hands whose keys are down: { midi, hand, end }
+  const active = []; // notes of practised hands whose keys are down: { midi, hand, finger, end }
   const last = { R: null, L: null }; // each hand's strike before: { step, tick, keys, bar, section, view }
   let chord = '';
   for (const step of chart.steps) {
     if (step.chord) chord = symbolIn(step.chord, naming, spelling.key);
     const struck = new Set(step.notes.map((note) => note.midi));
     const holds = { R: [], L: [] };
+    const holdFingers = {};
     for (let i = active.length - 1; i >= 0; i--) {
       const note = active[i];
-      if (note.end <= step.tick + stillDown || struck.has(note.midi)) active.splice(i, 1);
-      else holds[note.hand].push(note.midi);
+      if (note.end <= step.tick + stillDown || struck.has(note.midi)) {
+        active.splice(i, 1);
+      } else {
+        holds[note.hand].push(note.midi);
+        holdFingers[note.midi] = note.finger;
+      }
     }
     holds.R.sort((a, b) => a - b);
     holds.L.sort((a, b) => a - b);
 
-    const view = { index: step.index, x: 0, width: 0, bar: step.bar, section: step.section, chord, R: null, L: null, holds, context: [] };
+    const { index, bar, section } = step;
+    const view = { index, x: 0, width: 0, bar, section, chord, R: null, L: null, holds, holdFingers, context: [] };
     for (const hand of ['R', 'L']) {
       const notes = step.notes.filter((note) => note.hand === hand);
       if (!notes.length) continue;
@@ -284,6 +292,7 @@ function buildScore(chart, naming) {
       const shared = again ? before.view.shared : { length: 0 };
       const handView = {
         keys,
+        fingers: notes.map((note) => note.finger),
         names: named,
         width: Math.max(...named.map((name) => nameWidth(name))),
         same: again && before.bar === step.bar,
@@ -297,7 +306,7 @@ function buildScore(chart, naming) {
       if (before !== null) before.view.next = step.tick;
       view[hand] = handView;
       last[hand] = { tick: step.tick, keys, bar: step.bar, section: step.section, view: handView };
-      for (const note of notes) active.push({ midi: note.midi, hand, end: note.tick + note.dur });
+      for (const { midi, finger, tick, dur } of notes) active.push({ midi, hand, finger, end: tick + dur });
       view.width = Math.max(view.width, handView.width);
     }
     views.push(view);
@@ -699,11 +708,12 @@ export function buildDisplay(chart, layout, { names = 'letters', chordNames = tr
       if (!handView) return null;
       const until = Math.min(handView.end, handView.next);
       const holdTo = Math.max(x[i], xAtTick(Math.max(tick, until)));
-      return { keys: handView.keys, names: handView.names, same: handView.same, run: handView.run, holdTo };
+      const { keys, fingers, names: called, same, run } = handView;
+      return { keys, fingers, names: called, same, run, holdTo };
     };
     return {
       index: view.index, x: x[i], width: view.width, bar: view.bar, section: view.section, chord: chordNames ? view.chord : '',
-      R: hand(view.R), L: hand(view.L), holds: view.holds, context: view.context,
+      R: hand(view.R), L: hand(view.L), holds: view.holds, holdFingers: view.holdFingers, context: view.context,
     };
   });
   // A bar begins at its line, or with its first step where that is struck a little before the line.

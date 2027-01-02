@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 import { chartFacts } from '../view-data.js';
 import { layoutFor } from '../view-layout.js';
-import { bandWords, keptLine, lengthText, songLine } from '../view-songs.js';
+import { bandWords, keptLine, lengthText, lossLine, songLine } from '../view-songs.js';
 import { ACCENTED, cutAway } from './fixtures/cut-away.js';
 import { fixtures, MARKUP, RIGHT_TO_LEFT, SONGS_FIXTURE_NAMES } from './fixtures/models-songs.js';
 import { fixtureTools } from './fixtures/models.js';
@@ -55,6 +55,15 @@ test('keptLine: that songs are kept is said only where one is, and of a list of 
   assert.equal(keptLine([loose, loose]), 'Nothing in this list is kept in this browser. It stays until this page is closed.');
 });
 
+test('lossLine: before a song is deleted it is said what goes with it, its recordings too where there are any', () => {
+  const [only, loose] = ['The copy in this browser may be the only one you have.', 'It would stay only until this page is closed.'];
+  for (const [kept, why] of [[true, only], [false, loose]]) {
+    assert.equal(lossLine({ kept, takes: 0 }), why);
+    assert.equal(lossLine({ kept, takes: 1 }), `${why} Its recording goes too.`);
+    assert.equal(lossLine({ kept, takes: 5 }), `${why} Its 5 recordings go too.`);
+  }
+});
+
 test('bandWords: Close has its word before Menu has, and more of them never come with less room', () => {
   const facts = { ...chartFacts(null), screenKeys: false, names: 'letters', pause: true, score: 'names', chordNames: false };
   const at = (width) => ['none', 'close', 'both'].indexOf(bandWords(layoutFor(width, 844, facts)));
@@ -72,7 +81,7 @@ test('the sources: no timers, nothing read or stored, one live region, and a sty
   assert.doesNotMatch(code, /\bwindow\b|\bdocument\b/, 'it knows the document only through its root');
   assert.equal(code.match(/aria-live|role="(status|alert|log)"/g).length, 1);
   const imported = [...code.matchAll(/\bfrom '([^']+)'/g)].map(([, from]) => from);
-  assert.deepEqual(imported, ['./view-glyphs.js', './view-pages.js', './view-text.js', './words.js']);
+  assert.deepEqual(imported, ['./view-glyphs.js', './view-list.js', './view-text.js']);
   for (const { index, 1: name } of source.matchAll(/^export (?:function|const) (\w+)/gm)) {
     assert.ok(source.slice(0, index).trimEnd().endsWith('*/'), `${name} has no JSDoc`);
   }
@@ -80,7 +89,7 @@ test('the sources: no timers, nothing read or stored, one live region, and a sty
   assert.doesNotMatch(css, /@media|@container|@import|url\(|font-family/);
   const selectors = css.split('}').map((rule) => rule.split('{')[0].trim()).filter(Boolean).flatMap((all) => all.split(','));
   for (const one of selectors) assert.match(one.trim(), /^\.(part-songs|view-drop)\b/);
-  const written = ['view-songs.js', 'view-text.js', 'view-glyphs.js', 'view.js'].map(read).join('\n');
+  const written = ['view-songs.js', 'view-list.js', 'view-text.js', 'view-glyphs.js', 'view.js'].map(read).join('\n');
   const names = new Set([...css.matchAll(/\.([a-z][\w-]*)/gi)].map(([, name]) => name));
   assert.deepEqual([...names].filter((name) => !new RegExp(`(?<![\\w-])${name}(?![\\w-])`).test(written)), [], 'classes nobody writes');
 });
@@ -654,6 +663,21 @@ test('a double tap does one thing: what came up under the finger is not pressed 
       keep: [[[], []], 'ode'], forget: [['forget-song'], []], moved: [], calm: ['song'],
     });
   });
+});
+
+test('what has been recorded of a song goes with it, and the question says so, to whoever hears it as well', async () => {
+  for (const [name, takes] of [['delete-takes', 'Its 5 recordings go too.'], ['delete-take', 'Its recording goes too.']]) {
+    await on(`songs:${name}`, {}, async (page) => {
+      const why = `Delete this song? The copy in this browser may be the only one you have. ${takes}`;
+      const read = await page.evaluate(() => ['forget', 'keep'].map((id) => {
+        const button = window.songs.root.querySelector(`[data-id="${id}"]`);
+        return document.getElementById(button.getAttribute('aria-describedby')).textContent;
+      }));
+      assert.deepEqual(read, [why, why], name);
+      await press(page, 'forget');
+      assert.deepEqual(await sent(page), [{ type: 'forget-song', id: 'ode' }], name);
+    });
+  }
 });
 
 // ------------------------------------------------------------------------------------------ files dropped on the page

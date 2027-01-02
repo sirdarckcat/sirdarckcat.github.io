@@ -8,11 +8,12 @@
  *   of these names. The sign fills them and sets data attributes and classes on them; their inline style is the view's.
  *   `roots.count` lies where the listening sign is, and the view shows it only while play is counted in.
  * - `onAction(action)` is all that leaves it: `{ type: 'back' }`, `{ type: 'pause' }`, `{ type: 'main' }` and
- *   `{ type: 'menu', open: true }` from the controls, or while one hand is offered `{ type: 'set', key: 'hands', value }` and
- *   `{ type: 'both-hands' }`, `{ type: 'section', index }` from the song map and `{ type: 'seek', step }` from the bars.
+ *   `{ type: 'menu', open: true }` from the controls, while one hand is offered `{ type: 'set', key: 'hands', value }` and
+ *   `{ type: 'both-hands' }`, and in a replay `{ type: 'forward' }` and `{ type: 'replay', open: false }`;
+ *   `{ type: 'section', index }` from the song map and `{ type: 'seek', step }` from the bars.
  * - `update(state)` shows a state: `state.model` is the Model (./model.js), of which the sign reads `practice`,
- *   `settings` and `input`; `state.layout` the Layout (view-layout.js) and `state.display` the Display (view-data.js),
- *   the same objects for as long as nothing in them changes.
+ *   `settings`, `input` and `replay`, in a replay with what was played on then as its input; `state.layout` the Layout
+ *   (view-layout.js) and `state.display` the Display (view-data.js), the same objects for as long as nothing in them changes.
  * - `heard({ level, notes })` comes 10 to 20 times a second while an input listens: `level` in dBFS (-120 is silence),
  *   `notes` `[{ midi, strength 0..1 }]`, strongest first. It moves the lamp, the meter and the names after 'Hears',
  *   by classes, transforms and opacity; the names change at most four times a second.
@@ -22,7 +23,8 @@
  *   announces itself. (A page and a sheet over it tell what passes, the first page and the songs what came of files.) So the
  *   controller's sentences say the state too ('Paused. Nothing is counted.'), and a first sentence that is the state word is
  *   for the ear alone. The words of a message are the controller's and are shown as they are.
- * - Every verdict has a word and a shape of its own; colour only says it again. Nothing is set under 25 px.
+ * - Every verdict has a word and a shape of its own; colour only says it again. Nothing is set under 25 px but 'Done' on the
+ *   narrowest phones, which is read while nobody plays: 22 px.
  * - Play-along says early, late and missed for about a second, where the state word stands, and nothing of a step in
  *   time. What the microphone gave no sign of was not heard, which is not to say that it was not played.
  * - The mark of the step before is gone within half a second of a key of the present one being heard.
@@ -41,13 +43,18 @@
  *   stays where it is.
  * - While play runs, sections and bars narrower than a finger take no taps: a hand that brushes the edge of the screen
  *   does not lose the place.
+ * - In a replay (`model.replay`) the word is 'Replay', of a recording with the day it is of, and in the place of the tempo a clock
+ *   runs. Nothing says that anything is listening, for nothing is. What the app said then stands in the line of message, and
+ *   there also what play-along says of a step, whose place the word has. The controls are five: back a bar, hold and go on,
+ *   on a bar, 'Done' and the menu, which has to go where five buttons have no room. Every section and bar takes taps.
  *
  * How it is built. Everything that can be decided without a document is a function of this file with a test of its own:
- * what the state word is (signWord, signFacts), what the big button says (mainButton), how the bars of a section are
- * filled (barCells), which sections lie behind (mapStates), how many segments of the meter a level lights (meterLit,
- * lampScale), which names follow 'Hears' (heardNames), where the sentences of a message end (sentences) and how many of
- * them its lines hold (sentencesFit), and how each line is set out in the width it has (placePlan, cellsPlan, signMetrics,
- * wordRowPlan, countPlan, fitButtonLabel, buttonPlan, buttonPlans, answerSeats).
+ * what the state word is (signWord, signFacts), what the clock of a replay says (clockText), what the big button says
+ * (mainButton), how the bars of a section are filled (barCells), which sections lie behind (mapStates), how many segments of
+ * the meter a level lights (meterLit, lampScale), which names follow 'Hears' (heardNames), where the sentences of a message end
+ * (sentences) and how many of them its lines hold (sentencesFit), and how each line is set out in the width it has (placePlan,
+ * cellsPlan, signMetrics, wordRowPlan, replayRowPlan, countPlan, fitButtonLabel, buttonPlan, buttonPlans, answerSeats,
+ * replaySeats).
  *
  * The widths of the labels are not known before the browser has set them (the label face differs from device to
  * device), so they are measured, and with them every character a sentence is written in: once for a layout and a chart,
@@ -56,7 +63,8 @@
  */
 
 import { CAP_HEIGHT, iconSvg, nameSvg, nameWidth, sentenceHtml, STATUS_ICON, textHtml } from './view-glyphs.js';
-import { COUNT_AIR, MIN_TEXT, rectIn } from './view-layout.js';
+import { COUNT_AIR, MIN_CONTROL, MIN_TEXT, rectIn } from './view-layout.js';
+import { dayShort } from './words.js';
 
 // ---------------------------------------------------------------- numbers of the drawing
 
@@ -94,6 +102,8 @@ const BUTTON_GAP_SMALL = 8;
 const BUTTON_CLEAR = 10; // px kept clear inside the edge of a button: the focus ring is drawn there
 const BUTTON_LINE = 1.04; // the height of a line of its label, in em, as in view-sign.css
 const ANSWERS_APART = 14; // px between two buttons of which only one is meant
+const WORDED = 70; // px a button needs for a word of four letters at 25 px
+const DONE_CLEAR = 5; // px free at either end of 'Done', inside its edge
 const LARGER = 1.1; // letters a tenth larger are worth a second line, and the mark beside it
 const SQUEEZE_MOST = 0.85; // a label is never drawn narrower than this share of its width
 const BEAT_LEAST = 16; // the square of a beat in the count-in
@@ -142,6 +152,7 @@ const SAID = Object.freeze({
   miss: { word: 'Missed', tone: 'miss' },
   unheard: { word: 'Not heard', tone: 'box' },
 });
+const outcome = (said, source) => SAID[said === 'miss' && source === 'mic' ? 'unheard' : said];
 
 /**
  * Every state word the sign can show, for whoever must know how wide they are (the part measures them once per
@@ -151,7 +162,7 @@ const SAID = Object.freeze({
 export const SIGN_WORDS = Object.freeze([
   'Listening', 'Hears', 'MIDI keyboard', 'MIDI', 'Screen keys', 'Keys', 'Wrong key', 'Not sure', 'Paused', 'Count in', 'The end', 'Ready',
   'Playing', 'Not listening', 'Mic trouble', 'No input', 'Starting', 'Reconnecting', 'No sound', 'Interrupted', 'No keyboard', 'Mic paused',
-  'Early', 'Late', 'Missed', 'Not heard',
+  'Early', 'Late', 'Missed', 'Not heard', 'Replay',
 ]);
 
 /**
@@ -167,11 +178,13 @@ export const SIGN_WORDS = Object.freeze([
  * which are worded by the source: 'Listening' and, while keys sound, 'Hears' for the microphone, 'MIDI
  * keyboard' and 'MIDI', 'Screen keys' and 'Keys'.
  *
- * @param {{ practice: object, settings: object, input: object }} model  the Model, or these three fields of it
+ * Before all of them comes a replay: 'Replay', and of a recording from the list the day it was made. In a box it is held.
+ *
+ * @param {{ practice: object, settings: object, input: object, replay: object | null }} model  the Model, or these fields of it
  * @param {'' | 'early' | 'late' | 'miss'} [said]  how the step ended of which play-along has something to say now
  * @returns {{ key: string, word: string, liveWord: string, tone: 'plain' | 'box' | 'unsure' | 'bad' | 'early' | 'late' | 'miss',
  *   icon: string, lamp: boolean, live: boolean }}
- *   `key`: 'count' | 'paused' | 'end' | 'ready' | 'playing' | 'off' | 'trouble' | 'starting' | 'recovering' | a
+ *   `key`: 'replay' | 'count' | 'paused' | 'end' | 'ready' | 'playing' | 'off' | 'trouble' | 'starting' | 'recovering' | a
  *   code of a critical warning | 'held' | 'wrong' | 'said' | 'unsure' | 'building' | 'listening'. `word`: the text.
  *   `liveWord`: what replaces it while keys sound (only with `live`). `tone`: how the word is drawn: bare, in a
  *   box, in a dashed box (the app is in doubt, or cannot hear), as a block of the wrong-key colour, as a block that
@@ -179,7 +192,7 @@ export const SIGN_WORDS = Object.freeze([
  *   whether the lamp is lit, which is whether what is played now is heard and counted; the meter shows a level then, and
  *   only then. `live`: whether the names of the keys sounding follow the word.
  */
-export function signWord({ practice, settings, input }, said = '') {
+export function signWord({ practice, settings, input, replay }, said = '') {
   const mode = settings.mode;
   const state = practice.state;
   const source = input.source;
@@ -187,6 +200,10 @@ export function signWord({ practice, settings, input }, said = '') {
   const critical = warnings.find((warning) => Object.hasOwn(CRITICAL, warning.code));
   const hearing = mode !== 'listen' && source !== 'none' && input.status === 'listening' && !critical;
   const say = (key, word, tone, icon = '', more = {}) => ({ key, word, liveWord: '', tone, icon, lamp: false, live: false, ...more });
+  if (replay) {
+    const day = replay.begun ? `\u00a0\u00b7 ${dayShort(replay.begun)}` : '';
+    return say('replay', `Replay${day}`, ...(state === 'paused' ? ['box', 'pause'] : ['plain', 'listen']));
+  }
   if (state === 'countin' && practice.countIn) return say('count', 'Count in', 'plain', '', { lamp: hearing });
   if (state === 'paused') return say('paused', 'Paused', 'box', 'pause');
   if (state === 'finished') return say('end', 'The end', 'box');
@@ -204,7 +221,7 @@ export function signWord({ practice, settings, input }, said = '') {
   const kind = practice.verdict.kind;
   if (kind === 'wrong') return say('wrong', 'Wrong key', 'bad', 'cross', { lamp: true });
   if (said) {
-    const { word, tone } = SAID[said === 'miss' && source === 'mic' ? 'unheard' : said];
+    const { word, tone } = outcome(said, source);
     return say('said', word, tone, STATUS_ICON[said], { lamp: true });
   }
   if (kind === 'unsure') return say('unsure', 'Not sure', 'unsure', 'q', { lamp: true });
@@ -214,17 +231,33 @@ export function signWord({ practice, settings, input }, said = '') {
 }
 
 /**
+ * The clock of a replay, in minutes and seconds, and from an hour on in hours too.
+ * @param {number} at  whole seconds: how far it is
+ * @param {number} seconds  how long it is
+ * @returns {{ long: string, short: string }}  '0:42 of 1:24' or '1:02:09 of 1:10:00', and what it says first, which stands alone
+ *   where the row is short: '0:42'
+ */
+export function clockText(at, seconds) {
+  const two = (n) => String(n).padStart(2, '0');
+  const time = (all) => {
+    const [h, m, s] = [Math.floor(all / 3600), Math.floor(all / 60) % 60, all % 60];
+    return h ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
+  };
+  return { long: `${time(at)} of ${time(seconds)}`, short: time(at) };
+}
+
+/**
  * Everything the listening sign shows for a Model, as plain data: the state word and what stands beside it.
  *
- * @param {{ practice: object, settings: object, input: object }} model
+ * @param {{ practice: object, settings: object, input: object, replay: object | null }} model
  * @param {{ names: string[], steps: object[] }} display  view-data.js Display: the names of the keys and the
  *   hands of the step that is due
  * @param {'' | 'early' | 'late' | 'miss'} [said]  as for signWord
  * @returns {{ word: ReturnType<typeof signWord>, listens: boolean,
  *   chips: Array<{ midi: number, name: string, kind: 'have' | 'wrong', hand: 'L' | 'R' | '' }>,
  *   pending: Array<'L' | 'R' | ''>, pips: { on: number, of: number } | null, beat: { beat: number, of: number } | null,
- *   last: { status: string, icon: string, label: string } | null, tempo: string, message: string,
- *   warning: { code: string, message: string, critical: boolean } | null }}
+ *   last: { status: string, icon: string, label: string } | null, tempo: string, clock: { long: string, short: string } | null,
+ *   message: string, warning: { code: string, message: string, critical: boolean } | null }}
  *   `listens`: whether there is an input whose lamp and level are worth a place (not in listen mode, not without
  *   a source). `chips`: the keys of a chord that count so far ('have': while it is being built, and after a strike that
  *   could not be made out), or the keys heard instead of the step's ('wrong'), from the lowest up, each with
@@ -237,9 +270,19 @@ export function signWord({ practice, settings, input }, said = '') {
  *   after that when it is not the tempo of the song; '' otherwise. `message`: `practice.message`. `warning`: the
  *   warning of the input to show, one that means nothing can be heard before any other, in the words of WARNING_LINES;
  *   null when there is none.
+ *   In a replay there are the word, the `clock` (clockText; null otherwise) and the message, and nothing else. What play-along
+ *   says of a step is a message then, where the app itself said nothing.
  */
-export function signFacts({ practice, settings, input }, display, said = '') {
-  const word = signWord({ practice, settings, input }, said);
+export function signFacts({ practice, settings, input, replay }, display, said = '') {
+  const word = signWord({ practice, settings, input, replay }, said);
+  if (replay) {
+    return {
+      word, listens: false, chips: [], pending: [], pips: null, beat: null, last: null, tempo: '',
+      clock: clockText(replay.at, replay.seconds),
+      message: practice.message || (said ? `${outcome(said, replay.input).word}.` : ''),
+      warning: null,
+    };
+  }
   const verdict = practice.verdict;
   const view = display.steps[clamp(practice.step, 0, display.steps.length - 1)];
   const handOf = (midi) => (view && view.L && view.L.keys.includes(midi) ? 'L' : view && view.R && view.R.keys.includes(midi) ? 'R' : '');
@@ -271,7 +314,7 @@ export function signFacts({ practice, settings, input }, display, said = '') {
   const wording = first && Object.hasOwn(WARNING_LINES, first.code) ? WARNING_LINES[first.code] : first && first.message;
   const warning = first ? { code: first.code, message: wording, critical: Object.hasOwn(CRITICAL, first.code) } : null;
   const listens = settings.mode !== 'listen' && input.source !== 'none';
-  return { word, listens, chips, pending, pips, beat, last, tempo, message: practice.message || '', warning };
+  return { word, listens, chips, pending, pips, beat, last, tempo, clock: null, message: practice.message || '', warning };
 }
 
 const PLAYED = 'I played it';
@@ -282,19 +325,21 @@ const PLAYED = 'I played it';
  * Paused: 'Continue'. Running by the clock (play-along, listen, and their count-in): 'Pause'. Follow, while it
  * listens: 'I played it', with the dashed ring when this go at the step has had a strike the app could not make
  * out (the step will end as not confirmed) and the chevrons otherwise (moved on by the player). Anything else is
- * waiting to begin: 'Play' in listen mode, 'Start' otherwise.
+ * waiting to begin: 'Play' in listen mode, 'Start' otherwise. In a replay, whatever the mode was: 'Pause', 'Continue', and once it
+ * is over 'Play again'.
  *
- * @param {{ practice: object, settings: object }} model
- * @returns {{ key: 'continue' | 'pause' | 'played' | 'played-unsure' | 'play' | 'start', label: string, icon: string,
+ * @param {{ practice: object, settings: object, replay: object | null }} model
+ * @returns {{ key: 'continue' | 'pause' | 'again' | 'played' | 'played-unsure' | 'play' | 'start', label: string, icon: string,
  *   solid: boolean, pause: boolean }}  `solid`: whether the button is the way on, and so a block of ink. 'I played it' is
  *   that only while a wrong or unsure verdict stands; otherwise the way on is to play. `pause`: whether Pause belongs
  *   beside it: play is on, and this button does something else than stop it
  */
-export function mainButton({ practice, settings }) {
+export function mainButton({ practice, settings, replay }) {
   const { state, verdict } = practice;
   const say = (key, label, icon, solid = true) => ({ key, label, icon, solid, pause: label === PLAYED });
+  if (replay && state === 'finished') return say('again', 'Play again', 'again');
   if (state === 'playing' || state === 'countin') {
-    if (settings.mode !== 'follow') return say('pause', 'Pause', 'pause');
+    if (replay || settings.mode !== 'follow') return say('pause', 'Pause', 'pause');
     const result = practice.results[practice.step];
     const solid = verdict.kind === 'wrong' || verdict.kind === 'unsure';
     return result && result.unclear > 0 ? say('played-unsure', PLAYED, 'ring', solid) : say('played', PLAYED, 'skip', solid);
@@ -670,6 +715,33 @@ export function wordRowPlan({
 }
 
 /**
+ * What the row of the state word shows in a replay, in the width it has. The word always, and with it its mark and the clock
+ * with both of its numbers. Where that is too much, the first of these that fits: the clock with the first of them alone; that
+ * without the mark; the mark without a clock; the word by itself.
+ *
+ * @param {object} need  px each
+ * @param {number} need.room  the width of the row
+ * @param {number} need.word  the state word, its block and its mark included
+ * @param {number} need.mark  how much of that the mark takes
+ * @param {number} need.long  the clock with both numbers, as wide as it gets
+ * @param {number} need.short  the same with the first alone
+ * @param {number} [need.message]  what the message keeps of the row (a one-line sign) before the clock has both numbers
+ * @param {number} [need.first]  what its first sentence needs, if that is less: the rest of the row gives way to this much only
+ * @returns {{ mark: boolean, clock: 'long' | 'short' | '' }}
+ */
+export function replayRowPlan({ room, word, mark, long, short, message = 0, first = message }) {
+  const beside = (width) => (width > 0 ? width + ROW_GAP : 0);
+  const ways = [
+    [true, 'long', word + beside(long) + beside(message)],
+    [true, 'short', word + beside(short) + beside(first)],
+    [false, 'short', word - mark + beside(short) + beside(first)],
+    [true, '', word + beside(first)],
+  ];
+  const [hasMark, clock] = ways.find(([,, width]) => width <= room) || [false, ''];
+  return { mark: hasMark, clock };
+}
+
+/**
  * How the block of a count-in is set out: its numeral with capitals as high as the block allows, and beside it the
  * words 'Count in' over a square for every beat, or in a low block both on one line, the squares as tall as the words.
  * @param {{ h: number }} count  `layout.count`
@@ -788,6 +860,36 @@ export function answerSeats({ direction, back, whole }) {
   return [{ ...back, w }, { ...back, x: end - w, w }];
 }
 
+/**
+ * How the five buttons of a replay share the block of the practice controls: along the row, or down the column. The big one has
+ * what the others leave; along the row those are no wider than its word can spare. 'Done' has the width of its own word before that.
+ * @param {{ y: number, h: number, direction: 'row' | 'column', back: import('./view-layout.js').Rect,
+ *   menu: import('./view-layout.js').Rect }} controls  `layout.controls`
+ * @returns {Record<'back' | 'main' | 'forward' | 'done', import('./view-layout.js').Rect>
+ *   & { menu: import('./view-layout.js').Rect | null }}  `menu`: null where five buttons of 64 px have no room
+ */
+export function replaySeats({ y, h, direction, back, menu }) {
+  const down = direction === 'column';
+  const room = down ? h - 16 : menu.x + menu.w - back.x;
+  const five = room >= 5 * MIN_CONTROL + 4 * 6;
+  const n = five ? 4 : 3; // the gaps, and the buttons beside the big one
+  const spare = room - (n + 1) * MIN_CONTROL;
+  const gap = down ? clamp(Math.floor(spare / n), 6, 14) : clamp(Math.floor(spare / 6), 6, 16);
+  const small = down
+    ? clamp(Math.floor((room - n * gap) / (n + 1.5)), MIN_CONTROL, 76)
+    : clamp(Math.floor((room - n * gap - 200) / n), MIN_CONTROL, back.h);
+  // What 'Done' has more than the others is the big button's, as long as that keeps its 64 px.
+  const done = down ? small : Math.max(small, Math.min(WORDED, room - n * (small + gap) - MIN_CONTROL + small));
+  const main = room - n * (small + gap) - (done - small);
+  const seats = {};
+  let at = down ? y + 8 : back.x;
+  for (const [name, size] of Object.entries({ back: small, main, forward: small, done, ...(five && { menu: small }) })) {
+    seats[name] = down ? { ...back, y: at, h: size } : { ...back, x: at, w: size };
+    at += size + gap;
+  }
+  return { menu: null, ...seats };
+}
+
 // ---------------------------------------------------------------- the part
 
 // The labels of the big button, each with the ways it can be broken into lines.
@@ -804,8 +906,15 @@ const ANSWER_LABELS = Object.freeze({
   left: [['Left hand'], ['Left', 'hand']],
   both: [['Both hands'], ['Both', 'hands']],
 });
-// The tempo as wide as it gets, with two figures and with three.
+// The same of the big button in a replay.
+const REPLAY_LABELS = Object.freeze({
+  Pause: [['Pause']],
+  Continue: [['Continue']],
+  'Play again': [['Play again'], ['Play', 'again']],
+});
+// The tempo as wide as it gets, with two figures and with three; and the clock of a replay, in both its forms.
 const TEMPO_WIDEST = ['88%', '888%'];
+const CLOCK_WIDEST = ['8:88 of 8:88', '88:88 of 88:88', '8:88:88 of 8:88:88', '8:88', '88:88', '8:88:88'];
 const barWord = (number) => (number === 0 ? 'Pickup' : `Bar ${number}`);
 const barShort = (number) => (number === 0 ? 'P' : String(number));
 
@@ -882,9 +991,11 @@ export function createSign(roots, { onAction }) {
   pips.setAttribute('role', 'img');
   const lastMark = el('span', 'sg-last', top);
   lastMark.setAttribute('role', 'img');
+  // The tempo, or the clock of a replay. What of that has no room is still there for whoever does not see it.
   const tempo = el('span', 'sg-tempo', top);
-  el('span', 'vh', tempo).textContent = 'Tempo ';
+  const tempoLead = el('span', 'vh', tempo);
   const tempoText = el('span', 'lbl', tempo);
+  const tempoRest = el('span', 'vh', tempo);
   const line = el('div', 'sg-line', sign);
   // The only live region of the page. It stays in the document, empty when there is nothing to say.
   const message = el('p', 'sg-msg txt', line);
@@ -912,6 +1023,11 @@ export function createSign(roots, { onAction }) {
   const menu = button('sg-menu', { type: 'menu', open: true });
   menu.setAttribute('aria-label', 'Menu');
   menu.setAttribute('aria-haspopup', 'dialog');
+  const forward = button('sg-forward bare', { type: 'forward' });
+  forward.setAttribute('aria-label', 'Forward');
+  forward.innerHTML = iconSvg('forward');
+  const done = button('sg-done', { type: 'replay', open: false });
+  done.setAttribute('aria-label', 'Done');
 
   // ---- the block of a count-in. It stands where the sign is, which goes on saying the same for a screen reader.
   const count = el('div', 'sg-count', roots.count);
@@ -939,9 +1055,15 @@ export function createSign(roots, { onAction }) {
   let metrics = null; // signMetrics
   let charWidths = new Map(); // what each character of running text takes in the message line, px
   let charWide = 24; // a character never met
-  let wordWidths = new Map(); // state word -> px at the sign's label size
+  let wordWidths = new Map(); // state word, tempo or clock -> px at the sign's label size
   let liveWidths = []; // the widest names three keys of this chart can have, drawn at the chips' size, the widest first
   let bigPlans = new Map(); // label of a big button -> how it is set (buttonPlans), and its lines
+  let replayPlans = new Map(); // the same for the big button of a replay
+  let replayAt = null; // replaySeats
+  let inOrder = []; // the buttons as practice has them, from the first to the last
+  let marked = []; // the small buttons whose mark may have a word beside it: [the button, the mark, the word]
+  let isWorded = false; // whether it has, in practice
+  let isReplaySet = null; // whether the buttons are those of a replay; null: neither, yet
   let mapNodes = []; // the buttons of the song map
   let mapFor = ''; // the sections they were made for, and how they are drawn
   let mapShown = [];
@@ -957,6 +1079,7 @@ export function createSign(roots, { onAction }) {
   let placeKey = '';
   let resultsShown = null; // the practice.results the place line was drawn from
   let signKey = '';
+  let clockForm = ''; // of a replay: 'long' | 'short' | ''
   let messageShown = null;
   let seenShown = ''; // which of its sentences are seen: 'from|to'
   let mainKey = '';
@@ -1059,10 +1182,12 @@ export function createSign(roots, { onAction }) {
     const fixed = items.length;
     for (const text of names) items.push({ text, size: label });
     for (const text of letters) items.push({ text, size: label }, { text, size: mapLetter });
-    const words = [...SIGN_WORDS, ...TEMPO_WIDEST];
+    const words = [...SIGN_WORDS, ...TEMPO_WIDEST, ...CLOCK_WIDEST];
     for (const text of words) items.push({ text, size: signAt.label });
     for (const text of Object.values(BUTTON_LABELS).flat(2)) items.push({ text, size: buttonSize });
     for (const text of Object.values(ANSWER_LABELS).flat(2)) items.push({ text, size: buttonSize });
+    for (const text of Object.values(REPLAY_LABELS).flat(2)) items.push({ text, size: buttonSize });
+    items.push({ text: 'Done', size: buttonSize });
     for (const char of TEXT_CHARS) items.push({ text: char, size: signAt.text, face: 'txt' });
     const widths = widthsOf(items);
     charWidths = new Map([...TEXT_CHARS].map((char, i) => [char, widths[items.length - TEXT_CHARS.length + i]]));
@@ -1203,7 +1328,10 @@ export function createSign(roots, { onAction }) {
     // The Tab key goes through them as the eye does: along the row, or down the column (where Menu stands above
     // the big button).
     const along = stacked ? 'y' : 'x';
-    arrange(controls, placed.sort(([, a], [, b]) => a[along] - b[along]).map(([node]) => node));
+    inOrder = placed.sort(([, a], [, b]) => a[along] - b[along]).map(([node]) => node);
+    replayAt = replaySeats(controlsAt);
+    seat(forward, replayAt.forward);
+    seat(done, replayAt.done);
     const labels = Object.entries(BUTTON_LABELS);
     const breaks = labels.map(([, ways]) => ways.map((lines) => take(lines.length)));
     const buttonAt = ({ w, h }) => ({ w, h, stacked, size: buttonSize });
@@ -1222,16 +1350,24 @@ export function createSign(roots, { onAction }) {
     const widest = answers[0].map((lines, way) => lines.map((_, line) => Math.max(...wide.map((one) => one[way][line]))));
     const alike = buttonPlan({ ...buttonAt(yesAt), breaks: widest });
     answers.forEach((ways, i) => bigPlans.set(ways[0][0], planned(alike, ways, wide[i])));
+    // In a replay it has another width, and its three words are set for that: all of them or none, so that it keeps its face.
+    const replayLabels = Object.entries(REPLAY_LABELS);
+    const replayBreaks = replayLabels.map(([, ways]) => ways.map((lines) => take(lines.length)));
+    const hows = buttonPlans(buttonAt(replayAt.main), replayBreaks);
+    const isBare = hows.some((how) => !how.label);
+    const alone = { icon: BUTTON_ICON, label: null };
+    replayPlans = new Map(replayLabels.map(([text, ways], i) => [text, isBare ? alone : planned(hows[i], ways, replayBreaks[i])]));
+    const doneWidth = take(1)[0] - 1; // without the pixel to spare: it has its own on either side
+    const doneSize = Math.min(buttonSize, Math.floor((buttonSize * (replayAt.done.w - 2 * DONE_CLEAR)) / doneWidth));
+    done.innerHTML = `<span class="lbl" aria-hidden="true" style="--fs:${px(doneSize)}">Done</span>`;
     // The words beside the marks of the small buttons: of all of them or of none, and in one size.
     const small = [[back, 'back', 'Back', widths[3], controlsAt.back], [menu, 'menu', 'Menu', widths[5], controlsAt.menu]];
     if (controlsAt.pause) small.push([pause, 'pause', 'Pause', widths[4], controlsAt.pause]);
     const fits = small.map(([,,, width, rect]) => fitButtonLabel(width, rect.w - 24 - BUTTON_ICON - BUTTON_GAP, buttonSize));
-    const worded = controlsAt.captions && fits.every((fit) => fit !== null && fit.squeeze === 1);
-    if (worded) vars(controls, { '--sg-label': Math.min(...fits.map((fit) => fit.size)) });
-    for (const [node, name, text] of small) {
-      node.classList.toggle('bare', !worded);
-      node.innerHTML = iconSvg(name) + (worded ? `<span class="lbl" aria-hidden="true">${text}</span>` : '');
-    }
+    marked = small.map(([node, name, text]) => [node, name, text]);
+    isWorded = controlsAt.captions && fits.every((fit) => fit !== null && fit.squeeze === 1);
+    if (isWorded) vars(controls, { '--sg-label': Math.min(...fits.map((fit) => fit.size)) });
+    isReplaySet = null;
     mainKey = '';
 
     // -- the count-in
@@ -1243,8 +1379,9 @@ export function createSign(roots, { onAction }) {
 
   // ---------------------------------------------------------------- the place line
 
-  function drawPlace(practice, mode) {
-    put('runs', practice.state === 'playing' || practice.state === 'countin', (on) => place.classList.toggle('runs', on));
+  function drawPlace({ practice, settings: { mode }, replay }) {
+    const runs = !replay && (practice.state === 'playing' || practice.state === 'countin');
+    put('runs', runs, (on) => place.classList.toggle('runs', on));
     // The results are one array for as long as a run lasts, changed in place: the revision says when. A new run
     // has a new array, and may well begin at a revision and a step this line has drawn before.
     const key = `${practice.revision}|${practice.step}|${practice.section}|${practice.range.from}|${practice.range.to}|${mode}`;
@@ -1341,9 +1478,23 @@ export function createSign(roots, { onAction }) {
   // ---------------------------------------------------------------- the listening sign
 
   const chipWidth = (chip) => Math.ceil(nameWidth(chip.name) * metrics.name) + (chip.kind ? 2 * Math.round(metrics.name * 0.14) : 0);
+  // The width of a word of the sign. One that is in no list, 'Replay' with its day, is measured when it is first asked for.
+  function widthAt(text) {
+    if (!wordWidths.has(text)) wordWidths.set(text, widthsOf([{ text, size: layout.sign.label }])[0]);
+    return wordWidths.get(text);
+  }
   const blockWidth = (text, tone, icon) =>
-    (wordWidths.get(text) || 0) + (icon ? ICON + ICON_GAP : 0) + (tone === 'plain' ? 0 : 2 * (BLOCK_PAD + BLOCK_BORDER))
+    widthAt(text) + (icon ? ICON + ICON_GAP : 0) + (tone === 'plain' ? 0 : 2 * (BLOCK_PAD + BLOCK_BORDER))
     + (tone === 'early' || tone === 'late' ? POINT : 0);
+
+  // The row of a replay (replayRowPlan), and the width its clock keeps: that of its widest form there, so that nothing moves while
+  // it counts.
+  function replayRow({ word: text, tone, icon }, seconds, share) {
+    const widest = clockText(seconds, seconds);
+    const [long, short] = [widest.long, widest.short].map((form) => widthAt(form.replace(/\d/g, '8')));
+    const row = replayRowPlan({ ...share, word: blockWidth(text, tone, icon), mark: ICON + ICON_GAP, long, short });
+    return { ...row, width: row.clock === 'long' ? long : short };
+  }
 
   // Puts the names wanted after 'Hears' on show, not more often than four times a second. `now` true: at once
   // (the state changed, which is not a matter of the microphone's flicker).
@@ -1403,8 +1554,8 @@ export function createSign(roots, { onAction }) {
 
   function drawSign(model) {
     const facts = signFacts(model, display, said);
-    const state = facts.word;
-    const counting = state.key === 'count';
+    const { word: state, clock } = facts;
+    const counting = model.practice.state === 'countin' && Boolean(model.practice.countIn); // the block of the count stands here
     const oneLine = layout.sign.lines === 1;
     // The message is what a screen reader is told. 'Paused.' beside the word 'Paused' is for the ear alone.
     const told = sentences(facts.message);
@@ -1422,8 +1573,8 @@ export function createSign(roots, { onAction }) {
       metrics.messageLines === 2 ? sentencesFit(list, textWidth, layout.sign.w - 2 * layout.margin, 2, lead) : list.length;
     const warnWhole = warned ? wholeOf(sentences(facts.warning.message), warnMark ? ICON + 8 : 0) : 0;
     const key = [
-      opening, shared.length > 1, warnMark, warnWhole,
-      state.key, state.word, state.lamp, facts.listens, facts.tempo,
+      opening, shared.length > 1, warnMark, warnWhole, counting,
+      state.key, state.word, state.tone, state.lamp, facts.listens, facts.tempo, clock ? model.replay.seconds : '',
       facts.chips.map((chip) => chip.kind + chip.midi).join(','), facts.pending.join(','),
       facts.pips ? `${facts.pips.on}/${facts.pips.of}` : '', facts.beat ? `${facts.beat.beat}/${facts.beat.of}` : '',
       facts.last ? facts.last.status : '', facts.warning ? `${facts.warning.code}:${facts.warning.message}` : '', warned,
@@ -1433,17 +1584,17 @@ export function createSign(roots, { onAction }) {
     if (key !== signKey) {
       signKey = key;
       put('counting', counting, (on) => sign.classList.toggle('counting', on));
+      put('ears', !clock, (on) => sign.setAttribute('aria-label', on ? 'What the app hears' : 'What was heard'));
       const room = layout.sign.w - 2 * layout.margin;
       const building = state.key === 'building';
       const wordWidth = blockWidth(state.word, state.tone, state.icon);
       const pipsWidth = facts.pips ? facts.pips.of * 12 + (facts.pips.of - 1) * 3 : 0;
+      // The first sentence whole, if the row can hold it; and where more sentences follow, a good half of the row.
+      const share = { room, message: shared.length > 1 ? Math.max(opening, clamp(room * 0.55, 200, 360)) : opening, first: opening };
       const ask = (wordAt, chipsAt) =>
         wordRowPlan({
-          room,
+          ...share,
           word: wordAt,
-          // The first sentence whole, if the row can hold it; and where more sentences follow, a good half of the row.
-          message: shared.length > 1 ? Math.max(opening, clamp(room * 0.55, 200, 360)) : opening,
-          first: opening,
           lamp: facts.listens ? metrics.lamp : 0,
           lampFirst: state.tone === 'plain',
           pips: pipsWidth,
@@ -1474,6 +1625,7 @@ export function createSign(roots, { onAction }) {
         const lampBoth = quiet.lamp && sounding.lamp;
         row = { ...quiet, lamp: lampBoth, meter: lampBoth ? Math.min(quiet.meter, sounding.meter) : 0, last: quiet.last && sounding.last };
       }
+      const replayed = clock && replayRow(state, model.replay.seconds, share);
 
       lampOn = state.lamp;
       liveOn = state.live && liveMost > 0;
@@ -1494,9 +1646,10 @@ export function createSign(roots, { onAction }) {
       setLevel(levelHeard);
 
       const spoken = counting && facts.beat ? `<span class="vh">: ${facts.beat.beat} of ${facts.beat.of}</span>` : '';
-      put('word', `${state.tone}|${state.icon}|${state.word}|${spoken}`, () => {
+      const wordIcon = replayed && !replayed.mark ? '' : state.icon;
+      put('word', `${state.tone}|${wordIcon}|${state.word}|${spoken}`, () => {
         word.dataset.tone = state.tone;
-        word.innerHTML = `${state.icon ? iconSvg(state.icon) : ''}<span class="lbl">${state.word}</span>${spoken}`;
+        word.innerHTML = `${wordIcon ? iconSvg(wordIcon) : ''}<span class="lbl">${state.word}</span>${spoken}`;
       });
       put('live', `${liveOn}|${state.liveWord}`, () => {
         live.hidden = !liveOn;
@@ -1545,9 +1698,15 @@ export function createSign(roots, { onAction }) {
         lastMark.dataset.status = facts.last.status;
         lastMark.innerHTML = iconSvg(facts.last.icon);
       });
-      put('tempo', row.last ? facts.tempo : '', (text) => {
-        tempo.hidden = !text;
-        tempoText.textContent = text;
+      clockForm = replayed ? replayed.clock : '';
+      put('tempo', clockForm ? `clock ${clockForm} ${replayed.width}` : row.last ? facts.tempo : '', (value) => {
+        tempo.hidden = !value;
+        tempo.classList.toggle('clock', Boolean(clockForm));
+        tempoLead.textContent = clockForm ? '' : 'Tempo ';
+        tempoText.textContent = clockForm ? '' : value;
+        tempoRest.textContent = '';
+        if (clockForm) vars(tempo, { '--sg-clock': replayed.width });
+        written.delete('clock');
       });
 
       const warning = warned ? facts.warning : null;
@@ -1556,6 +1715,14 @@ export function createSign(roots, { onAction }) {
         warn.innerHTML = warning ? sentencesHtml(warning.message, warnMark ? iconSvg(warnMark) : '', warnWhole) : '';
       });
       put('quiet', !read.length && !warned, (quiet) => sign.classList.toggle('quiet', quiet));
+    }
+
+    // A second that passes changes a text, and nothing else.
+    if (clockForm) {
+      put('clock', clock.long, () => {
+        tempoText.textContent = clock[clockForm];
+        tempoRest.textContent = clock.long.slice(clock[clockForm].length);
+      });
     }
 
     // The live region is touched only when the sentence changes, so that nothing is announced twice. Which of its sentences
@@ -1581,12 +1748,34 @@ export function createSign(roots, { onAction }) {
     vars(node, { '--bx': at.x, '--by': at.y, '--bw': at.w, '--bh': at.h });
   }
 
+  // The buttons practice has, or the five of a replay: which there are, in which order, and where Back and Menu stand, which both
+  // have. All of them stay in the document.
+  function setOut(isReplay) {
+    if (isReplay === isReplaySet) return;
+    isReplaySet = isReplay;
+    controls.setAttribute('aria-label', isReplay ? 'Replay controls' : 'Practice controls');
+    arrange(controls, isReplay ? [back, main, forward, done, menu, pause, yes, no] : [...inOrder, forward, done]);
+    const at = isReplay ? replayAt : layout.controls;
+    seat(back, at.back);
+    if (at.menu) seat(menu, at.menu);
+    menu.hidden = !at.menu;
+    forward.hidden = !isReplay;
+    done.hidden = !isReplay;
+    const hasWords = isWorded && !isReplay;
+    for (const [node, name, text] of marked) {
+      node.classList.toggle('bare', !hasWords);
+      node.innerHTML = iconSvg(name) + (hasWords ? `<span class="lbl" aria-hidden="true">${text}</span>` : '');
+    }
+  }
+
   function drawControls(model) {
     const { offer } = model.practice;
+    const isReplay = Boolean(model.replay);
     const facts = mainButton(model);
-    const key = `${offer}|${facts.key}|${facts.solid}`;
+    const key = `${isReplay ? 'replay' : offer}|${facts.key}|${facts.solid}`;
     if (key === mainKey) return;
     mainKey = key;
+    setOut(isReplay);
     const beside = !offer && facts.pause && layout.controls.pause !== null;
     pause.hidden = !beside;
     main.hidden = Boolean(offer);
@@ -1599,14 +1788,15 @@ export function createSign(roots, { onAction }) {
       letter(no, { label: ANSWER_LABELS.both[0][0], icon: 'both', solid: false });
       return;
     }
-    seat(main, beside ? layout.controls.main : layout.controls.whole);
+    seat(main, isReplay ? replayAt.main : beside ? layout.controls.main : layout.controls.whole);
     main.dataset.does = facts.key;
-    letter(main, facts);
+    main.classList.toggle('bare', isReplay && !replayPlans.get(facts.label).label); // its mark alone, as large as the others
+    letter(main, facts, isReplay ? replayPlans : bigPlans);
   }
 
   // Letters a big button: a block of ink or an outline, with its mark and its label as they were planned for it.
-  function letter(node, { label, icon, solid }) {
-    const how = bigPlans.get(label);
+  function letter(node, { label, icon, solid }, plans = bigPlans) {
+    const how = plans.get(label);
     const stacked = layout.controls.direction === 'column';
     node.classList.toggle('out', !solid);
     node.classList.toggle('stack', stacked);
@@ -1642,7 +1832,7 @@ export function createSign(roots, { onAction }) {
       if (state.layout !== layout || state.display !== display || !measuredAll) build(state.layout, state.display);
       modelShown = model;
       hearOut(model.practice, model.settings.mode);
-      drawPlace(model.practice, model.settings.mode);
+      drawPlace(model);
       drawSign(model);
       drawControls(model);
       drawCount(model.practice);
