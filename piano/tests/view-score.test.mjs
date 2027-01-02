@@ -141,13 +141,16 @@ async function installSheet({ w, h, like }) {
     show({ model, hands = 'both', piece, chart = chartOf(piece, hands), settings = {}, practice = {}, input, songTime, other = null }) {
       const whole = { from: 0, to: chart.steps.length - 1 };
       const shown = model || tools.model({
-        chart, settings: { hands, score: 'staff', chordNames: false, ...settings }, ...(input ? { input } : {}),
+        chart, settings: { hands, score: 'staff', chordNames: false, fingers: false, ...settings }, ...(input ? { input } : {}),
         practice: tools.practice(chart, { range: whole, ...practice }),
       });
-      const { names, chordNames, mode, loop } = shown.settings;
+      const { names, chordNames, mode, loop, fingers } = shown.settings;
       const facts = lay.scoreFacts(shown.chart);
-      const key = `${idOf(shown.chart)}|${chordNames}`;
-      const layout = once(key, () => ({ score: { ...lay.scoreFor(w, h, facts, { like, chordNames }), x: 0, y: 0 } }));
+      const key = `${idOf(shown.chart)}|${chordNames}|${fingers}`;
+      const sheetWith = (more) => lay.scoreFor(w, h, facts, { like, chordNames, ...more });
+      const layout = once(key, () => (
+        { score: { ...sheetWith(fingers ? { fingers: { sheet: sheetWith({}), said: false } } : {}), x: 0, y: 0 } }
+      ));
       const display = once(`${key}|${names}`, () => data.buildDisplay(shown.chart, plain, { names, chordNames }));
       score.update({ model: shown, layout: other ? { score: { ...layout.score, ...other } } : layout, display, letters: null });
       if (songTime !== undefined) score.frame({ songTime });
@@ -1452,6 +1455,82 @@ test('the mark of a step gives way to the dot of a note that reaches up to it, a
       assert.deepEqual(seen.wrong, [], `${w}x${h}`);
       assert.ok(seen.moved.length, `${w}x${h}: none had to`);
       t.diagnostic(`${w}x${h}: ${seen.moved.length} marks gave way, ${Math.min(...seen.moved)} px and larger`);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+// RUNS IN THE PAGE. The numbers of the fingers in the bars that are in sight, at every step: each in the look of its head, on the block with
+// it when it is due, and clear of whatever stands over the bars.
+async function lookAtNumbers({ hands = 'both', piece, steps, settings = {}, range }) {
+  const { show, idle, written, root, boxOf } = window.sheet;
+  const wrong = [];
+  const seen = { all: 0, due: 0, black: 0, done: 0, dim: 0, high: Infinity, marks: 0 };
+  const met = (a, b) => a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b;
+  for (const step of steps) {
+    const marks = Object.fromEntries(Array.from({ length: step }, (_, i) => [i, i % 2 ? 'skipped' : { status: 'unconfirmed', wrong: 1 }]));
+    show({ hands, piece, settings: { fingers: true, ...settings }, practice: { step, marks, ...(range ? { range } : {}) } });
+    await idle();
+    const { page } = window.sheet;
+    const over = [...root.querySelectorAll('.sc-line.on .sc-lab, .sc-line.on .sc-m path')].map(boxOf);
+    for (const line of page.lines.filter(Boolean)) {
+      for (let bar = line.from; bar <= line.to; bar++) {
+        const { items, look, places } = written(bar);
+        for (const item of items.filter(({ role }) => role === 'finger')) {
+          const bad = (what) => wrong.push(`step ${step}, bar ${bar}: the number of key ${item.midi} at ${item.at} ${what}`);
+          const isOwn = (one) => one.role === 'head' && one.step === item.step && one.midi === item.midi && one.at === item.at;
+          const [is, as] = [look(item), look(items.find(isOwn))];
+          if (is !== as) bad(`is ${is}, its head ${as}`);
+          seen.all += 1;
+          seen[is] += 1;
+          seen.high = Math.min(seen.high, item.box.b - item.box.t);
+          if (over.some((box) => met(box, item.box))) bad('meets what stands over the bars');
+          if (item.step !== step) continue;
+          seen.due += 1;
+          const block = root.querySelector(`.sc-due.hand-${item.hand}`);
+          const { l, t, r, b } = boxOf(block);
+          if (item.box.l < l || item.box.r > r || item.box.t < t + 1 || item.box.b > b - 1) bad('leaves its block');
+          const paths = [...block.querySelectorAll(`.sc-key[data-midi="${item.midi}"] path`)];
+          // The block lies on whole px and the sheet does not: what is on it is up to half a px from where it is in the bar.
+          const isAt = (x, y) => paths.some((path) => path.isPointInFill(new DOMPoint(x, y).matrixTransform(path.getScreenCTM().inverse())));
+          const isDrawn = ({ at: { x, y } }) => [0, -0.5, 0.5].some((i) => [0, -0.5, 0.5].some((j) => isAt(x + i, y + j)));
+          const its = places(item);
+          if (!its.length || its.filter(isDrawn).length < 0.95 * its.length) bad('is not whole on its block');
+        }
+      }
+    }
+    seen.marks += over.length;
+    const edge = boxOf(root);
+    for (const el of root.querySelectorAll('.sc-due:not([hidden])')) {
+      const { t, b } = boxOf(el);
+      if (t < edge.t || b > edge.b) wrong.push(`step ${step}: the block leaves the sheet`);
+    }
+  }
+  return { wrong: [...new Set(wrong)].slice(0, 6), seen };
+}
+
+test('the number of a finger goes with its head: on the block when it is due, grey when it is over, and nothing stands on it', async (t) => {
+  const from = (first, count) => Array.from({ length: count }, (_, i) => first + i);
+  const walks = [
+    { steps: from(84, 26) }, { steps: from(60, 8), range: { from: 40, to: 70 }, settings: { loop: true } },
+    { hands: 'right', steps: from(70, 14) }, { hands: 'left', steps: from(50, 12), settings: { chordNames: true } },
+    { piece: 'dotted', steps: from(0, 26) }, { piece: 'tied', steps: from(60, 24) }, { piece: 'short', steps: from(0, 30) },
+    { piece: 'high', steps: from(14, 14) }, { piece: 'graces', steps: from(0, 16) },
+  ];
+  for (const [room, theme] of [[UNDER, 'light'], [BESIDE, 'light'], [LAPTOP, 'dark']]) {
+    const { context, page, problems } = await openSheet(room, { theme, scale: 2 });
+    const all = {};
+    try {
+      for (const walk of walks) {
+        const { wrong, seen } = await page.evaluate(lookAtNumbers, walk);
+        assert.deepEqual([wrong, problems], [[], []], `${room.w}x${room.h}, ${walk.piece ?? 'the song'} ${walk.hands ?? ''}`);
+        if (!seen.all) continue;
+        assert.ok(seen.high >= 9 - 0.01, `${room.w}x${room.h}: ${seen.high} px high`);
+        for (const key of ['all', 'due', 'black', 'done', 'dim']) all[key] = (all[key] ?? 0) + seen[key];
+      }
+      assert.ok(all.due > 50 && Math.min(all.black, all.done, all.dim) > 50, JSON.stringify(all));
+      t.diagnostic(`${room.w}x${room.h}: ${JSON.stringify(all)}`);
     } finally {
       await context.close();
     }

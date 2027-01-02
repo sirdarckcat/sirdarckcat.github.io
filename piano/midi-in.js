@@ -1,4 +1,4 @@
-// Web MIDI input: the keys of every connected MIDI keyboard, reported as they go down and up.
+// Web MIDI input: the keys and the sustain pedal of every connected MIDI keyboard, reported as they go down and up.
 //
 // Nothing is asked of the browser until openMidiInput() is called, since asking shows a
 // permission prompt. A browser without Web MIDI and a refused permission are ordinary outcomes,
@@ -7,8 +7,11 @@
 const STATUS_KIND = 0xf0; // the high four bits of a status byte say what the message is, the low four its channel
 const NOTE_OFF = 0x80;
 const NOTE_ON = 0x90;
-const NOTE_MESSAGE_BYTES = 3; // status, key, velocity
+const CONTROL = 0xb0;
+const MESSAGE_BYTES = 3; // of each of these: status, key and velocity, or status, controller and value
 const FULL_VELOCITY = 127;
+const SUSTAIN = 64; // the controller that is the right pedal ...
+const PEDAL_DOWN = 64; // ... and the value from which on it is down
 const UNNAMED_INPUT = 'MIDI input';
 // The names a refusal comes under: the user's or the browser's own no, and a permissions policy
 // that keeps MIDI from the page (which is also what older browsers called the user's no).
@@ -22,7 +25,7 @@ function quietly(promise) {
 }
 
 /**
- * Opens every MIDI input the browser knows and reports the keys played on them.
+ * Opens every MIDI input the browser knows and reports what is played on them.
  *
  * @param {object} [handlers]
  * @param {(midi: number, velocity: number, isOn: boolean, timeSeconds: number) => void} [handlers.onNote]
@@ -31,7 +34,11 @@ function quietly(promise) {
  *   velocity 0 is a key coming up, as MIDI has it. `timeSeconds` is when the message was
  *   received: on the clock of `performance.now()` (seconds since the page's time origin), which
  *   is not the clock of an AudioContext, unless `clock` gives another. Every other kind of
- *   message (pedals, wheels, timing clock, system exclusive) is ignored.
+ *   message (wheels, other pedals, timing clock, system exclusive) is ignored.
+ * @param {(isDown: boolean, timeSeconds: number) => void} [handlers.onPedal]
+ *   called when the sustain pedal goes down or comes up, on any input and any channel, with the
+ *   time as `onNote` has it. What lies between the two (some pedals tell how far they are down) is
+ *   not reported. The pedal is up at first, and down as long as one of several is.
  * @param {(state: { supported: boolean, granted: boolean, inputs: string[] }) => void} [handlers.onState]
  *   called once when the outcome of asking is known, and again whenever the list of connected
  *   inputs changes (a keyboard plugged in or removed). `supported` is false when MIDI cannot be
@@ -47,10 +54,10 @@ function quietly(promise) {
  *   it is called no handler is called again. It may be called more than once, and is there
  *   (doing nothing) when access was not granted.
  *
- * Inputs connected later are listened to as they appear. When an input goes away with keys still
- * down, those keys are reported as released, so that no note is left hanging.
+ * Inputs connected later are listened to as they appear. When an input goes away with keys or the
+ * pedal still down, those are reported as released, so that no note is left hanging.
  */
-export async function openMidiInput({ onNote, onState, clock } = {}) {
+export async function openMidiInput({ onNote, onPedal, onState, clock } = {}) {
   let closed = false;
   const note = (...args) => {
     if (!closed && typeof onNote === 'function') onNote(...args);
@@ -89,15 +96,29 @@ export async function openMidiInput({ onNote, onState, clock } = {}) {
     return inert;
   }
 
-  const listening = new Map(); // input -> { listener, down: the keys held on it }
+  const listening = new Map(); // input -> { listener, down: the keys held on it, pedal: whether that is }
   let reported = null; // the list of names last passed to onState, as JSON
+  let pedalDown = false; // as last passed to onPedal
+
+  // Tells of the pedal when it has changed, all inputs taken together.
+  function pedal(time) {
+    const isDown = [...listening.values()].some((one) => one.pedal);
+    if (isDown === pedalDown) return;
+    pedalDown = isDown;
+    if (!closed && typeof onPedal === 'function') onPedal(isDown, time);
+  }
 
   function listen(input) {
     const down = new Set();
-    const listener = (event) => {
+    const one = { down, pedal: false };
+    one.listener = (event) => {
       const data = event.data;
-      if (!data || data.length < NOTE_MESSAGE_BYTES) return;
+      if (!data || data.length < MESSAGE_BYTES) return;
       const kind = data[0] & STATUS_KIND;
+      if (kind === CONTROL && data[1] === SUSTAIN) {
+        one.pedal = data[2] >= PEDAL_DOWN;
+        pedal(receivedAt(event));
+      }
       if (kind !== NOTE_ON && kind !== NOTE_OFF) return;
       const [, midi, velocity] = data;
       const isOn = kind === NOTE_ON && velocity > 0;
@@ -105,8 +126,8 @@ export async function openMidiInput({ onNote, onState, clock } = {}) {
       else down.delete(midi);
       note(midi, isOn ? velocity / FULL_VELOCITY : 0, isOn, receivedAt(event));
     };
-    listening.set(input, { listener, down });
-    input.addEventListener('midimessage', listener);
+    listening.set(input, one);
+    input.addEventListener('midimessage', one.listener);
     // A port delivers nothing until it is open, and only assigning onmidimessage opens one unasked.
     quietly(input.open());
   }
@@ -134,6 +155,7 @@ export async function openMidiInput({ onNote, onState, clock } = {}) {
 
     const time = present();
     for (const midi of hanging) note(midi, 0, false, time);
+    pedal(time);
     if (changed) state({ supported: true, granted: true, inputs });
   }
 

@@ -58,9 +58,13 @@ export const FIXTURE_NAMES = Object.freeze([
 
 const SETTINGS = Object.freeze({
   mode: 'follow', hands: 'both', input: 'mic', tempo: 1, through: false, loop: false, octaves: false, autoAdvance: 3, accompany: false,
-  headphones: false, clicks: true, keySounds: true, transpose: 0, theme: 'auto', score: 'names', names: 'letters', chordNames: true,
-  lyrics: true,
+  headphones: false, clicks: true, keySounds: true, replay: true, transpose: 0, theme: 'auto', score: 'names', names: 'letters',
+  chordNames: true, lyrics: true, fingers: true,
 });
+// What the page takes for now: 27 December 2026, half past seven in the evening. (Made like this it says the same in every time zone.)
+const NOW = new Date(2026, 11, 27, 19, 30).getTime();
+const ROOM = 500e6; // bytes the recordings may take
+const SECOND = 23e3; // bytes that a second of one takes
 const NO_SONG = Object.freeze({ id: '', title: '', keyName: '', bpm: 0, lyrics: false });
 const NOT_RETRYABLE = ['insecure-context', 'unsupported', 'blocked-by-embedder', 'midi-unsupported', 'host-never', 'host-late'];
 const CONFIRMED = ['hit', 'early', 'late'];
@@ -105,9 +109,21 @@ const CHECK_CHORD = Object.freeze({
  *     played); `offer` (''); `message` (''); `countIn` (null); `autoAdvance` (3); `finished` (false: true puts the
  *     step past the end).
  *   - `input(source = 'mic', status = 'listening', more)`: Model.input.
- *   - `menu(chart, practice, overrides)`: a Menu with the chart's sections.
+ *   - `replay(chart, options)`: a whole Model in which what was played on that chart is heard again. Of the recording: `seconds` (84)
+ *     and `at` (12, or all of them where it is over), `input` ('mic': what it was played on), `id` ('' for the pass just played) and
+ *     `begun` (0, or for one with an id the time of the last but one of `takes`). `step` (required) and the rest are those of
+ *     `practice`, but for two. `state` ('playing', or 'finished' with `finished`) is that of the replay, and changes nothing of what
+ *     was made of the step then. `finished`: the stretch (that of the step) had been played to its end by then, its last step too. So
+ *     { finished: true, state: 'playing' } is the last chord while it rings, and { state: 'finished' } alone is over where play had
+ *     been broken off. `settings`, `menu` and `notice` as for `model`; the hands and the transposition are those of the chart, and
+ *     the menu offers the pass just played where that is what is heard.
+ *   - `takes(more)`: five recordings of the song (TakeEntry), of four days and in every way of playing, the newest first, as they are
+ *     listed at `menu().now`. `more` is merged over every one of them.
+ *   - `menu(chart, practice, overrides)`: a Menu with the chart's sections. `now` is 27 December 2026, 19:30. What is not said
+ *     otherwise goes by `takes` ([]): the `room` is what those take of them that are kept, and the song on the stand has as many.
  *   - `summary(chart, practice, more)`: a SummaryView of the practice's stretch, counted from its results, with
- *     `more.input` ('mic': what the pass was judged by), `more.timed`, `more.title`, `more.next`, `more.best`.
+ *     `more.input` ('mic': what the pass was judged by), `more.timed`, `more.title`, `more.next`, `more.best`, `more.replay` (0),
+ *     `more.takes` (0).
  *   - `trouble(error, kind = 'mic', midiAvailable = true)`: a Trouble from { code, message, hint, detail }.
  */
 export function fixtureTools(song) {
@@ -163,6 +179,9 @@ export function fixtureTools(song) {
       practice: null,
       soundcheck: null,
       summary: null,
+      trouble: null,
+      replay: null,
+      recording: settings.replay ? 'device' : 'off',
       opening: { busy, error, said },
       menu: null,
       notice: null,
@@ -173,11 +192,14 @@ export function fixtureTools(song) {
     };
   }
 
+  function stretchOf(one, step) {
+    const section = one.sections[one.steps[Math.min(step, one.steps.length - 1)].section];
+    return { from: section.firstStep, to: section.lastStep };
+  }
+
   function practice(one, options) {
     const { step, state = 'playing', played = 'hit', marks = {}, offer = '', message = '', countIn = null, finished = false } = options;
-    const { autoAdvance = SETTINGS.autoAdvance } = options;
-    const section = one.sections[one.steps[Math.min(step, one.steps.length - 1)].section];
-    const range = options.range || { from: section.firstStep, to: section.lastStep };
+    const { autoAdvance = SETTINGS.autoAdvance, range = stretchOf(one, step) } = options;
     const results = one.steps.map(() => ({ status: 'pending', offset: null, wrong: 0, unclear: 0 }));
     if (played !== 'pending') for (let i = range.from; i < Math.min(step, range.to + 1); i++) results[i].status = played;
     for (const [index, mark] of Object.entries(marks)) Object.assign(results[index], typeof mark === 'string' ? { status: mark } : mark);
@@ -201,9 +223,52 @@ export function fixtureTools(song) {
     };
   }
 
+  // As in the app what was made of a step then stays on show when the replay is paused, or over; behind the last step there is none.
+  function replay(one, options) {
+    const { finished = false, state = finished ? 'finished' : 'playing', verdict, settings, menu: over = null, notice = null } = options;
+    const { seconds = 84, at = state === 'finished' ? seconds : 12, input: played = 'mic' } = options;
+    const { id = '', begun = id ? takes()[3].at : 0, range = stretchOf(one, options.step) } = options;
+    const step = finished ? range.to + 1 : options.step;
+    const then = practice(one, { ...options, step, range, verdict: { kind: finished ? 'none' : 'waiting', ...verdict } });
+    return model({
+      chart: one,
+      settings: { ...settings, hands: one.hands, transpose: one.transpose },
+      input: input('mic', 'paused'),
+      practice: { ...then, state },
+      replay: { at, seconds, input: played, id, begun },
+      menu: over && !id ? { ...over, replay: seconds } : over,
+      notice,
+    });
+  }
+
+  function takes(more = {}) {
+    const on = (...moment) => new Date(...moment).getTime();
+    const entry = (id, at, one) => ({
+      id: `take-${id}`, at, name: '', seconds: 84, input: 'mic', mode: 'follow', hands: 'both', tempo: 1, transpose: 0, title: 'Part A 1',
+      steps: 106, confirmed: 97, wrong: 0, rounds: 1, kept: true, ...one, ...more,
+    });
+    return [
+      entry('5', on(2026, 11, 27, 18, 42), { wrong: 6 }),
+      entry('4', on(2026, 11, 27, 8, 5), { name: 'Without a stop', title: song.title, seconds: 372, steps: 952, confirmed: 881 }),
+      entry('3', on(2026, 11, 26, 21, 10), {
+        mode: 'along', hands: 'right', tempo: 0.8, title: 'Bridge', seconds: 48, steps: 19, confirmed: 17, wrong: 12, rounds: 6,
+      }),
+      entry('2', on(2026, 11, 19, 18, 42), { input: 'midi', title: 'Bars 7 to 8', seconds: 120, steps: 28, confirmed: 28, rounds: 9 }),
+      entry('1', on(2025, 11, 19, 17, 3), {
+        input: 'keys', hands: 'left', transpose: -2, seconds: 31, steps: 65, confirmed: 14, wrong: 1, rounds: 0,
+      }),
+    ];
+  }
+
   function menu(one, play, overrides = {}) {
     const current = play ? play.section : one.steps[0].section;
     const done = [1, 0.86, 0.4, 0.12, 0, 0, 0, 0, 0, 0];
+    const { takes: listed = [] } = overrides;
+    const kept = listed.filter((take) => take.kept);
+    const bytes = kept.reduce((sum, { seconds }) => sum + seconds * SECOND, 0);
+    const songs = overrides.songs || [
+      { id: song.id, title: song.title, current: true, seconds: 153, lyrics: one.lyrics.length > 0, kept: true },
+    ];
     return {
       at: 'menu',
       sections: one.sections.map((section, index) => ({
@@ -219,7 +284,6 @@ export function fixtureTools(song) {
       importError: '',
       imported: '',
       importBusy: false,
-      songs: [{ id: song.id, title: song.title, current: true, seconds: 153, lyrics: one.lyrics.length > 0, kept: true }],
       noLyrics: one.lyrics.length ? '' : 'This song has no lyrics.',
       tuning: 'The piano is 18 cents flat. Adjusted.',
       version: '1.0',
@@ -227,13 +291,21 @@ export function fixtureTools(song) {
       noHand: '',
       screenNote: '',
       app: { kept: false, install: '', update: false },
+      replay: 0,
+      takes: listed,
+      room: { count: kept.length, songs: kept.length ? 1 : 0, bytes, limit: ROOM },
+      takesNote: '',
+      reading: '',
+      now: NOW,
       ...overrides,
+      songs: songs.map((entry) => ({ takes: entry.current ? listed.length : 0, ...entry })),
     };
   }
 
   // Counts a stretch as the controller does (app.js summarizePass): the marks bar by bar, and up to three hard
   // spots of one or two bars, the costliest first.
-  function summary(one, play, { input = 'mic', timed = false, title = '', next = null, best = null } = {}) {
+  function summary(one, play, more = {}) {
+    const { input = 'mic', timed = false, title = '', next = null, best = null, replay = 0, takes = 0 } = more;
     const counts = { confirmed: 0, unconfirmed: 0, moved: 0, missed: 0, early: 0, late: 0, wrong: 0 };
     const tally = (into, mark) => {
       if (CONFIRMED.includes(mark.status)) into.confirmed += 1;
@@ -289,7 +361,7 @@ export function fixtureTools(song) {
         to: marks[marks.length - 1].step,
       };
     });
-    return { title, input, steps: play.range.to - play.range.from + 1, ...counts, timed, bars, spots, next, best };
+    return { title, input, steps: play.range.to - play.range.from + 1, ...counts, timed, bars, spots, next, best, replay, takes };
   }
 
   const trouble = (error, kind = 'mic', midiAvailable = true) => ({
@@ -303,7 +375,7 @@ export function fixtureTools(song) {
     ways: (kind === 'midi' ? ['mic', 'keys', 'listen'] : ['midi', 'keys', 'listen']).filter((way) => way !== 'midi' || midiAvailable),
   });
 
-  return { song, chart, divided, rewritten, stepIn, keyLabel, model, practice, input, menu, summary, trouble };
+  return { song, chart, divided, rewritten, stepIn, keyLabel, model, practice, input, replay, takes, menu, summary, trouble };
 }
 
 /**

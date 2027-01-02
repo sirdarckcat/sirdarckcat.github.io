@@ -638,7 +638,7 @@ const sizeOf = (value) => Math.max(MIN_SIDE, Math.round(Number(value)) || 0);
  * @param {{ hands?: 'both' | 'right' | 'left', whiteRight?: number, whiteLeft?: number, whiteBoth?: number,
  *   chordRight?: number, chordLeft?: number, alone?: boolean, screenKeys?: boolean, names?: 'letters' | 'solfege',
  *   pause?: boolean, score?: 'names' | 'staff', staff?: object | null, scoreFor?: Function, chordNames?: boolean,
- *   lyrics?: boolean }} [facts]
+ *   lyrics?: boolean, fingers?: boolean }} [facts]
  *   what the layout must know about the music and the settings, all of it optional
  *   (view-data's chartFacts gives the first seven). `hands`: which hands are practised ('both').
  *   `whiteRight`, `whiteLeft`, `whiteBoth`: how many white keys a keyboard needs to show the right hand, the left
@@ -650,7 +650,8 @@ const sizeOf = (value) => Math.max(MIN_SIDE, Math.round(Number(value)) || 0);
  *   `score`: 'staff' to have the part as sheet music ('names'); that takes two things of score-layout.js: `staff`, what
  *   scoreFacts says of the chart, and `scoreFor` itself, which says how a sheet fills a rectangle. `chordNames`: whether
  *   the sheet has the names of the chords over it (false). `lyrics`: whether the words of the song are to stand under the
- *   music (false).
+ *   music (false). `fingers`: whether the sheet has the numbers of the fingers (false). Everything is where it is without them, and as large,
+ *   but the notes, which make room for them; where those would become too small there are none (`score.finger` is 0).
  * @returns {Layout}
  */
 export function layoutFor(width, height, facts = {}) {
@@ -904,9 +905,14 @@ function sheetUnder(W, H, { staff, scoreFor, ...facts }, names) {
   const scale = scaleFor(W, H);
   const options = { like: W >= 1200 && H > PHONE_SIDE ? SPACE_LIKED_WIDE : SPACE_LIKED, chordNames: Boolean(facts.chordNames) };
   const sheets = new Map(); // height and liked size -> the sheet in it, or null: the same heights come up with every kind of keyboard
+  const likes = new Map(); // and a sheet -> the size that was liked for it
   const sheetOf = (high, like) => {
     const key = `${high} ${like}`;
-    if (!sheets.has(key)) sheets.set(key, scoreFor(place.w, high, staff, { ...options, like }));
+    if (!sheets.has(key)) {
+      const sheet = scoreFor(place.w, high, staff, { ...options, like });
+      sheets.set(key, sheet);
+      likes.set(sheet, like);
+    }
     return sheets.get(key);
   };
   const barsIn = (score) => (score ? score.rows * score.cols : 0);
@@ -1013,6 +1019,11 @@ function sheetUnder(W, H, { staff, scoreFor, ...facts }, names) {
   const plain = bestOf(without);
   const best = (facts.lyrics && withWords(plain)) || plain;
   const { worth, line, high, score, board, band, room, lyrics = null } = best;
+  // What stands where has been weighed without the numbers of the fingers: no keyboard, no line and no bar goes for them. Any keyboard
+  // under a sheet has the keys of every hand that is practised, and says its fingers.
+  const fingered = facts.fingers
+    ? scoreFor(place.w, high, staff, { ...options, like: likes.get(score), fingers: { sheet: score, said: Boolean(board) } })
+    : score;
   const rows = board ? rowsIn(board, room) : [];
   const heights = share(rows, room);
   const items = [fixed('place', line), fixed('sheet', high), fixed('lyrics', band), ...rows.map((row, i) => fixed(row.key, heights[i]))];
@@ -1021,7 +1032,7 @@ function sheetUnder(W, H, { staff, scoreFor, ...facts }, names) {
   const { column } = board || boards[0];
   const layout = arranged(W, H, lyrics ? { ...known, lyrics: true } : known, scale, {
     ...column, items, hands: board ? column.hands : [], placeRows: line === place.h ? place.rows : 1, lyrics,
-    music: { score, numeral: names.flag.single },
+    music: { score: fingered, numeral: names.flag.single },
   });
   return { layout, worth, dear: worth < WORTH_LEFT * plain.worth };
 }

@@ -631,6 +631,34 @@ test('a key is held only while a finger should be on it', (t) => {
   }
 });
 
+test('every strike names its fingers in the order of its keys, and every held key the finger that is on it', (t) => {
+  // A song that is too long for fingers has a chart like this one: every finger is 0.
+  const bare = {
+    ...charts.both, fingered: false,
+    steps: charts.both.steps.map((step) => ({ ...step, notes: step.notes.map((note) => ({ ...note, finger: 0 })) })),
+  };
+  for (const [hands, chart] of Object.entries({ ...everyChart, 'both, without fingers': bare })) {
+    const { display } = displayOf(chart, [390, 844]);
+    const onKey = new Map(); // key -> the finger that struck it last
+    const seen = { struck: 0, held: 0 };
+    chart.steps.forEach(({ notes }, i) => {
+      const view = display.steps[i];
+      const where = `${hands}: step ${i}`;
+      for (const hand of ['R', 'L']) {
+        const own = notes.filter((note) => note.hand === hand);
+        assert.deepEqual(view[hand] ? view[hand].fingers : [], own.map(({ finger }) => finger), where);
+      }
+      const held = [...view.holds.R, ...view.holds.L];
+      assert.deepEqual(view.holdFingers, Object.fromEntries(held.map((midi) => [midi, onKey.get(midi)])), where);
+      for (const { midi, finger } of notes) onKey.set(midi, finger);
+      seen.struck += notes.filter(({ finger }) => finger > 0).length;
+      seen.held += Object.values(view.holdFingers).filter((finger) => finger > 0).length;
+    });
+    assert.ok(chart.fingered ? seen.struck > 1000 && seen.held > 0 : !seen.struck && !seen.held, `${hands}: ${JSON.stringify(seen)}`);
+    t.diagnostic(`${hands}: ${seen.struck} keys struck and ${seen.held} held with a finger`);
+  }
+});
+
 test('"the same again" and the repeat count are said of one hand striking the very same keys', (t) => {
   // No key of the song comes more than four times in a row, and none goes on over a bar line. Here one does, struck at these beats:
   // over the first line, once more after a rest of two beats, begun anew after a longer one, and begun anew with the second part.

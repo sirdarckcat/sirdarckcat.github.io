@@ -30,6 +30,14 @@ import { BARS_WORTH } from './view-layout.js';
  *   same: the width of a cell, that of the narrowest one in which nothing touches in any bar of the song (`tight`), what nearly every bar
  *   needs, and `most` what serves all of them
  * @property {boolean} pickup  the first bar is only the end of one
+ * @property {Numbered | null} fingered  what they need with the numbers of the fingers; null where the chart has none
+ */
+
+/**
+ * The same with the numbers of the fingers written over and under the staves: `rows`, `usual` and `cell` are as in ScoreFacts, in the same
+ * widths and higher. `numbersIn(space)`: those that engraving.js writes in notes of this size, px of a space; the same object for sizes in
+ * which they are equally high.
+ * @typedef {Pick<ScoreFacts, 'rows' | 'usual' | 'cell'> & { numbersIn: (space: number) => import('./engraving.js').Fingers }} Numbered
  */
 
 /**
@@ -60,6 +68,7 @@ import { BARS_WORTH } from './view-layout.js';
  * @property {number} foot  px kept free under the staves of a row
  * @property {number} number  size of a bar number, px
  * @property {number} chord  size of a chord name, px; 0 when they are not shown
+ * @property {number} finger  height of the numbers of the fingers, px; 0 when they are not shown
  * @property {number} worth  0 to 1, for comparing: how well it reads (size against what is liked, bars in sight, bars that are
  *   squeezed)
  */
@@ -84,6 +93,13 @@ const LEAN_MOST = 0.6; // and a little more where that makes room for one px mor
 const ASIDE = 1.15; // the notes give up so much of their size at the most for all those bars to stand on one staff
 const SMALLER = 0.9; // and so much they keep of it in a loop that needs room for its signs: else a bar fewer stands on the sheet for that
 const CHORD_SIZES = [25, 20]; // px: the smaller one only where the notes grow by it
+const FINGER_LIKED = 1.4; // spaces: how high the number of a finger is,
+const FINGER_LEAST = 9; // and px, at the least, to be read from a piano stool
+// Numbers make the notes smaller. A keyboard under the sheet says every finger already: then they are not worth notes that are hard to
+// read from there. (With 8 px a tablet held upright had numbers for one song and none for the next, for want of a twentieth of a px.)
+// Where the sheet alone can say them the notes give way further, as far as a player who leans forward a little goes along with.
+const SPACE_SAID = 7.5; // px, with a keyboard
+const SPACE_UNSAID = 6; // and without one
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 const total = ({ above, pitch, below }) => above + pitch + below;
@@ -93,6 +109,9 @@ const quantile = (list, share) => {
   const sorted = [...list].sort((a, b) => a - b);
   return sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))];
 };
+
+// How high the numbers are in notes of this size, in spaces. It goes by steps, so that few sizes of them are ever worked out.
+const fingerIn = (space) => Math.max(FINGER_LIKED, Math.ceil((20 * FINGER_LEAST) / space - 1e-6) / 20);
 
 const known = new WeakMap(); // chart -> ScoreFacts
 const begun = new WeakMap(); // chart -> the work on them, as far as it has come
@@ -162,32 +181,6 @@ function* readFacts(chart) {
     if (!heads.has(key)) heads.set(key, engraveHead({ clef, signature }, hands).reach);
     return heads.get(key);
   };
-  const runs = [];
-  for (const [from, to] of runsOf(measures.length)) {
-    const run = [];
-    for (let i = from; i < to; i++) {
-      const single = readBar(measures, i, hands);
-      run.push({
-        needs: barNeeds(measures[i], hands, beside(i)), reach: barReach(measures[i], beside(i)), clef: clefsOf(measures[i]),
-        alone: spanOf([single.reach], hands, headOf(USUAL_CLEF)),
-      });
-      yield;
-    }
-    runs.push(run);
-  }
-  const rows = [null];
-  for (let cols = 1; cols <= COLS_MOST; cols++) {
-    const wide = [];
-    const high = [];
-    for (const run of runs) {
-      for (let from = 0; from === 0 || from + cols <= run.length; from++) {
-        const row = run.slice(from, from + cols);
-        wide.push(row.reduce((sum, { needs }) => sum + needs.least, 0));
-        high.push(total(spanOf(row.map(({ reach }) => reach), hands, headOf(row[0].clef))));
-      }
-    }
-    rows.push({ wide: Math.max(quantile(wide, NEARLY_ALL) / SQUEEZE, quantile(wide, 0.8)), high: quantile(high, NEARLY_ALL) });
-  }
   // Where the steps stand goes by what is written: a note that was played a little before the bar line may be written behind it.
   const barOf = new Int32Array(chart.steps.length).fill(-1);
   const placeOf = new Float64Array(chart.steps.length).fill(Infinity);
@@ -208,25 +201,95 @@ function* readFacts(chart) {
     barOf[i] = Math.max(barOf[i], i ? barOf[i - 1] : 0);
     placeOf[i] = Math.max(placeOf[i] < Infinity ? placeOf[i] : 0, i ? placeOf[i - 1] : 0);
   }
+  const numbersIn = chart.fingered ? numbersOf(chart, barOf) : null;
+  // How far bars reach, in a row and alone, as they are and with the numbers as high as they are in all but the smallest notes.
+  const reachesOf = (i, fingers) => ({
+    reach: barReach(measures[i], { ...beside(i), fingers }),
+    alone: spanOf([readBar(measures, i, hands, { ...byItself(measures, i), fingers }).reach], hands, headOf(USUAL_CLEF)),
+  });
+  const runs = [];
+  for (const [from, to] of runsOf(measures.length)) {
+    const run = [];
+    for (let i = from; i < to; i++) {
+      run.push({
+        needs: barNeeds(measures[i], hands, beside(i)), clef: clefsOf(measures[i]), plain: reachesOf(i, null),
+        numbered: numbersIn && reachesOf(i, numbersIn(SPACE_SAID)),
+      });
+      yield;
+    }
+    runs.push(run);
+  }
+  const widths = [null];
+  for (let cols = 1; cols <= COLS_MOST; cols++) {
+    const wide = rowsOf(runs, cols).map((row) => row.reduce((sum, { needs }) => sum + needs.least, 0));
+    widths.push(Math.max(quantile(wide, NEARLY_ALL) / SQUEEZE, quantile(wide, 0.8)));
+  }
+  const all = runs.flat();
+  const widest = Math.max(...all.map(({ needs }) => squeezed(needs, SQUEEZE_MOST)));
+  const wide = Math.max(widths[1], Math.min(widest, widths[1] * 1.15));
+  const tight = Math.max(...all.map(({ needs }) => needs.tight));
+  // `kind`: 'plain' or 'numbered'.
+  const needsOf = (kind) => {
+    const serving = (share) => {
+      const of = (key) => quantile(all.map((bar) => bar[kind].alone[key]), share);
+      return { above: of('above'), pitch: of('pitch'), below: of('below') };
+    };
+    const highOf = (row) => total(spanOf(row.map((bar) => bar[kind].reach), hands, headOf(row[0].clef)));
+    const rows = widths.map((width, cols) => width && { wide: width, high: quantile(rowsOf(runs, cols).map(highOf), NEARLY_ALL) });
+    return { rows, usual: serving(0.9), cell: { wide, tight, ...serving(0.97), most: serving(1) } };
+  };
   const bars = [];
   for (let bar = 0, step = 0; bar < measures.length; bar++) {
     const firstStep = step;
     while (step < barOf.length && barOf[step] === bar) step++;
     bars.push({ firstStep, lastStep: step - 1, origin: origins[bar] });
   }
-  const measured = runs.flat();
-  const serving = (share) => {
-    const of = (key) => quantile(measured.map(({ alone }) => alone[key]), share);
-    return { above: of('above'), pitch: of('pitch'), below: of('below') };
-  };
-  const widest = Math.max(...measured.map(({ needs }) => squeezed(needs, SQUEEZE_MOST)));
-  const wide = Math.max(rows[1].wide, Math.min(widest, rows[1].wide * 1.15));
-  const tight = Math.max(...measured.map(({ needs }) => needs.tight));
   return {
-    hands, notation, bars, barOf, placeOf, head: engraveHead({ clef: USUAL_CLEF, signature }, hands).width, rows,
-    usual: serving(0.9), cell: { wide, tight, ...serving(0.97), most: serving(1) }, pickup: measures.length > 1 && measures[0].start > 0,
+    hands, notation, bars, barOf, placeOf, head: engraveHead({ clef: USUAL_CLEF, signature }, hands).width, ...needsOf('plain'),
+    pickup: measures.length > 1 && measures[0].start > 0, fingered: numbersIn && { ...needsOf('numbered'), numbersIn },
   };
 }
+
+// Every row of so many bars that the measured runs have in them; each run is one where it is shorter than that.
+const rowsOf = (runs, cols) => runs.flatMap((run) => (
+  Array.from({ length: Math.max(1, run.length - cols + 1) }, (_, from) => run.slice(from, from + cols))
+));
+
+/**
+ * Which of the fingers a chart knows are written, for `numbersIn` of Numbered. Left out is what goes without saying: the inner keys of a
+ * chord; what a hand has struck just like that at its step before in the same bar, the same keys, or two and more as far from one another,
+ * with the same fingers; and an octave or what is wider, where its outer keys are for 1 and 5. That goes by the music alone, so a note
+ * has its number on every sheet and in every place of that, or on none.
+ */
+function numbersOf({ steps }, barOf) {
+  const written = new Map();
+  const nameOf = (step, midi) => 128 * step + midi;
+  for (const hand of ['R', 'L']) {
+    let before = '';
+    steps.forEach((step, i) => {
+      const notes = step.notes.filter((note) => note.hand === hand); // from the lowest up
+      if (!notes.length) return;
+      const [low, high] = [notes[0], notes[notes.length - 1]];
+      const lowest = notes.length > 1 ? low.midi : 0;
+      const shape = `${barOf[i]}|${notes.map(({ midi, finger }) => `${midi - lowest}:${finger}`).join()}`;
+      const isAgain = shape === before;
+      before = shape;
+      const isOctave = high.midi - low.midi >= 12 && low.finger + high.finger === 6 && Math.abs(low.finger - high.finger) === 4;
+      if (isAgain || isOctave) return;
+      for (const { midi, finger } of new Set([low, high])) written.set(nameOf(i, midi), finger);
+    });
+  }
+  const of = (step, midi) => written.get(nameOf(step, midi)) ?? 0;
+  const sizes = new Map(); // how high they are -> what engraving.js is given
+  return (space) => {
+    const high = fingerIn(space);
+    if (!sizes.has(high)) sizes.set(high, { of, high });
+    return sizes.get(high);
+  };
+}
+
+// What bars need on a sheet, with the numbers of the fingers or without.
+const needsIn = (facts, { finger }) => (finger ? facts.fingered : facts);
 
 /** @typedef {Partial<Record<Hand, import('./engraving.js').Reach>>} Reaches */
 
@@ -255,11 +318,20 @@ const leant = ({ above, pitch, below }, lean) => ({ above: Math.max(0, above - l
  * @param {number} width  px
  * @param {number} height  px
  * @param {ScoreFacts} facts  scoreFacts(chart)
- * @param {{ like?: number, chordNames?: boolean }} [options]  `like`: the size that is liked, px of a space
- * @returns {ScoreLayout | null} null when not even one bar can be read in it
+ * @param {{ like?: number, chordNames?: boolean, fingers?: { sheet: ScoreLayout, said: boolean } | null }} [options]  `like`: the size
+ *   that is liked, px of a space. `fingers`: the numbers of the fingers are to stand on the `sheet` that was made for the same rectangle
+ *   without them. It keeps its rows and its bars, in smaller notes; `said`: a keyboard beside it says every finger as well
+ * @returns {ScoreLayout | null} null when not even one bar can be read in it; the very `sheet` where numbers would make its notes too
+ *   small, or where the chart has none
  */
-export function scoreFor(width, height, facts, { like = 10, chordNames = false } = {}) {
+export function scoreFor(width, height, facts, { like = 10, chordNames = false, fingers = null } = {}) {
   if (!facts) return null;
+  if (fingers) {
+    const { sheet, said } = fingers;
+    const { rows, cols } = sheet;
+    const one = facts.fingered && gridFor(width, height, facts, { like, chordNames, rows, cols, numbered: true });
+    return one && one.space >= (said ? SPACE_SAID : SPACE_UNSAID) ? one : sheet;
+  }
   let best = null;
   for (let rows = 1; rows <= ROWS_MOST; rows++) {
     for (let cols = 1; cols <= COLS_MOST; cols++) {
@@ -285,8 +357,9 @@ function cellsOf({ cell }, cols) {
   return { wide: cols * cell.wide + (cols - 1) * GUTTER, high: all > nearly * ASIDE ? nearly : all, most: all };
 }
 
-function gridFor(w, h, facts, { like, chordNames, rows, cols }) {
-  const { wide, high, most: highest = high } = rows > 1 ? facts.rows[cols] : cellsOf(facts, cols);
+function gridFor(w, h, facts, { like, chordNames, rows, cols, numbered = false }) {
+  const needs = numbered ? facts.fingered : facts;
+  const { wide, high, most: highest = high } = rows > 1 ? needs.rows[cols] : cellsOf(needs, cols);
   const pad = clamp(Math.round(w * 0.012), 4, 16);
   const number = clamp(Math.round(like * 1.5), 15, 20);
   const least = Math.floor(h / rows);
@@ -304,7 +377,7 @@ function gridFor(w, h, facts, { like, chordNames, rows, cols }) {
     made = {
       w, h, space, rows, cols, unit: rows > 1 ? 'row' : 'bar', head, cellW: (w - 2 * pad - head - (cols - 1) * gutter) / cols, gutter,
       rowH, gap: Math.floor((h - rows * rowH) / (rows + 1)), rail, marks, pad, foot, number, chord,
-      worth: worthOf(space, like, rows * cols),
+      finger: numbered ? fingerIn(space) * space : 0, worth: worthOf(space, like, rows * cols),
     };
     if (space >= like) break;
   }
@@ -645,9 +718,11 @@ export function smallClef(clef) {
   return { item: { ...item, x: left, size }, reach: { top: at(top), bottom: at(bottom) } };
 }
 
+const byItself = (measures, index) => ({ previous: measures[index].newMetre ? NOTHING : null, next: null });
+
 // What stands at the edges of a bar that is turned by itself. It cannot count on what stands beside it: it writes what is new in it
 // at its own beginning. `reach`: how far its ink goes, with that.
-function readBar(measures, index, hands, beside = { previous: measures[index].newMetre ? NOTHING : null, next: null }) {
+function readBar(measures, index, hands, beside) {
   const measure = measures[index];
   const clefs = hands.filter((hand) => {
     const { clef } = measure.staves[hand];
@@ -662,8 +737,8 @@ function readBar(measures, index, hands, beside = { previous: measures[index].ne
 }
 
 // The bars of a line and what each of them asks for: `fixed` for what stands at its ends, which cannot be pushed together, and the rest
-// for its notes. `reaches`: how far the ink of each goes.
-function readLine({ hands, notation: { measures } }, { unit }, line, { repeat = null, doubles = null, end = -1 }) {
+// for its notes. `reaches`: how far the ink of each goes, with the numbers of `fingers`.
+function readLine({ hands, notation: { measures } }, { unit }, line, { repeat = null, doubles = null, end = -1 }, fingers = null) {
   const bars = [];
   const wants = [];
   const reaches = [];
@@ -677,6 +752,7 @@ function readLine({ hands, notation: { measures } }, { unit }, line, { repeat = 
       next: index < line.to || last ? measures[index + 1] ?? null : null,
       last,
       row,
+      fingers,
     };
     let clefs = [];
     let reach = null;
@@ -701,7 +777,7 @@ function readLine({ hands, notation: { measures } }, { unit }, line, { repeat = 
 const inkOf = ({ rowH, rail, marks, foot }) => rowH - rail - marks - foot;
 
 // Whether all bars that are turned one by one have room on one staff, in notes of this size.
-const isShared = ({ cell }, layout, space) => total(leant(cell.most, LEAN_MOST)) * space <= inkOf(layout);
+const isShared = (facts, layout, space) => total(leant(needsIn(facts, layout).cell.most, LEAN_MOST)) * space <= inkOf(layout);
 
 // Whether every bar has room in its cell, in notes of this size.
 const isCelled = (facts, layout, space) => facts.cell.tight * space <= sized(facts, layout, space).cellW + CELL_LOSS;
@@ -730,7 +806,8 @@ function arrange(facts, layout, space, span) {
   const alone = layout.unit === 'bar';
   const high = inkOf(layout) / space;
   const within = (value, low, most) => Math.max(low, Math.min(value, most));
-  const common = alone ? sharedStaff(facts, high) : facts.usual;
+  const needs = needsIn(facts, layout);
+  const common = alone ? sharedStaff(needs, high) : needs.usual;
   const spare = high - total(common);
   const pitch = common.pitch && within(common.pitch + 0.5 * spare, common.pitch, Math.max(common.pitch, PITCH_MOST));
   const above = common.above + 0.5 * Math.max(0, high - common.above - pitch - common.below);
@@ -775,21 +852,33 @@ export function usualTops(facts, sheet) {
 export function planLine(facts, sheet, line, signs = {}) {
   const { hands, notation: { measures, signature } } = facts;
   const alone = sheet.unit === 'bar';
-  const { bars, wants, reaches } = readLine(facts, sheet, line, signs);
+  const numbersFor = (size) => (sheet.finger ? facts.fingered.numbersIn(size) : null);
+  let { space } = sheet;
+  let fingers = numbersFor(space);
+  let { bars, wants, reaches } = readLine(facts, sheet, line, signs, fingers);
   const sum = (field) => wants.reduce((all, want) => all + want[field], 0);
   const gutter = alone && signs.cell ? sheet.gutter : 0;
   const w = alone ? gutter + sheet.cellW : sheet.w - 2 * sheet.pad;
   const clef = alone ? USUAL_CLEF : clefsOf(measures[line.from]);
-  const span = spanOf(reaches, hands, engraveHead({ clef, signature }, hands).reach);
-  let { space } = sheet;
+  const ends = engraveHead({ clef, signature }, hands).reach;
   const ink = inkOf(sheet);
   const squeeze = alone || (sheet.pickup && line.from === 0) ? SQUEEZE_MOST : sheet.squeeze;
   const narrow = (most) => wants.reduce((all, want) => all + squeezed(want, most), 0);
   // Few songs have a bar that has no room in its cell. It would be cut off by the edge of the sheet, or its notes stand on one another.
-  const fits = alone
+  const fitsIn = (span) => (alone
     ? Math.min(ink / total(leant(span, LEAN_MOST)), (sheet.cellW + CELL_LOSS) / (sum('fixed') + narrow(SQUEEZE_CELL)))
-    : Math.min(ink / total(span), w / (facts.head + sum('fixed') + narrow(squeeze)));
-  if (fits < space) space = Math.max(1, Math.floor(fits / sheet.grain)) * sheet.grain;
+    : Math.min(ink / total(span), w / (facts.head + sum('fixed') + narrow(squeeze))));
+  let span = spanOf(reaches, hands, ends);
+  for (;;) {
+    const fits = fitsIn(span);
+    if (fits < space) space = Math.max(1, Math.floor(fits / sheet.grain)) * sheet.grain;
+    // In smaller notes the numbers are as high as they were, and so reach over more spaces.
+    const others = numbersFor(space);
+    if (others === fingers) break;
+    fingers = others;
+    ({ bars, wants, reaches } = readLine(facts, sheet, line, signs, fingers));
+    span = spanOf(reaches, hands, ends);
+  }
   const tops = topsAt(facts, sheet, space, arrange(facts, sheet, space, span));
 
   // Bars that are missing, as they are at the end of the song alone, leave their share of the row empty, as far as those that are there

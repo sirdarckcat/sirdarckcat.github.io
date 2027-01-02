@@ -530,6 +530,127 @@ test('planLine: no bar is pressed together while the row it stands in has room l
   assert.ok(alone > 10, `${alone} rows had room left`);
 });
 
+// ------------------------------------------------------------------------------------------- the numbers of the fingers
+
+// The numbers a hand is given on the sheet for quarters with these keys and fingers, 'C4:1 E4:3 G4:5' each: '1 5' for every quarter.
+function numbersFor(hand, quarters) {
+  const keys = quarters.map((text) => `${text.split(' ').map((key) => key.split(':')[0]).join('+')}:24`).join(' ');
+  const chart = chartOf({ key: [0, false], R: 'r:96', L: 'r:96', [hand]: keys });
+  chart.steps.forEach(({ notes }, i) => quarters[i].split(' ').forEach((key, k) => Object.assign(notes[k], { finger: Number(key.at(-1)) })));
+  const { of } = scoreFacts(chart).fingered.numbersIn(10);
+  return chart.steps.map(({ notes }, i) => notes.map(({ midi }) => of(i, midi) || '-').join(' '));
+}
+
+test('the numbers of the fingers: what goes without saying has none, and everything else has its own', () => {
+  const cases = [
+    ['each key its finger, also when one comes back', ['C4:1', 'D4:2', 'C4:1', 'C4:2'], ['1', '2', '1', '2']],
+    ['the inner keys of a chord have none', ['C4:1 E4:2 G4:5', 'C4:1 D4:2 F4:3 A4:5', 'C4:1 E4:3', 'B3:1'], ['1 - 5', '1 - - 5', '1 3', '1']],
+    ['the same key again', ['C4:1', 'C4:1', 'C4:3', 'C4:3'], ['1', '-', '3', '-']],
+    ['and in the next bar once more', ['C4:1', 'D4:2', 'E4:3', 'F4:4', 'F4:4', 'F4:4', 'E4:3', 'D4:2'], ['1', '2', '3', '4', '4', '-', '3', '2']],
+    ['the same chord, and one of the same shape', ['C4:1 E4:3', 'C4:1 E4:3', 'D4:1 F#4:3', 'D4:1 F4:3'], ['1 3', '- -', '- -', '1 3']],
+    ['but not with other fingers, or other keys inside', ['C4:1 E4:2 G4:5', 'C4:1 F4:2 G4:5', 'C4:1 E4:3', 'C4:2 E4:4'],
+      ['1 - 5', '1 - 5', '1 3', '2 4']],
+    ['a single key that only goes on has its own', ['C4:1', 'D4:1', 'E4:1', 'F4:1'], ['1', '1', '1', '1']],
+    ['an octave with 1 and 5, and what is wider', ['C4:1 C5:5', 'C4:1 E4:2 C5:5', 'C4:1 D5:5', 'C4:1 B4:5'], ['- -', '- - -', '- -', '1 5']],
+    ['but not with other fingers', ['C4:1 C5:4', 'C4:1 C5:5', 'C4:1 C5:4', 'C4:2 C5:5'], ['1 4', '- -', '1 4', '2 5']],
+  ];
+  for (const [what, quarters, wanted] of cases) assert.deepEqual(numbersFor('R', quarters), wanted, what);
+  assert.deepEqual(numbersFor('L', ['C3:5 C4:1', 'C3:5 G3:1', 'D3:5 A3:1', 'E3:5 G3:3 C4:1']), ['- -', '5 1', '- -', '5 - 1']);
+
+  // The same by another way through the whole song: 1,310 of its 2,581 notes have one.
+  let [all, written] = [0, 0];
+  for (const hands of HANDS) {
+    const chart = song.chart(hands);
+    const facts = scoreFacts(chart);
+    const { of } = facts.fingered.numbersIn(10);
+    for (const hand of facts.hands) {
+      const struck = chart.steps.map(({ notes }, step) => ({ step, bar: facts.barOf[step], notes: notes.filter((note) => note.hand === hand) }))
+        .filter(({ notes }) => notes.length);
+      struck.forEach(({ step, bar, notes }, i) => {
+        const before = struck[i - 1];
+        const by = before && before.notes.length === notes.length ? notes[0].midi - before.notes[0].midi : null;
+        const isAgain = by !== null && before.bar === bar && (by === 0 || notes.length > 1)
+          && notes.every(({ midi, finger }, k) => midi - before.notes[k].midi === by && finger === before.notes[k].finger);
+        const ends = [notes[0], notes[notes.length - 1]];
+        const isOctave = ends[1].midi - ends[0].midi >= 12 && ends.map(({ finger }) => finger).sort().join() === '1,5';
+        for (const note of notes) {
+          const wanted = isAgain || isOctave || !ends.includes(note) ? 0 : note.finger;
+          assert.equal(of(step, note.midi), wanted, `${hands}, step ${step}, key ${note.midi}`);
+          if (hands === 'both') all += 1;
+          if (hands === 'both' && wanted) written += 1;
+        }
+      });
+    }
+  }
+  assert.deepEqual([written, all], [1310, 2581]);
+});
+
+test('scoreFor: with the numbers of the fingers a sheet keeps its rows and bars, and the notes stay large enough or it is as it was', (t) => {
+  const told = [];
+  for (const hands of HANDS) {
+    const facts = scoreFacts(song.chart(hands));
+    for (const [name, w, h, like] of ROOMS) {
+      for (const chordNames of [false, true]) {
+        const sheet = scoreFor(w, h, facts, { like, chordNames });
+        assert.equal(sheet.finger, 0);
+        const [alone, beside] = [false, true].map((said) => scoreFor(w, h, facts, { like, chordNames, fingers: { sheet, said } }));
+        for (const [one, least] of [[alone, 6], [beside, 7.5]]) {
+          const where = `${name}, ${hands}: ${sheet.space} px, ${one.space} with numbers`;
+          if (one === sheet) continue;
+          for (const key of ['w', 'h', 'rows', 'cols', 'unit', 'pad', 'foot', 'number']) assert.equal(one[key], sheet[key], where);
+          assert.ok(one.space >= least && one.space <= sheet.space, where);
+          assert.ok(one.finger >= 9 && one.finger >= 1.4 * one.space - TINY && one.finger <= 1.5 * one.space + TINY, `${where}: ${one.finger}`);
+          assert.ok(one.rows * one.rowH + (one.rows + 1) * one.gap <= h, where);
+        }
+        // A keyboard that says them as well asks more of the notes, and of nothing else.
+        assert.deepEqual(beside, alone.space < 7.5 ? sheet : alone, `${name}, ${hands}`);
+        if (!chordNames) told.push(`${name} ${hands} ${sheet.space} ${alone.finger ? alone.space : 'none'} ${beside.finger ? beside.space : 'none'}`);
+      }
+    }
+  }
+  t.diagnostic(told.join('; '));
+  // In a song that is too long to have fingers there are no numbers.
+  const facts = { ...scoreFacts(song.chart('both')), fingered: null };
+  const sheet = scoreFor(1440, 738, facts, { like: 12.5 });
+  assert.equal(scoreFor(1440, 738, facts, { like: 12.5, fingers: { sheet, said: false } }), sheet);
+});
+
+test('planLine: with the numbers of the fingers no ink leaves the row or meets the other staff, and no number is too small', (t) => {
+  let [lines, own, smaller] = [0, 0, 0];
+  for (const hands of HANDS) {
+    const facts = scoreFacts(song.chart(hands));
+    const { measures } = facts.notation;
+    const [first, last] = [facts.hands[0], facts.hands[facts.hands.length - 1]];
+    for (const [name, w, h, like] of ROOMS) {
+      for (const grain of [1, 1 / 2, 1 / 3]) {
+        const plain = scoreFor(w, h, facts, { like });
+        const layout = scoreFor(w, h, facts, { like, fingers: { sheet: plain, said: false } });
+        if (layout === plain) continue;
+        const sheet = sheetFor(facts, layout, grain);
+        for (const line of linesOf(facts, sheet)) {
+          const plan = planLine(facts, sheet, line);
+          const where = `${name}, ${hands}, ${1 / grain} px to one, bars ${line.from} to ${line.to}`;
+          lines += 1;
+          if (plan.space === sheet.space) own += 1;
+          else smaller = Math.max(smaller, 1 - plan.space / sheet.space);
+          const lean = sheet.unit === 'bar' ? 0.6 * plan.space + TINY : TINY;
+          for (const { index, beside } of plan.bars) {
+            assert.ok(beside.fingers.high * plan.space >= 9 - TINY, `${where}: ${beside.fingers.high * plan.space} px high`);
+            const reach = barReach(measures[index], beside);
+            const [high, low] = [plan.tops[first] + reach[first].top * plan.space, plan.tops[last] + reach[last].bottom * plan.space];
+            assert.ok(high >= sheet.rail + sheet.marks - lean, `${where}: ${high} px from the top`);
+            assert.ok(low <= sheet.rowH - sheet.foot + TINY, `${where}: ${low} of ${sheet.rowH} px`);
+            const between = plan.tops[last] + reach[last].top * plan.space - plan.tops[first] - reach[first].bottom * plan.space;
+            assert.ok(first === last || between >= -TINY, `${where}: ${between} px between the hands`);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(lines > 1000 && own / lines > 0.9, `${own} of ${lines} lines in the size of their sheet`);
+  t.diagnostic(`${own} of ${lines} lines in the size of their sheet, the smallest ${(100 * smaller).toFixed(0)} % smaller`);
+});
+
 const boxOf = ({ name, x, y, size }) => {
   const [l, t, r, b] = GLYPHS[name].box.map((value) => (value * size) / UNITS);
   return { l: x + l, t: y + t, r: x + r, b: y + b };

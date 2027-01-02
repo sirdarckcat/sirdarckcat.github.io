@@ -1,6 +1,7 @@
 // Turns a Song into what a player has to do: the steps to strike one after another, with the
 // bars, sections and timing the page needs to draw them and a practice session needs to judge them.
 
+import { fingersOf } from './fingering.js';
 import { countUpTo, countWhile, endOfPlaying, SONG_LIMITS, songBars, soundEnds, struckTogether } from './song.js';
 import { raisedInPiece, transposeKey, transposeSymbol } from './theory.js';
 
@@ -11,6 +12,9 @@ const HAND_LETTERS = { both: ['L', 'R'], right: ['R'], left: ['L'] };
 const DEFAULT_TEMPO = [{ tick: 0, bpm: 120 }];
 const DEFAULT_TIME_SIGNATURES = [{ tick: 0, num: 4, den: 4 }];
 const DEFAULT_SECTIONS = [{ label: 'Song', tick: 0 }];
+// To find the fingers takes several times as long as all the rest of a chart. A song of this many notes opens with them about as quickly as
+// the largest there can be (see SONG_LIMITS) without them; that one would take three times as long.
+const MOST_FINGERED = 20000; // notes
 
 /**
  * A note of a chart.
@@ -22,6 +26,9 @@ const DEFAULT_SECTIONS = [{ label: 'Song', tick: 0 }];
  * @property {number} time  where it is struck, in seconds from tick 0 at the written tempo
  * @property {number} seconds  how long the key is held down at the written tempo; the pedal is
  *   not counted (see `held` and song.pedal for what rings on)
+ * @property {number} finger  which finger strikes it: 1 the thumb to 5 the little finger, as fingering.js suggests; 0 for none, as
+ *   for every note of a chart that is not `fingered`. It is the same whether the hand is practised alone or with the other; in the
+ *   chart's `context` it is 0
  */
 
 /**
@@ -83,6 +90,8 @@ const DEFAULT_SECTIONS = [{ label: 'Song', tick: 0 }];
  *   key, it is a copy as well, whose key has a list `raised` for noteName (see raisedInPiece in theory.js)
  * @property {'both' | 'right' | 'left'} hands  the hands being practised
  * @property {number} transpose  semitones
+ * @property {boolean} fingered  whether its notes say which finger strikes them. Those of a song of more than 20000 notes, both hands
+ *   counted, do not: it would be opened too slowly
  * @property {Step[]} steps  in playing order
  * @property {ChartSection[]} sections  in order; sections without steps are left out
  * @property {Array<{ number: number, tick: number, time: number, num: number, den: number }>} bars
@@ -620,13 +629,16 @@ export function buildChart(song, { hands = 'both', transpose = 0 } = {}) {
     : endTick;
   const bars = songBars({ ppq, timeSignatures, endTick: lastBarEnd });
   const barAt = (tick) => bars[Math.max(0, countWhile(bars, (bar) => bar.tick <= tick) - 1)];
-  const chartNote = ({ midi, hand, tick, dur }) => {
-    const time = tickToTime(tick);
-    return { midi, hand, tick, dur, time, seconds: tickToTime(tick + dur) - time };
+  const timed = (note) => {
+    const time = tickToTime(note.tick);
+    return { ...note, time, seconds: tickToTime(note.tick + note.dur) - time };
   };
 
   const selected = notes.filter((note) => HAND_LETTERS[hands].includes(note.hand));
   const others = hands === 'both' ? [] : notes.filter((note) => !HAND_LETTERS[hands].includes(note.hand));
+  const fingered = song.notes.length <= MOST_FINGERED;
+  const fingerOf = fingered ? fingersFor(selected, together, timed) : () => 0;
+  const chartNote = ({ midi, hand, tick, dur }) => ({ ...timed({ midi, hand, tick, dur }), finger: fingerOf(hand, tick, midi) });
   const ends = soundEnds(selected, source.pedal ?? []);
   const ringing = ringingKeys();
   const steps = [];
@@ -702,6 +714,7 @@ export function buildChart(song, { hands = 'both', transpose = 0 } = {}) {
     song: named(source, notes, together),
     hands,
     transpose,
+    fingered,
     steps,
     sections: sections.map(({ source: i, firstStep, lastStep }) => {
       const { label, tick } = songSections[i];
@@ -814,6 +827,22 @@ function ringingKeys() {
       }
     },
   };
+}
+
+// Says which finger strikes a key, by the hand, the tick and the key: 0 for a note that is not among these. Each hand is fingered by
+// itself, from what is struck together in it alone, so that the other changes nothing.
+function fingersFor(notes, together, timed) {
+  const fingers = new Map();
+  const nameOf = (hand, tick, midi) => `${hand} ${tick} ${midi}`;
+  for (const hand of HAND_LETTERS.both) {
+    const own = notes.filter((note) => note.hand === hand);
+    if (own.length === 0) continue;
+    const chords = together(own).map((group) => keysOfStep(group, () => 0).map(timed));
+    fingersOf(chords, hand).forEach((chord, c) => {
+      chord.forEach((finger, k) => fingers.set(nameOf(hand, chords[c][k].tick, chords[c][k].midi), finger));
+    });
+  }
+  return (hand, tick, midi) => fingers.get(nameOf(hand, tick, midi)) ?? 0;
 }
 
 // The keys of a step, ascending, from the notes struck together: a key that occurs twice among

@@ -79,7 +79,7 @@ test('all that written music needs is there', () => {
     'flag8thUp', 'flag8thDown', 'flag16thUp', 'flag16thDown', 'flag32ndUp', 'flag32ndDown',
     'accidentalFlat', 'accidentalNatural', 'accidentalSharp', 'accidentalDoubleFlat', 'accidentalDoubleSharp',
     'restWhole', 'restHalf', 'restQuarter', 'rest8th', 'rest16th', 'rest32nd',
-    ...digits('timeSig'), ...digits('tuplet'),
+    ...digits('timeSig'), ...digits('tuplet'), ...digits('fingering').slice(0, 6),
     'ottavaAlta', 'ottavaBassaVb',
   ].sort());
   assert.equal(UNITS, 250);
@@ -174,6 +174,13 @@ test('the shapes are the right way up and as large as the staff wants them', () 
     const [l, , r, foot] = spaces(`tuplet${i}`);
     assert.ok(Math.abs(foot) < 0.05 && r - l > 0.4 && r - l < 1.6, `tuplet${i}`);
   }
+  // Those of the fingers stand upright and are all of one height, so that they can be set in the same size and one over the other.
+  const heights = Array.from({ length: 6 }, (_, i) => {
+    const [l, t, r, b] = spaces(`fingering${i}`);
+    assert.ok(Math.abs(b) < 0.05 && r - l > 0.4 && r - l < b - t, `fingering${i}`);
+    return b - t;
+  });
+  assert.ok(Math.min(...heights) === 1.4 && Math.max(...heights) < 1.46, `${heights}`);
 });
 
 test('lines are at the upper end of what is usual', () => {

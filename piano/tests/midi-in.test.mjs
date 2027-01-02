@@ -112,6 +112,7 @@ function atPageTime(ms, fn) {
 // Opens the MIDI input on a browser whose requestMIDIAccess gives `access`, recording every call.
 async function openOn(access, options = {}) {
   const notes = [];
+  const pedals = [];
   const states = [];
   const requests = [];
   const navigator = {
@@ -123,15 +124,18 @@ async function openOn(access, options = {}) {
   const handle = await withNavigator(navigator, () =>
     openMidiInput({
       onNote: (...args) => notes.push(args),
+      onPedal: (...args) => pedals.push(args),
       onState: (state) => states.push(state),
       ...options,
     })
   );
-  return { handle, notes, states, requests };
+  return { handle, notes, pedals, states, requests };
 }
 
 const NOTE_ON = 0x90;
 const NOTE_OFF = 0x80;
+const CONTROL = 0xb0;
+const SUSTAIN = 64;
 
 // ------------------------------------------------------------- asking
 
@@ -221,6 +225,7 @@ test('every handler is optional', async () => {
   const requestMIDIAccess = () => Promise.resolve(access);
   const handle = await withNavigator({ requestMIDIAccess }, () => openMidiInput());
   keyboard.send([NOTE_ON, 60, 100], 10);
+  keyboard.send([CONTROL, SUSTAIN, 127], 20);
   access.unplug(keyboard);
   handle.close();
   await withNavigator({}, () => openMidiInput());
@@ -273,10 +278,14 @@ test('notes on every channel are taken', async () => {
 
 test('every other kind of message is ignored', async () => {
   const keyboard = new FakeInput('Keys');
-  const { notes } = await openOn(new FakeAccess([keyboard]));
+  const { notes, pedals } = await openOn(new FakeAccess([keyboard]));
   const others = [
     [0xa0, 60, 50], // polyphonic key pressure
-    [0xb0, 64, 127], // sustain pedal down
+    [0xa0, 64, 127], // the same, of the key that has the pedal's number
+    [0xb0, 1, 127], // modulation wheel
+    [0xb0, 66, 127], // the middle pedal
+    [0xb0, 67, 127], // the left pedal
+    [0xb0, 64], // the right one, cut short
     [0xb0, 123, 0], // all notes off
     [0xc0, 5], // program change
     [0xd0, 90], // channel pressure
@@ -291,9 +300,59 @@ test('every other kind of message is ignored', async () => {
   for (const bytes of others) keyboard.send(bytes, 500);
   keyboard.dispatch('midimessage', { timeStamp: 500 });
   keyboard.dispatch('midimessage', { data: null, timeStamp: 500 });
-  assert.deepEqual(notes, []);
+  assert.deepEqual([notes, pedals], [[], []]);
   keyboard.send([NOTE_ON, 60, 100], 600);
   assert.equal(notes.length, 1, 'and the input still works after them');
+});
+
+// ------------------------------------------------------------- the sustain pedal
+
+test('the sustain pedal is down from 64 on, and is told when it changes, on whatever channel', async () => {
+  const keyboard = new FakeInput('Keys');
+  const { pedals, notes } = await openOn(new FakeAccess([keyboard]));
+  // A pedal that tells how far it is down sends every step of the way.
+  const values = [[0, 100], [30, 110], [63, 120], [64, 130], [90, 140], [127, 150], [127, 160], [70, 170], [63, 180], [0, 190]];
+  for (const [value, ms] of values) keyboard.send([CONTROL, SUSTAIN, value], ms);
+  assert.deepEqual(pedals, [[true, 0.13], [false, 0.18]]);
+  keyboard.send([CONTROL | 9, SUSTAIN, 127], 300);
+  keyboard.send([CONTROL | 9, SUSTAIN, 0], 400);
+  assert.deepEqual(pedals.slice(2), [[true, 0.3], [false, 0.4]]);
+  assert.deepEqual(notes, []);
+});
+
+test('two keyboards: the pedal is down as long as one of the two is', async () => {
+  const upper = new FakeInput('Upper');
+  const lower = new FakeInput('Lower');
+  const { pedals } = await openOn(new FakeAccess([upper, lower]));
+  upper.send([CONTROL, SUSTAIN, 127], 100);
+  lower.send([CONTROL, SUSTAIN, 127], 200);
+  upper.send([CONTROL, SUSTAIN, 0], 300);
+  assert.deepEqual(pedals, [[true, 0.1]]);
+  lower.send([CONTROL, SUSTAIN, 0], 400);
+  assert.deepEqual(pedals, [[true, 0.1], [false, 0.4]]);
+});
+
+test('a pedal that is still down when its keyboard goes away comes up, after the keys; plugged in again it begins up', async () => {
+  const keyboard = new FakeInput('Keys');
+  const access = new FakeAccess([keyboard]);
+  const order = [];
+  const { pedals } = await openOn(access, {
+    clock: () => 7,
+    onNote: (midi, velocity, isOn) => order.push([midi, isOn]),
+    onPedal: (...args) => order.push(args) && pedals.push(args),
+  });
+  atPageTime(1000, () => {
+    keyboard.send([CONTROL, SUSTAIN, 100], 400);
+    keyboard.send([NOTE_ON, 60, 100], 1000);
+    access.unplug(keyboard, { keep: true });
+    assert.deepEqual(order, [[true, 6.4], [60, true], [60, false], [false, 7]], 'on the given clock, as the keys');
+    keyboard.state = 'connected';
+    access.dispatch('statechange', { port: keyboard });
+    keyboard.send([CONTROL, SUSTAIN, 0], 1000);
+    assert.equal(pedals.length, 2, 'it was up');
+    keyboard.send([CONTROL, SUSTAIN, 127], 1000);
+    assert.deepEqual(pedals[2], [true, 7]);
+  });
 });
 
 test('a message without a usable time stamp is stamped on arrival', async () => {
@@ -449,8 +508,9 @@ test('close detaches everything and nothing is reported afterwards', async () =>
   const first = new FakeInput('First');
   const second = new FakeInput('Second');
   const access = new FakeAccess([first, second]);
-  const { handle, notes, states } = await openOn(access);
+  const { handle, notes, pedals, states } = await openOn(access);
   first.send([NOTE_ON, 60, 100], 100); // still down when the input is closed
+  first.send([CONTROL, SUSTAIN, 127], 100); // and so is this
   assert.equal(access.count('statechange'), 1);
   handle.close();
   assert.equal(access.count('statechange'), 0);
@@ -459,13 +519,16 @@ test('close detaches everything and nothing is reported afterwards', async () =>
   assert.equal(first.closed, 1, 'the ports are given back');
   assert.equal(second.closed, 1);
 
-  const before = { notes: notes.length, states: states.length };
+  const told = () => [notes.length, pedals.length, states.length];
+  const before = told();
+  assert.deepEqual(before, [1, 1, 1]);
   // a browser would deliver nothing now; make sure of it even if one did
   first.connection = 'open';
   first.send([NOTE_OFF, 60, 0], 200);
+  first.send([CONTROL, SUSTAIN, 0], 200);
   access.plug(new FakeInput('Too Late'));
   access.unplug(second);
-  assert.deepEqual({ notes: notes.length, states: states.length }, before);
+  assert.deepEqual(told(), before);
 
   handle.close();
   assert.equal(first.closed, 1, 'closing twice does nothing more');
@@ -476,6 +539,7 @@ test('a handler may close the input from inside a call', async () => {
   const two = new FakeInput('Two');
   const access = new FakeAccess([one, two]);
   const notes = [];
+  const pedals = [];
   const states = [];
   let handle = null;
   const requestMIDIAccess = () => Promise.resolve(access);
@@ -485,18 +549,21 @@ test('a handler may close the input from inside a call', async () => {
         notes.push(args);
         if (!args[2]) handle.close(); // at the first release
       },
+      onPedal: (isDown) => pedals.push(isDown),
       onState: (state) => states.push(state),
     })
   );
   one.send([NOTE_ON, 60, 100], 100);
   one.send([NOTE_ON, 62, 100], 110);
   two.send([NOTE_ON, 64, 100], 120);
+  two.send([CONTROL, SUSTAIN, 127], 130);
   // both inputs go at once with three keys down: the first release closes everything
   one.state = 'disconnected';
   two.state = 'disconnected';
   access.inputs.clear();
   access.dispatch('statechange', { port: one });
   assert.equal(notes.filter(([, , isOn]) => !isOn).length, 1, 'no handler is called once close() has been called');
+  assert.deepEqual(pedals, [true]);
   assert.equal(states.length, 1);
   assert.equal(access.count('statechange'), 0);
 });

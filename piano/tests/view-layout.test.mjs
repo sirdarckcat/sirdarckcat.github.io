@@ -995,6 +995,37 @@ test('without what a sheet takes, or without room to read one, it is the Layout 
   }
 });
 
+test('the numbers of the fingers take nothing but size from the notes, and only where these stay large enough', (t) => {
+  const unwritten = sheetMusic('both', { staff: { ...STAVES.both, fingered: null } });
+  let [written, without] = [0, 0];
+  for (const more of [{}, { screenKeys: true }, { lyrics: true, chordNames: true }]) {
+    for (const hands of HANDS) {
+      const facts = sheetMusic(hands, more);
+      for (const [width, height] of [...NAMED, ...COARSE.filter((_, i) => i % 7 === 0)]) {
+        const plain = layoutFor(width, height, facts);
+        const numbered = layoutFor(width, height, { ...facts, fingers: true });
+        const where = `${width}x${height}, ${hands} ${Object.keys(more)}`;
+        const { score } = numbered;
+        if (!score || !score.finger) {
+          assert.deepEqual(numbered, plain, where);
+          without += 1;
+          continue;
+        }
+        written += 1;
+        const kept = ({ score: { x, y, w, h, rows: lines, cols, unit, number }, slack, ...rest }) => ({ ...rest, x, y, w, h, lines, cols, unit, number });
+        assert.deepEqual(kept(numbered), kept(plain), where);
+        assert.ok(score.space <= plain.score.space && score.space >= (plain.panels.length ? 7.5 : 6), `${where}: ${score.space} px`);
+        assert.ok(score.finger >= 9 && score.finger / score.space <= 1.5 + 1e-6, `${where}: numbers of ${score.finger} px`);
+      }
+    }
+  }
+  assert.ok(written > 100 && without > 100, `${written} with numbers, ${without} without`);
+  t.diagnostic(`${written} windows with numbers on the sheet, ${without} without`);
+  assert.deepEqual(layoutFor(1280, 720, { ...unwritten, fingers: true }), layoutFor(1280, 720, unwritten), 'a song without fingers');
+  const names = sheetMusic('both', { score: 'names' });
+  assert.deepEqual(layoutFor(1280, 720, { ...names, fingers: true }), layoutFor(1280, 720, names), 'nor the strip');
+});
+
 // ------------------------------------------------------------------------------------------ the words of the song
 
 const IN_LETTERS = { pause: true };

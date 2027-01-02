@@ -762,6 +762,22 @@ function anHourOfPiano() {
   return midiFile(BEAT, [track(conductor), track(right), track(left)]);
 }
 
+test('the longest song that has fingers opens about as quickly as the largest file, which has none', { timeout: 120000 }, () => {
+  // The least of three: what else the machine does only ever adds to it.
+  const least = (open) => Math.min(...[1, 2, 3].map(() => {
+    const start = cpuMs();
+    open();
+    return cpuMs() - start;
+  }));
+  const largest = everythingAtItsCeiling();
+  const { song } = convert(anHourOfPiano());
+  const half = { ...song, notes: song.notes.slice(0, 20000) };
+  assert.deepEqual([convert(largest).chart.fingered, buildChart(half).fingered], [false, true]);
+  // Measured: 0.6 to 0.8 of it. With fingers the largest would take three times as long as it does.
+  const [most, took] = [least(() => convert(largest)), least(() => buildChart(half))];
+  assert.ok(took < 1.5 * most, `${took.toFixed(0)} ms of processor time, and ${most.toFixed(0)} ms for the largest`);
+});
+
 test('an hour of piano music loads and charts as it is written, and quickly', { timeout: 120000 }, () => {
   const BAR = 4 * BEAT;
   const bytes = anHourOfPiano();

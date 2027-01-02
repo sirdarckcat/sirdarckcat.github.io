@@ -17,6 +17,7 @@ export const SCORE_FIXTURE_NAMES = Object.freeze([
   'listen', 'marks', 'turned', 'loop-start', 'loop-end', 'loop-long', 'stretch-end', 'section-done', 'rolled', 'two-voices', 'lowest',
   'song-end', 'finished', 'right-hand', 'left-hand', 'chord-names', 'solfege-chord-names',
   'waltz', 'clefs', 'high', 'dense', 'metres', 'silence', 'signs', 'graces', 'held', 'dotted', 'swing', 'short',
+  'fingers', 'fingers-right', 'fingers-left', 'fingers-dense', 'fingers-played', 'fingers-ties', 'fingers-beams', 'fingers-off',
 ]);
 
 const PPQ = 480;
@@ -200,7 +201,9 @@ export function fixtures(tools) {
   const last = both.steps.length - 1;
   const whole = { from: 0, to: last };
   const beat = 60 / 116;
-  const model = ({ settings, ...more }) => tools.model({ ...more, settings: { score: 'staff', chordNames: false, ...settings } });
+  const model = ({ settings, ...more }) => (
+    tools.model({ ...more, settings: { score: 'staff', chordNames: false, fingers: false, ...settings } })
+  );
   const along = { mode: 'along' };
   const looped = { loop: true };
   const all = {};
@@ -336,5 +339,27 @@ export function fixtures(tools) {
     const piece = chartOf(PIECES[name]);
     all[name] = { model: model({ chart: piece, practice: practice(piece, { step, range: { from: 0, to: piece.steps.length - 1 } }) }) };
   }
+
+  // ---- the numbers of the fingers, in the windows whose notes leave them room
+
+  const withFingers = (piece, step, settings) => ({
+    model: model({
+      chart: piece, settings: { fingers: true, hands: piece.hands, ...settings },
+      practice: practice(piece, { step, range: { from: 0, to: piece.steps.length - 1 } }),
+    }),
+  });
+  all.fingers = withFingers(both, stepIn(both, 8));
+  for (const hand of ['right', 'left']) all[`fingers-${hand}`] = withFingers(chart(hand), stepIn(chart(hand), 8));
+  // The two bars with most chords, one after the other: both keys of each have a number.
+  const chordsIn = (bar) => both.steps.filter((one) => one.bar === bar || one.bar === bar + 1)
+    .flatMap(({ notes }) => ['R', 'L'].map((hand) => notes.filter((note) => note.hand === hand).length)).filter((count) => count > 2).length;
+  const fullest = both.bars.map(({ number }) => number).reduce((best, bar) => (chordsIn(bar) > chordsIn(best) ? bar : best));
+  all['fingers-dense'] = withFingers(both, stepIn(both, fullest));
+  all['fingers-played'] = withFingers(both, stepIn(both, 8, 7));
+  const tied = chartOf(PIECES.tied);
+  all['fingers-ties'] = withFingers(tied, stepIn(tied, 6));
+  const beamed = chartOf(PIECES.dotted);
+  all['fingers-beams'] = withFingers(beamed, stepIn(beamed, 2, 3));
+  all['fingers-off'] = withFingers(both, stepIn(both, 8), { fingers: false });
   return all;
 }

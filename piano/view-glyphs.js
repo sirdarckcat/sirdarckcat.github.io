@@ -156,7 +156,7 @@ function dashedRing(cx, cy, outer, inner, dashes, share) {
  * The marks every part shares, as path data in a 24 x 24 box. What each one means on this page:
  * `tick` confirmed · `cross` a wrong key · `ring` not confirmed (heard, not sure) · `skip` moved on by the
  * player · `early`, `late`, `miss` the three other ends of a step in play-along · `q` not sure · `tri` the
- * next step lies that way, and play · `pause` · `back` · `next` · `menu` · `again` · `loop` · `mic` ·
+ * next step lies that way, and play · `pause` · `back` · `forward` · `next` · `menu` · `again` · `loop` · `mic` ·
  * `micoff` · `midi` · `keys` (screen keys) · `listen` · `songs` · `install` · `close`. A mark made of two shapes laid over
  * one another has their paths separated by '|'.
  * @type {Readonly<Record<string, string>>}
@@ -176,6 +176,7 @@ export const ICONS = Object.freeze({
   tri: 'M5 2.5 21 12 5 21.5z',
   pause: 'M4.5 3h5.4v18H4.5zM14.1 3h5.4v18h-5.4z',
   back: 'M3 3h4.2v18H3zM21 3v18L8.6 12z',
+  forward: 'M16.8 3H21v18h-4.2zM3 3v18l12.4-9z',
   next: 'M2 9.6h10.5V3.2L22 12l-9.5 8.8v-6.4H2z',
   menu: 'M3 4h18v4H3zM3 10h18v4H3zM3 16h18v4H3z',
   again: 'M12 3a9 9 0 1 0 8.7 11.3l-3.9-1A5 5 0 1 1 12 7v3.6l6.4-5.3L12 0z',

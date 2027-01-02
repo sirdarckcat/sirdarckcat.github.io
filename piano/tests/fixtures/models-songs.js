@@ -1,6 +1,6 @@
 // Models for the songs (view-songs.js): none, one and two hundred, songs with words, songs that are not kept, titles at every
-// limit, what comes of files, and a song that is being edited. Opened as tests/views.html?fixture=songs:<name>;
-// tests/view-songs.test.mjs and tests/view-pages.test.mjs go through them all.
+// limit, what comes of files, a song that is being edited, and one that has recordings. Opened as
+// tests/views.html?fixture=songs:<name>; tests/view-songs.test.mjs and tests/view-pages.test.mjs go through them all.
 //
 // Built with the tools of models.js (see its head), on the chart of the song. The sentences are written here in the
 // manner of the controller's (words.js). The titles are made up, or are those of pieces that belong to everybody.
@@ -8,7 +8,7 @@
 /** Every fixture of this file, in the order they are listed here. */
 export const SONGS_FIXTURE_NAMES = Object.freeze([
   'none', 'one', 'four', 'many', 'long', 'busy', 'imported', 'error', 'mixed', 'not-kept', 'unreadable', 'notice',
-  'edit', 'edit-long', 'delete', 'delete-unkept',
+  'edit', 'edit-long', 'delete', 'delete-unkept', 'delete-takes', 'delete-take',
 ]);
 
 /** A title of 80 characters, the longest there is, without a blank. */
@@ -100,6 +100,10 @@ export function fixtures(tools) {
   all['edit-long'] = { ...all.long, press: ['edit-unbroken'] };
   all.delete = { ...all.four, press: ['edit-ode', 'ask'] };
   all['delete-unkept'] = { ...all.four, press: ['edit-rag', 'ask'] };
+  // What has been recorded of a song goes with it.
+  const recorded = (takes) => over([sleeves(), ode({ takes })], { room: { count: takes, songs: 1, bytes: takes * 6e6, limit: 500e6 } });
+  all['delete-takes'] = { ...recorded(5), press: ['edit-ode', 'ask'] };
+  all['delete-take'] = { ...recorded(1), press: ['edit-ode', 'ask'] };
 
   return all;
 }

@@ -1,8 +1,8 @@
 // The view itself (view.js): what lies between the person and the parts. Which taps are taken, the keyboard and the
-// pedal, the focus and the title of someone who works without a pointer, the system's Back, the letter rows of a computer
-// keyboard, and which of two parts shows the music: the strip with the names of the notes or the sheet of music. It is
-// looked at in a browser (Chromium, through Playwright), on the fixture page: hand-written Models go in, actions come
-// out. What the parts draw has tests of its own.
+// pedal, the focus and the title of someone who works without a pointer, the system's Back, a replay, which comes and goes
+// where practice is, the letter rows of a computer keyboard, and which of two parts shows the music: the strip with the names
+// of the notes or the sheet of music. It is looked at in a browser (Chromium, through Playwright), on the fixture page:
+// hand-written Models go in, actions come out. What the parts draw has tests of its own.
 // Run with: node --test piano/tests/view.test.mjs
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -62,7 +62,8 @@ function takeInHand() {
     },
     // What the view has sent since the last time, in short.
     sent: () => fixture.actions.splice(0).map(({ type, midi, down, open, index, step }) => {
-      const more = { key: `${midi} ${down ? 'down' : 'up'}`, menu: open ? 'open' : 'close', section: index, seek: step }[type];
+      const way = open ? 'open' : 'close';
+      const more = { key: `${midi} ${down ? 'down' : 'up'}`, menu: way, replay: way, section: index, seek: step }[type];
       return more === undefined ? type : `${type} ${more}`;
     }),
   };
@@ -80,6 +81,7 @@ function takeInHand() {
       return tools.model({ ...more, screen: 'summary', practice, summary });
     },
     start: () => tools.model({ screen: 'start' }),
+    replay: (options = {}, more = {}) => ({ ...tools.replay(chart, { step: 10, ...options }), ...more }),
   };
   window.go = (name, ...rest) => fixture.show(models[name](...rest));
 }
@@ -1223,27 +1225,338 @@ test('the system\'s Back closes the menu and stays on the page', async () => {
 });
 
 test('inside a frame the history is left alone', async () => {
-  const context = await browser.newContext({ viewport: { width: 500, height: 900 } });
-  try {
-    const page = await context.newPage();
-    await page.goto(`${server.url}/tests/fixtures/models.js`);
-    const count = await page.evaluate((src) => {
-      const frame = document.createElement('iframe');
-      frame.setAttribute('sandbox', 'allow-scripts');
-      frame.width = 390;
-      frame.height = 844;
-      frame.src = src;
-      document.body.replaceChildren(frame);
-      return window.history.length;
-    }, address('menu'));
-    const frame = await (await page.waitForSelector('iframe')).contentFrame();
-    await frame.waitForFunction(() => Boolean(document.documentElement.dataset.ready), null, { timeout: 30000 });
-    assert.deepEqual(await frame.evaluate(() => [window.fixture.error, window.fixture.errors, window.history.state]), [null, [], null]);
-    await frame.evaluate(() => window.fixture.show({ ...window.fixture.model, menu: null }));
-    assert.equal(await page.evaluate(() => window.history.length), count);
-  } finally {
-    await context.close();
+  for (const fixture of ['menu', 'replay:playing']) {
+    const context = await browser.newContext({ viewport: { width: 500, height: 900 } });
+    try {
+      const page = await context.newPage();
+      await page.goto(`${server.url}/tests/fixtures/models.js`);
+      const count = await page.evaluate((src) => {
+        const frame = document.createElement('iframe');
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.width = 390;
+        frame.height = 844;
+        frame.src = src;
+        document.body.replaceChildren(frame);
+        return window.history.length;
+      }, address(fixture));
+      const frame = await (await page.waitForSelector('iframe')).contentFrame();
+      await frame.waitForFunction(() => Boolean(document.documentElement.dataset.ready), null, { timeout: 30000 });
+      assert.deepEqual(await frame.evaluate(() => [window.fixture.error, window.fixture.errors, window.history.state]), [null, [], null]);
+      await frame.evaluate(() => window.fixture.show({ ...window.fixture.model, menu: null, replay: null }));
+      assert.equal(await page.evaluate(() => window.history.length), count, fixture);
+    } finally {
+      await context.close();
+    }
   }
+});
+
+// ------------------------------------------------------------------------------------------------- a replay
+
+test('a replay takes the place of practice and gives it back: the sign and every button are then what they were', async () => {
+  for (const size of [[390, 844], [740, 360], [1280, 720]]) {
+    await on('follow-chord', { size }, async (page) => {
+      const seen = await page.evaluate(() => {
+        const { go } = window;
+        // Everything that shows in the sign and among the controls: what it is and says, its type, and where it stands.
+        const face = () => [...document.querySelectorAll('.part-sign-line, .part-sign-controls')].flatMap((root) => (
+          [root, ...root.querySelectorAll('*')].filter((el) => el.getClientRects().length > 0).map((el) => {
+            const { x, y, width, height } = el.getBoundingClientRect();
+            const said = [...el.childNodes].filter((node) => node.nodeType === 3).map((node) => node.nodeValue).join('');
+            const marks = [...el.attributes].filter(({ name }) => name !== 'style')
+              .map(({ name, value }) => `${name}="${name === 'class' ? [...el.classList].sort().join(' ') : value}"`).sort();
+            const at = [x, y, width, height].map((px) => px.toFixed(1)).join(' ');
+            return `${el.tagName} ${marks.join(' ')} "${said}" ${getComputedStyle(el).fontSize} at ${at}`;
+          })
+        ));
+        const slower = { settings: { mode: 'along', tempo: 0.7 } };
+        const states = {
+          'Follow listens': [{}], 'a wrong key': [{ verdict: { kind: 'wrong', wrong: [60] }, message: 'That was C.' }],
+          'Follow is held': [{ state: 'paused' }], 'an offer': [{ offer: 'right' }], 'by the clock': [{}, slower],
+          'a late step': [{ marks: { 9: 'late' } }, slower], 'about to start': [{ state: 'ready' }, slower],
+          'about to be played': [{ state: 'ready' }, { settings: { mode: 'listen' } }],
+        };
+        const day = { id: 'take-2', state: 'paused' };
+        const out = {};
+        for (const [name, rest] of Object.entries(states)) {
+          // (What is heard from now on the app says again, whenever a replay comes or goes.)
+          window.fixture.view.heard({ level: -120, notes: [] });
+          go('practice', ...rest);
+          const before = face();
+          const between = [];
+          // Over practice, and over the summary that comes after it; of the pass just played, and one from the list.
+          for (const options of [{}, day]) {
+            go('replay', options);
+            between.push(face());
+            go('practice', ...rest);
+            const after = face();
+            out[`${name}, ${options.id || 'the last pass'}`] = after.filter((one, i) => one !== before[i]).concat(before.slice(after.length));
+          }
+          go('summary');
+          go('replay');
+          go('summary');
+          go('practice', ...rest);
+          out[`${name}, over a summary`] = face().filter((one) => !before.includes(one));
+          out[`${name}, meanwhile`] = between.every((one) => (
+            one.some((el) => el.includes('aria-label="Done"')) && !one.some((el) => /sg-(answer|pause|lamp|chip|last|sq)\b/.test(el))
+          ));
+        }
+        return out;
+      });
+      for (const [what, found] of Object.entries(seen)) {
+        assert.deepEqual(found, what.endsWith('meanwhile') ? true : [], `${size.join('x')}: ${what}`);
+      }
+    });
+  }
+});
+
+test('a replay has a name of its own: the region, its controls, the page, and where the keyboard goes on', async () => {
+  await on('follow-chord', { touch: false, size: [1280, 800] }, async (page) => {
+    const seen = () => page.evaluate(() => {
+      const active = document.activeElement;
+      const called = (selector) => document.querySelector(selector).getAttribute('aria-label');
+      return {
+        title: document.title, region: called('.view-practice'), sign: called('.sg-sign'), controls: called('.sg-controls'),
+        focus: active === document.body ? 'nothing' : active.getAttribute('aria-label') || active.textContent.trim(),
+      };
+    });
+    const app = 'Piano: fixtures of the view';
+    const practice = { title: `Practice \u00b7 ${app}`, region: 'Practice', sign: 'What the app hears', controls: 'Practice controls' };
+    const replay = { title: `Replay \u00b7 ${app}`, region: 'Replay', sign: 'What was heard', controls: 'Replay controls' };
+    const go = (name, ...rest) => page.evaluate(([one, more]) => window.go(one, ...more), [name, rest]);
+    const tabs = async (count) => {
+      const order = [];
+      for (let n = 0; n < count; n += 1) {
+        await page.keyboard.press('Tab');
+        order.push((await seen()).focus);
+      }
+      return order;
+    };
+    // Nobody works by keyboard: nothing has the focus.
+    await go('replay');
+    assert.deepEqual(await seen(), { ...replay, focus: 'nothing' });
+    await go('practice');
+    assert.deepEqual(await seen(), { ...practice, focus: 'nothing' });
+    // Somebody does: from Pause to the replay, through its buttons in the order they are seen in, and back.
+    await tabs(2);
+    assert.equal((await seen()).focus, 'Pause');
+    await go('replay');
+    assert.deepEqual(await seen(), { ...replay, focus: 'Replay' });
+    assert.deepEqual(await tabs(5), ['Back', 'Pause', 'Forward', 'Done', 'Menu']);
+    await go('replay', { state: 'paused' });
+    assert.equal((await seen()).focus, 'Menu', 'which is not taken away while the replay stays');
+    await go('practice');
+    assert.deepEqual(await seen(), { ...practice, focus: 'Practice' });
+    assert.deepEqual(await tabs(4), ['Back', 'Pause', 'I played it', 'Menu']);
+    // Over a summary it leaves the focus to the heading of that.
+    await go('summary');
+    const heading = (await seen()).focus;
+    await go('replay', { finished: true });
+    assert.deepEqual(await seen(), { ...replay, focus: 'Replay' });
+    assert.deepEqual(await tabs(2), ['Back', 'Play again']);
+    await go('summary');
+    assert.deepEqual([(await seen()).title, (await seen()).focus], [`${heading} \u00b7 ${app}`, heading]);
+  });
+});
+
+test('taps: what opened a replay presses nothing in it, and whoever closes it goes on at once', async () => {
+  for (const size of [[390, 844], [844, 390], [1024, 768]]) {
+    await on('summary', { size }, async (page) => {
+      const result = await page.evaluate(() => {
+        const { hand, go } = window;
+        const out = {};
+        go('replay');
+        const buttons = Object.fromEntries(['back', 'main', 'forward', 'done', 'menu'].map((name) => [name, hand.middle(`.sg-${name}`)]));
+        const next = '.part-pages [data-id="main"]';
+        for (const [name, point] of Object.entries(buttons)) {
+          for (const from of ['summary', 'practice']) {
+            // Tapped where the button is to be, twice.
+            go(from);
+            hand.wait(5000);
+            hand.press(...point);
+            hand.wait(30);
+            go('replay');
+            hand.wait(120);
+            hand.sent();
+            hand.tap(...point);
+            out[`${name}, over ${from}`] = hand.sent();
+            hand.wait(400);
+            hand.tap(...point);
+            out[`${name}, then`] = hand.sent();
+          }
+        }
+        // After Done, which stands elsewhere: at once. (Whoever plays on into a summary is not taken at his word that soon.)
+        go('replay');
+        hand.wait(5000);
+        hand.press(...buttons.done);
+        hand.wait(30);
+        go('summary');
+        hand.sent();
+        hand.wait(40);
+        const box = document.querySelector(next).getBoundingClientRect();
+        const spots = [box.x + 20, box.right - 20].map((x) => [x, box.y + box.height / 2]);
+        const far = spots.find(([x, y]) => Math.hypot(x - buttons.done[0], y - buttons.done[1]) > 60);
+        hand.tap(...far);
+        out.after = hand.sent();
+        // And the second half of a double tap on Done is not a tap on what has come up there.
+        go('replay');
+        hand.wait(5000);
+        hand.tap(...buttons.done);
+        go('practice');
+        hand.wait(120);
+        hand.sent();
+        hand.tap(...buttons.done);
+        out.twice = hand.sent();
+        return out;
+      });
+      const does = { back: 'back', main: 'main', forward: 'forward', done: 'replay close', menu: 'menu open' };
+      for (const [name, action] of Object.entries(does)) {
+        for (const from of ['summary', 'practice']) assert.deepEqual(result[`${name}, over ${from}`], [], `${size}: ${name}, over ${from}`);
+        assert.deepEqual(result[`${name}, then`], [action], `${size}: ${name}, tapped again`);
+      }
+      assert.deepEqual([result.after, result.twice], [['next'], []], size.join('x'));
+    });
+  }
+});
+
+test('the keys of a replay: Escape is Done, the pedal goes through it as through practice, and letters play nothing', async () => {
+  await on('screen-keys', { touch: false }, async (page) => {
+    const press = async (...keys) => {
+      for (const key of keys) await page.keyboard.press(key);
+      return sent(page);
+    };
+    const go = (name, ...rest) => page.evaluate(([one, more]) => window.go(one, ...more), [name, rest]);
+    // A letter that is held down when the replay opens is let go of, for no key-up is waited for there.
+    await go('keys');
+    const { KeyZ } = await rowsOf(page, 0);
+    await page.keyboard.down('KeyZ');
+    await page.evaluate(() => window.go('replay', { input: 'keys' }, { input: window.fixture.tools.input('keys', 'listening') }));
+    assert.deepEqual(await sent(page), [`key ${KeyZ} down`, `key ${KeyZ} up`]);
+    await page.keyboard.up('KeyZ');
+    assert.deepEqual(await press('KeyZ', 'KeyX', 'Equal', 'KeyQ'), [], 'and none plays, though these keys are the input still');
+    assert.deepEqual(await caps(page), {}, 'nor do the keys carry the letters');
+    assert.deepEqual(
+      await press('Space', 'ArrowRight', 'ArrowDown', 'PageDown', 'ArrowLeft', 'ArrowUp', 'PageUp'),
+      ['pause', 'forward', 'forward', 'forward', 'back', 'back', 'back'],
+    );
+    // Escape closes what lies on top: the menu, then the replay. Held down it closes the first of them alone.
+    await go('replay');
+    await openMenu(page);
+    await page.keyboard.down('Escape');
+    for (let n = 0; n < 3; n += 1) await page.keyboard.down('Escape');
+    await page.keyboard.up('Escape');
+    assert.deepEqual(await sent(page), ['menu close']);
+    assert.ok(await page.evaluate(() => Boolean(window.fixture.model.replay)));
+    assert.deepEqual(await press('Escape'), ['replay close']);
+    assert.equal(await page.evaluate(() => window.fixture.model.replay), null);
+    assert.deepEqual(await press('Escape'), [], 'in practice it does nothing');
+  });
+});
+
+test('in a replay every section and every bar of the header takes a tap, however narrow, whatever the mode was', async () => {
+  await on('follow-chord', { size: [360, 640] }, async (page) => {
+    const result = await page.evaluate(() => {
+      const { hand, go } = window;
+      const out = { narrow: 0 };
+      const taps = (selector) => [...document.querySelectorAll(selector)].map((el) => {
+        const box = el.getBoundingClientRect();
+        hand.wait(1000);
+        hand.tap(box.x + box.width / 2, box.y + box.height / 2);
+        return [box.width < 24, hand.sent().join()];
+      });
+      const step = window.fixture.tools.chart('both').sections[1].firstStep;
+      for (const mode of ['follow', 'along', 'listen']) {
+        go('replay', { step, settings: { mode } });
+        const [sections, bars] = ['.sg-sec', '.sg-cell'].map(taps);
+        out[mode] = [sections, bars].map((all) => all.filter(([, action]) => !/^(section|seek) \d+$/.test(action)).length);
+        out.count = [sections.length, bars.length];
+        go('practice', { step }, { settings: { mode } });
+        out.narrow += [...taps('.sg-sec'), ...taps('.sg-cell')].filter(([isNarrow, action]) => isNarrow && !action).length;
+      }
+      return out;
+    });
+    const { count, narrow, ...modes } = result;
+    assert.ok(count.every((n) => n > 5), `${count} sections and bars`);
+    assert.ok(narrow > 0, 'while play runs the narrow ones take none');
+    assert.deepEqual(modes, { follow: [0, 0], along: [0, 0], listen: [0, 0] });
+  });
+});
+
+test('a replay shows the input of then: its keyboard, and nothing of what listens now', async () => {
+  await on('replay:keys', { size: [1024, 768] }, async (page) => {
+    const seen = () => page.evaluate(() => {
+      const { fixture } = window;
+      const shows = (selector) => [...document.querySelectorAll(selector)].some((el) => el.getClientRects().length > 0);
+      const layout = fixture.view.layout();
+      return {
+        keyboard: layout.panels[0].keys.h, screenKeys: layout.facts.screenKeys, warning: shows('.sg-warn'), lamp: shows('.sg-lamp'),
+        ear: document.querySelector('.part-strip').hasAttribute('data-ear'), // what has not come was not heard, rather than missed
+      };
+    });
+    const then = await seen();
+    assert.deepEqual({ ...then, keyboard: 0 }, { keyboard: 0, screenKeys: true, warning: false, lamp: false, ear: false });
+    await page.evaluate(() => window.fixture.show({ ...window.fixture.model, replay: null }));
+    const now = await seen();
+    assert.deepEqual({ ...now, keyboard: 0 }, { keyboard: 0, screenKeys: false, warning: true, lamp: true, ear: true });
+    assert.ok(then.keyboard > now.keyboard, `${then.keyboard} px of keyboard for playing on, ${now.keyboard} for looking at`);
+    // The menu is told of the present input all the same.
+    await page.evaluate(() => {
+      const { model, show, tools } = window.fixture;
+      show({ ...model, replay: { at: 1, seconds: 84, input: 'keys', id: '', begun: 0 }, menu: tools.menu(model.chart, model.practice) });
+    });
+    assert.match(await page.evaluate(() => document.querySelector('.part-menu').textContent), /The microphone is sending no sound/);
+  });
+});
+
+test('the system\'s Back closes a replay and stays on the page, and what lies over the replay before it', async () => {
+  await on('follow-chord', {}, async (page) => {
+    const url = page.url();
+    const open = (name) => page.evaluate((one) => window.fixture.model[one] !== null, name);
+    const gone = (name) => page.waitForFunction((one) => window.fixture.model[one] === null, name);
+    const free = () => page.waitForFunction(() => window.history.state === null);
+    // Over practice, over the summary, and one that was opened from a list which has gone meanwhile.
+    for (const from of ['practice', 'summary', 'songs']) {
+      await page.evaluate((name) => {
+        const { fixture } = window;
+        window.go(name === 'summary' ? name : 'practice');
+        const { model, show, tools } = fixture;
+        if (name === 'songs') show({ ...model, menu: { ...tools.menu(model.chart, model.practice), at: 'songs' } });
+        window.go('replay');
+      }, from);
+      assert.deepEqual(await page.evaluate(() => window.history.state), { menu: true }, from);
+      await page.goBack();
+      await gone('replay');
+      assert.deepEqual([page.url(), ...await sent(page)], [url, 'replay close'], from);
+      await free();
+    }
+    // The menu over it goes first, and Back is held for the replay under it, also while the app has not answered yet.
+    await page.evaluate(() => window.go('replay'));
+    await openMenu(page);
+    await page.evaluate(() => {
+      const { show } = window.fixture;
+      window.fixture.show = () => { window.fixture.show = show; };
+    });
+    await page.goBack();
+    await page.waitForFunction(() => window.fixture.actions.length > 0);
+    assert.deepEqual(await page.evaluate(() => [window.history.state, window.hand.sent()]), [{ menu: true }, ['menu close']]);
+    await page.goBack();
+    await gone('menu');
+    assert.ok(await open('replay'));
+    assert.deepEqual([page.url(), ...await sent(page)], [url, 'menu close']);
+    await page.goBack();
+    await gone('replay');
+    assert.deepEqual([page.url(), ...await sent(page)], [url, 'replay close']);
+    // Closed any other way, however often, it leaves nothing behind that Back would have to go through.
+    for (let n = 0; n < 5; n += 1) {
+      await page.evaluate(() => window.go('replay'));
+      await page.keyboard.press('Escape');
+      assert.equal(await open('replay'), false);
+    }
+    await free();
+    await page.goBack();
+    assert.notEqual(page.url(), url, 'and Back leaves the page');
+    await page.goForward();
+    await page.waitForFunction(() => window.fixture && Boolean(document.documentElement.dataset.ready));
+  });
 });
 
 // ----------------------------------------------------------------------------------------- the letter rows

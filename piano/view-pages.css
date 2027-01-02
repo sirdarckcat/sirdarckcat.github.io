@@ -38,7 +38,7 @@
 .part-pages .pg-row .btn .lbl,
 .part-menu .mn-h .lbl,
 .part-menu .mn-val .lbl,
-.part-menu .mn-songs .mn-t > span {
+.part-menu [data-slot="songs"] .mn-t > span {
   max-width: 100%;
   padding-block: 0.4em;
   margin-block: -0.4em;
@@ -348,6 +348,10 @@
   grid-column: 2;
 }
 
+.part-pages .alts.plain .alt {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 /* Where there is no height for that: the mark over the name, side by side, and a long name takes width from the others. */
 .part-pages .alts.brief {
   grid-template-columns: repeat(var(--alts), minmax(min-content, 1fr));
@@ -503,7 +507,7 @@
 /* What can be chosen before the first note is played: what it is about in the voice of the facts over it, and its values side
    by side as the two halves of one switch (view-pages.js picksPlan). The switches of two choices one under the other stand in
    one column and are parted at one line; on a phone they are as wide as the page leaves them. The sound check has such a line
-   under its level. */
+   under its switch. */
 .part-pages .st-picks {
   position: relative;
   margin-top: 10px;
@@ -848,6 +852,34 @@
   flex: none;
 }
 
+/* Whether what is played is recorded: a row as the menu has them. In two columns it stands between the level and the microphone. */
+.part-pages .sc-rec {
+  --mn-air: 8px;
+}
+
+.part-pages .sc .st-picks {
+  margin-top: 0;
+}
+
+.part-pages.pg-cols2 .sc {
+  grid-template-rows: auto auto 1fr;
+}
+
+.part-pages.pg-cols2 .sc-rec {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.part-pages.pg-cols2 .sc-mic {
+  grid-column: 1;
+  grid-row: 3;
+}
+
+.part-pages.pg-cols2 .sc-report {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+}
+
 /* What the check found: a heading and a word on one line, until there are facts. These stand right under it, however high the
    microphones beside them are: so much is reckoned for them (view-pages.js foundHeight). */
 .part-pages .sc-report {
@@ -936,17 +968,38 @@
   font-weight: 700;
 }
 
-.part-pages .sc-mic .sc-note {
-  margin-top: 12px;
-}
-
 /* The check over: what helps to play it goes, and the result has the page. */
 .part-pages.pg-done .sc-play {
   display: none;
 }
 
+.part-pages.pg-done .sc-rec {
+  order: 1;
+}
+
+.part-pages.pg-done .sc-mic {
+  order: 2;
+}
+
 .part-pages.pg-done.pg-cols2 .sc {
   grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+}
+
+.part-pages.pg-done.pg-cols2 .sc-report {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  align-self: start;
+}
+
+.part-pages.pg-done.pg-cols2 .sc-mic {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.part-pages.pg-done.pg-cols2 .sc-rec {
+  grid-column: 2;
+  grid-row: 2;
 }
 
 .part-pages.pg-done.pg-beside .facts {
@@ -1032,6 +1085,24 @@
   grid-template-columns: minmax(0, 1fr) var(--sm-side);
   gap: 0 var(--sm-gap);
   align-items: start;
+}
+
+/* To hear it again, and the recordings: right under the numerals, and in a wide window the sentences stand beside both. */
+.part-pages .sm-hear:empty {
+  display: none;
+}
+
+.part-pages:not(.pg-low) .sm-hear .alts {
+  margin-top: 14px;
+}
+
+.part-pages:not(.pg-narrow):not(.pg-low) .sm-hear {
+  max-width: 560px;
+}
+
+.part-pages:not(.pg-narrow):not(.pg-low) .sm-side {
+  grid-column: 2;
+  grid-row: 1 / span 2;
 }
 
 /* The counts: each in a ruled column of its own, so that two numerals side by side are never read as one. */
@@ -1124,7 +1195,8 @@
 }
 
 /* What would show too little of itself over the footer begins under it, and what comes after it keeps its distance: a spot, a
-   row of the marked part, a line of its legend, the list of microphones (view-pages.js fold). */
+   row of the marked part, a line of its legend, the switch of the recordings, the list of microphones (view-pages.js fold). */
+.part-pages .sc-rec,
 .part-pages .spots,
 .part-pages .mp,
 .part-pages .legend,
@@ -1462,13 +1534,14 @@
   pointer-events: none;
 }
 
-/* The way to the songs: one row right under the band, from edge to edge, with its words where the headings have theirs. */
+/* The way to the songs, and what was played over it and under it: rows right under the band, from edge to edge, with their words where
+   the headings have theirs. */
 .part-menu .mn-songs .btn.mn-row {
   border-width: 0 0 3px;
   padding-inline: var(--mn-pad);
 }
 
-.part-menu .mn-songs .mn-t > span {
+.part-menu [data-slot="songs"] .mn-t > span {
   white-space: nowrap;
 }
 
@@ -1523,6 +1596,7 @@
 
 /* A row that is a button: its name with a line under it, and a mark at its end. Every row and every card of the song
    map starts its words at the same distance from its edge. */
+.part-pages .btn.mn-row,
 .part-menu .btn.mn-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -1534,18 +1608,21 @@
   text-align: left;
 }
 
+.part-pages .mn-t,
 .part-menu .mn-t {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1px;
 }
 
+.part-pages .mn-t b,
 .part-menu .mn-t b {
   font-size: calc(var(--page-text) * 1.08);
   line-height: 1.15;
   overflow-wrap: anywhere;
 }
 
+.part-pages .mn-t > span,
 .part-menu .mn-t > span {
   font-size: calc(var(--page-text) * 0.86);
   line-height: 1.2;
@@ -1558,6 +1635,7 @@
 }
 
 /* On a row that is on, and on one that cannot be used, the second line takes the colour of the first. */
+.part-pages .btn[aria-checked="true"] .mn-t > span,
 .part-menu .btn[aria-pressed="true"] .mn-t > span,
 .part-menu .btn[aria-checked="true"] .mn-t > span,
 .part-menu .btn[aria-current="true"] .mn-t > span,
@@ -1605,6 +1683,7 @@
 }
 
 /* A switch: its state as a word in a tab, dashed while it is off. */
+.part-pages .mn-state,
 .part-menu .mn-state {
   display: grid;
   place-items: center;
@@ -1615,6 +1694,7 @@
   --fs: calc(var(--label) * 0.66);
 }
 
+.part-pages .btn[aria-checked="true"] .mn-state,
 .part-menu .btn[aria-checked="true"] .mn-state {
   border-style: solid;
   border-color: var(--sheet);
@@ -1768,6 +1848,7 @@
 @media (forced-colors: active) {
   .part-pages .pick[aria-pressed="true"],
   .part-pages .pg-names .pick[aria-pressed="true"],
+  .part-pages .btn[aria-checked="true"],
   .part-menu .btn[aria-pressed="true"],
   .part-menu .btn[aria-checked="true"],
   .part-menu .btn[aria-current="true"],

@@ -12,6 +12,8 @@ import { buildChart } from '../chart.js';
 import { barNeeds, barReach, engraveBar, engraveHead, engraveLooseHead } from '../engraving.js';
 import { GLYPHS, UNITS, WEIGHTS } from '../music-glyphs.js';
 import { notate } from '../notation.js';
+import { chartOf } from './fixtures/models-score.js';
+import { PASSAGES } from './fixtures/passages.js';
 import { SONG_FILE, songFrom } from './fixtures/song.js';
 
 const HANDS = ['R', 'L'];
@@ -552,7 +554,7 @@ function columnOf({ columns }, item) {
 // ------------------------------------------------------------ the geometry
 
 const ROLES = ['head', 'stem', 'flag', 'beam', 'sign', 'dot', 'staccato', 'rest', 'ledger', 'tie', 'roll', 'clef', 'key', 'metre', 'tuplet',
-  'octave'];
+  'octave', 'finger'];
 const SOLID = ['head', 'stem', 'flag', 'sign', 'dot', 'staccato', 'rest', 'ledger', 'roll'];
 
 // So much stays white between two things of one column, at least: [these, those, how much].
@@ -567,8 +569,9 @@ const APART = [
 ];
 
 // Everything that is wrong with an engraved bar, in words; nothing when all is well. It looks at the items alone; the
-// measure only says what should be there. `share`: how much of the white between two columns is asked for.
-function problems(measure, engraved, { hands = HANDS, reach = null, share = 1 } = {}) {
+// measure only says what should be there. `share`: how much of the white between two columns is asked for. `fingers`: the numbers that
+// should be there.
+function problems(measure, engraved, { hands = HANDS, reach = null, share = 1, fingers = null } = {}) {
   const found = new Set();
   engraved.columns.forEach(({ at, x, step }, i, all) => {
     const last = all[i - 1];
@@ -593,6 +596,7 @@ function problems(measure, engraved, { hands = HANDS, reach = null, share = 1 } 
     lookAtTies(items, say);
     lookAtRests(measure.staves[hand], items, say);
     lookAtOctave(items, say);
+    lookAtFingers(measure.staves[hand], hand, items, fingers, say);
     lookAtBoxes(engraved, hand, say);
     lookAtReach(items, engraved, hand, reach, say);
   }
@@ -609,8 +613,9 @@ function lookAtItems(items, say) {
     const wanted = { glyph: ['name', 'x', 'y', 'size'], line: ['x1', 'y1', 'x2', 'y2', 'w'], shape: ['d'] }[item.kind];
     if (!wanted?.every((key) => item[key] !== undefined)) say(`${item.role} is no ${item.kind}`);
     if (item.kind === 'glyph' && !GLYPHS[item.name]) say(`no such glyph: ${item.name}`);
-    // Heads and signs have a key always, dots and ties where they have one, the rest never.
-    const allowed = item.midi === null ? !['head', 'sign'].includes(item.role) : ['head', 'sign', 'dot', 'tie'].includes(item.role);
+    // Heads, signs and numbers of fingers have a key always, dots and ties where they have one, the rest never.
+    const always = ['head', 'sign', 'finger'];
+    const allowed = item.midi === null ? !always.includes(item.role) : [...always, 'dot', 'tie'].includes(item.role);
     if (!allowed) say(`${item.role}: midi is ${item.midi}`);
   }
 }
@@ -856,6 +861,56 @@ function lookAtOctave(items, say) {
   }
 }
 
+// Points along the edges of all parts of a shape, in short steps.
+const edgesOf = (d) => d.split('Z').filter(Boolean).flatMap((part) => outline(part).flatMap(([x1, y1], i, points) => {
+  const [x2, y2] = points.at(i - 1);
+  const steps = Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 0.1) || 1;
+  return Array.from({ length: steps }, (_, k) => [x1 + ((x2 - x1) * k) / steps, y1 + ((y2 - y1) * k) / steps]);
+}));
+
+// Every head that is struck and has a number has it once, over the staff of the right hand and under that of the left, over or under
+// its middle, clear of all other ink, and those of a chord in the order of its keys.
+function lookAtFingers(staff, hand, items, fingers, say) {
+  const numbers = items.filter(({ role }) => role === 'finger').map((item) => ({ item, box: boxOf(item) }));
+  const wanted = staff.voices.flatMap(({ events }) => events).filter(({ step }) => fingers && step >= 0).flatMap((event) => (
+    event.notes.filter(({ tieFrom }) => !tieFrom).map(({ midi }) => ({ event, midi, finger: fingers.of(event.step, midi) }))
+  )).filter(({ finger }) => finger > 0);
+  if (numbers.length !== wanted.length) say(`${numbers.length} numbers for ${wanted.length} heads`);
+  for (const { event, midi, finger } of wanted) {
+    const isOwn = (item) => item.step === event.step && item.at === event.at && item.midi === midi && item.end === event.at + event.length;
+    const heads = items.filter((item) => item.role === 'head' && isOwn(item)); // two where one key is written as two notes
+    const own = numbers.find(({ item }) => item.name === `fingering${finger}` && isOwn(item));
+    if (!own) {
+      say(`no ${finger} for the head at ${event.at}`);
+      continue;
+    }
+    const what = `the ${finger} at ${event.at}`;
+    const { t, b } = own.box;
+    const off = Math.min(...heads.map((head) => Math.abs(middleOf(own.item) - middleOf(head))));
+    if (off > 0.02) say(`${what} is ${off.toFixed(2)} from the middle of its head`);
+    if (b - t < fingers.high - 0.001 || b - t > fingers.high * 1.03) say(`${what} is ${(b - t).toFixed(2)} high`);
+    const inner = around(heads.map(boxOf));
+    const outside = hand === 'R' ? Math.min(0, inner.t) - b : t - Math.max(4, inner.b);
+    if (outside < 0.2) say(`${what} is not outside of the staff and its head`);
+  }
+  if (!numbers.length) return;
+  const whiteTo = (box, other) => Math.hypot(Math.max(0, other.l - box.r, box.l - other.r), Math.max(0, other.t - box.b, box.t - other.b));
+  const others = items.map((item) => ({ item, all: boxOf(item) }));
+  for (const { item, box } of numbers) {
+    const what = `the number at ${item.at}`;
+    for (const { item: other, all } of others) {
+      if (other === item || whiteTo(box, all) >= 0.1) continue;
+      const ink = other.kind === 'shape' ? edgesOf(other.d).map(([x, y]) => ({ l: x, r: x, t: y, b: y })) : inkOf(other);
+      const white = Math.min(...ink.map((part) => whiteTo(box, part)));
+      if (white < 0.1) say(`${what} is ${white.toFixed(2)} from the ${other.role} at ${other.at}`);
+    }
+    for (const { item: other } of numbers) {
+      const isOrdered = other.at !== item.at || other.step !== item.step || (other.midi - item.midi) * (other.y - item.y) <= 0;
+      if (!isOrdered) say(`${what} stands on the wrong side of another of its chord`);
+    }
+  }
+}
+
 // The box of a column is that of the ink of all that is struck there.
 function lookAtBoxes({ columns, staves }, hand, say) {
   const byStep = (list) => {
@@ -897,7 +952,8 @@ function lookAtReach(items, engraved, hand, reach, say) {
   }
 }
 
-// The bar in several widths, looked at: a list of what is wrong, each with where it was. `beside`: what stands around it.
+// The bar in several widths, looked at: a list of what is wrong, each with where it was. A width is so many times what the bar needs, or
+// 0 for what it likes. `beside`: what stands around it.
 function inspect(measure, label, { hands = HANDS, widths = [1, 0], ...beside } = {}) {
   const { least, liked } = barNeeds(measure, hands, beside);
   assert.ok(least > 0 && liked >= least, `${label}: least ${least}, liked ${liked}`);
@@ -905,9 +961,14 @@ function inspect(measure, label, { hands = HANDS, widths = [1, 0], ...beside } =
   return widths.flatMap((k) => {
     const width = k ? least * k : liked;
     const engraved = engraveBar(measure, { width, hands, ...beside });
-    return problems(measure, engraved, { hands, reach }).map((text) => `${label}, ${hands.join('')}, ${width.toFixed(1)} wide: ${text}`);
+    return problems(measure, engraved, { hands, reach, fingers: beside.fingers, share: k && k < 1 ? 0.5 : 1 })
+      .map((text) => `${label}, ${hands.join('')}, ${width.toFixed(1)} wide: ${text}`);
   });
 }
+
+// Numbers for every head that is struck: those of a chart, or any at all for a bar that belongs to none.
+const fingersIn = (chart, high = 1.4) => ({ of: (step, midi) => chart.steps[step].notes.find((note) => note.midi === midi).finger, high });
+const anyFingers = (high = 1.4) => ({ of: (step, midi) => 1 + ((3 * step + midi) % 5), high });
 
 // ------------------------------------------------------------ the reader
 
@@ -996,6 +1057,47 @@ test('nothing touches in the song, whatever the hands, the key and the width', (
         next: i % 4 < 3 ? measures[i + 1] ?? null : null,
         row: transpose % 2 ? measures.slice(i - (i % 4), i - (i % 4) + 4) : null,
         widths: transpose === 0 ? [1, 0, 1.6] : i % 2 ? [1] : [0],
+      }));
+      assert.deepEqual(found, []);
+    }
+  }
+});
+
+test('the numbers of the fingers touch nothing in the song, and each stands at its head', () => {
+  for (const transpose of [0, 1, -11, -5, 6, 12]) {
+    const isNear = transpose === 0 || transpose === 1; // the keys a player will have, in every width and with each hand alone
+    for (const [name, hands] of isNear ? Object.entries(CHOICES) : [['both', HANDS]]) {
+      const { chart, measures } = song(name, transpose);
+      const fingers = fingersIn(chart, transpose === 1 ? 1.5 : 1.4);
+      const found = measures.flatMap((measure, i) => {
+        const beside = {
+          hands,
+          fingers,
+          previous: i % 4 ? measures[i - 1] : null,
+          next: i % 4 < 3 ? measures[i + 1] ?? null : null,
+          row: measures.slice(i - (i % 4), i - (i % 4) + 4),
+        };
+        const { tight, least } = barNeeds(measure, hands, beside);
+        return inspect(measure, `transposed by ${transpose}, bar ${measure.number}`, {
+          ...beside, widths: isNear ? [Math.max(tight / least, 0.9), 0, 1.6] : [i % 2],
+        });
+      });
+      assert.deepEqual(found, []);
+    }
+  }
+});
+
+test('the numbers of the fingers touch nothing in the passages that learners play', () => {
+  const asText = (line) => line.trim().split(/\s+/).map((word) => {
+    const [names, beats = '1'] = word.split(':');
+    return `${names === '-' ? 'r' : names}:${24 * Number(beats)}`;
+  }).join(' ');
+  for (const [name, hand, , lines] of PASSAGES) {
+    const chart = chartOf({ R: 'r:96', L: 'r:96', key: [0, false], [hand]: [lines].flat().map(asText).join(' | ') });
+    const { measures } = notate(chart);
+    for (const hands of [HANDS, [hand]]) {
+      const found = measures.flatMap((measure, i) => inspect(measure, `${name}, bar ${measure.number}`, {
+        hands, fingers: fingersIn(chart), previous: measures[i - 1] ?? null, next: measures[i + 1] ?? null, widths: [1, 0, 1.6],
       }));
       assert.deepEqual(found, []);
     }
@@ -1096,6 +1198,23 @@ test('nothing touches in bars with everything that imported songs bring', () => 
         assert.deepEqual(inspect(measure, `${name} ${i + 1} at the end of a row`, { hands, ...ending }), []);
       }
     });
+  }
+});
+
+test('the numbers of the fingers touch nothing in bars with everything that imported songs bring, nor in bars nobody wrote', () => {
+  for (const [name, list] of Object.entries(CASES)) {
+    list.forEach((measure, i) => {
+      for (const hands of Object.values(CHOICES)) {
+        for (const high of [1.4, 1.5]) {
+          const beside = { hands, fingers: anyFingers(high), previous: list[i - 1] ?? null, next: list[i + 1] ?? null, row: list };
+          assert.deepEqual(inspect(measure, `${name} ${i + 1}`, { ...beside, widths: [1, 0, 1.6] }), []);
+        }
+      }
+    });
+  }
+  for (let seed = 1; seed <= 200; seed++) {
+    const beside = { hands: Object.values(CHOICES)[seed % 3], fingers: anyFingers() };
+    assert.deepEqual(inspect(randomBar(seed), `random bar ${seed}`, beside), []);
   }
 });
 
